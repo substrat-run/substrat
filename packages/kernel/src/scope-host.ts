@@ -5278,6 +5278,14 @@ export interface HostAdmin {
   /** Monotone directory fence against a carry from before subject erasure. */
   scopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
   /**
+   * Move the scope's erasure epoch by one, whatever its fence: for an erasure that changed rows without a claim to move it
+   * (a dependent app's, a restore's re-run, a shred asked for with no fence). Called AFTER the rows have changed, and again by
+   * every retry, even when it finds nothing left to erase: a copy that read the epoch before the first page is then one
+   * behind, and a copy that reads it afterwards reads rows already clean. An extra bump costs a copy, never counts one.
+   * Answers the epoch now. A bind that read the old one is refused, which is what the epoch is for.
+   */
+  bumpScopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
+  /**
    * K-63 (#3624): keep what an erasure did at the apps that take their people from the erased
    * person's master, in one transaction. An `erased` outcome settles the dependent (its ledger row
    * goes); an `outstanding` one is owed (its row is kept, with its attempts, its last error, and
@@ -7454,12 +7462,17 @@ export interface ScopeHost {
    * Same `PlatformActorId` and audit as `provisionScope`, and it inherits its
    * fail-closed tenant gate (the dump's own `tenantId`/`scopeId` are provenance, never
    * the authority — `input` says where the copy lands).
+   *
+   * A host with scope stores re-erases every tombstoned subject in the copy's store part before it
+   * serves, as `restoreScope` does (#2207, `replayStoreErasures`): the target's marks and the dump's
+   * source's. The result is that replay, or nothing when nothing was re-erased and nothing is missing. An
+   * incomplete replay is reported in it (`storeErasureIncomplete`) and in the admin row, never thrown.
    */
   importScope(
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<void>;
+  ): Promise<StoreErasureReplay | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of

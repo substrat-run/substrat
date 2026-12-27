@@ -639,6 +639,7 @@ import {
   childScopeIdsIn,
   claimScopeReapIn,
   claimSubjectErasureIn,
+  bumpErasureEpochIn,
   clearScopeReceiptIn,
   deleteScopeIn,
   fenceScopeStoresIn,
@@ -8946,6 +8947,16 @@ export class ControlPlaneDO extends DurableObject {
     if (this.scopesCutOver(tenantId)) return this.scopeRead<{ erasure_epoch: number | null } | null>(tenantId, { kind: 'scope', scopeId }).then(epochOf);
     return epochOf(this.sql.exec('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { erasure_epoch: number | null } | undefined);
+  }
+
+  /** `HostAdmin.bumpScopeErasureEpoch`: the epoch moved by one, for a cut-over tenant in its object first (as the claim is), the epoch now. */
+  bumpScopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
+    const now = (epoch: number | null): number => {
+      if (epoch === null) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      return epoch;
+    };
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<number | null>(tenantId, { kind: 'bumpErasure', scopeId })).then(now);
+    return now(bumpErasureEpochIn(this.scopeStore(), tenantId, scopeId));
   }
 
   /**

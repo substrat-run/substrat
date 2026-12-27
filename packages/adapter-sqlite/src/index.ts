@@ -5913,8 +5913,8 @@ export class SqliteScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<void> {
-    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
+  ): Promise<StoreErasureReplay | void> {
+    return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -5929,7 +5929,7 @@ export class SqliteScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<void> {
+  ): Promise<StoreErasureReplay | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -5990,6 +5990,9 @@ export class SqliteScopeHost implements ScopeHost {
       throw e;
     }
     await this.importScopeStores(input.tenantId, input.scopeId, dump.stores);
+    // A store part brought in from before an erasure is erased again before the copy serves, as a restore's is. An
+    // incomplete replay is reported in the answer and the admin row, never thrown.
+    const replay = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId);
     // A copy of rows from before an erasure in its source is erased again before it serves.
     const reapplied = await this.reapplyErasuresAfterLoad(input.tenantId, input.scopeId);
     await this.admin.activateScope(actor, input.tenantId, input.scopeId);
@@ -5998,8 +6001,9 @@ export class SqliteScopeHost implements ScopeHost {
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reapplied ?? {}) },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reapplied ?? {}), ...replay },
     );
+    return replay;
   }
 
   /** Drop-then-replay a dump into a scope's db, refreshing the migration frontier. */
@@ -6209,6 +6213,10 @@ export class SqliteScopeHost implements ScopeHost {
     const rows: [WrittenAdminAction, Record<string, unknown>][] = [];
     // #1869: the re-point's source is the separate hint when given; the dump is otherwise as sent.
     const source = { tables: dump.tables, scopeId: opts?.sourceScopeId ?? dump.scopeId };
+    // The load will owe an erasure for a subject erased here or in its source: it may bring rows back that the erasure removed, and
+    // erases them again before the scope serves. The epoch moves BEFORE it, so a copy read earlier no longer counts and none is
+    // read at the new one until the person is gone again (a scope that owes serves no read). A failed move refuses the restore.
+    if (this.loadWillOwe(tenantId, scopeId, source.scopeId)) await this.admin.bumpScopeErasureEpoch(actor, tenantId, scopeId);
     const objects = await this.loadDump(
       tenantId,
       scopeId,
@@ -6282,7 +6290,6 @@ export class SqliteScopeHost implements ScopeHost {
     if (source.verticalVersionId) {
       await this.admin.bindScopeVersion(actor, tenantId, snapshotId, source.verticalVersionId);
     }
-    await this.replayShreddedStoreErasures(actor, tenantId, snapshotId, scopeId);
     return snapshotId;
   }
 
@@ -16707,6 +16714,9 @@ export class SqliteScopeHost implements ScopeHost {
         // not erase again.
         const erasures = storeErasures ?? (await this.eraseScopeStores(tenantId, scopeId, subjectId));
         if (fence) this.claimSubjectErasure(tenantId, scopeId, fence);
+        // An unfenced direct erasure moves the epoch itself, after its rows changed and before
+        // the key, as a claim does (an orchestrated one, given a stamp, was claimed by its finalize).
+        else if (!stamp) await this.admin.bumpScopeErasureEpoch(actor, tenantId, scopeId);
         const { existed } = await this.subjectKeysFor(tenantId, scopeId).destroy(subjectId, at);
         const receipt = subjectShredReceipt.parse({
           subjectId,
@@ -16743,6 +16753,11 @@ export class SqliteScopeHost implements ScopeHost {
           .get(tenantId, scopeId) as { erasure_epoch: number } | undefined;
         if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
         return row.erasure_epoch;
+      },
+      bumpScopeErasureEpoch: async (_actor, tenantId, scopeId) => {
+        const run = this.directory.prepare('UPDATE scopes SET erasure_epoch = COALESCE(erasure_epoch, 0) + 1 WHERE tenant_id = ? AND scope_id = ?').run(tenantId, scopeId);
+        if (run.changes === 0) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        return (this.directory.prepare('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?').get(tenantId, scopeId) as { erasure_epoch: number }).erasure_epoch;
       },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         const now = new Date().toISOString();
@@ -20434,6 +20449,17 @@ export class SqliteScopeHost implements ScopeHost {
       this.owesErasures(rt.scopeId);
       this.owedScopes!.add(rt.scopeId);
     }
+  }
+
+  /** Whether a load of `source` into the scope will owe an erasure (`oweLoadedErasures` writes them). */
+  private loadWillOwe(tenantId: TenantId, scopeId: ScopeId, source: string): boolean {
+    return this.directory
+      .prepare(
+        `SELECT 1 FROM _substrat_subject_keys WHERE tenant_id = ? AND scope_id IN (?, ?) AND shredded_at IS NOT NULL
+         UNION
+         SELECT 1 FROM _substrat_owed_erasures WHERE tenant_id = ? AND scope_id IN (?, ?) LIMIT 1`,
+      )
+      .get(tenantId, scopeId, source, tenantId, scopeId, source) !== undefined;
   }
 
   /** A deleted scope's owed erasures go with it: each row names a subject. */

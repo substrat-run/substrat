@@ -6051,7 +6051,7 @@ export class RetentionNeedsCopy extends Error {
         ? `scope ${scopeId} is past its retention but this platform has no backup store to hold a copy, so it was NOT reaped; bind one, or reap it by hand with backup=false`
         : reason === 'backup_window'
           ? `scope ${scopeId} is past its retention but copies are kept ${backupDays} days (SCOPE_BACKUP_RETENTION_DAYS) and ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} are needed, so no copy can outlast the reap: it was NOT reaped and will not be by the window until that setting is ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} or more, or unset; or reap it by hand with backup=false`
-          : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`,
+          : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived and since the last erasure in it, so it was NOT reaped; take one from its Backups card`,
     );
     this.name = 'RetentionNeedsCopy';
   }
@@ -6069,10 +6069,12 @@ async function requireRetentionCopies(
   tenantId: TenantId,
   scopeId: ScopeId,
   opts: { whileTenantDeleting?: boolean },
+  /** Filled with the epoch each scope's copy was counted at, for the reap to compare again before its first irreversible step. */
+  epochs: Map<string, number> = new Map(),
 ): Promise<void> {
   if (opts.whileTenantDeleting) return;
   for (const child of await unreapedChildrenOf(deps.host.admin, SWEEP_ACTOR, tenantId, scopeId)) {
-    await requireRetentionCopies(deps, tenantId, child.id, opts);
+    await requireRetentionCopies(deps, tenantId, child.id, opts, epochs);
   }
   const rec = await deps.host.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
   if (rec?.status !== 'archived' || !isPrimaryScope(rec)) return;
@@ -6083,7 +6085,11 @@ async function requireRetentionCopies(
   const marked = (await deps.host.admin.scopeStoresFencedAt(SWEEP_ACTOR, tenantId, scopeId)) !== null;
   // An age prune at `SCOPE_BACKUP_RETENTION_DAYS` deletes a copy whatever end the reap gave it: under the reap's 30 days no copy can count.
   if (deps.scopeBackupDays !== undefined && deps.scopeBackupDays * 86_400_000 < DELETED_SCOPE_BACKUP_TTL_MS - 60_000) throw new RetentionNeedsCopy(scopeId, 'backup_window', deps.scopeBackupDays);
-  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked, deps.scopeBackupDays))) throw new RetentionNeedsCopy(scopeId);
+  // A copy counts only if it was taken at the epoch the scope is at now: an erasure moves it after its rows change, so a copy
+  // from before one (or begun across one) is one behind, and a copy written before the field has none.
+  const epoch = await deps.host.admin.scopeErasureEpoch(SWEEP_ACTOR, tenantId, scopeId);
+  epochs.set(scopeId, epoch);
+  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked, deps.scopeBackupDays, epoch))) throw new RetentionNeedsCopy(scopeId);
 }
 
 /**
@@ -6147,6 +6153,8 @@ export async function reapRetainedScope(
   scopeId: ScopeId,
   /** The tenant sweep's reap: the mark holds the tenant to `deleting`, so an un-delete that got in first stops it (D-71). */
   opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string; owedChecked?: boolean; copiesChecked?: boolean } = {},
+  /** The epochs the retention check counted copies at (`requireRetentionCopies`), carried to the family's children. */
+  epochs: Map<string, number> = new Map(),
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
@@ -6158,10 +6166,20 @@ export async function reapRetainedScope(
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
   // the pass records it.
   // The copies come first, for the whole family: an app is never half gone while its parent waits for a copy.
-  if (!opts.copiesChecked) await requireRetentionCopies(deps, tenantId, scopeId, opts);
-  for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
-    await reapRetainedScope(deps, tenantId, child.id, { ...opts, owedChecked: true, copiesChecked: true });
+  if (!opts.copiesChecked) await requireRetentionCopies(deps, tenantId, scopeId, opts, epochs);
+  // Every scope of the family again, before the first child is reaped: an erasure that landed since the check stops the
+  // family whole, rather than the parent after its children are gone.
+  if (!opts.copiesChecked) {
+    for (const [id, counted] of epochs) {
+      if ((await host.admin.scopeErasureEpoch(actor, tenantId, id as ScopeId)) !== counted) throw new RetentionNeedsCopy(id as ScopeId);
+    }
   }
+  for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
+    await reapRetainedScope(deps, tenantId, child.id, { ...opts, owedChecked: true, copiesChecked: true }, epochs);
+  }
+  // An erasure that landed after the check left the counted copy one epoch behind: stop before anything irreversible.
+  const counted = epochs.get(scopeId);
+  if (counted !== undefined && (await host.admin.scopeErasureEpoch(actor, tenantId, scopeId)) !== counted) throw new RetentionNeedsCopy(scopeId);
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;

@@ -720,6 +720,14 @@ export function claimSubjectErasureIn(store: ScopeStore, tenantId: string, scope
   return written;
 }
 
+/** The erasure epoch moved by one, whatever the fence (`HostAdmin.bumpScopeErasureEpoch`): the epoch now, or null for no such scope. */
+export function bumpErasureEpochIn(store: ScopeStore, tenantId: string, scopeId: string): number | null {
+  const written = store.sql.exec('UPDATE scopes SET erasure_epoch = COALESCE(erasure_epoch, 0) + 1 WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId).rowsWritten > 0;
+  if (!written) return null;
+  touchedScope(store, scopeId);
+  return Number((store.sql.exec('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId).toArray()[0] as { erasure_epoch: number }).erasure_epoch);
+}
+
 // -- receipts and removal ---------------------------------------------------
 
 /**
@@ -817,6 +825,7 @@ export type ScopeOp =
   // `unlessEnvironment` (D-83): a push's claim, refused in this unit for a named environment's preview.
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean; unlessEnvironment?: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
+  | { kind: 'bumpErasure'; scopeId: string }
   | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; entitlements?: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
@@ -886,6 +895,8 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     }
     case 'claimErasure':
       return claimSubjectErasureIn(store, tenantId, op.scopeId, op.fence, op.vertical);
+    case 'bumpErasure':
+      return bumpErasureEpochIn(store, tenantId, op.scopeId);
     case 'provisioned':
       return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts, op.entitlements);
     case 'clearReceipt':

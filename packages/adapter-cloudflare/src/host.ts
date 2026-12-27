@@ -1424,6 +1424,7 @@ export interface ControlPlaneStub {
   bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   servesNow(expected: ExpectedServing): Promise<boolean>;
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
+  bumpScopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
   dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
@@ -7836,8 +7837,8 @@ export class CloudflareScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<void> {
-    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
+  ): Promise<StoreErasureReplay | void> {
+    return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -7850,7 +7851,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<void> {
+  ): Promise<StoreErasureReplay | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -7903,23 +7904,28 @@ export class CloudflareScopeHost implements ScopeHost {
         if (created) await this.dropRefusedImport(actor, input.tenantId, input.scopeId, created);
         else {
           await this.importScopeStores(input.tenantId, input.scopeId, dump.stores);
-          await this.recordImport(actor, input, dump, reprojected);
+          const replayed = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
+          await this.recordImport(actor, input, dump, reprojected, replayed);
         }
         throw converged.error;
       }
     }
     await this.importScopeStores(input.tenantId, input.scopeId, dump.stores);
+    // A store part brought in from before an erasure is erased again before the copy serves, as a restore's is. An
+    // incomplete replay is reported in the answer and the admin row, never thrown.
+    const replay = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
     await this.admin.activateScope(actor, input.tenantId, input.scopeId);
-    await this.recordImport(actor, input, dump, reprojected);
+    await this.recordImport(actor, input, dump, reprojected, replay);
+    return replay;
   }
 
-  private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined): Promise<void> {
+  private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined, replay?: StoreErasureReplay): Promise<void> {
     await this.recordAdmin(
       actor,
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reprojected ? { reprojected } : {}) },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reprojected ? { reprojected } : {}), ...replay },
     );
   }
 
@@ -7962,6 +7968,8 @@ export class CloudflareScopeHost implements ScopeHost {
     const source = (opts?.sourceScopeId ?? dump.scopeId) as ScopeId;
     // The subjects erased here or in the source, read once for the scope's own re-run and the stores'.
     const shredded = await this.shreddedForLoad(actor, tenantId, scopeId, source);
+    // As on the pure host: the load will owe these erasures, so the epoch moves before it, and a refused move refuses the restore.
+    if (owedSubjectsOf(shredded).length > 0) await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
     const { switchedOff, moduleObjects, erasures } = await this.loadProjected(
       scopeId,
       dump.tables,
@@ -13874,6 +13882,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // Scope stores after the scope-side redaction and before the key (#2068).
         const storeErasures = await this.eraseScopeStores(tenantId, scopeId, subjectId);
         if (fence) await this.claimSubjectErasure(tenantId, scopeId, fence);
+        // An unfenced erasure moves the epoch itself, after its rows changed and before the key.
+        else await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
         const at = new Date().toISOString();
         const { existed } = await this.subjectKeysFor(tenantId, scopeId).destroy(subjectId, at);
         const receipt = subjectShredReceipt.parse({
@@ -13906,6 +13916,7 @@ export class CloudflareScopeHost implements ScopeHost {
         return receipt;
       },
       scopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.scopeErasureEpoch(tenantId, scopeId),
+      bumpScopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.bumpScopeErasureEpoch(tenantId, scopeId),
       recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
         if (outcomes.length === 0) return;
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,

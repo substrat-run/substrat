@@ -507,7 +507,7 @@ describe('K-69 tenant due work', () => {
     // finding (4) updated, and the access log's entries for the run's own reads (9). Nothing else, however long the app waits.
     const second = await writtenBy(() => fire(t, [item], bindings));
     expect(await failures()).toHaveLength(2);
-    expect(second, `second daily run, rows written per table: ${JSON.stringify(second)}`).toEqual({ _substrat_access_log: 9, _substrat_ops_failures: 8, _substrat_findings: 4, _substrat_issues: 2 });
+    expect(second, `second daily run, rows written per table: ${JSON.stringify(second)}`).toEqual({ _substrat_access_log: 12, _substrat_ops_failures: 8, _substrat_findings: 4, _substrat_issues: 2 });
   });
 
   it.each([

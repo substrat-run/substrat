@@ -120,6 +120,58 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(notesState.asked).toHaveLength(3);
   });
 
+  it("moves the dependent scope's own erasure epoch after the rows, and a bump that fails leaves it owed until the retry bumps", async () => {
+    const subject = dataSubjectId.parse(ulid());
+    const notesState = { reachable: true, asked: [] as unknown[] };
+    const before = await host.admin.scopeErasureEpoch(staff, t, notes);
+    const todoBefore = await host.admin.scopeErasureEpoch(staff, t, todo);
+    // The process dies between the rows changing and the bump: the first bump throws.
+    let failBump = true;
+    const admin = {
+      getScopeRecord: host.admin.getScopeRecord.bind(host.admin),
+      bumpScopeErasureEpoch: async (...a: Parameters<typeof host.admin.bumpScopeErasureEpoch>) => {
+        if (failBump) { failBump = false; throw new Error('died before the bump'); }
+        return host.admin.bumpScopeErasureEpoch(...a);
+      },
+    };
+    const erase = erasePersonAtScope({ admin, actor: staff, deploymentOf: async () => door(notesState) });
+    const receipt = await shred(apiWith(door(notesState), door({ reachable: true, asked: [] })), subject);
+    // Through the route (the real admin) the dependent's epoch moved once, after its rows.
+    expect(receipt.dependents).toMatchObject([{ outcome: 'erased' }]);
+    expect(await host.admin.scopeErasureEpoch(staff, t, notes)).toBe(before + 1);
+    expect(await host.admin.scopeErasureEpoch(staff, t, todo)).toBeGreaterThan(todoBefore);
+    // The retry path: the rows were erased already (the door finds nothing) and it still bumps.
+    await expect(erase({ tenantId: t, scopeId: notes }, subject)).rejects.toThrow('died before the bump');
+    expect(await host.admin.scopeErasureEpoch(staff, t, notes)).toBe(before + 1);
+    await erase({ tenantId: t, scopeId: notes }, subject);
+    expect(await host.admin.scopeErasureEpoch(staff, t, notes)).toBe(before + 2);
+  });
+
+  it('records a dependent whose epoch bump failed as outstanding, and the next pass bumps it', async () => {
+    const subject = dataSubjectId.parse(ulid());
+    const state = { reachable: false, asked: [] as unknown[] };
+    await shred(apiWith(door(state), door({ reachable: true, asked: [] })), subject);
+    state.reachable = true;
+    const before = await host.admin.scopeErasureEpoch(staff, t, notes);
+    let failBump = true;
+    const admin = {
+      getScopeRecord: host.admin.getScopeRecord.bind(host.admin),
+      bumpScopeErasureEpoch: async (...a: Parameters<typeof host.admin.bumpScopeErasureEpoch>) => {
+        if (failBump) throw new Error('died before the bump');
+        return host.admin.bumpScopeErasureEpoch(...a);
+      },
+    };
+    const pass = () => retryOwedDependentErasures({
+      admin: host.admin, actor: staff, now: '9999-01-01T00:00:00.000Z',
+      erase: erasePersonAtScope({ admin, actor: staff, deploymentOf: async () => door(state) }),
+    });
+    expect(await pass()).toMatchObject({ outstanding: 1 });
+    expect(await host.admin.scopeErasureEpoch(staff, t, notes)).toBe(before);
+    failBump = false;
+    expect(await pass()).toMatchObject({ erased: 1 });
+    expect(await host.admin.scopeErasureEpoch(staff, t, notes)).toBe(before + 1);
+  });
+
   it('owes a dependent nothing when the erasure is refused before anything is erased', async () => {
     const subject = dataSubjectId.parse(ulid());
     const notesState = { reachable: true, asked: [] as unknown[] };

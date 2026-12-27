@@ -146,7 +146,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     await host.admin.activateScope(staff, t, app);
     await host.admin.archiveScope(staff, t, app);
     const archivedAt = (await host.admin.getScopeRecord(staff, t, app))!.archivedAt!;
-    let copies: { capturedAt: string }[] = [];
+    let copies: { capturedAt: string; erasureEpoch?: number }[] = [];
     const taken: string[] = [];
     const backups = {
       endAll: async () => undefined,
@@ -156,8 +156,8 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     };
     const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
 
-    await expect(reapRetainedScope(deps, t, app)).rejects.toThrow(/no whole copy has been taken since it was archived, so it was NOT reaped/);
-    copies = [{ capturedAt: new Date(Date.parse(archivedAt) - 1000).toISOString() }];
+    await expect(reapRetainedScope(deps, t, app)).rejects.toThrow(/no whole copy has been taken since it was archived and since the last erasure in it, so it was NOT reaped/);
+    copies = [{ capturedAt: new Date(Date.parse(archivedAt) - 1000).toISOString(), erasureEpoch: 0 }];
     await expect(reapRetainedScope(deps, t, app)).rejects.toBeInstanceOf(RetentionNeedsCopy);
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
     expect(taken).toEqual([]);
@@ -167,9 +167,69 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     await expect(unstored).rejects.toMatchObject({ reason: 'no_store', message: expect.stringMatching(/no backup store.*NOT reaped.*backup=false/) });
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
 
-    copies = [{ capturedAt: new Date(Date.parse(archivedAt) + 1000).toISOString() }];
+    // A copy after the archive counts only at the epoch the scope is at now: one without the field, or from another epoch, does not.
+    const after = new Date(Date.parse(archivedAt) + 1000).toISOString();
+    for (const copy of [{ capturedAt: after }, { capturedAt: after, erasureEpoch: 1 }]) {
+      copies = [copy];
+      await expect(reapRetainedScope(deps, t, app), JSON.stringify(copy)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    }
+    copies = [{ capturedAt: after, erasureEpoch: 0 }];
     await reapRetainedScope(deps, t, app);
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
+  });
+
+  it('a retention reap stops when an erasure lands after its copy check, before anything is wiped', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `race-${t.slice(-8).toLowerCase()}`, name: 'Race Co' });
+    const app = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: app });
+    await host.admin.activateScope(staff, t, app);
+    await host.admin.archiveScope(staff, t, app);
+    const archivedAt = (await host.admin.getScopeRecord(staff, t, app))!.archivedAt!;
+    let bump = true;
+    const backups = {
+      endAll: async () => undefined,
+      // The copy is read once the epoch has been; an erasure lands then.
+      list: async () => {
+        if (bump) { bump = false; await host.admin.bumpScopeErasureEpoch(staff, t, app); }
+        return [{ capturedAt: new Date(Date.parse(archivedAt) + 1000).toISOString(), erasureEpoch: 0 }];
+      },
+      get: async () => ({ entries: 0 }) as never,
+    };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+    await expect(reapRetainedScope(deps, t, app)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
+  });
+
+  it('an erasure at a parent after the copy check stops the family before any child is reaped', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `fam-${t.slice(-8).toLowerCase()}`, name: 'Family Co' });
+    const parent = scopeId.parse(ulid());
+    const child = scopeId.parse(ulid());
+    for (const s of [parent, child]) {
+      await host.provisionScope(staff, { tenantId: t, scopeId: s });
+      await host.admin.activateScope(staff, t, s);
+    }
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET parent_scope_id = ?, scope_type = 'child' WHERE scope_id = ?", parent, child);
+    });
+    await host.admin.archiveScope(staff, t, parent);
+    let bump = true;
+    const backups = {
+      endAll: async () => undefined,
+      // The last scope checked is the parent; an erasure lands at it once its copy has been read.
+      list: async (at: { scopeId: string }) => {
+        if (at.scopeId === parent && bump) { bump = false; await host.admin.bumpScopeErasureEpoch(staff, t, parent); }
+        return [{ capturedAt: '9999-01-01T00:00:00.000Z', erasureEpoch: 0 }];
+      },
+      get: async () => ({ entries: 0 }) as never,
+    };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+    await expect(reapRetainedScope(deps, t, parent)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    expect((await host.admin.getScopeRecord(staff, t, child))?.status).not.toBe('reaped');
   });
 
   it('a copy with an end of its own is not the whole copy a retention reap needs, unless an earlier try of the reap marked the scope', async () => {
@@ -180,7 +240,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     await host.provisionScope(staff, { tenantId: t, scopeId: app });
     await host.admin.activateScope(staff, t, app);
     await host.admin.archiveScope(staff, t, app);
-    const ended = [{ capturedAt: new Date(Date.now() + 1000).toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }];
+    const ended = [{ erasureEpoch: 0, capturedAt: new Date(Date.now() + 1000).toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }];
     const backups = { endAll: async () => undefined, list: async () => ended, get: async () => ({ entries: 0 }) as never };
     const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
     // Taken after the archive, but ended by an earlier reap that failed before its wipe: the copy would be deleted a day on.
@@ -200,7 +260,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     await host.provisionScope(staff, { tenantId: t, scopeId: app });
     await host.admin.activateScope(staff, t, app);
     await host.admin.archiveScope(staff, t, app);
-    const backups = { endAll: async () => undefined, list: async () => [{ capturedAt: new Date(Date.now() + 1000).toISOString() }], get: async () => ({ entries: 0 }) as never };
+    const backups = { endAll: async () => undefined, list: async () => [{ capturedAt: new Date(Date.now() + 1000).toISOString(), erasureEpoch: 0 }], get: async () => ({ entries: 0 }) as never };
     const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
     // The age prune deletes it at 10 days, so the 30 days a reap gives it would not be had.
     // With the window under the reap's 30 days no copy can count, and staff are told that reason in those words.
@@ -230,7 +290,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const held = new Set<string>([child]);
     const backups = {
       endAll: async () => undefined,
-      list: async (at: { scopeId: string }) => (held.has(at.scopeId) ? [{ capturedAt: '9999-01-01T00:00:00.000Z' }] : []),
+      list: async (at: { scopeId: string }) => (held.has(at.scopeId) ? [{ capturedAt: '9999-01-01T00:00:00.000Z', erasureEpoch: 0 }] : []),
       get: async () => ({ entries: 0 }) as never,
     };
     const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
@@ -309,7 +369,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const deps = {
       host, stores: unreachablePlatformScopeStores(), drivers: [],
       // A whole copy since the archive stands (nothing ever ran in it, so an empty one is the whole).
-      backups: { endAll: async () => undefined, list: async () => [{ capturedAt: '9999-01-01T00:00:00.000Z' }] as never, get: async () => ({ entries: 0 }) as never },
+      backups: { endAll: async () => undefined, list: async () => [{ capturedAt: '9999-01-01T00:00:00.000Z', erasureEpoch: 0 }] as never, get: async () => ({ entries: 0 }) as never },
       sourceBuilds: {
         scopeWorkspace: {
           assertIdle: async () => { if (building) throw new Error('a build is running'); },

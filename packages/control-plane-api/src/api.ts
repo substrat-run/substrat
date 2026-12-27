@@ -2662,13 +2662,18 @@ export async function wholeCopySinceArchive(
    * a copy counts only if it is still there 30 days on (`capturedAt` + the window reaches past `now` + 30 days).
    */
   pruneAfterDays?: number,
+  /**
+   * The scope's erasure epoch now: with it, a copy counts only if it carries the same one (taken, from its first page, at the
+   * epoch the scope is at), and a copy without the field does not.
+   */
+  erasureEpoch?: number,
 ): Promise<ScopeBackup | null> {
   const since = scope.archivedAt;
   if (!since) return null;
   const key = { tenantId, scopeId: scope.id };
   // A copy with an end of its own stands only while it would outlast the end a reap gives (30 days; K-79, K-84).
   const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
-  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts) && (pruneAfterDays === undefined || Date.parse(b.capturedAt) + pruneAfterDays * 86_400_000 >= Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts) && (erasureEpoch === undefined || b.erasureEpoch === erasureEpoch) && (pruneAfterDays === undefined || Date.parse(b.capturedAt) + pruneAfterDays * 86_400_000 >= Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
   const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
   if (!newest || !held) return null;
   if (scope.verticalVersionId === null) return newest;
@@ -8004,13 +8009,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * (`noteIncompleteErasure`), whichever route loaded it.
    */
   const finishOwedOnOlderDeployment = async <R extends Awaited<ReturnType<VerticalClient['restoreScope']>>>(
-    at: { admin: HostAdmin; actor: PlatformActorId; tenantId: TenantId },
+    at: { admin: HostAdmin; actor: PlatformActorId; tenantId: TenantId; /** False for an exact load: a move guards the epoch it read. */ epochMoves?: boolean },
     dest: Pick<VerticalClient, 'redactSubject'>,
     scopeId: ScopeId,
     owed: readonly string[],
     loaded: R,
   ): Promise<R & { erasuresAfterServing?: true }> => {
     const restored = await reapplyOnOlderDeployment(dest, scopeId, owed, loaded);
+    if (restored.erasuresAfterServing) {
+      if (!restored.erasureIncomplete) {
+        // The scope served between its load and these erasures: a copy read in that window carries the epoch the load moved
+        // to and holds the person, so the epoch moves again, once they are done. Not for an exact load, which moved none.
+        if (at.epochMoves !== false) await at.admin.bumpScopeErasureEpoch(at.actor, at.tenantId, scopeId);
+      } else if (at.admin.holdOwedErasure) {
+        // Not done: no second bump. The subjects it could not erase are owed in the directory, so the retention reap refuses
+        // while they are, and the retry (a full erasure, which moves the epoch) finishes them.
+        for (const subjectId of failedOlderErasures.get(restored) ?? []) await at.admin.holdOwedErasure(at.actor, at.tenantId, scopeId, subjectId, null);
+      }
+    }
     if (restored.erasureIncomplete) {
       await noteIncompleteErasure(at.admin, at.actor, at.tenantId, scopeId, [{
         storeErasuresReplayed: 0, storeErasureIncomplete: false, erasureIncomplete: true,
@@ -8019,6 +8035,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     return restored;
   };
+
+  /**
+   * Every load into a deployment calls this before it loads. A load that will owe erasures may bring back rows an erasure
+   * removed, and erases them again; the epoch moves BEFORE it, so a copy read before this point no longer counts, and none is
+   * read at the new one until the person is gone again (a deployment that owes the erasures holds every read until they are
+   * done; one that serves first moves it again after, `finishOwedOnOlderDeployment`). A failed move refuses the load before
+   * anything is loaded. Nothing owed, nothing moved.
+   */
+  const oweEpochBeforeLoad = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, owed: readonly string[], exact: boolean): Promise<void> => {
+    // An exact load is the platform's own export of the live scope, which has every erasure applied (or owed in the directory), and a move guards the
+    // epoch it read (the flip expects it, an erasure that lands first refuses the move): moving it here would refuse the move.
+    if (!exact && owed.length > 0) await admin.bumpScopeErasureEpoch(actor, tenantId, scopeId);
+  };
+
+  /** The subjects an older deployment's erasure door failed on, keyed by the result `reapplyOnOlderDeployment` answered. */
+  const failedOlderErasures = new WeakMap<object, string[]>();
 
   const reapplyOnOlderDeployment = async <R extends Awaited<ReturnType<VerticalClient['restoreScope']>>>(
     dest: Pick<VerticalClient, 'redactSubject'>,
@@ -8029,22 +8061,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (owed.length === 0 || restored.erasuresOwed !== undefined) return restored;
     let reapplied = 0;
     let failure: string | undefined;
+    const failed: string[] = [];
     for (const subjectId of owed) {
       try {
         if (subjectRedactionRows(await retryTransient(() => dest.redactSubject(scopeId, subjectId))) > 0) reapplied += 1;
       } catch (err) {
         failure ??= erasureFailureClass(err);
+        failed.push(subjectId);
       }
     }
     const incomplete = failure !== undefined;
     // Said on the receipt: this deployment loads into the live scope, so there is no moment before the
     // copy serves in which the platform could run these, and it served until they were done.
-    return {
+    const answered = {
       ...restored,
       erasuresAfterServing: true as const,
       ...(reapplied > 0 ? { erasuresReapplied: reapplied } : {}),
       ...(incomplete ? { erasureIncomplete: true as const, erasureFailure: failure } : {}),
     };
+    failedOlderErasures.set(answered, failed);
+    return answered;
   };
 
   /**
@@ -8066,6 +8102,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      *  the carry read from `dest`, so a store that moved since is never overwritten. */
     source: {
       scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence;
+      /** The erasure epoch moves around this load (`oweEpochBeforeLoad`). Default: when the load is not exact; a kept copy
+       *  is an older store's data, so its resolve says it moves, though nothing fences an epoch there. */
+      epochMoves?: boolean;
       /** #5260: the store the dump was read from, when it is the same scope on another script. Its
        *  attachment text goes with the load rather than being extracted again, where it can be read. */
       textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
@@ -8083,6 +8122,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       : null;
     // The erasures the load may undo, owed at the deployment before it loads.
     const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
+    await oweEpochBeforeLoad(admin, actor, tenantId, scopeId, owed, !(source.epochMoves ?? !source.exact));
     const loaded = await retryTransient(async () =>
       dest.restoreScope(tenantId, scopeId, tables, {
         ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
@@ -8096,7 +8136,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(owed.length > 0 ? { owedErasures: owed } : {}),
       }),
     );
-    const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId }, dest, scopeId, owed, loaded);
+    const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId, epochMoves: source.epochMoves ?? !source.exact }, dest, scopeId, owed, loaded);
     if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
     return restored;
   };
@@ -9837,6 +9877,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // leave the scope serving a wiped copy. Its destination predates the fenced wipe (#1722),
         // and so the stage too: it takes the pages merged, the version-skew fallback. Its source
         // is not wiped under it: the carry the rollback overtook leaves that store alone (#3230).
+        // The epoch is read BEFORE the dump, so an erasure that lands between the two is on the fence's side of it.
+        const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
         const { dump, loadStamp: stamp, revision, meta } = await transferScope(
           carried.source, carried.dest, { from: scope.id }, { retry: retryTransient },
         );
@@ -9851,7 +9893,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await c.var.admin.recordScopeScriptCopy(actor, scope.tenantId, scope.id, carried.to, recarryId,
           { role: 'destination', loadStamp: restoredStamp, leaseMs: copyLeaseMs });
         try {
-          const erasureEpoch = await c.var.admin.scopeErasureEpoch(actor, scope.tenantId, scope.id);
           await restoreCarryingSwitches(c.var.admin, actor, carried.dest, scope.tenantId, scope.id, dump, {
             scopeId: scope.id,
             exact: true,
@@ -12621,8 +12662,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // The scope holds nothing now, so no write can be lost to a wipe: a copy taken since its archive that holds its data is
       // the one that matters, ended or not. An earlier reap may have wiped it, filed the ends, and failed before it marked
       // the stores (a scope with none to mark), so a retry a day later finds only ended copies.
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, true) : null;
+      const epoch = e instanceof ReapBackupRefused ? await c.var.admin.scopeErasureEpoch(c.get('actor'), tenantId, scope.id) : undefined;
+      const earlier = epoch === undefined ? null : await backupSinceArchive(tenantId, scope, undefined, true, epoch);
       if (earlier) return { backup: earlier };
+      // A copy taken since the archive that predates an erasure here does not stand in: say so, and what to do.
+      if (e instanceof ReapBackupRefused && (await backupSinceArchive(tenantId, scope, undefined, true))) {
+        throw new ReapBackupRefused(
+          e.reason,
+          `${e.message}. A copy taken since the archive predates an erasure in this scope and holds the erased person, so it does not stand in: take a fresh copy, or ${copyRefusal[of].without} to go without one`,
+        );
+      }
       throw e;
     }
   };
@@ -12634,9 +12683,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * unless the scope's stores are already marked by an earlier try of a reap (`marked`, or `until`, which is that
    * mark): that try ended its copies before it began, and its copy may be the only one left.
    */
-  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined, erasureEpoch?: number): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
-    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked) : null;
+    // `erasureEpoch`: only the callers that stand a copy in as the reap's own backup pass it, so a copy taken before an
+    // erasure does not count there (take a fresh one, or reap with backup=false). The one that merely lists what an earlier
+    // try took (`refuseBackupOfFenced`) passes none: it names facts, and `backup=false` stays the caller's choice.
+    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch) : null;
   };
 
   /**
@@ -12677,6 +12729,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           `(K-32); refused until a per-jurisdiction store exists`,
       );
     }
+    // Before the first page: an erasure moves the epoch after the rows it changes, so a copy that read it first and is read again
+    // later is one behind if an erasure landed meanwhile, and is never counted as holding nobody erased.
+    const erasureEpoch = await c.var.admin.scopeErasureEpoch(c.get('actor'), tenantId, scope.id);
     const { tables: hostTables, ...header } = await c.var.admin.exportScope(c.get('actor'), tenantId, scope.id);
     const vertical = await verticalForScope(c, scope);
     // Store tables are opaque and stay unsealed. The platform reads them from the store script
@@ -12687,6 +12742,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       vertical: scope.vertical,
       header: { ...header, stores: reach ? [] : header.stores },
       ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+      erasureEpoch,
     });
     const backup = backupStage(writer, sealerFor(c, tenantId, scope.id));
     // #2839: from a vertical, the data moves into the store a page at a time, as a paged copy
@@ -12741,7 +12797,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               kind: 'store-backup',
               place: reach.place,
               actor: c.get('actor'),
-              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage() },
+              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage(), erasureEpoch },
             }, step.plan, { written: writer.written() });
             const started = await jobs.start(record).catch(async (e: unknown) => {
               await discardMoves(ends, movesOf(step.plan));
@@ -14067,7 +14123,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           }
           // Before any copy stands in: a kept copy in another script is wiped by a reap, whoever took the copy.
           await refuseKeptCopies(c, tenantId, member);
-          const whole = await backupSinceArchive(tenantId, member, undefined, await storesMarked(c, member));
+          const whole = await backupSinceArchive(tenantId, member, undefined, await storesMarked(c, member), await c.var.admin.scopeErasureEpoch(actor, tenantId, member.id));
           if (whole) {
             backups.set(member.id, whole);
             continue;
@@ -15366,6 +15422,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         exact: true,
         loadStamp: ulid(),
         expect: liveMarker,
+        epochMoves: true,
       });
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId }, { appliedInUnit: restored.switchedOff });
     } catch (e) {
@@ -22154,11 +22211,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const lineage = copyLineageOf({ kind: preview.kind ?? '', forkedFrom });
             const fence = copyRestoreFence(spec.moveId, lease.renewedAt, copyLeaseMs, spec.erasureEpoch);
             const owed = await owedErasuresFor(c.var.admin, actor, tenantId, preview.id, forkedFrom);
-            load = async () =>
-              finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId }, loadInto, preview.id, owed, await loadInto.restoreScope(tenantId, preview.id, done.dump, {
+            load = async () => {
+              await oweEpochBeforeLoad(c.var.admin, actor, tenantId, preview.id, owed, true);
+              return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, loadInto, preview.id, owed, await loadInto.restoreScope(tenantId, preview.id, done.dump, {
                 sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
                 loadStamp: spec.restoredStamp, fence, ...(owed.length > 0 ? { owedErasures: owed } : {}),
               }));
+            };
           } catch (e) {
             // Nothing was loaded: the row goes as a failed load leaves it (`landFork`).
             await abandonFork(preview.id, fork, spec.destRef);
@@ -22535,7 +22594,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // The source's erasures are owed at the fork: read when it loads, after its row exists.
       restore = async (fenced, dump) => {
         const owed = await owedErasuresFor(c.var.admin, actor, tenantId, previewId, source.id);
-        return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId }, target, previewId, owed, await target.restoreScope(tenantId, previewId, dump ?? [], {
+        await oweEpochBeforeLoad(c.var.admin, actor, tenantId, previewId, owed, true);
+        return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId, epochMoves: false }, target, previewId, owed, await target.restoreScope(tenantId, previewId, dump ?? [], {
           sourceScopeId: source.id, exact: true, ...markCopyOfRow(), ...fenced, ...(owed.length > 0 ? { owedErasures: owed } : {}),
         }));
       };

@@ -65,7 +65,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',
   'writeImpersonationAndAudit', 'endImpersonationAndAudit', 'setIssueStatusAndAudit',
-  'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch',
+  'recordDependentErasures', 'holdDependentErasures', 'dueDependentErasures', 'scopeErasureEpoch', 'bumpScopeErasureEpoch',
   'holdOwedErasure', 'recordOwedErasure', 'dueOwedErasures', 'owedErasures',
   'claimSubjectErasure', 'recordScopeScriptCopy', 'backfillScopeScriptCopy', 'renewScopeScriptCopy',
   'claimExpiredScopeScriptCopies', 'markScopeStoresFenced', 'scopeStoresFencedAt', 'beginScopeScriptReap',
