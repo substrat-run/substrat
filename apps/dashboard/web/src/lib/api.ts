@@ -482,6 +482,28 @@ export interface AppIntegration {
    * or several are (`bound`) and a choice is owed. Absent when the platform could not say.
    */
   paysThrough?: { chosen: string | null; bound: string[] };
+  /**
+   * #4315: the app connects this provider from inside itself, one connection per space. The card lists
+   * those, read only, and offers no Connect. `details` is whether the viewer may manage integrations:
+   * only then does a row carry its account and folder.
+   */
+  perSpace?: {
+    /** Declared by the connector: the list stands in for Connect. Otherwise the card stays and the list comes under it. */
+    declared: boolean;
+    details: boolean;
+    rows: Array<{
+      scopeId: string;
+      scopeName: string;
+      /** The folder's mode as the platform names it (`read`, `read-write`); null where none was read. */
+      mode?: string | null;
+      state?: 'usable' | 'reconnect-to-upload' | 'not-usable';
+      account?: string | null;
+      folder?: string | null;
+    }>;
+    more: number;
+    /** Spaces holding one that are no longer active: counted, never named. Only with `details`. */
+    archived?: number;
+  };
   required: boolean;
   /** The single-connection answer (the null-ref row, else the newest). */
   connection: ConnectionView | null;
