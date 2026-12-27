@@ -597,20 +597,22 @@ it per caller, on the server: one check for the record, one more, once per call,
 person may see who did what, and each entry mapped explicitly to those fields:
 
 ```ts
-// The operation's declaration. Its output has no actor: that documents the wire for the client and
-// OpenAPI. It is not a filter, no host reads an output at run time, so the mapping below is what keeps
-// the actor off the wire.
+// The declared output has no actor. It documents the wire for the client and OpenAPI, and the handler
+// returns THROUGH it: a plain `z.object` drops a key it does not declare, so an actor that slipped
+// into an entry is removed by that parse. (`z.looseObject` keeps it, `z.strictObject` throws.) No host
+// parses an output for you; this call is the protection, beside the explicit mapping.
+const activityOutput = z.object({
+  entries: z.array(z.object({ id: z.string(), type: z.string(), occurredAt: z.string(), who: z.string().nullable(), unreadable: z.boolean().optional() })),
+  nextCursor: z.string().nullable(),
+});
 'contract/activity': {
   permission: 'contract:read',
   input: z.object({ contractId: z.string(), cursor: z.string().optional() }),
-  output: z.object({
-    entries: z.array(z.object({ id: z.string(), type: z.string(), occurredAt: z.string(), who: z.string().nullable(), unreadable: z.boolean().optional() })),
-    nextCursor: z.string().nullable(),
-  }),
+  output: activityOutput,
 },
 // Its handler, bound to that declaration. The operation decides per caller, on the server: one check for the record, one more (once per
 // call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
-// fields the element draws. That mapping, not the schema, is what keeps the actor off the wire.
+// fields the element draws. The mapping keeps the actor out, and the parse through the schema holds it.
 // `readHistory`'s payload, authorization chain and impersonation are not for this element either:
 // what a person may learn from them is a disclosure decision, made here.
 'contract/activity': async (ctx, input) => {
@@ -618,7 +620,7 @@ person may see who did what, and each entry mapped explicitly to those fields:
   assertAllowed(await ctx.check('contract:read', record));
   const mayNameActors = (await ctx.check('contract:read-actors', record)).allowed;
   const page = await readTimeline(ctx, record, input);
-  return {
+  return activityOutput.parse({
     entries: page.entries.map((e) => ({
       id: e.id,
       type: e.type,
@@ -627,13 +629,13 @@ person may see who did what, and each entry mapped explicitly to those fields:
       unreadable: e.decodeError !== undefined,
     })),
     nextCursor: page.nextCursor,
-  };
+  });
 },
 ```
 
 Leaving the actor out on the page is not enough: an id the browser was sent is told to anyone who
 opens the network tab, and is a stable identifier that can be matched across records and routes. So the
-element has no actor in its types, and the operation's declared output has none either. The declaration documents the wire; the mapping is what enforces it, since no host parses an operation's output at run time.
+element has no actor in its types, and the operation's declared output has none either. The declaration documents the wire, and the handler returns through it (`activityOutput.parse`), which drops a key it does not declare; no host parses an operation's output for you, so that call and the explicit mapping are the protection.
 
 `readHistory` also returns each event's payload, its authorization chain and any impersonation. What a
 person may learn from those is a disclosure decision, and this element does not draw them: the app
