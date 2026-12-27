@@ -141,6 +141,7 @@ import {
   type StoreDriverAttestationRecord,
   type StoreDriverGoodRolloutRecord,
   ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsAfter,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
   type OutsideConnectorReleaseFilter,
@@ -442,6 +443,13 @@ const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
+/**
+ * The slug index as this code wants it, the whole statement: partial, so a tombstoned scope releases its
+ * name (§4.4). Written as `sqlite_master` keeps it (no IF NOT EXISTS), so the one in place is compared
+ * with it text for text, and any other definition, a later change to this one included, is rebuilt once.
+ */
+const SCOPES_TENANT_SLUG_INDEX = "CREATE UNIQUE INDEX scopes_tenant_slug ON scopes (tenant_id, slug) WHERE status NOT IN ('archived', 'reaped')";
+const sameSql = (a: string | undefined, b: string): boolean => a !== undefined && a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -2379,6 +2387,20 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
 
+/** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
+export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
+/** How many admin rows a start may catch up after the stamp before it moves the stamp. */
+export const CATCH_UP_STAMP_STEP = 500;
+/** The catch-ups this code runs, whole and after a rowid: a stamp written by other ones is not trusted. */
+const CATCH_UP_STATEMENTS = [...ALL_ADMIN_RECORD_CATCH_UPS, ...adminRecordCatchUpsAfter(0)].join('\n');
+interface CatchUpStamp {
+  statements: string;
+  /** The directory's epoch when it was written (`lifecycleEpoch`), which every restore since #2020 mints anew. */
+  epoch: number;
+  rowid: number;
+  id: string;
+}
+
 /** How long the backfill waits after its `failures`-th failure in a row: doubling, capped. */
 export function backfillBackoffMs(failures: number): number {
   return Math.min(BACKFILL_PAUSE_MS * 2 ** failures, BACKFILL_BACKOFF_MAX_MS);
@@ -3827,11 +3849,40 @@ export class ControlPlaneDO extends DurableObject {
     }
     // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
     this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
-    // K-70: every record an admin row is the source of, caught up the same way.
-    for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.sql.exec(stmt);
+    // K-70: every record an admin row is the source of, caught up the same way: the whole log once, then
+    // at each start only the rows after the last one caught up (`catchUpStampAfter`).
+    const after = this.catchUpStampAfter();
+    for (const stmt of after === null ? ALL_ADMIN_RECORD_CATCH_UPS : adminRecordCatchUpsAfter(after)) this.sql.exec(stmt);
+    this.keepCatchUpStamp(after);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
+  }
+
+  /**
+   * The rowid every admin row at or below which the records are caught up with, or null where the whole
+   * log must be read: no stamp, a stamp from code whose catch-ups differ from these (a deploy that changes
+   * one reads the whole log once), a stamp from another epoch (a restore, by this code or by code older
+   * than the stamp, mints a new one), or a stamp whose row is not the one it named (the log was replaced).
+   * A restore and an import also clear it in their unit (`loadDump`); a rewind of this object's storage
+   * takes the stamp back with the rows it describes.
+   */
+  private catchUpStampAfter(): number | null {
+    const stamp = this.ctx.storage.kv.get<CatchUpStamp>(CATCH_UP_STAMP_KEY);
+    if (!stamp || stamp.statements !== CATCH_UP_STATEMENTS || stamp.epoch !== this.lifecycleEpoch() || !Number.isSafeInteger(stamp.rowid)) return null;
+    const row = this.sql.exec('SELECT id FROM _substrat_admin_log WHERE rowid = ?', stamp.rowid).toArray()[0] as { id: string } | undefined;
+    return row?.id === stamp.id ? stamp.rowid : null;
+  }
+
+  /**
+   * Stamp the log's newest row after a whole catch-up, and after a partial one once the rows after the
+   * stamp exceed `CATCH_UP_STAMP_STEP`: a start between writes nothing, and reads at most that many rows.
+   */
+  private keepCatchUpStamp(after: number | null): void {
+    const newest = this.sql.exec('SELECT rowid AS rowid, id FROM _substrat_admin_log ORDER BY rowid DESC LIMIT 1').toArray()[0] as { rowid: number; id: string } | undefined;
+    if (!newest) return;
+    if (after !== null && newest.rowid - after <= CATCH_UP_STAMP_STEP) return;
+    this.ctx.storage.kv.put<CatchUpStamp>(CATCH_UP_STAMP_KEY, { statements: CATCH_UP_STATEMENTS, epoch: this.lifecycleEpoch(), rowid: newest.rowid, id: newest.id });
   }
 
   /**
@@ -4205,13 +4256,20 @@ export class ControlPlaneDO extends DurableObject {
     // one keep their directory row as a tombstone but release their name (§4.4), so a new
     // scope must be able to reclaim the slug while the tombstone survives — the same
     // predicate `provisionScope`'s slug pre-check uses. A full index would let the
-    // tombstone block the reuse the contract intends. DROP-then-create migrates a
-    // directory DO carrying the old full index across a deploy.
-    this.sql.exec('DROP INDEX IF EXISTS scopes_tenant_slug');
-    this.sql.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) " +
-        "WHERE status NOT IN ('archived', 'reaped')",
-    );
+    // tombstone block the reuse the contract intends. A directory DO carrying any other
+    // definition is migrated across a deploy, and only that one: building the index writes an
+    // entry for every live scope, so the index as wanted is left as it is. None at all (a fresh
+    // or restored directory, inside a restore's async transaction, which cannot hold
+    // `transactionSync`) is a plain CREATE; a held one that differs is DROP-then-CREATE in one
+    // `transactionSync`, as `ensureSweepRunsIntentKind` does, so a CREATE that fails leaves the
+    // old index in place rather than none.
+    const slugIndex = this.sql
+      .exec("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'scopes_tenant_slug'")
+      .toArray()[0] as unknown as { sql: string } | undefined;
+    if (!slugIndex) this.sql.exec(SCOPES_TENANT_SLUG_INDEX);
+    else if (!sameSql(slugIndex.sql, SCOPES_TENANT_SLUG_INDEX)) {
+      this.rebuildAtomically(['DROP INDEX IF EXISTS scopes_tenant_slug', SCOPES_TENANT_SLUG_INDEX]);
+    }
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug ON tenants (slug)');
     this.sql.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',
@@ -4556,6 +4614,8 @@ export class ControlPlaneDO extends DurableObject {
     opts: { requireEmpty?: boolean } = {},
   ): Promise<void> {
     await this.ctx.storage.transaction(async () => {
+      // The log is replaced: the next start reads it whole (`catchUpStampAfter`).
+      this.ctx.storage.kv.delete(CATCH_UP_STAMP_KEY);
       // #3494: the paged restore's consent, judged in the unit that replaces the directory. Its pages
       // took a while to stage, and a tenant created meanwhile is not one anyone agreed to drop.
       if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
