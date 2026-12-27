@@ -540,6 +540,15 @@ before dependent apps' own data was erased reads `done-here` that way where it r
 which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
 An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
 
+Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
+its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
+`not-found` (nothing was found there under the person's id: do not wait for `done`, and erase the
+person at that app under the id the app between knows them by, if it has one of its own) or
+`own-data-unknown` (the app's own data is not known to be erased: ask the erasure again at this scope).
+`unconfirmed` keeps its bare ids for a reader that knows only them. A `done-here` status's `note` opens
+with the same facts in words: that this scope is done, that the erasure is not finished, and what is
+still owed, not confirmed or not known, each with the `stillOwed` field that has the detail.
+
 The status reads the record back page by page, 200 rows a page and 25 pages at most, so other
 people's erasures do not push the person's out of view. When a busy tenant's record is longer than
 those 5,000 rows, the status answers `done-here` with `stillOwed.recordUnread`, saying what it did

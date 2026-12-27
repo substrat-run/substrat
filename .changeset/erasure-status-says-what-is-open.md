@@ -1,0 +1,6 @@
+---
+'@substrat-run/contracts': minor
+'@substrat-run/control-plane-api': minor
+---
+
+An erasure's `done-here` status opens its note with what is still open: that this scope is done, and what the erasure is still owed, not confirmed at or does not know, by app. "Done means" reads "Done here means" there. `stillOwed.unconfirmedApps` names each app under `unconfirmed` with its slug, a reason code (`not-found` or `own-data-unknown`) and what to do next; `unconfirmed` is unchanged.

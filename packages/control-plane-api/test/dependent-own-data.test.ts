@@ -13,6 +13,7 @@ import {
   principalId,
   platformActorId,
   scopeId,
+  SHRED_UNCONFIRMED_NEXT,
   shredStatusNoteOf,
   tenantId,
   type ErasureRemainder,
@@ -550,7 +551,16 @@ describe("an erasure at the master erases each dependent's own data, after its d
     try {
       const subject = dataSubjectId.parse(ulid());
       await post(m, subject);
-      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      const first = await read(m, subject);
+      // The bare id for an old reader, and beside it the app, the reason code and what to do next; the note says first
+      // that only this scope is done, and why.
+      expect(first).toMatchObject({
+        state: 'done-here',
+        stillOwed: { unconfirmed: [end], unconfirmedApps: [{ vertical: 'board', scopeId: end, via: 'notes', reason: 'not-found', next: SHRED_UNCONFIRMED_NEXT['not-found'] }] },
+      });
+      expect(first.state === 'done-here' && first.note).toMatch(
+        /^This scope is done, but the erasure is not finished: it is not confirmed at board: nothing was found there under the person's id \(unconfirmedApps\)\. Done here means /,
+      );
       plantOthers(201, { action: 'eraseAtDependents', tenant: tn });
       expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
       const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
@@ -689,6 +699,11 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const status = await read(m, subject);
     expect(status).toMatchObject({ state: 'done-here' });
     expect(status.state === 'done-here' && [...(status.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
+    const ownUnknown = (s: SubjectShredStatus) =>
+      (s.state === 'done-here' || s.state === 'erased' ? s.stillOwed.unconfirmedApps ?? [] : []).map((a) => [a.vertical, a.scopeId, a.reason, a.next]).sort();
+    const expected = [['manyfold', silent, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']], ['tock', direct, 'own-data-unknown', SHRED_UNCONFIRMED_NEXT['own-data-unknown']]].sort();
+    expect(ownUnknown(status)).toEqual(expected);
+    expect(status.state === 'done-here' && status.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at (manyfold, tock|tock, manyfold): the app's own data is not known to be erased \(unconfirmedApps\)\. Done here means /);
     // The master's receipt lost, its key a tombstone: the same lines, first-level apps among them, are unconfirmed.
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
@@ -698,6 +713,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
     const lost = await read(m, subject);
     expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
+    expect(ownUnknown(lost)).toEqual(expected);
 
     // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
     const twin = dataSubjectId.parse(ulid());

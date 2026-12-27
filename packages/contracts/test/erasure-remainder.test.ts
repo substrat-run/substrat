@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SHRED_UNCONFIRMED_NEXT, shredStillOwedNoteOf, shredUnconfirmedAppOf, type SubjectShredStillOwed } from '../src/control-plane.js';
 import { DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE, erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
@@ -86,6 +87,43 @@ describe('the file events a remainder counts', () => {
     // A receipt minted before remainingNotes existed is not pointed at them; a failed read's receipt is.
     expect(shredStatusNoteOf({})).toBe(`${done}. ${why}`);
     expect(shredStatusNoteOf({ remainingNotes: ['Files and kept text were not counted.'] })).toBe(`${done}: see the receipt's remainingNotes. ${why}`);
+  });
+});
+
+describe('a done-here note', () => {
+  const s1 = '01JABCDEFGHJKMNPQRSTVWXYZ0';
+  const s2 = '01JABCDEFGHJKMNPQRSTVWXYZ1';
+  const none: SubjectShredStillOwed = { forks: [], dependents: [] };
+  const open = 'This scope is done, but the erasure is not finished: ';
+
+  it.each<[string, SubjectShredStillOwed, string]>([
+    ['forks', { ...none, forks: [s1 as never, s2 as never] }, 'it is still owed at 2 forks of this scope (forks)'],
+    ['dependents', { ...none, dependents: [{ vertical: 'notes', scopeId: s1 as never }, { vertical: 'board', scopeId: s2 as never }] }, 'it is still owed at notes, board, which take their people from here (dependents)'],
+    ['one dependent app', { ...none, dependents: [{ vertical: 'notes', scopeId: s1 as never }, { vertical: 'notes', scopeId: s2 as never }] }, 'it is still owed at notes, which takes its people from here (dependents)'],
+    ['ownData', { ...none, ownData: [s1 as never] }, 'it is still owed at 1 other scope of the tenant (ownData)'],
+    ['not-found', { ...none, unconfirmed: [s1 as never], unconfirmedApps: [shredUnconfirmedAppOf({ vertical: 'board', scopeId: s1, via: 'notes' }, 'not-found')] },
+      "it is not confirmed at board: nothing was found there under the person's id (unconfirmedApps)"],
+    ['own-data-unknown', { ...none, unconfirmed: [s1 as never], unconfirmedApps: [shredUnconfirmedAppOf({ vertical: 'tock', scopeId: s1 }, 'own-data-unknown')] },
+      "it is not confirmed at tock: the app's own data is not known to be erased (unconfirmedApps)"],
+    ['an answer with the bare ids only', { ...none, unconfirmed: [s1 as never, s2 as never] }, 'it is not confirmed at 2 apps (unconfirmed)'],
+    ['notReached', { ...none, notReached: [{ vertical: 'crm', scopeId: s1 as never, via: 'notes', reason: 'r' }] }, 'it did not reach crm, and nothing retries them (notReached)'],
+    ['notReachedUnread', { ...none, notReachedUnread: 'x' }, "what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)"],
+    ['recordUnread', { ...none, recordUnread: 'x' }, 'what is left open is not known in full: the record was not read back far enough (recordUnread)'],
+  ])('opens with what is still open: %s', (_name, stillOwed, part) => {
+    expect(shredStillOwedNoteOf(stillOwed)).toBe(`${open}${part}.`);
+  });
+
+  it('says first that this scope is done and what is open, then what done here covers', () => {
+    const stillOwed: SubjectShredStillOwed = { ...none, forks: [s1 as never], recordUnread: 'x' };
+    const note = shredStatusNoteOf({ remaining: { ...one(0, 0, 0), attachmentEvents: 4 }, remainingNotes: ['x'] }, 'scope', shredStillOwedNoteOf(stillOwed));
+    expect(note).toBe(`${open}it is still owed at 1 fork of this scope (forks); what is left open is not known in full: the record was not read back far enough (recordUnread). ` +
+      "Done here means that what the app declares for erasure and the platform's classified events are erased in this scope. " +
+      "Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes.");
+  });
+
+  it('gives each reason its fixed next step, and keeps the via slug only where the line has one', () => {
+    expect(shredUnconfirmedAppOf({ vertical: 'board', scopeId: s1, via: 'notes' }, 'not-found')).toEqual({ vertical: 'board', scopeId: s1, via: 'notes', reason: 'not-found', next: SHRED_UNCONFIRMED_NEXT['not-found'] });
+    expect(shredUnconfirmedAppOf({ vertical: 'tock', scopeId: s2 }, 'own-data-unknown')).toEqual({ vertical: 'tock', scopeId: s2, reason: 'own-data-unknown', next: SHRED_UNCONFIRMED_NEXT['own-data-unknown'] });
   });
 });
 

@@ -142,7 +142,8 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
 
     expect(await status()).toMatchObject({
       state: 'done-here',
-      note: expect.stringMatching(/^Done means/),
+      // Done here, not done: the note says so first, and names what is still owed before what done here covers.
+      note: expect.stringMatching(/^This scope is done, but the erasure is not finished: it is still owed at 1 fork of this scope \(forks\); it is still owed at [a-z0-9-]+, which takes its people from here \(dependents\)\. Done here means that /),
       stillOwed: { forks: [fork], dependents: [dependent] },
       receipt: { forks: [{ scopeId: fork, outcome: 'owed' }], dependents: [{ ...dependent, outcome: 'outstanding' }] },
     });
