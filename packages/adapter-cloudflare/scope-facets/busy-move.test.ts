@@ -208,26 +208,31 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     let seals = 0;
     let paged = false;
     const held: Promise<string>[] = [];
+    // Every touch the scope accepted, `a` and `b` from `existingScope` first. What the scope serves is judged
+    // against these, not against the touches the test meant to make: which of them run depends on where an
+    // attempt starts over, and on a slow runner one can start over before its seal and never write `late`.
+    const accepted = ['a', 'b'];
+    const write = (noteId: string) => touch(t, s, noteId).then((out) => (accepted.push(noteId), out));
     const busy: FacetMoveSide = {
       ...bound(from),
       // Writes while the held attempt's pages are read, before its hold: the drain needs more than one batch.
       async exportDumpPage(cursor, opts) {
         if (attempts >= 2 && cursor !== null && !paged) {
           paged = true;
-          for (const noteId of ['a', 'a', 'c', 'd']) await touch(t, s, noteId);
+          for (const noteId of ['a', 'a', 'c', 'd']) await write(noteId);
         }
         return from.exportDumpPage(cursor, opts);
       },
       async holdCalls(id, ms) {
         const out = await from.holdCalls!(id, ms);
         if (out.held) holdId = id;
-        held.push(touch(t, s, 'a').then(() => 'applied'));
+        held.push(write('a').then(() => 'applied'));
         return out;
       },
       async wipeCarried(scope, stamp, away, opts) {
         if (seals++ === 0) {
           await endHold();
-          await touch(t, s, 'late');
+          await write('late');
         }
         return from.wipeCarried(scope, stamp, away, opts);
       },
@@ -251,9 +256,9 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(run.state.reached).toBe(true);
     await endHold();
 
-    // a 3 (and once more while held, if the hold began), b 1, late 1, c 1, d 1.
+    // Every accepted touch is served once: one note per id, one count per touch.
     expect(await Promise.all(held)).toEqual(held.map(() => 'applied'));
-    const written = [5, 7 + held.length];
+    const written = [new Set(accepted).size, accepted.length];
     expect(await notes(routed, t, s)).toEqual(written);
 
     const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, ...(copy ? { copy } : {}) };

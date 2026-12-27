@@ -103,7 +103,9 @@ it('continues a move whose wake was reset mid-copy once the wake\'s lease lapses
 // A wake past its 300 ms lease, met by a withdrawal while it copies pages (which ends its capture) and
 // while it loads them into the facet. 20,000 rows copy for long enough to be met mid-copy; the load is
 // shorter than any poll can be sure to meet, so the loading form holds its second step on a gate
-// (`gatedLoad`) and opens it once the withdrawal has decided.
+// (`gatedLoad`) and opens it once the withdrawal has decided. The gate decides that form's timing, so it
+// plants 1,000 rows: any scope with rows reaches a second load step, and a loaded runner copying 20,000
+// rows could outlast the poll before the load began.
 // About 3 s each: the rows, and 1 s after the wake ends for a write it should not make to show; the
 // timeout is ten times that.
 it.each([
@@ -112,7 +114,8 @@ it.each([
 ] as const)("keeps a withdrawal that a wake past its lease meets while %s", { timeout: 30_000 }, async (_form, reached, gated) => {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
-  await plantNotes(t, s, 20_000);
+  const rows = gated ? 1_000 : 20_000;
+  await plantNotes(t, s, rows);
   const load = gated ? gatedLoad() : undefined;
   expect(await host.requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
 
@@ -137,5 +140,5 @@ it.each([
   await vi.waitFor(async () => expect(await claimOf(s)).toBeUndefined(), { timeout: 20_000, interval: 20 });
   await new Promise((r) => setTimeout(r, 1000)); // what a stopped wake would still write lands well inside this
   expect(await host.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
-  expect(await (await host.getScope(owner, t, s)).invoke('facets/count', {})).toBe(20_001);
+  expect(await (await host.getScope(owner, t, s)).invoke('facets/count', {})).toBe(rows + 1);
 });
