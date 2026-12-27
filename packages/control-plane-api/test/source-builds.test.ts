@@ -615,6 +615,68 @@ describe('platform source releases', () => {
     expect(deploy).toHaveBeenCalledOnce();
   });
 
+  describe('a push with no owning tenant, the platform\'s own app, is accepted under the platform name (D-66)', () => {
+    const asked = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json', prefer: 'respond-async' };
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'build-1' }));
+    const serving = (acceptor = accept) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept: acceptor }, deployVertical: deploy, serviceActor: staff,
+    });
+    const handOver = async (opts: { tenant?: string; headers?: Record<string, string>; slug?: string } = {}) => {
+      const { form, ...result } = await build(tenant, 'demo', { version: '1.0.0', revision } as never);
+      form.set('buildResult', JSON.stringify(result));
+      form.set('tenant', opts.tenant ?? 'platform');
+      return app.request(`/verticals/${encodeURIComponent(opts.slug ?? 'demo')}/builds/build-1/release`, {
+        method: 'POST', headers: opts.headers ?? { [DEV_ACTOR_HEADER]: staff, [PUSHED_BY_HEADER]: staff }, body: form,
+      });
+    };
+
+    it('accepts the push, is followed under the platform name, and its release is published unmetered and unowned', async () => {
+      app = serving();
+      accept.mockClear(); build.mockClear();
+      const accepted = await push({ version: '1.0.0', revision }, asked);
+      expect(accepted.status, await accepted.clone().text()).toBe(202);
+      expect(await accepted.json()).toEqual({ buildId: 'build-1', slug: 'demo', status: '/verticals/demo/deploy/build-1?tenantId=platform' });
+      expect(accept).toHaveBeenCalledWith('platform', 'demo', expect.objectContaining({ revision }), { actor: staff });
+      expect(build).not.toHaveBeenCalled();
+
+      const released = await handOver();
+      expect(released.status, await released.clone().text()).toBe(201);
+      expect(await released.json()).toMatchObject({ verticalSlug: 'demo', version: '1.0.0', admission: 'admitted' });
+      expect(deploy).toHaveBeenCalledOnce();
+      expect(await host.admin.listTenantBuildUsage(staff, { tenantId: tenant, since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z', limit: 10 })).toEqual([]);
+    });
+
+    it('refuses the hand-over of such a build to anyone but the build service naming the staff push it was accepted for', async () => {
+      app = serving();
+      const before = deploy.mock.calls.length;
+      // A person on staff handing a release over under the platform name.
+      expect((await handOver({ headers: { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()), [PUSHED_BY_HEADER]: staff } })).status).toBe(403);
+      // The build service, naming nobody, or a build kept for a scope.
+      expect((await handOver({ headers: { [DEV_ACTOR_HEADER]: staff } })).status).toBe(403);
+      expect((await handOver({ headers: { [DEV_ACTOR_HEADER]: staff, [PUSHED_BY_HEADER]: staff, [BUILT_FOR_SCOPE_HEADER]: ulid() } })).status).toBe(403);
+      // A tenant's own token is no staff at all.
+      expect((await handOver({ headers: { 'x-service-token': builderHeaders['x-service-token']! } })).status).toBe(403);
+      // An app a tenant owns is theirs: the platform name no longer reaches it.
+      expect((await push({ version: '1.0.0', revision })).status).toBe(201);
+      expect((await handOver({ slug: 'acme/demo' })).status).toBe(403);
+      expect(deploy.mock.calls.length).toBe(before + 1);
+    });
+
+    it('is never reached by a tenant: its pushes, pinned or not, are kept under its own id', async () => {
+      app = serving();
+      accept.mockClear();
+      const asked = { ...builderHeaders, prefer: 'respond-async' };
+      expect((await push({ version: '1.0.0', revision, tenant: 'platform' }, asked)).status).toBe(403);
+      expect((await push({ version: '1.0.1', revision }, asked)).status).toBe(202);
+      expect(accept).toHaveBeenCalledOnce();
+      expect(accept).toHaveBeenCalledWith(tenant, 'acme/demo', expect.anything(), expect.anything());
+      // Staff naming a workspace push for it, not for the platform.
+      expect((await push({ version: '1.0.2', revision, tenant: 'acme' }, { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json', prefer: 'respond-async' })).status).toBe(202);
+      expect(accept).toHaveBeenLastCalledWith(tenant, 'acme/demo', expect.anything(), expect.anything());
+    });
+  });
+
   it.each([
     ['the builder', true],
     ['a person on staff', false],

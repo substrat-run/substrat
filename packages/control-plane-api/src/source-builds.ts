@@ -13,6 +13,14 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 export const ACCEPTED_SOURCE_BYTES_MAX = 8 * 1024 * 1024;
 
 /**
+ * D-66: the name a build with no owning tenant is kept under, an app the platform itself owns. The waited-for
+ * path already sent it to the builder as its tenant; an accepted build is kept and followed under it too. It
+ * is no tenant id (those are ULIDs), so no tenant row is ever read for it and none is metered, and it is
+ * reached by a push from staff alone, never by a tenant's credential.
+ */
+export const PLATFORM_BUILD_TENANT = 'platform';
+
+/**
  * The largest deploy request, as sent, that the deploy route reads whole to judge whether its build
  * can be accepted, when its client sends the snapshot last and asks for `Prefer: respond-async`. The
  * accepted bound counts a snapshot's base64 alone, while a request carries its paths, JSON framing

@@ -11,7 +11,7 @@ import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelea
 import { builderSenderErasureInput, type BuilderTurnsService } from './builder-turns.js';
 import { backfillStudioRecords, keepStudioRemovedProject, STUDIO_RECORD_BACKFILL_PAGE_MAX, type StudioRecordBackfillService } from './studio-record-backfill.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, PLATFORM_BUILD_TENANT, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
@@ -20456,7 +20456,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
         // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
         // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX` in a request that was read whole.
-        const acceptor = sourceTenant;
+        // A push with no owning tenant is the platform's own app: kept under the platform name. Staff alone get here
+        // with none (a builder's `sourceTenant` is always its tenant), and one that names a tenant is that tenant's.
+        const acceptor = sourceTenant ?? (staffCaller(c) ? PLATFORM_BUILD_TENANT : undefined);
         // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
         // replaces no project of the tenant's, a never-released one included. An accepted build keeps the
         // scope, and its release is judged within that scope's bounds when the builder hands it over.
@@ -20470,12 +20472,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               // Parsed again whole, since it is sent on whole: one at most `acceptedSourceBytesMax`.
               ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)), pushedBy)
               : undefined;
-        if (accepting && sourceTenant) {
+        if (accepting && acceptor) {
           received = undefined;
           logDeployBuild('accepted', sourceSlug, sourceTenant);
-          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
+          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
           const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
-            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
+            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(acceptor)}`);
           c.header('Preference-Applied', RESPOND_ASYNC);
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
@@ -24920,7 +24922,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // platform build; a person's (staff's) hand-over of a release is an upload and waits for approval.
     const fromBuilder = options.serviceActor !== undefined && c.get('actor') === options.serviceActor;
     if (pushedBy !== undefined && c.get('actor') === options.serviceActor) c.set('actor', platformActorIdSchema.parse(pushedBy));
-    if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
+    // D-66: a build kept under the platform name is the platform's own app, accepted from a staff push and with
+    // no tenant row behind it. Only the builder's own hand-over, on the service token and naming the staff push it
+    // was accepted for, may release one; never a person's, a tenant's, or one built for a scope. And only for an
+    // app no tenant owns, as at the accept: a slug a tenant has claimed since is theirs to push.
+    const platformBuild = tenantId === PLATFORM_BUILD_TENANT;
+    if (platformBuild) {
+      if (!fromBuilder || pushedBy === undefined || builtForScope !== undefined) return refuse(c, 'forbidden', 'a build of the platform\'s own app is handed over by the build service alone');
+      if (await ownerOf(c.var.admin, c.get('actor'), slug) !== undefined) return refuse(c, 'forbidden', 'forbidden');
+    } else if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
     let decoded: unknown = null;
     try { decoded = typeof resultPart === 'string' ? JSON.parse(resultPart) : null; } catch { /* refused below */ }
@@ -24946,7 +24956,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (builtBy !== buildId || (result.data.usage && result.data.usage.buildId !== buildId)) {
       return refuse(c, 'validation_failed', `the release was not built by build ${buildId}`);
     }
-    if (result.data.usage) {
+    // Nothing is metered for the platform's own app, as on the waited-for path (no tenant to bill).
+    if (result.data.usage && !platformBuild) {
       // A metering failure never refuses the release, as on the deploy route.
       try {
         await c.var.admin.recordBuildUsage({ ...result.data.usage, tenantId: tenantId as TenantId, vertical: slug, at: new Date().toISOString() });
@@ -24954,6 +24965,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         console.error('source-build.usage-unrecorded', { buildId }, e);
       }
     }
+    // The release is a push with no workspace named, as the waited-for build of such an app is.
+    if (platformBuild) form.delete('tenant');
     const built: BuiltSource = { form, ...result.data };
     const taken = typeof label === 'string' ? await versionLabelled(c, slug, label, buildId) : undefined;
     // Refused before anything is uploaded: the registry takes a label once, and no repeat changes that.
