@@ -188,8 +188,18 @@ describe('the console door on one record’s grants (#4586)', () => {
     expect(visibleResult(named, { kind: 'ready', entity })).toBe(named);
     expect(visibleResult(named, { kind: 'ready', entity: { entityType: entity.entityType, entityId: 'another' } })).toBeNull();
     expect(visibleResult(named, { kind: 'loading' })).toBeNull();
-    expect(visibleResult(named, { kind: 'error' })).toBeNull();
+    expect(visibleResult(named, { kind: 'error' })).toBe(named); // the reload after a take-back failed: the sentence is what is left to read
     expect(visibleResult(null, { kind: 'ready', entity })).toBeNull();
+  });
+
+  it('puts a lost answer and a list that could not be read together on the screen as one sentence', async () => {
+    const request = { principalId: person as never, permission: 'todo:read' as never, entity };
+    const lost = await takeBack({ revokeEntityGrant: (async () => Promise.reject(new ControlPlaneError(502, 'bad gateway'))) as never, adminLog: (async () => ({ entries: [], nextCursor: null })) as never }, scope, request, () => Date.parse('2026-12-26T10:00:02.000Z'));
+    const reload = await readHolders({ queryScope: (async () => Promise.reject(new ControlPlaneError(503, 'down'))) as never }, scope, entity);
+    expect(reload.kind).toBe('error');
+    const shown = visibleResult(namedResult(request, takeBackSays(lost, reload.kind === 'ready')), reload);
+    expect(shown?.line).toContain('The current grants could not be checked');
+    expect(shown?.line).not.toContain('read just now');
   });
 
   it('shows a refused read of the holders as a refusal, never as nobody holding anything', async () => {

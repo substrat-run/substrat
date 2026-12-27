@@ -266,6 +266,13 @@ export function namedResult(request: { principalId: string; permission: string; 
   return { ok: says.ok, entity: request.entity, line: `${request.permission} for ${request.principalId} on ${request.entity.entityType}:${request.entity.entityId}: ${says.line}` };
 }
 
-/** The result belongs under the list of the record it was about, and nowhere else: not under another record's, and not while a list is loading. */
-export const visibleResult = (result: TakeBackResult | null, shown: { kind: string; entity?: EntityRef }): TakeBackResult | null =>
-  result && shown.kind === 'ready' && shown.entity?.entityType === result.entity.entityType && shown.entity.entityId === result.entity.entityId ? result : null;
+/**
+ * The result is shown unless a list is loading or the list shown is another record's. A list that failed to read stays
+ * a place for it: that is the case "the current grants could not be checked" is said for. A new look-up clears the
+ * result when it starts, so it never lingers in the error state of a later one.
+ */
+export const visibleResult = (result: TakeBackResult | null, shown: { kind: string; entity?: EntityRef }): TakeBackResult | null => {
+  if (!result || shown.kind === 'loading') return null;
+  if (shown.kind === 'ready') return shown.entity?.entityType === result.entity.entityType && shown.entity.entityId === result.entity.entityId ? result : null;
+  return result;
+};
