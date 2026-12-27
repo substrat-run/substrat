@@ -152,6 +152,10 @@ describe("a team held at the serving ceiling waits as a paused one does (D-88, #
       runDueSchedules: async (_m: string, _t: TenantId, s: string) => (ran.push(s), { fired: 1, skipped: 0, failed: 0, errors: [] }),
     } as unknown as ScopeHost;
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    // The platform pass's schedules phase judges the hold against the wall clock (it takes no clock), so the wall clock reads
+    // BEFORE here: the hold's lapse at the month's turn is the test's fixed UNTIL, never the real date.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(BEFORE);
     try {
       const sweep = (now: number) => runConnectorSweep(host, {
         actor: ACTOR, fetch: FETCH, clock: () => now, concurrency: 1, sweepers: { acme: async (_h, id) => { swept.push(id); } }, recordSweepRun: async () => undefined,
@@ -169,6 +173,7 @@ describe("a team held at the serving ceiling waits as a paused one does (D-88, #
       delete holds[HELD];
       expect((await schedules()).schedules).toEqual({ scopes: 2, fired: 2, skipped: 0, failed: 0 });
     } finally {
+      vi.useRealTimers();
       log.mockRestore();
     }
   });
