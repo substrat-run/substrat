@@ -85,8 +85,19 @@ describe('oldBuildPaths', () => {
       readers({ versions: { bare: version('bare', '2026-06-01T00:00:00Z') }, manifests: { bare: '{not json' }, verdicts: { bare: 'unreadable' } }),
     );
     expect(result.versions[0]!.holds).toEqual([]);
-    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'sweeper', 'old-spelling', 'shared-credential', 'envelope-v1']);
+    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'sweeper', 'old-spelling', 'shared-credential', 'envelope-v1', 'peer-write']);
     expect(result.clear).toBe(false);
+  });
+
+  it('reads the wire paths as unknown with no script known, and on a control plane that keeps no records', async () => {
+    const world = { versions: { lost: { ...version('lost', '2026-12-01T00:00:00Z', '0.305.0'), deploymentRef: null } as unknown as VerticalVersion }, manifests: { lost: manifest() } };
+    const noScript = await oldBuildPaths([scope({ verticalVersionId: 'lost' })], new Map(), readers(world));
+    const { recordOf: _dropped, ...noRecords } = readers({ ...world, versions: { lost: version('lost', '2026-12-01T00:00:00Z', '0.305.0') } });
+    const unkept = await oldBuildPaths([scope({ verticalVersionId: 'lost' })], new Map(), noRecords);
+    for (const r of [noScript, unkept]) {
+      expect(r.versions[0]!.unknown.map((m) => m.path)).toEqual(['shared-credential', 'envelope-v1']);
+      expect(r.byPath['envelope-v1'].unknownVersions).toBe(1);
+    }
   });
 
   it('holds the synchronous write for an app another running version calls, while it runs a build that marks no query', async () => {
@@ -104,6 +115,27 @@ describe('oldBuildPaths', () => {
       }),
     );
     expect(result.byPath['peer-write']).toEqual({ apps: ['todo'], versions: 1, unknownVersions: 0, scopes: 1 });
+  });
+
+  it('matches a bare call to an app pinned to the caller’s tenant, and not to one in another tenant', async () => {
+    const result = await oldBuildPaths(
+      [
+        scope({ vertical: 'notes', verticalVersionId: 'caller' }),
+        scope({ vertical: 'acme/todo', verticalVersionId: 'pinned' }),
+        scope({ vertical: 'other/todo', verticalVersionId: 'elsewhere', tenantId: 't9' }),
+      ],
+      new Map(),
+      readers({
+        versions: {
+          caller: version('caller', '2026-12-01T00:00:00Z', '0.305.0'),
+          pinned: version('pinned', '2026-09-01T00:00:00Z', '0.260.0'),
+          elsewhere: version('elsewhere', '2026-09-01T00:00:00Z', '0.260.0'),
+        },
+        manifests: { caller: manifest({ dependencies: [{ app: 'todo' }] }), pinned: manifest(), elsewhere: manifest() },
+        records: { 'script-caller': record(2, []), 'script-pinned': record(2, []), 'script-elsewhere': record(2, []) },
+      }),
+    );
+    expect(result.byPath['peer-write'].apps).toEqual(['acme/todo']);
   });
 
   it('groups a scope on a serving script under the version that script serves, with that script', async () => {

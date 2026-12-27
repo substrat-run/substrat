@@ -201,10 +201,22 @@ function versionMarks(verdict: BrokerRetirementVerdict, build: string | null, ma
   return { holds, unknown };
 }
 
-function recordMarks(record: DeploymentWireAuth | null | undefined, kept: boolean): { holds: OldPathMark[]; unknown: OldPathMark[] } {
+/** `record` undefined: not read, because this control plane keeps no records (`kept` false) or no script is known. */
+function recordMarks(record: DeploymentWireAuth | null | undefined, kept: boolean, script: string | null): { holds: OldPathMark[]; unknown: OldPathMark[] } {
   const holds: OldPathMark[] = [];
   const unknown: OldPathMark[] = [];
-  if (!kept) return { holds, unknown };
+  const neither = (why: string) => {
+    unknown.push({ path: 'shared-credential', why, from: 'capability-record' });
+    unknown.push({ path: 'envelope-v1', why, from: 'capability-record' });
+  };
+  if (!kept) {
+    neither('this control plane keeps no capability records');
+    return { holds, unknown };
+  }
+  if (script === null) {
+    neither('no running script is known for it');
+    return { holds, unknown };
+  }
   if (!record) {
     unknown.push({ path: 'shared-credential', why: 'the running script has no capability record', from: 'capability-record' });
     unknown.push({ path: 'envelope-v1', why: 'the running script has no capability record', from: 'capability-record' });
@@ -254,9 +266,12 @@ export async function oldBuildPaths(
   const records = new Map<string, DeploymentWireAuth | null>();
 
   const rows: OldBuildRow[] = [];
-  /** Running versions by app, for the callee half of `peer-write`. */
-  const builtByApp = new Map<string, OldBuildRow[]>();
+  /** Running versions with their tenants, for the callee half of `peer-write`. */
+  const callees: { row: OldBuildRow; tenants: ReadonlySet<string> }[] = [];
+  /** `<tenant>\u0000<name>` for every app a running version in that tenant calls by name. */
   const called = new Set<string>();
+  /** A running version whose calls cannot be read: then no callee can be called clear. */
+  let callsUnread = false;
   for (const g of groups.values()) {
     // The census's key: the verdict reads the app, the serving reference and the bound version.
     const first = g.scopes[0]!;
@@ -275,7 +290,7 @@ export async function oldBuildPaths(
       record = records.get(script);
     }
     const own = versionMarks(verdict, build, v.manifest, v.read);
-    const wire = recordMarks(record, readers.recordOf !== undefined && script !== null);
+    const wire = recordMarks(record, readers.recordOf !== undefined, script);
     const row: OldBuildRow = {
       app: g.app,
       versionId: g.versionId,
@@ -289,20 +304,25 @@ export async function oldBuildPaths(
       unknown: [...own.unknown, ...wire.unknown],
     };
     rows.push(row);
-    const list = builtByApp.get(g.app);
-    if (list) list.push(row);
-    else builtByApp.set(g.app, [row]);
-    if (v.manifest) for (const app of appDependenciesOf(v.manifest).calls ?? []) called.add(app);
+    callees.push({ row, tenants: g.tenants });
+    if (!v.manifest) callsUnread = true;
+    else for (const app of appDependenciesOf(v.manifest).calls ?? []) for (const t of g.tenants) called.add(`${t}\u0000${app}`);
   }
 
   // D-90: an app another running version calls holds the synchronous write while one of its running
-  // versions was built before its queries were marked.
-  for (const app of called) {
-    for (const row of builtByApp.get(app) ?? []) {
-      if (row.build === null) row.unknown.push({ path: 'peer-write', why: 'another app calls it, and the build reported no packages', from: 'packages' });
-      else if (!atLeast(row.build, OLD_PATH_ENDS.peerQueries)) {
-        row.holds.push({ path: 'peer-write', why: `another app calls it, and built on ${row.build} it marks no operation a query (${OLD_PATH_ENDS.peerQueries})`, from: 'packages' });
-      }
+  // versions was built before its queries were marked. A call names the app as the caller declared it:
+  // its registered slug, or the bare slug of an app pinned to the tenant, `<tenant slug>/<slug>`
+  // (`peerVerticalSpellings`), so a pinned app is matched by its bare slug within the same tenant.
+  // Matching that bare slug without the tenant's slug can only add a hold, never hide one.
+  for (const { row, tenants } of callees) {
+    if (row.build !== null && atLeast(row.build, OLD_PATH_ENDS.peerQueries)) continue;
+    const bare = row.app.includes('/') ? row.app.slice(row.app.indexOf('/') + 1) : null;
+    const isCalled = [...tenants].some((t) => called.has(`${t}\u0000${row.app}`) || (bare !== null && called.has(`${t}\u0000${bare}`)));
+    if (isCalled && row.build === null) row.unknown.push({ path: 'peer-write', why: 'another app calls it, and the build reported no packages', from: 'packages' });
+    else if (isCalled) {
+      row.holds.push({ path: 'peer-write', why: `another app calls it, and built on ${row.build} it marks no operation a query (${OLD_PATH_ENDS.peerQueries})`, from: 'packages' });
+    } else if (callsUnread) {
+      row.unknown.push({ path: 'peer-write', why: 'a running version’s manifest cannot be read, so whether another app calls this one is not known', from: 'manifest' });
     }
   }
 
