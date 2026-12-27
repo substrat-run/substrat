@@ -125,6 +125,42 @@ export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
 export const FACET_ROUTE_BY_WAKE_KEY = 'substrat:facet-route-by-wake';
 
 /**
+ * The object form's timer on a copy left unserved (`KeptCopyTimer`): a copy marked by `FACET_COPY_KEY` or
+ * `OBJECT_COPY_KEY` that no move and no rollback will continue (none registered, or the one registered has
+ * stopped) is wiped once it has been left for the window (`FacetMoveWakeOptions.keptCopyMs`). Written when a
+ * copy is first seen left, by the wipe that could not run or by the scope's own wake; cleared with the mark.
+ * Nothing else reads it, and a scope with no copy marked never does.
+ */
+export const KEPT_COPY_KEY = 'substrat:kept-copy';
+
+/** How many times the wake tries a wipe that cannot run (`held`, `changed`, or a failure) before it stops and says so. */
+export const KEPT_COPY_MAX_TRIES = 8;
+
+/** A copy left unserved, and how its wipe has gone (`KEPT_COPY_KEY`). */
+export interface KeptCopyTimer {
+  /** Which mark it times: the facet's copy (`FACET_COPY_KEY`) or this object's (`OBJECT_COPY_KEY`). */
+  side: 'facet' | 'object';
+  /** When it was first seen left (epoch ms): the window runs from here. */
+  since: number;
+  /** Wipes tried after the window that could not run. */
+  tries: number;
+  /** The last of them (epoch ms): the next waits `facetMoveBackoffMs(tries)` from here. */
+  triedAt?: number;
+  /**
+   * No wake tries again: tried `KEPT_COPY_MAX_TRIES` times, or the copy is one this object may not wipe (a facet sealed
+   * toward a load here that is not whole). A run that leaves the copy again starts the timer over; a wake never does.
+   */
+  stopped?: true;
+  /** The wipe found no facet class bound (`none`), said once: the timer is kept and asked again at each wake, arming nothing. */
+  unbound?: true;
+}
+
+/** When the wake next wipes a left copy (epoch ms): its window's end, then the backoff its failed tries earned. */
+export function keptCopyDueAt(timer: KeptCopyTimer, windowMs: number): number {
+  return timer.tries === 0 || timer.triedAt === undefined ? timer.since + windowMs : timer.triedAt + facetMoveBackoffMs(timer.tries);
+}
+
+/**
  * A rollback registered on a moved scope and run by the scope's own wakes, in its object form's key-value
  * storage (`FacetRollbackRequest`), as a move is (`FACET_MOVE_KEY`): for a scope whose rollback does not fit
  * one platform call. Written by the request (`requestFacetRollback`) and by the wake that runs it (its
@@ -487,6 +523,8 @@ export interface FacetMoveWakeOptions {
   objectLimitBytes?: number;
   /** How long a call that meets a rollback between its seal and its route back waits for the route, ms. Default `FACET_ROUTE_BACK_WAIT_MS`. */
   routeBackWaitMs?: number;
+  /** How long a copy may be left unserved before the scope's wake wipes it, ms (`KEPT_COPY_KEY`). Default `KEPT_COPY_MS`. */
+  keptCopyMs?: number;
 }
 
 /**
@@ -701,6 +739,9 @@ export const FACET_MOVE_MAX_STALLS = 3;
  * (`facetMoveWakeLeaseMs`, 90 s), so this is ten times it.
  */
 export const FACET_MOVE_STALL_MS = 15 * 60_000;
+
+/** How long a copy may be left unserved before the scope's wake wipes it, ms (`KEPT_COPY_KEY`): a paused copy's own bound. */
+export const KEPT_COPY_MS = FACET_MOVE_STALL_MS;
 
 /**
  * A move that stopped by itself says so, once (the wake that records the stop): one error line an operator

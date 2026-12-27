@@ -1,5 +1,75 @@
 # @substrat-run/control-plane-api
 
+## 0.305.0
+
+### Minor Changes
+
+- 0f4d7e0: An erasure of a person in a dependent app moves that scope's erasure epoch, after the rows changed and before the erasure counts as done.
+- 0f4d7e0: A scope copy records the scope's erasure epoch, read before its first page (`scopeBackup.erasureEpoch`, optional). `HostAdmin.bumpScopeErasureEpoch` moves the epoch by one, and an unfenced `shredSubject` calls it after the rows changed. `wholeCopySinceArchive` takes the epoch and counts only a copy carrying it.
+- 76b91ff: A subject erasure reaches the copies forked from its scope: every scope of the tenant whose `forkedFrom` chain reaches it (`forksReaching`, through a copy deleted between, read from the admin log; archived ones count) is held as owed before the erased scope's own hold, tried once, and finished by the owed-erasure pass. The forks are searched again once the scope's redaction lands, before its row settles, and again when the pass lands an erasure that was owed, so a fork made in between is held too. The receipt gains `forks` (an outcome each) and `forkNotes` (what was not searched, `FORK_NOT_SEARCHED_NOTE`, and each fork still owed, `forkNotesOf`), kept in their own `eraseAtForks` admin row (`recordForkErasures`) and answered as they stand now by the status read; an owed answer (`202`) carries them too.
+- aa84aa8: The erasure receipt names the attachment events it keeps, and counts them (`remaining.attachmentEvents`); the erasure's status says beside `done` when they could not be counted.
+- 0be1dcd: A mail request may carry `expiresAt` (#5488): until when it is still worth sending, at most 48 hours ahead. A mail with it that carries a link or a code waits for the platform's daily quota for as long as it is valid, and is refused once it has passed, so it is never sent late; `requestEmail` refuses a time that has passed or is further away. Without it nothing changes. The link or code stays in the waiting request until the mail is sent or its time passes (not about three hours), and is cleared from it when either happens. The time is checked again right before the send. The platform must be on this version before an app sets the field: an older platform refuses the mail as invalid, for good.
+- 00977f4: An owed subject erasure (#37) is tried from its tenant's alarm too (K-69's `erasures` item), armed when the erasure is held or kept owed. `HostAdmin.dueOwedErasures` takes an optional tenant, and the new optional `HostAdmin.claimOwedErasure` claims a due row before each try, counting it, so the scheduled pass and the alarm running at once try a row once, and a try that dies after its claim keeps its count and the week alert. `OwedErasureAttempt` takes `claimed`, so the try's record does not count it twice. The pass arms the item for each tenant whose due row it meets.
+- 0f4d7e0: A subject erasure that cannot finish when it is asked for is owed by the platform: held before anything is erased, answered `202` with its row and a status URL, and tried again by the scheduled pass until every copy has answered. A refusal of the request itself is answered as before and leaves nothing owed. Staff read one erasure's status, and every erasure a tenant is owed, and an erasure owed longer than a week files one ops failure for the staff digest.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+- bbde748: A scope's archive and reap may be held to a confirmed retirement plan (`GET …/retire-plan`, sent back whole): a moved plan is refused `plan_changed` with what moved in words, a reap admits a plan that only shrank, and with `releaseNames` the reap releases the names only after its copy is whole.
+- f09b9f5: A rewind across a subject erasure is refused, whatever `force` says: when an erasure reached the scope at, after or shortly before the bookmark's recorded time (`REWIND_ERASURE_MARGIN_MS`), when one is owed there, or, for a bookmark of no known time, when the scope ever had one. The control plane's `rewindScope` judges by the admin log, the scope's tombstones (one whose erasure the log does not hold has no known time, and refuses) and the owed ledgers, and refuses when it cannot read them (`rewindErasureRefusal`), with the bookmark's time and the copy taken before the promote passed by the route (`bookmarkTakenAt`, `promoteCopy`); the scope object judges its own last erasure and owed flag on every call (`rewindCrossesErasure`), and while a rewind is armed it refuses an erasure, direct or owed, as `unavailable`, so the erasure stays owed and is tried on the rewound scope. The refusal names both ways out, and says when no copy from before the promote is held (`rewindErasureRefusalText`).
+
+### Patch Changes
+
+- bed6fcd: A connection whose provider holds no scope bindings (mail, e-signing) reads its bindings as an empty list instead of a 501, and a binding write to one is refused as a `conflict` with reason `no_scope_bindings` (`NO_SCOPE_BINDINGS_REASON`). `substrat connection bind` and `bindings` say so in words.
+- fa0059f: A connection read can ask for a scope's own connections and the tenant's together (`ownerScopeOrTenant`), never another scope's; a routed event to an app-defined connector reads its connections with it once.
+- f2e4c81: The staff client has `queryScope`, the existing read-only SQL route (#219), and the read-signals suite holds that a per-entity grant given or taken back by staff sends `stale` to the open page of the person it concerns (#4586).
+- bcd6b68: A scope facet's executor retries, first attempts and freshness checks run from its supervisor's alarm, as the object form's run from its own: the supervisor forwards `SUBSTRAT_EXECUTOR_FIRST_DUE`, and the facet's alarm asks the sweeper to run that work and is told which it took. The platform entry is re-emitted for the sweeper's new argument.
+- 64771e3: A scope files a schedule's idle ok run at most once an hour instead of once in ten minutes when its sweeper says it pulses a scope whose pass ran only such runs, and ten minutes otherwise. A scope whose pass ran only idle runs is named in the script's liveness pulse, so the sweeper's liveness no longer depends on the filed row. A failed run, a run that did something and a new version are still filed at once.
+- e1ce495: The directory lake gets the operational failures and sweep runs without their free text (a failure's message and reference, a run's error), and a prune naming either data set is refused with the reason.
+- 2179a2f: A credential resolve reads a scope caller's record once, not twice.
+- 0f4d7e0: A restore that will owe an erasure moves the scope's erasure epoch before it loads, and a refused move refuses the restore. A deployment that serves between its load and the erasures moves it again once they are done, and owes the subjects it could not erase in the directory.
+- 81ca3be: `wholeCopySinceArchive` is exported: the newest copy of a scope taken since it was archived that holds its data.
+- ceb65f8: A clear of a scope's row in the tenant due index, decided from a read, also carries the oldest and the script it read, and the index removes a row of the same stamp only while it still holds both. A newer note written in the same millisecond is no longer removed with it. A clear that carries no oldest removes as before.
+- d68703d: The tenant due index's overdue read returns each scope row's stamp, and a clear decided from that read is sent under it (`noteScopeDue`'s `decidedAt`), so the index keeps a note written after the read instead of removing it with the clear.
+- 6c90628: The D-88 check that follows a recorded cost day now visits that day's payers by their cost, largest first, with every fifth visit going to the payer checked longest ago. The walk's bounds no longer leave out the team spending fastest, and every payer is still reached within a bounded number of days. Hosts answer `servingPayersDueOf` (each tenant with its payer), which reads the same rows as `servingPayersDue`.
+- 76b91ff: An erasure's status answers `done` only when no fork of the scope and no dependent app is still owed the erasure; otherwise `done-here`, naming them. The receipt it answers names the dependents. With no receipt in the record but the person's key recorded as destroyed, it answers `erased`, with the receipt marked lost.
+- 76b91ff: An erasure's status answers `unknown`, with the gaps between each directory copy and its restore, when it finds no erasure and the directory was restored from a copy.
+- 53b6465: The platform's scope sweeper, under the net's `on`, sleeps to its earliest net mark once every scope on its roster holds one, instead of waking every two minutes only to skip them all. A scope noted meanwhile, a pass that was running then included, brings it back within two minutes, and so does the first call into an instance whose version, net switches or net mode differ from the ones it slept under. A sweeper a vertical wires itself keeps its interval (`sleepToNet`, off unless said).
+- be108bd: A scope holding a text index whose content table is gone can be listed, exported, backed up, copied, moved and restored again. The index is left out and named (`unreadable` on the table listing, `unreadableIndexes` on a dump, a dump page and a copy estimate) and logged once; every other table is copied in full, and a table that cannot be read still fails the read, and so does an index whose content table is still there. A backup's record and listing (`unreadableIndexes`), the copy's and the restore's audit rows name what was left out, so a copy is not read as whole.
+- a117541: An app-defined connector's webhook route reads the one connection its id names, not every connection of the tenant (#4806). `listConnections` takes a `connectionId` filter on both adapters.
+- Updated dependencies [bed6fcd]
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/control-plane-client@0.31.0
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
 ## 0.304.0
 
 ### Minor Changes
