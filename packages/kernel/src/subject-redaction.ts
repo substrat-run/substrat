@@ -617,10 +617,12 @@ export function redactSubjectScopeText(
   sql: RedactionSql,
   subjectId: string,
   at: string,
-): Pick<SubjectRedactionCounts, 'idempotencyResults' | 'intentIds'> {
+): Pick<SubjectRedactionCounts, 'idempotencyResults' | 'intentIds'> & { sweepRunIntents: number } {
   const idempotencyResults = redactSubjectIdempotency(sql, subjectId, at);
-  redactSubjectSweepRunIntents(sql, subjectId);
-  return { idempotencyResults, intentIds: redactedIntentIds(sql, subjectId) };
+  // Not on the receipt (text about a run, not a copy of an event), but a change all the same: the
+  // adapters' owed pass reads it to tell a pass that changed something from one that found nothing (#37).
+  const sweepRunIntents = redactSubjectSweepRunIntents(sql, subjectId);
+  return { idempotencyResults, intentIds: redactedIntentIds(sql, subjectId), sweepRunIntents };
 }
 
 /**
@@ -632,18 +634,21 @@ export function redactSubjectScopeText(
  * directory half alone would leave this copy. Only `entries[].error` is rewritten, and only
  * where it names the subject's id: the payload keeps its shape and every other field, so a
  * pending intent still drains (the note is a valid `error`) and lands the note instead of the
- * text. Idempotent: the note does not name the subject.
+ * text. Idempotent: the note does not name the subject. Returns how many intents it rewrote.
  */
-export function redactSubjectSweepRunIntents(sql: RedactionSql, subjectId: string): void {
+export function redactSubjectSweepRunIntents(sql: RedactionSql, subjectId: string): number {
   const rows = sql(
     'SELECT id, payload FROM _substrat_platform_requests WHERE kind = ? AND instr(payload, ?) > 0',
     [SWEEP_RUNS_KIND, subjectNeedle(subjectId)],
   ) as { id: string; payload: string }[];
+  let rewrote = 0;
   for (const row of rows) {
     const rewritten = sweepRunPayloadWithoutSubject(row.payload, subjectId);
     if (rewritten === null) continue;
     sql('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', [rewritten, row.id]);
+    rewrote += 1;
   }
+  return rewrote;
 }
 
 /**

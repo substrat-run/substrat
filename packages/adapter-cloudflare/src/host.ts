@@ -13934,6 +13934,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       scopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.scopeErasureEpoch(tenantId, scopeId),
       bumpScopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.bumpScopeErasureEpoch(tenantId, scopeId),
+      recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
+        await this.recordAdmin(actor, 'eraseAtForks', { tenantId, scopeId }, null, { subjectId, forks, forkNotes: notes });
+      },
       recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
         if (outcomes.length === 0) return;
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,
