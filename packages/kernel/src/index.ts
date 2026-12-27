@@ -1837,6 +1837,9 @@ export {
   reapConnectionsLeftRefusal,
   retentionCutoff,
   retentionReapDueAt,
+  scopeRetentionDays,
+  retentionWindowDays,
+  MAX_RETENTION_DAYS,
   snapshotReapDueAt,
   tenantReapDueAt,
 } from './owned-reaps.js';

@@ -829,6 +829,18 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       scopeBackups: createR2BackupStore(bucket),
     });
 
+    it('an archive asking for its copy says archive, not reap, when the copy is refused as empty', async () => {
+      const sid = await install();
+      storesOf(refOf.get(versions.v1)!).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+      const refused = await backed().request(`/tenants/${t}/scopes/${sid}/archive`, { method: 'POST', headers: asStaff, body: JSON.stringify({ backup: true }) });
+      expect(refused.status).toBe(409);
+      const { error, reason } = (await refused.json()) as { error: string; reason: string };
+      expect(reason).toBe('backup_empty');
+      expect(error).toMatch(/NOT archived and still serves/);
+      expect(error).not.toMatch(/reap/i);
+      expect(await statusOf(sid)).toBe('active');
+    });
+
     describe('a copy that has an end of its own', () => {
       const endedCopy = async () => {
         const sid = await install();
@@ -933,7 +945,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     });
 
     /** An archived app that left v1's script, whose store there took a write since and is kept. */
-    const keptElsewhere = async () => {
+    const keptElsewhere = async (archive = true) => {
       await servingOnce();
       const sid = await install();
       const from = refOf.get(versions.v1)!;
@@ -941,7 +953,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       storesOf(from).set(sid, { ...storeOf(from, sid), tables: notes('kept', 'late write'), revision: '2' });
       await sweepScopeScriptCopies(cleanup());
       expect((await ledgerByRef(sid))[from]).toBe('kept');
-      await host.admin.archiveScope(staff, t, sid);
+      if (archive) await host.admin.archiveScope(staff, t, sid);
       return { sid, from };
     };
 
@@ -961,6 +973,17 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const reaped = await reapScope(sid, true);
       expect(reaped.status, await reaped.clone().text()).toBe(200);
       expect(await backupsOf(sid)).toHaveLength(1);
+    });
+
+    it('an archive asking for its copy refuses a kept copy in its own words, and the app still serves', async () => {
+      const { sid } = await keptElsewhere(false);
+      const refused = await backed().request(`/tenants/${t}/scopes/${sid}/archive`, { method: 'POST', headers: asStaff, body: JSON.stringify({ backup: true }) });
+      expect(refused.status).toBe(409);
+      const { error, reason } = (await refused.json()) as { error: string; reason: string };
+      expect(reason).toBe('kept_copy');
+      expect(error).toMatch(/NOT archived and still serves.*archive it without a copy/);
+      expect(error).not.toContain('backup=false');
+      expect(await statusOf(sid)).toBe('active');
     });
 
     it('refuses while a kept copy is in another script, saying how many, and backup=false is the way past', async () => {
