@@ -38,7 +38,9 @@ import {
   platformRequestInput,
   platformRequestId,
   MAX_PENDING_SWEEP_RUNS,
+  SWEEP_IDLE_HOLD_LEGACY_MS,
   SWEEP_IDLE_HOLD_MS,
+  SWEEP_IDLE_HOLD_SLACK_MS,
   SWEEP_RUNS_KIND,
   sweepRunsPayload,
   type SweepRunsPayload,
@@ -13421,7 +13423,9 @@ function scopeClass(
         return { payload, marks };
       }
       if (!parsed.success) return { payload, marks };
-      const report = parsed.data;
+      const { idlePulse, ...report } = parsed.data;
+      // Its sweeper says whether it pulses a scope whose pass ran only idle runs: then the long window, less a pass.
+      const hold = idlePulse === true ? SWEEP_IDLE_HOLD_MS - SWEEP_IDLE_HOLD_SLACK_MS : SWEEP_IDLE_HOLD_LEGACY_MS;
       const kv = this.ctx.storage.kv;
       const nowMs = Date.now();
       const entries: SweepRunsPayload['entries'] = [];
@@ -13434,7 +13438,7 @@ function scopeClass(
         // An earlier entry of this report counts as filed already.
         const last = marks.get(key) ?? kv.get<LastFiled>(key);
         const age = last ? nowMs - last.at : -1;
-        if (idle && entry.outcome === 'ok' && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
+        if (idle && entry.outcome === 'ok' && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < hold) continue;
         entries.push(entry);
         marks.set(key, { at: nowMs, outcome: entry.outcome, version: report.version });
       }
