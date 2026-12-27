@@ -79,6 +79,8 @@
       { "name": "PC_V1_SCOPE", "class_name": "PreviewV1ScopeDO" },
       { "name": "PC_V2_SCOPE", "class_name": "PreviewV2ScopeDO" },
       { "name": "PC_V3_SCOPE", "class_name": "PreviewV3ScopeDO" },
+      // #2450: a module whose erasure hook leaves a read open (capture-catchup.test.ts).
+      { "name": "EC_SCOPE", "class_name": "ErasureCursorScopeDO" },
       { "name": "PC_CONTROL_PLANE", "class_name": "PcControlPlaneDO" },
       // The preview directory host's own scope namespace (preview-carry, scope-repoint).
       { "name": "PC_SCOPE", "class_name": "PcScopeDO" },
@@ -127,11 +129,19 @@
       // K-69: scopes whose version identity the test moves — reconcile-on-wake.test.ts.
       { "name": "WAKE_VERSION_SCOPE", "class_name": "WakeVersionScopeDO" },
       { "name": "METERED_SCOPE", "class_name": "MeteredScopeDO" },
+      // The control plane's own objects' rows per method — platform-object-work.test.ts.
+      { "name": "METER_PROBE", "class_name": "MeterProbeDO" },
+      { "name": "METERED_BROKER", "class_name": "MeteredBrokerDO" },
+      { "name": "UNBOUND_PROBE", "class_name": "UnboundProbeDO" },
+      { "name": "METERED_REGISTRY", "class_name": "MeteredRegistryDO" },
+      { "name": "METERED_CP", "class_name": "MeteredControlPlaneDO" },
       { "name": "UNMETERED_SCOPE", "class_name": "UnmeteredScopeDO" },
       // K-69: scopes that wake themselves for their pending work — scope-wake.test.ts.
       { "name": "WAKE_SCOPE", "class_name": "WakeScopeDO" },
       // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
       { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
+      // A scope with a searchable module, for the migration stamp's index check — migration-proof.test.ts.
+      { "name": "SEARCH_PROOF_SCOPE", "class_name": "SearchProofScopeDO" },
       { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
       // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
       { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
@@ -421,6 +431,22 @@
     {
       "tag": "v56",
       "new_sqlite_classes": ["NetSweeperDO", "FirstDueNetSweeperDO"]
+    },
+    {
+      "tag": "v57",
+      "new_sqlite_classes": ["MeterProbeDO", "UnboundProbeDO", "MeteredRegistryDO", "MeteredControlPlaneDO"]
+    },
+    {
+      "tag": "v58",
+      "new_sqlite_classes": ["SearchProofScopeDO"]
+    },
+    {
+      "tag": "v59",
+      "new_sqlite_classes": ["ErasureCursorScopeDO"]
+    },
+    {
+      "tag": "v60",
+      "new_sqlite_classes": ["MeteredBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

@@ -20,7 +20,7 @@ const hmac = (k, d) => createHmac('sha256', k).update(d).digest();
 const sha = (d) => createHash('sha256').update(d).digest('hex');
 
 /** `PUT /<bucket>` with AWS Signature V4, for a store that has no bucket yet. */
-async function makeBucket(port, secretKey) {
+async function makeBucket(port, secretKey, retries = 20) {
   const host = `127.0.0.1:${port}`;
   const now = new Date();
   const amz = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
@@ -41,6 +41,11 @@ async function makeBucket(port, secretKey) {
       authorization: `AWS4-HMAC-SHA256 Credential=${ACCESS}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
     },
   });
+  // A store answering its health check may still be starting its backend: 503 `XMinioServerNotInitialized`.
+  if (res.status === 503 && retries > 0) {
+    await new Promise((r) => setTimeout(r, 500));
+    return makeBucket(port, secretKey, retries - 1);
+  }
   if (!res.ok && res.status !== 409) throw new Error(`making the bucket answered ${res.status}: ${await res.text()}`);
 }
 

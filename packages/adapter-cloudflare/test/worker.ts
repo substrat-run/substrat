@@ -21,6 +21,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
+  searchMod,
   brokenMod,
   causedByMod,
   contractTestModules,
@@ -76,9 +77,12 @@ import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } 
 import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from '../src/platform-object-work.js';
+import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
 // K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
@@ -410,6 +414,9 @@ export const PreviewV1ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}),
 export const PreviewV2ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 export const PreviewV3ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 
+/** #2450: a scope whose module's erasure hook leaves a read open (capture-catchup.test.ts). */
+export const ErasureCursorScopeDO = withTestWrite(onDirectory(defineScopeDO([erasureCursorMod], {}), 'PC_CONTROL_PLANE'));
+
 /**
  * #1898: a module whose migration declares a foreign key to the spine, and its twin whose
  * foreign key names its own table. One class each, for the reason `BrokenScopeDO` has one.
@@ -539,6 +546,8 @@ export class PurgeDueScopeDO extends PurgeDueBase {
     });
   }
 }
+/** A scope whose module declares a searchable, so it owns a derived search index (migration-proof.test.ts). */
+export const SearchProofScopeDO = defineScopeDO([searchMod], {});
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
@@ -670,6 +679,8 @@ export interface DeliveryBrokerTestState {
   erasureRefusals: number;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
+  /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
+  passThrows?: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -683,6 +694,15 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
   policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
+  // The wall clock, unless the suite asks a pass to throw: then the next read throws, once per ask.
+  now: () => {
+    const state = deliveryBrokerTest();
+    if ((state.passThrows ?? 0) > 0) {
+      state.passThrows! -= 1;
+      throw new Error('the pass threw');
+    }
+    return Date.now();
+  },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
@@ -1202,6 +1222,99 @@ export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects
 export { AppInstallIndexDO } from '../src/app-install-index.js';
 
 /**
+ * The rows each method of the control plane's own objects reads and writes — platform-object-work.test.ts.
+ * Hosted, the dataset is the `PLATFORM_OBJECT_WORK` binding; here each class is handed a recorder whose points
+ * the test reads through `PLATFORM_OBJECT_POINTS`, and that refuses every write while `PLATFORM_OBJECT_REFUSES` is set.
+ * `UnboundProbeDO` is the probe with no dataset.
+ */
+export const PLATFORM_OBJECT_POINTS = Symbol.for('substrat.test.platform-object-points');
+export const PLATFORM_OBJECT_REFUSES = Symbol.for('substrat.test.platform-object-refuses');
+const platformObjectRecorder = {
+  writeDataPoint(point: { indexes: string[]; blobs: string[]; doubles: number[] }): void {
+    const g = globalThis as unknown as Record<symbol, unknown>;
+    if (g[PLATFORM_OBJECT_REFUSES]) throw new Error('Analytics Engine refused the point');
+    ((g[PLATFORM_OBJECT_POINTS] ??= []) as unknown[]).push(point);
+  },
+};
+const withPlatformRecorder = (env: unknown) => ({ ...(env as object), PLATFORM_OBJECT_WORK: platformObjectRecorder });
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A delivery broker whose script binds the scope-work dataset, as an app's does — broker-object-work.test.ts. */
+export class MeteredBrokerDO extends defineDeliveryBrokerDO({ receiver: () => ({ async deliver() {} }) }) {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, { ...(env as object), SUBSTRAT_SCOPE_WORK: platformObjectRecorder } as never);
+  }
+  /** The delivery pass the alarm would run, driven by the suite. */
+  async drive(): Promise<void> {
+    await this.alarm();
+  }
+}
+class ProbeBase extends DurableObject {
+  protected objectWork: PlatformObjectWork | undefined;
+  protected table(): SqlStorage {
+    const sql = this.objectWork?.sql ?? this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS probe (n INTEGER)');
+    return sql;
+  }
+  write(rows: number): string {
+    const sql = this.table();
+    for (let i = 0; i < rows; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+    return 'written';
+  }
+  idle(): number {
+    return this.table().exec('SELECT n FROM probe LIMIT 0').toArray().length;
+  }
+  async keyValue(): Promise<number> {
+    await this.ctx.storage.put('a', 1);
+    await this.ctx.storage.put({ b: 2, c: 3 });
+    await this.ctx.storage.get('a');
+    const listed = await this.ctx.storage.list();
+    await this.ctx.storage.delete(['a', 'b']);
+    return listed.size;
+  }
+  async slowWrite(): Promise<void> {
+    const sql = this.table();
+    for (let i = 0; i < 3; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+    await sleep(20);
+    for (let i = 0; i < 2; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+  }
+  async quickWrite(): Promise<void> {
+    await sleep(5);
+    this.table().exec('INSERT INTO probe (n) VALUES (1)');
+  }
+}
+export class MeterProbeDO extends ProbeBase {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.objectWork = platformObjectWork(ctx, withPlatformRecorder(env), 'MeterProbeDO');
+    // A synchronous start, then an asynchronous one after it, as the directory objects' and the control plane's have.
+    this.table();
+    void ctx.blockConcurrencyWhile(async () => {
+      await sleep(5);
+      this.table().exec('INSERT INTO probe (n) VALUES (99)');
+    });
+  }
+}
+meterPlatformEntries(MeterProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+export class UnboundProbeDO extends ProbeBase {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.objectWork = platformObjectWork(ctx, env, 'UnboundProbeDO');
+  }
+}
+meterPlatformEntries(UnboundProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+export class MeteredRegistryDO extends DirectoryRegistryDO {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, withPlatformRecorder(env));
+  }
+}
+export class MeteredControlPlaneDO extends ControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    // A short access-pair window (platform-access-pairs.test.ts); production's is a minute.
+    super(ctx, { ...withPlatformRecorder(env), PLATFORM_ACCESS_PAIRS_WINDOW_MS: '40' });
+  }
+}
+
+/**
  * #1899: a directory per harness that counts. Two bindings to ONE class share one namespace,
  * and every host addresses the directory as `idFromName('control-plane')`, so every binding to
  * `ControlPlaneDO` reached the same object: one file's tenants, scopes, schedules and access
@@ -1231,7 +1344,8 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
   }
 }
 /**
- * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill, the comparison AND the
+ * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill (removing what the directory
+ * no longer holds, `DIRECTORY_REFILL_REMOVE`), the comparison AND the
  * cut-over on (inert until a suite flips a tenant, directory-cutover.test.ts),
  * with pages of two rows, a few pages a pass and no pause, so a suite sees a fill or a comparison
  * span pages, tables and passes. The backfill's retry and the comparison's interval are an hour, so a
@@ -1239,7 +1353,7 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
  */
 export class BackfillControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_REFILL_REMOVE: 'on', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
   }
   protected override directoryBackfillLimits() {
     return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };
@@ -1417,6 +1531,20 @@ export interface SweepNetTestState {
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
   reported?: Record<string, SweepRunsPayload['entries']>;
+  /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
+  /** Whether the script reports its idle scopes as one (the platform reads that); on unless a test says not. */
+  scriptPulse?: boolean;
+  /** Whether the host's report carries the list of idle scopes; it does unless a test says an older adapter's does not. */
+  carries?: boolean;
+  /** The next this many report attempts find the carrier's room full (`null`). */
+  refuse?: number;
+  /** The most scopes one pulse report names; the payload's cap unless a test lowers it. */
+  perReport?: number;
+  /** Every attempt to put a pulse report in a queue, the carrier first. */
+  attempts?: string[];
+  pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
+  /** Whether each report a scope's own entries went in said its sweeper pulses idle-only passes (`idlePulse`). */
+  idlePulseWords?: boolean[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
@@ -1425,11 +1553,15 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
   intervalMs: 3_600_000,
   netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
   schedulePulse: () => sweepNetTest().pulse !== false,
+  scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
     const state = sweepNetTest();
     const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
     return {
+      // Whether this host's report keeps the list of idle scopes (an adapter from before it does not say so).
+      carriesSweepPulses: state.carries !== false,
       // Every visit starts here, a held scope's too.
       lifecycleHeld: async (s) => {
         state.visits[s] = (state.visits[s] ?? 0) + 1;
@@ -1450,7 +1582,14 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
         return answer(s).freshness ?? { checks: [], byAlarm: true };
       },
       enqueueSweepRuns: async (s, payload) => {
+        if (payload.pulses) (state.attempts ??= []).push(s);
+        if (payload.pulses && (state.refuse ?? 0) > 0) {
+          state.refuse = (state.refuse ?? 0) - 1;
+          return null;
+        }
+        if (!payload.pulses) (state.idlePulseWords ??= []).push(payload.idlePulse === true);
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
+        if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
     };
   },
@@ -1481,10 +1620,13 @@ export class NetSweeperDO extends NetSweeperBase {
  * is the shared `FIRST_DUE_NET_MODE` slot (`on` unless a test sets it), read on every pass.
  */
 export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
+/** Set `false` to put the net sweeper's passes outside the pulse window (the budget test); in it otherwise. */
+export const FIRST_DUE_NET_PULSE = Symbol.for('substrat.test.first-due-net-pulse');
 const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
   intervalMs: 3_600_000,
-  // Every pass in the pulse window, so whether a visit may start a net does not depend on the wall clock.
-  schedulePulse: () => true,
+  // Every pass in the pulse window unless a test says not, so whether a visit may start a net does not
+  // depend on the wall clock.
+  schedulePulse: () => (globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_PULSE] !== false,
   versionId: () => firstDueScript().version ?? null,
   host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
 });
@@ -1584,13 +1726,23 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   },
 });
 
-/** A coalescer whose every pass throws. The kick must still answer, never throw. */
+/**
+ * A coalescer whose pass records what it was asked for and then throws, until the log says
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ */
+/** Set to make `KickThrowDO`'s `onError` hook throw too. */
+export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async () => {
-    throw new Error('the pass failed');
+  run: async (env, producer, wants) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
+    await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
-  onError: () => undefined,
+  onError: () => {
+    if ((globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS]) throw new Error('the hook threw');
+  },
 });
 
 /**
@@ -1989,7 +2141,7 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
  * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
  * twice shows. No index: only the rows and their settle are under test.
  */
-const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number; held?: string }) => void>();
 const runCounts = new Map<string, number>();
 export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   owned: () => true,
@@ -2004,7 +2156,7 @@ export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   async isRunning(tenant: string, unit: string): Promise<boolean> {
     return heldRuns.has(`${tenant}:${unit}`);
   }
-  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number; held?: string }): Promise<void> {
     const key = `${tenant}:${unit}`;
     heldRuns.get(key)?.(answer);
     heldRuns.delete(key);

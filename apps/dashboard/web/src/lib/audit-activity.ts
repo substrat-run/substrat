@@ -36,6 +36,7 @@ const PAST: Record<string, string> = {
 export const WRITTEN_SENTENCES: ReadonlyMap<string, { words: string; app: string }> = new Map([
   ['issueProjectClone', { words: 'received read access to clone the source', app: 'of' }],
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
+  ['subjectShredOwed', { words: "recorded a try at one person's held erasure", app: 'in' }],
   // D-92 Q3: an app's developer read one of the team's traces under a support grant the team gave.
   ['readUnderSupportGrant', { words: 'read a trace under a support grant', app: 'in' }],
 ]);

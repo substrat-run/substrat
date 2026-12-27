@@ -1,5 +1,38 @@
 # @substrat-run/contracts
 
+## 0.292.0
+
+### Minor Changes
+
+- 761b652: The daily directory copy counts each table's rows and stored bytes while it writes its pages, keeps them in its manifest, and `GET /directory/backups/reference` shows the newest copy's sizes, each marked as read from the snapshot or by reference.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- a3cf95f: A credential request may name the options the app will bind its folder with (`bindOptions`); the platform's form then asks about uploads before the folder is connected, and the space's first bind within 10 minutes opens it only when the options it stores are exactly the ones shown.
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+
+## 0.291.0
+
+### Minor Changes
+
+- da86dc0: A rollback whose route back is refused after the facet's seal answers `conflict` with the reason `facet_route_refused`; a scope's move state says why (`routeBack`), and shows the route's last move by the scope's own wake (`lastWakeRoute`).
+
+## 0.290.0
+
+### Minor Changes
+
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 22e6418: A version records which platform packages it was built with (`kernel`, `adapter-cloudflare`, `vertical-host`, `contracts`), as resolved at push and beside the version's origin. `substrat push` sends the installed versions, the platform's own build sends what it resolved in its workspace, and the control plane reads the list as data: names from a fixed list, a version's shape, anything else read as absent. A version that recorded none reads `unknown`. Older clients keep working.
+- 947427e: A region's app env carries one plain value, `SUBSTRAT_REGION_UNAVAILABLE`, naming what that region does not offer (`ai`, `files`, `mail`, `telemetry`), and `regionLacks(env, what)` reads it, so a host that meets the missing binding can say so. The bindings themselves stay absent. A script on Cloudflare never has the value.
+
+### Patch Changes
+
+- 22eb489: A skipped schedule run says why it was skipped, each run by its own reason (`ScheduleRunReport.runs[].reason`), and names the full platform-request queue only for a purge deferred because it was full; a skip no reason covers writes no row. The sweeper's schedule reports have a room of their own: a scope whose module intents fill `MAX_PENDING_PLATFORM_REQUESTS` still reports how its schedules ran, and the reports no longer take places a module intent needs (`MODULE_INTENT_ROOM_SQL`, one count for both hosts). A scheduled pass's `purgeRequests` counts only the module intents its purges enqueued, not the deliveries their events route, which have a room of their own. Routed rows are told apart by more than the requester: the module count leaves out a row only when it carries the routing's requester and a `connector:` kind, and a module may not take the routing's name as its id (`assertModuleIdNotReserved`, on both hosts).
+
 ## 0.289.0
 
 ### Minor Changes

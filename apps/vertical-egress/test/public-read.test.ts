@@ -426,6 +426,8 @@ describe('the public-read line (#4880)', () => {
     ['the request fails', async () => { throw new TypeError(`cannot load ${SIGNED}`); }, {}, 502],
     ['the time limit passes', (_url: string, init: RequestInit) => new Promise((_ok, no) => init.signal!.addEventListener('abort', () => no(new Error(SIGNED)))), { PUBLIC_READ_TIMEOUT_MS: '20' }, 504],
     ['a redirect names no address', async () => new Response(null, { status: 302, headers: { location: 'http://[SECRETSIG' } }), {}, 403],
+    ['a redirect names a private address', async () => new Response(null, { status: 302, headers: { location: 'https://10.0.0.1/f?X-Sig=SECRETSIG' } }), {}, 403],
+    ['a redirect names an http address', async () => new Response(null, { status: 302, headers: { location: 'http://cdn.publisher.example/f?X-Sig=SECRETSIG' } }), {}, 403],
   ])('when %s, it answers a problem that repeats no address, and the budget holds nothing', async (_what, internet, over, status) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const b = budgets();

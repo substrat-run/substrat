@@ -215,6 +215,12 @@ const READ_BARE_ROWS: readonly Row[] = [
 ];
 
 const BOOKKEEPING_ROWS: readonly Row[] = [
+  {
+    method: 'readSubjectPlatform',
+    call: posted('/internal/read-subject', (_t, s) => ({ scopeId: s, subjectId: 'sub-1', cursor: 'c1', limit: 5 })),
+    args: () => ['sub-1', { cursor: 'c1', limit: 5 }],
+    vary: { subjectId: (a) => at(a, 0, 'sub-2'), cursor: (a) => within(a, 1, 'cursor', 'c2'), limit: (a) => within(a, 1, 'limit', 6) },
+  },
   { method: 'markCopyPlatform', call: posted('/internal/mark-copy', (_t, s) => ({ scopeId: s, lineage: { kind: 'preview', forkedFrom: null } })), args: () => [], vary: { lineage: () => ['unasked'] } },
   {
     method: 'clearCopyMarkPlatform',
@@ -316,6 +322,12 @@ export const ROWS: readonly Row[] = [
     call: posted('/internal/redact-subject', (_t, s) => ({ scopeId: s, subjectId: 'person-a' })),
     args: () => ['person-a'],
     vary: { subjectId: (a) => at(a, 0, 'person-b') },
+  },
+  {
+    method: 'stageOwedErasures',
+    call: posted('/internal/owe-erasures', (t, s) => ({ scopeId: s, tenantId: t, stageId: '01JG0000000000000000000000', subjects: ['person-a', 'person-b'] })),
+    args: () => ['01JG0000000000000000000000', ['person-a', 'person-b']],
+    vary: { stageId: (a) => at(a, 0, '01JG0000000000000000000001'), subjects: (a) => at(a, 1, ['person-a']) },
   },
   {
     method: 'rewindToBookmark',

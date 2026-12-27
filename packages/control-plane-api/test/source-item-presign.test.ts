@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   errorCodeOf,
@@ -10,8 +13,10 @@ import {
   type SourceReadSettleBody,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ConnectionRelayError, relaySourceItemPresign, type SourceItemPresignRelayOptions, type SourcePresignPrepared } from '../src/index.js';
-import type { ScopeHost } from '@substrat-run/kernel';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ConnectionRelayError, platformS3UploadCalls, relaySourceItemPresign, type SourceItemPresignRelayOptions, type SourcePresignPrepared } from '../src/index.js';
+import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { connectionId, tenantId } from '@substrat-run/contracts';
 
 /**
  * #4315 (§4.13): the presign relay's checks, in order, each with the reason it answers, what it
@@ -248,7 +253,8 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
   });
 
   it.each([
-    ['5: a connection that is not live', { conn: connection({ status: 'revoked' } as never) }, 'forbidden', 'source_disconnected'],
+    ['5: a connection that is withdrawn', { conn: connection({ status: 'revoked' } as never) }, 'forbidden', 'source_disconnected'],
+    ['5: a connection whose grant lapsed', { conn: connection({ status: 'expired' }) }, 'forbidden', 'source_disconnected'],
     ["5: another scope's own connection", { conn: connection({ ownerScopeId: OTHER_SCOPE }) }, 'forbidden', 'source_disconnected'],
     ['5: no binding to this scope', { prepared: 'disconnected' as const }, 'forbidden', 'source_disconnected'],
     ['6: a first-party provider', { conn: connection({ provider: 'planima' } as never) }, 'conflict', 'source_presign_unsupported'],
@@ -307,6 +313,67 @@ describe('relaySourceItemPresign (#4315, §4.13)', () => {
     for (const said of [JSON.stringify(e), e.message, ...w.faults, JSON.stringify(w.settled)]) {
       expect(said).not.toContain('X-Amz');
       expect(said).not.toContain('example.org');
+    }
+  });
+});
+
+/**
+ * A connection whose last use failed is in `error`, which says how that use went and closes nothing: a
+ * read link is still signed. The status comes from the real directory, set by an upload start as the
+ * platform makes it (`platformS3UploadCalls`, its uses recorded as `verticalConnectorUploader` records
+ * them), and the next good use sets it `active` again.
+ */
+describe('a connection in error after a failed upload start (#4315)', () => {
+  const START = { op: 'start', key: 'team/a.mp4', plan: { kind: 'multipart', partSize: 5 * 1024 * 1024, partCount: 3 }, contentType: 'video/mp4' } as const;
+  const target = {
+    typedHost: 'files.example.net', urlStyle: 'path', bucket: 'archive', prefix: 'team', region: 'eu-test-1',
+    credentials: { accessKeyId: 'AKIDPLATFORM', secretAccessKey: 'not-a-key' },
+  } as const;
+
+  it('still signs a read link, an upload start that works sets the connection active again, and a revoke is refused', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'source-error-'));
+    const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
+    try {
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(actor, { id: t, slug: `se-${t.toLowerCase()}`, name: 'Source error' });
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(actor, { id, tenantId: t, vertical: 'files', provider: 'acme.files', label: 'Files', secret: { k: 'v' } });
+      const row = async () => (await host.admin.listConnections(actor, { tenantId: t })).find((c) => c.id === id)!;
+      const startWith = async (fetch: () => Promise<Response>) => {
+        const recorded: Promise<unknown>[] = [];
+        const calls = platformS3UploadCalls(target, {
+          fetch, platformDomains: ['substrat.test'], now: () => NOW, timeoutMs: 20,
+          onUse: (use) => void recorded.push(host.admin.recordConnectionUse(id, use, { tenantId: t })),
+        });
+        const answer = await calls.call(START);
+        await Promise.all(recorded);
+        return answer;
+      };
+
+      // An answer never read: the start is refused, and the connection is in error with the reason kept.
+      expect(await startWith(() => new Promise<Response>(() => undefined))).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
+      const failed = await row();
+      expect(failed).toMatchObject({ status: 'error', lastError: expect.stringMatching(/did not answer in time/) });
+      const w = world({ conn: connection({ status: failed.status }) });
+      expect(await w.run()).toEqual({ url: link(), expiresAt: '2026-12-24T12:01:00.000Z' });
+      expect(w.signs).toHaveLength(1);
+
+      const ok = '<InitiateMultipartUploadResult><Bucket>archive</Bucket><Key>team/a.mp4</Key><UploadId>up-1</UploadId></InitiateMultipartUploadResult>';
+      expect(await startWith(async () => new Response(ok, { status: 200 }))).toEqual({ ok: true, answer: { ok: true, uploadId: 'up-1' } });
+      expect(await row()).toMatchObject({ status: 'active', lastError: null });
+
+      // Withdrawn, the connection leaves the listing every source route reads it through, so it is
+      // answered as an unknown one, and nothing is signed.
+      await host.admin.revokeConnection(actor, id);
+      expect((await host.admin.listConnections(actor, { tenantId: t })).some((c) => c.id === id)).toBe(false);
+      const gone = world({ conn: (await host.admin.listConnections(actor, { tenantId: t })).find((c) => c.id === id) ?? null });
+      const e = await refusedWith(gone.run());
+      expect(errorCodeOf(e)).toBe('forbidden');
+      expect(e.extensions?.reason).toBe('source_read_refused');
+      expect(gone.signs).toEqual([]);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

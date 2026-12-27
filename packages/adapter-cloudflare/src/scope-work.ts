@@ -59,8 +59,9 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  * so a renamed entry cannot quietly fall to `unattributed`.
  *
  * `operation` is the vertical's own work as a person or a connection calls it; `schedule` and
- * `purge` are the vertical's declared schedules, which the platform's sweeper runs (`invoke` is
- * split between the three by its arguments, in the scope DO). `load` is any dump loaded INTO this
+ * `purge` are the vertical's declared schedules, which the platform's sweeper or the scope's alarm
+ * runs; `system` is any other call through a system door, such as the app's own sweep acting as a
+ * module (`invoke` is split between the four by its arguments, in the scope DO). `load` is any dump loaded INTO this
  * object — a preview fork's copy when the script is a preview, a restore or a carry when it is
  * live — and `export` is a dump read OFF it, the source side of a fork or a backup.
  */
@@ -73,7 +74,7 @@ export const SCOPE_WORK_ORIGINS = {
   rewind: ['rewindToBookmark', 'rewindProbe'],
   drain: [
     'undrainedEvents', 'undrainedEventsRead', 'undrainedEventsReadIfHeld', 'markEventsDrained', 'pruneDrainedEvents',
-    'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
+    'pruneDrainedEventsCompared', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
     'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
@@ -134,10 +135,14 @@ export const SCOPE_WORK_ORIGINS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
- * An origin a scope object's rows are counted under: the table's, plus `schedule` (an `invoke` the
- * sweeper makes), `wake` (the constructor) and `unattributed` (what no entry ran).
+ * An origin a scope object's rows are counted under: the table's, plus `schedule` (an `invoke` of a
+ * declared schedule, as its own module), `system` (any other `invoke` through a system door: the app's
+ * own host code or sweep acting as a module, a job pass, a contract offer's answer), `wake` (the
+ * constructor) and `unattributed` (what no entry ran). `platform` is a
+ * platform object's own (`platform-object-work.ts`): the control plane's, whose entries are every RPC
+ * method its class has, so no table names them.
  */
-export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'wake' | 'unattributed';
+export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'system' | 'wake' | 'unattributed' | 'platform';
 
 /**
  * Where each field lands in an Analytics Engine data point. **A published shape** — a reader
@@ -216,6 +221,7 @@ const SCOPE_WORK_ENTRY_NAMES: ReadonlySet<string> = new Set<string>([
 const SCOPE_WORK_ORIGIN_NAMES: ReadonlySet<string> = new Set<string>([
   ...Object.keys(SCOPE_WORK_ORIGINS),
   'schedule',
+  'system',
   'wake',
   'unattributed',
 ]);
@@ -475,6 +481,14 @@ export class ScopeWorkMeter {
     } finally {
       this.paused = was;
     }
+  }
+
+  /**
+   * Rows the runtime bills without a cursor to read them from — a key-value `get`, `put` or `delete` —
+   * booked on the entry whose async context ran them, as a cursor of those counts would be.
+   */
+  noteRows(rowsRead: number, rowsWritten: number): void {
+    this.note({ rowsRead, rowsWritten });
   }
 
   private note(cursor: CountedCursor): void {
