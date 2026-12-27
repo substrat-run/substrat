@@ -13,6 +13,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { expectOwed } from './helpers/owed.js';
 
 /**
  * K-63 (#3624): an erasure at a master reaches every dependent. Erasing a person in Todo's scope
@@ -131,7 +132,7 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
         `/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`,
         { method: 'POST', headers: auth },
       );
-      expect(res.status).toBe(412);
+      await expectOwed(res, 412);
     } finally {
       await host.admin.settleScopeScriptCopy(staff, t, todo, ref, move, 'done');
     }
@@ -173,7 +174,9 @@ describe('an erasure owed to a dependent survives a failure after the master era
       const res = await api.request(`/tenants/${t}/scopes/${todo}/subjects/${subject}/shred`, {
         method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
       });
-      expect(res.status).toBeGreaterThanOrEqual(500);
+      // The master erased: the receipt, each dependent outstanding and held for its own pass.
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(((await res.json()) as SubjectShredReceipt).dependents).toMatchObject([{ vertical: 'notes', scopeId: notes, outcome: 'outstanding' }]);
 
       const owed = (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
       expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0 }]);

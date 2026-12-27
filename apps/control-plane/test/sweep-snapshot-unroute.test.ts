@@ -4,7 +4,7 @@ import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
 import { MCP_RESOURCES_CONFIG_PREFIX, platformActorId, scopeId, tenantId, type StoreDriverRegistration } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { reapExpiredSnapshot, reapRetainedScope, RetentionNeedsCopy } from '../src/worker.js';
+import { reapExpiredSnapshot, reapRetainedScope, RetentionErasureOwed, RetentionNeedsCopy } from '../src/worker.js';
 
 /**
  * The sweep's reap of an expired snapshot (#2285): it unroutes the fork before it wipes the fork's
@@ -112,6 +112,28 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect(seen).toEqual(['unrouted']);
     // Before the scope is marked, and once more after, for a backup still being taken.
     expect(ended).toEqual([{ scopeId: scope, status: 'archived' }, { scopeId: scope, status: 'reaped' }]);
+    expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
+  });
+
+  it('a retention reap waits while an erasure is owed at the scope, touching nothing, and goes ahead once it is done', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const { t, fork: scope, hostname } = await routedFork(host);
+    await host.admin.archiveScope(staff, t, scope);
+    const subject = ulid();
+    await host.admin.holdOwedErasure!(staff, t, scope, subject, null);
+    const { stores, seen } = witness(host, () => hostname);
+    const { backups, ended } = endsOf(host);
+    const refused = await reapRetainedScope({ host, stores, drivers: [graph], backups }, t, scope).then(() => undefined, (e: unknown) => e);
+    expect(refused).toBeInstanceOf(RetentionErasureOwed);
+    // Names the scope and the count, never the person.
+    expect((refused as Error).message).toMatch(new RegExp(`scope ${scope} is past its retention but 1 subject erasure is still owed`));
+    expect((refused as Error).message).not.toContain(subject);
+    // Nothing fenced, no copy given an end, not marked: the scope is as it was.
+    expect([seen, ended, await host.admin.scopeStoresFencedAt(staff, t, scope)]).toEqual([[], [], null]);
+    expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('archived');
+    // Once the erasure is done, the next try reaps it.
+    await host.admin.recordOwedErasure!(staff, t, scope, subject, { outcome: 'done' });
+    await reapRetainedScope({ host, stores, drivers: [graph], backups }, t, scope);
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
   });
 

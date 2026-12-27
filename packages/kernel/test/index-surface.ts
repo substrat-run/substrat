@@ -174,8 +174,12 @@ export const INDEX_VALUE_EXPORTS = [
   'DEPENDENT_ERASURE_DUE_SQL',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'DEPENDENT_ERASURE_HOLD_SQL',
+  // #37: the dependents a tenant is owed, read for staff beside its own owed erasures.
+  'DEPENDENT_ERASURE_LIST_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_OWE_SQL',
+  // #37: the scheduled pass's batch, shared by both owed-erasure retries.
+  'DEPENDENT_ERASURE_PASS_MAX',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_RETRY_MS',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -366,6 +370,14 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: an outside connector release's own record, which the control plane reads its state from.
   'OUTSIDE_CONNECTOR_RELEASES_DDL',
   'OUTSIDE_CONNECTOR_RELEASE_READ_MAX',
+  // #37: a subject erasure the platform owes; both adapters keep the ledger.
+  'OWED_ERASURES_DDL',
+  // #37: how long an erasure may be owed before staff are told.
+  'OWED_ERASURE_ALERT_MS',
+  // #37: what a tenant is owed, read by both adapters.
+  'OWED_ERASURE_LIST_SQL',
+  // #37: the ledger's statements, the dependents' with the ledger as a parameter.
+  'OWED_ERASURE_SQL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -995,6 +1007,8 @@ export const INDEX_VALUE_EXPORTS = [
   'driverDeclarationsOf',
   // #3540: which of a manifest's schedules are due by event; both adapters register them.
   'dueByEventSchedulesOf',
+  // #37: a ledger row as the retry takes it, one mapping for both adapters.
+  'dueOwedErasureOf',
   'dumpMetaValue',
   // #2555: why a staff restore or import on a host the control plane runs may not load a dump.
   'dumpRoleRefusal',
@@ -1127,6 +1141,8 @@ export const INDEX_VALUE_EXPORTS = [
   'heldPurgePass',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
+  // #37: an erasure held before anything is erased, one rule for both adapters.
+  'holdOwedErasureIn',
   'holdStoreDriverIn',
   'holdTermsOf',
   'holdingRunOf',
@@ -1344,6 +1360,8 @@ export const INDEX_VALUE_EXPORTS = [
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'nextDependentErasureAt',
+  // #37: the owed-erasure ladder, the dependents'.
+  'nextOwedErasureAt',
   'noSealingKeyMessage',
   'noopConnectorCallRecorder',
   'normalizeUploadMediaType',
@@ -1395,6 +1413,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideConnectorStartsPendingIn',
   'outsideGate',
   'outsideReleaseHoldersIn',
+  // #37: a ledger row as staff read it, one mapping for both adapters.
+  'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1605,6 +1625,8 @@ export const INDEX_VALUE_EXPORTS = [
   'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
+  // #37: one try at an owed erasure, one rule for both adapters.
+  'recordOwedErasureIn',
   'recordOwnershipSteps',
   // K-68 step 3e: one tenant's row of the pass's meter snapshot, taken in its own directory object.
   'recordPassMeterDayRow',

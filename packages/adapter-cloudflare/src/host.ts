@@ -297,10 +297,12 @@ import {
   type ScopeCopyEstimate,
   type ScopeLineage,
   subjectShredReceipt,
+  erasureRemainderFields,
   subjectAccessReceipt,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
+  owedErasureList,
   type SubjectReadPage,
   type SubjectReadRequest,
   type ScopeId,
@@ -404,6 +406,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
@@ -1424,6 +1427,10 @@ export interface ControlPlaneStub {
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
   dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
+  recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
+  dueOwedErasures(now: string, limit: number): Promise<DueOwedErasure[]>;
+  owedErasures(tenantId: string): Promise<{ erasures: unknown[]; dependents: unknown[] }>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
@@ -13783,7 +13790,11 @@ export class CloudflareScopeHost implements ScopeHost {
           eventsRedacted,
           intentsRedacted,
           jobRunsRedacted,
-          ...vertical,
+          // The module counts by name: a remainder that does not parse stays out of the receipt (not counted), never refusing it after the key.
+          verticalRows: vertical.verticalRows,
+          hookRows: vertical.hookRows,
+          unreachedEntities: vertical.unreachedEntities,
+          ...erasureRemainderFields([vertical]),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -13817,6 +13828,19 @@ export class CloudflareScopeHost implements ScopeHost {
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
       },
+      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors),
+      recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) =>
+        this.cp.recordOwedErasure(tenantId, scopeId, subjectId, attempt, this.adminEntry(actor, 'subjectShredOwed', { tenantId, scopeId }, null, null)),
+      dueOwedErasures: async (actor, now, limit) => {
+        const owed = await this.cp.dueOwedErasures(now, limit);
+        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, owed.length);
+        return owed;
+      },
+      owedErasures: async (actor, tenantId) => {
+        const owed = owedErasureList.parse(await this.cp.owedErasures(tenantId));
+        await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);
+        return owed;
+      },
       finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = []): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');
@@ -13832,6 +13856,7 @@ export class CloudflareScopeHost implements ScopeHost {
           verticalRows: redactions.flatMap((r) => r.vertical.verticalRows),
           hookRows: redactions.flatMap((r) => r.vertical.hookRows),
           unreachedEntities: redactions.flatMap((r) => r.vertical.unreachedEntities),
+          ...erasureRemainderFields(redactions.map((r) => r.vertical)),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,

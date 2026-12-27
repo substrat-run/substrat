@@ -10,6 +10,7 @@ import {
   facetRecencyContractSuite,
   impersonationContractSuite,
   dependentErasureContractSuite,
+  owedErasureContractSuite,
   inertScopeContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
@@ -1887,6 +1888,19 @@ declaredEntitlementsContractSuite('adapter-sqlite', async ({ declared }) => {
     setDeclared: (value) => {
       on = value;
     },
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #37: a subject erasure the platform owes is kept until it lands.
+owedErasureContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-owed-erasures-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

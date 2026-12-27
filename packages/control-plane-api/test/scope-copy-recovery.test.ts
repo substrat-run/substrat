@@ -23,6 +23,7 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { expectOwed } from './helpers/owed.js';
 
 /**
  * Crash recovery for the copy ledger (#1722), on the pure adapter. A carry records both ends of
@@ -245,7 +246,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     await crash.at;
     expect(await ledgerOf(sid)).toEqual({ v1: 'pending', v2: 'pending' });
 
-    expect((await shred(sid, subject)).status).toBe(412);
+    await expectOwed(await shred(sid, subject), 412);
     expect(await host.admin.openSubjectPayloads(staff, t, sid, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
     expect((await reap('crash-before-restore')).status).toBe(412);
     expect(await host.admin.getScopeRecord(staff, t, sid)).toBeDefined();
@@ -282,7 +283,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storeOf(refOf.get(versions.v2)!, sid).tables).toEqual(notes('kept'));
     expect(await ledgerOf(sid)).toEqual({ v1: 'pending', v2: 'pending' });
 
-    expect((await shred(sid, subject)).status).toBe(412);
+    await expectOwed(await shred(sid, subject), 412);
     expect((await reap('crash-before-bind')).status).toBe(412);
 
     const swept = await settleExpiredScopeScriptCopies(cleanup(), { now: afterLease() });

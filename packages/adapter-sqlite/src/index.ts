@@ -237,6 +237,8 @@ import {
   type ScopeId,
   type ReservedStoreOperation,
   subjectShredReceipt,
+  erasureRemainderFields,
+  owedErasureList,
   subjectAccessReceipt,
   type SubjectShredReceipt,
   type ScopeQueryResult,
@@ -867,6 +869,16 @@ import {
   environmentOfScopeIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_LIST_SQL,
+  OWED_ERASURES_DDL,
+  OWED_ERASURE_LIST_SQL,
+  OWED_ERASURE_SQL,
+  dueOwedErasureOf,
+  holdOwedErasureIn,
+  owedErasureOf,
+  recordOwedErasureIn,
+  type OwedErasureRow,
+  type OwedErasureSql,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -4039,6 +4051,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${SWITCH_OWED_DDL}
       -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
       ${DEPENDENT_ERASURES_DDL}
+      -- #37: subject erasures the platform owes, kept until every copy has answered.
+      ${OWED_ERASURES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_admin_log (
         id TEXT PRIMARY KEY,
         actor TEXT NOT NULL,
@@ -6562,6 +6576,14 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** The erasure claim (`SUBJECT_ERASURE_CLAIM_SQL`); a scope that moved refuses with the key kept. */
+  /** The directory as the owed-erasure ledger's writes take it (#37). */
+  private owedErasureSql(): OwedErasureSql {
+    return {
+      one: (q, ...params) => this.directory.prepare(q).get(...params) as OwedErasureRow | undefined,
+      run: (q, ...params) => void this.directory.prepare(q).run(...params),
+    };
+  }
+
   private claimSubjectErasure(tenantId: TenantId, scopeId: ScopeId, fence: SubjectErasureFence): void {
     const claimed = this.directory.prepare(SUBJECT_ERASURE_CLAIM_SQL).run(...subjectErasureClaimParams(tenantId, scopeId, fence));
     if (claimed.changes === 0) {
@@ -16707,7 +16729,11 @@ export class SqliteScopeHost implements ScopeHost {
           eventsRedacted: redacted.changes,
           intentsRedacted,
           jobRunsRedacted,
-          ...vertical,
+          // The module counts by name: a remainder that does not parse stays out of the receipt (not counted), never refusing it after the key.
+          verticalRows: vertical.verticalRows,
+          hookRows: vertical.hookRows,
+          unreachedEntities: vertical.unreachedEntities,
+          ...erasureRemainderFields([vertical]),
           storeErasures: erasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -16764,6 +16790,30 @@ export class SqliteScopeHost implements ScopeHost {
         return rows.map((r) => ({
           tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
         }));
+      },
+      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) =>
+        this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString()))(),
+      recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) => {
+        const now = new Date().toISOString();
+        return this.directory.transaction(() => {
+          const { owed, audit } = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, now);
+          if (audit) this.recordAdmin(actor, 'subjectShredOwed', { tenantId, scopeId }, null, audit, now);
+          return owed;
+        })();
+      },
+      dueOwedErasures: async (actor, now, limit) => {
+        const rows = this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit) as OwedErasureRow[];
+        this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, rows.length);
+        return rows.map(dueOwedErasureOf);
+      },
+      owedErasures: async (actor, tenantId) => {
+        const erasures = (this.directory.prepare(OWED_ERASURE_LIST_SQL).all(tenantId) as OwedErasureRow[]).map(owedErasureOf);
+        const dependents = (this.directory.prepare(DEPENDENT_ERASURE_LIST_SQL).all(tenantId) as (Omit<OwedErasureRow, 'actors'> & { vertical: string })[]).map((r) => ({
+          tenantId: r.tenant_id, subjectId: r.subject_id, vertical: r.vertical, scopeId: r.scope_id,
+          attempts: Number(r.attempts), firstAt: r.first_at, nextAt: r.next_at, reason: r.last_error,
+        }));
+        this.recordAccess(actor, 'owedErasures', { tenantId }, {}, erasures.length + dependents.length);
+        return owedErasureList.parse({ erasures, dependents });
       },
       finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures) => {
         if (redactions.length === 0) throw substratError('conflict', 'subject erasure has no confirmed scope redaction');

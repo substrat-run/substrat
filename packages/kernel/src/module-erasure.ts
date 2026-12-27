@@ -39,6 +39,9 @@ import {
   tokenizeSql,
   type ErasedEntityCount,
   type ErasureHookCount,
+  type ErasureRemainder,
+  KEPT_TEXT_NAMED,
+  SQL_IDENTIFIER,
   type SubjectErasureDeclaration,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
@@ -88,6 +91,11 @@ export interface ModuleErasureCounts {
   verticalRows: ErasedEntityCount[];
   hookRows: ErasureHookCount[];
   unreachedEntities: UnreachedEntity[];
+  /**
+   * What the erasure left in the scope, counted before it wrote (`erasureRemainder`). Absent from the
+   * answer of a deployment built before the count, which a receipt reports as not counted.
+   */
+  remaining?: ErasureRemainder;
 }
 
 /**
@@ -398,6 +406,13 @@ export function eraseSubjectFromModules(input: {
   // blanks or deletes it — a hook may look the rows up by the binding column, and a `delete` or a
   // hook may remove the row, so the release after the hooks works from this capture.
   const bound = captureBoundOf(sql, subjectId);
+  // What stays, counted before anything below blanks or deletes the rows it is counted from.
+  // A count this host cannot make (a read its runtime refuses) leaves the remainder absent: not counted, and the erasure runs.
+  try {
+    out.remaining = remainderOf(sql, plans, subjectId);
+  } catch {
+    delete out.remaining;
+  }
 
   // FTS5 keeps a deleted row's terms in the older index segments until they merge, so an
   // erased word stays in the database file after search stops finding it. `secure-delete`
@@ -552,4 +567,69 @@ export function isModuleErasureCounts(value: unknown): value is ModuleErasureCou
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   return Array.isArray(v.verticalRows) && Array.isArray(v.hookRows) && Array.isArray(v.unreachedEntities);
+}
+
+/** A column name that holds an id, a time or an actor rather than free text. */
+const NOT_FREE_TEXT = /^(id|.*_id|.*_ids|.*_at|.*_by|.*_on)$/i;
+
+/** A declared type that holds a number, a boolean, a date or a time: never free text (`KEPT_TEXT_RULE`). */
+// Whole words, so ENUM, INTERVAL or POINT is not read as a number.
+const NOT_TEXT_TYPE = /\b(INT|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT2|INT8|REAL|DOUBLE|FLOAT|NUMERIC|DECIMAL|BOOL|BOOLEAN|DATE|DATETIME|TIMESTAMP|TIME)\b/i;
+
+/**
+ * What one erasure leaves in the scope (`erasureRemainder`), read inside its transaction before it
+ * writes. Every attachment read is by the `(entity_type, entity_id)` index, with an `entity_type` probe
+ * first so an entity no file names costs one index seek. The uploader total has no index: one pass
+ * over the attachment table, about 24 ms at 700 000 rows (better-sqlite3, measured). The kept text
+ * columns follow `KEPT_TEXT_RULE`, read from the table's schema, and only for a `blank` entity holding
+ * a row of the subject's. A `custom` or `unreached` entity is named as not counted.
+ */
+function remainderOf(sql: ScopedSql, plans: readonly ModuleErasurePlan[], subjectId: string): ErasureRemainder {
+  const attachments = sql.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_substrat_attachments'`).length > 0;
+  const out: ErasureRemainder = { attachmentsOnReached: [], notCounted: [], uploaded: { total: 0, outsideReached: 0 }, keptText: [] };
+  let mineOnReached = 0;
+  let split = true;
+  for (const plan of plans) {
+    for (const entity of plan.declaration.entities) {
+      if (entity.mode === 'custom' || entity.mode === 'unreached') {
+        out.notCounted.push({ module: plan.moduleId, entityType: entity.entityType, mode: entity.mode });
+        continue;
+      }
+      const mode = entity.mode;
+      const table = ident(entity.table);
+      const { where: match, params } = subjectMatchOf(entity, subjectId);
+      if (attachments) {
+        const key = entity.primaryKey?.length === 1 ? ident(entity.primaryKey[0]!) : null;
+        if (key === null) {
+          out.attachmentsOnReached.push({ module: plan.moduleId, entityType: entity.entityType, mode, files: null });
+          split = false;
+        } else if (sql.query('SELECT 1 FROM _substrat_attachments WHERE entity_type = ? LIMIT 1', [entity.entityType]).length > 0) {
+          const [row] = sql.query<{ files: number; mine: number }>(
+            `SELECT COUNT(*) AS files, COALESCE(SUM(created_by = ?), 0) AS mine FROM _substrat_attachments
+              WHERE entity_type = ? AND entity_id IN (SELECT ${key} FROM ${table} WHERE ${match})`,
+            [subjectId, entity.entityType, ...params],
+          );
+          const n = Number(row?.files ?? 0);
+          mineOnReached += Number(row?.mine ?? 0);
+          if (n > 0) out.attachmentsOnReached.push({ module: plan.moduleId, entityType: entity.entityType, mode, files: n });
+        }
+      }
+      if (entity.mode !== 'blank') continue;
+      const skip = new Set([...entity.fields.map((f) => f.name), ...(entity.subjects ?? []), ...(entity.primaryKey ?? [])].map((c) => c.toLowerCase()));
+      const columns = sql.query<{ name: string; type: string; pk: number }>('SELECT name, type, pk FROM pragma_table_info(?) ORDER BY cid', [entity.table])
+        .filter((c) => c.pk === 0 && !NOT_TEXT_TYPE.test(c.type ?? '') && !c.name.toLowerCase().startsWith('_substrat_') &&
+          !NOT_FREE_TEXT.test(c.name) && !skip.has(c.name.toLowerCase()))
+        .map((c) => c.name);
+      if (columns.length === 0 || sql.query(`SELECT 1 FROM ${table} WHERE ${match} LIMIT 1`, params).length === 0) continue;
+      // Named only when the name is a plain identifier, as the receipt carries names; any other is counted in `more`.
+      const named = columns.filter((c) => SQL_IDENTIFIER.test(c)).slice(0, KEPT_TEXT_NAMED);
+      out.keptText.push({ module: plan.moduleId, entityType: entity.entityType, columns: named, more: columns.length - named.length });
+    }
+  }
+  if (attachments) {
+    const [row] = sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM _substrat_attachments WHERE created_by = ?', [subjectId]);
+    out.uploaded.total = Number(row?.n ?? 0);
+    out.uploaded.outsideReached = split ? Math.max(0, out.uploaded.total - mineOnReached) : null;
+  }
+  return out;
 }

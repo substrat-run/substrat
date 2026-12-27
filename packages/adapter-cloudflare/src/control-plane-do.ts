@@ -213,6 +213,18 @@ import {
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_LIST_SQL,
+  OWED_ERASURES_DDL,
+  OWED_ERASURE_LIST_SQL,
+  OWED_ERASURE_SQL,
+  dueOwedErasureOf,
+  holdOwedErasureIn,
+  owedErasureOf,
+  recordOwedErasureIn,
+  type DueOwedErasure,
+  type OwedErasureAttempt,
+  type OwedErasureRow,
+  type OwedErasureSql,
   scopeOwesSwitch,
   switchesOwedOf,
   SWITCH_KINDS,
@@ -2017,6 +2029,8 @@ const DIRECTORY_DDL = `
   ${SWITCH_OWED_DDL}
   -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
   ${DEPENDENT_ERASURES_DDL}
+  -- #37: subject erasures the platform owes, kept until every copy has answered.
+  ${OWED_ERASURES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_admin_log (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
@@ -8876,6 +8890,49 @@ export class ControlPlaneDO extends DurableObject {
       vertical: r.vertical as string,
       attempts: r.attempts as number,
     }));
+  }
+
+  /**
+   * #37: hold a subject erasure as owed before anything is erased, and answer the row as it stands.
+   * Written here, in the directory, for every tenant: the ledger moves to the tenant's object with the
+   * admin log's writer, as its admin rows are written with it.
+   */
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+  }
+
+  /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
+  recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntryInput): DueOwedErasure | null {
+    let recorded: ReturnType<typeof recordOwedErasureIn> = { owed: null, audit: null };
+    this.writeAndAudit(() => {
+      recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
+      return recorded.audit !== null;
+    }, () => ({ ...audit, after: recorded.audit }));
+    return recorded.owed;
+  }
+
+  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
+  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
+    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */
+  owedErasures(tenantId: string): { erasures: ReturnType<typeof owedErasureOf>[]; dependents: Record<string, unknown>[] } {
+    return {
+      erasures: (this.sql.exec(OWED_ERASURE_LIST_SQL, tenantId).toArray() as unknown as OwedErasureRow[]).map(owedErasureOf),
+      dependents: this.sql.exec(DEPENDENT_ERASURE_LIST_SQL, tenantId).toArray().map((r) => ({
+        tenantId: r.tenant_id, subjectId: r.subject_id, vertical: r.vertical, scopeId: r.scope_id,
+        attempts: Number(r.attempts), firstAt: r.first_at, nextAt: r.next_at, reason: r.last_error,
+      })),
+    };
+  }
+
+  private owedErasureSql(): OwedErasureSql {
+    return {
+      one: (q, ...params) => this.sql.exec(q, ...params).toArray()[0] as unknown as OwedErasureRow | undefined,
+      run: (q, ...params) => void this.sql.exec(q, ...params),
+    };
   }
 
   scopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {

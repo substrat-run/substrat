@@ -286,7 +286,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -416,7 +416,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import type { SubjectShredReceipt } from '@substrat-run/contracts';
+import { owedErasure, subjectShredReceipt, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -1909,6 +1909,50 @@ const referenceOf = (c: Context<{ Variables: Vars }>): string => c.get('substrat
 
 /** What a helper needs of a request: its actor and the host it writes through (#977). */
 type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; admin: HostAdmin } };
+
+/** How many of a scope's newest erasure rows the status read looks through for one subject's receipt. */
+const SHRED_STATUS_ROWS = 200;
+
+/**
+ * #37: the refusals of a real-no kind. Met inside a try they are a copy's, a store's or a dependent's
+ * answer, never the request's (those are answered before the hold), so the erasure stays owed; one of
+ * these files an ops failure at once rather than after a week, since time alone may not change it.
+ */
+const ERASURE_REAL_NO: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 410, 422]);
+
+/**
+ * #37: what an owed erasure's row, its admin row and its ops failure say about a try, by status. The
+ * platform's own phrase, never the words a deployment or a store answered with, which are theirs and
+ * may name anyone; the row holds ids, counters, times and this.
+ */
+const OWED_REASONS: Readonly<Record<number, string>> = {
+  400: "a copy's deployment or a store refused the call as malformed",
+  401: "a copy's deployment did not accept the platform's credentials",
+  403: "a copy's deployment refused the platform's call",
+  404: "a copy's deployment does not know the scope or the erasure",
+  405: "a copy's deployment does not take the erasure",
+  409: 'the scope is changing; the erasure waits for it',
+  410: "a copy's deployment answered that the scope is gone there",
+  412: 'the scope is changing (a copy move or a version change in flight); the erasure waits for it',
+  422: "a copy's deployment or a store answered a shape the platform does not read",
+  429: "a copy's deployment asked the platform to slow down",
+  500: 'the try failed inside the platform',
+  501: "a store's driver cannot erase a subject yet",
+  502: "a copy's deployment could not be reached",
+  503: "a store or a copy's deployment is unavailable",
+  504: "a copy's deployment did not answer in time",
+};
+const owedReasonOf = (err: unknown, status: number): string =>
+  `${status}: ${err instanceof z.ZodError
+    ? 'an answer the platform could not read, from a copy or a store'
+    : OWED_REASONS[status] ?? (status >= 500 ? "a copy's deployment or a store failed" : "a copy's deployment or a store refused the erasure")}`;
+
+/** The wait before an owed erasure's next try, after `attempts` tries: the ladder's rung. */
+const owedRung = (attempts: number): number => Date.parse(nextOwedErasureAt('2000-01-01T00:00:00.000Z', attempts)) - Date.parse('2000-01-01T00:00:00.000Z');
+
+/** When an owed erasure was last tried: a rung before its next try, or when it was held if never. */
+const owedTriedAt = (row: Pick<DueOwedErasure, 'attempts' | 'firstAt' | 'nextAt'>): number =>
+  row.attempts === 0 ? Date.parse(row.firstAt) : Date.parse(row.nextAt) - owedRung(row.attempts);
 
 /**
  * The directory's classification of a scope that is not primary (#2005), which a verb sends so
@@ -3851,7 +3895,15 @@ const SCRIPT_GONE = /\bWorker not found\b/;
  *    mirrors them here. `resolveIdentity` especially stays off — it is the auth
  *    adapter's read path, not an admin surface.
  */
-export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ Variables: Vars }> {
+/**
+ * The control-plane API, and the one piece of it the scheduled pass runs outside a request: the
+ * retry of the subject erasures the platform owes (#37), which shares the erasure route's body.
+ */
+export type ControlPlaneApi = Hono<{ Variables: Vars }> & {
+  retryOwedErasures(input: { actor: PlatformActorId; now?: string; limit?: number; due?: readonly DueOwedErasure[] }): Promise<{ erased: number; settled: number; owed: number }>;
+};
+
+export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlPlaneApi {
   const { host, authenticate, authenticateBuilder, authenticateTenantService } = options;
   const copyLeaseMs = options.copyLeaseMs ?? SCOPE_COPY_LEASE_MS;
   const acceptedSourceBytesMax = options.acceptedSourceBytesMax ?? ACCEPTED_SOURCE_BYTES_MAX;
@@ -12812,35 +12864,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // reports `keyDestroyed: false` (the key is already gone) and still returns
   // `tombstoned: true`. Safe to retry, which matters because the audited half and the
   // cryptographic half are two writes.
-  app.post('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
-    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    // A ULID, like every other subject id the spine carries — parsed rather than trusted,
-    // so a wildcard or an injection attempt is a 400 and never reaches the UPDATE.
-    const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
-    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
-    // of them, and every store is asked to erase those beside the subject. Worked out before anything
-    // is erased, so a control plane that holds no usable key refuses with the subject key kept.
-    // Only a zero-length body is "no body" (`readJsonBody`): one that does not parse, a sign-in list
-    // cut short on the wire among them, is refused rather than read as an erasure naming no sign-in.
-    let named: z.output<typeof subjectErasureBody>;
-    try {
-      named = await readJsonBody(c, subjectErasureBody);
-    } catch (err) {
-      if (!(err instanceof ControlPlaneError) && !(err instanceof z.ZodError)) throw err;
-      return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
-    }
-    let actors: string[] | undefined;
-    if (named.signIns) {
-      const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
-      if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
-      if (!keys || keys.length === 0) {
-        return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
-      }
-      actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
-    }
+  //
+  // An erasure that cannot finish for a reason that passes is owed (#37): held before anything is
+  // erased, answered `202` with the row and its status URL, and tried again by the scheduled pass
+  // until every copy has answered. The request's own refusals (body, subject id, unknown scope) are
+  // answered before the hold and owe nothing; a refusal met inside a try never settles the row.
+  /**
+   * One try at erasing a subject from a scope (#37): the dependents found and held, every copy and
+   * store resolved and checked before anything is erased, then the erasure, and the receipt. Throws
+   * a refusal with nothing erased past what an earlier try did, which a later try converges on. The
+   * route and the scheduled pass's retry both run it, so a retry reads what a request reads.
+   * `actors` are the store actors the request's sign-ins gave; absent, the person's own are found.
+   */
+  const shredOnce = async (c: ReqCtx, scope: Scope, subjectId: string, given: readonly string[] | undefined): Promise<SubjectShredReceipt> => {
+    const tenantId = scope.tenantId;
+    const scopeId = scope.id;
+    let actors: string[] | undefined = given ? [...given] : undefined;
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     // They are held as owed only once every check that may refuse has passed (below).
@@ -12860,7 +12899,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         subjectId,
         dependents,
         erase: (dependent, principal) => eraseAt({ tenantId, scopeId: dependent.scopeId }, principal),
-      }).catch(relayHostRefusal),
+      }).catch((e) => {
+        // The master's erasure has landed, and each dependent was held before it: what the doors
+        // answered could not be recorded, so each stays owed to the dependents' own pass.
+        console.error('subject erasure: the dependents\' outcomes were not recorded', { tenantId, scopeId, status: mapError(e).status });
+        return dependents.map((d) => ({
+          vertical: d.vertical,
+          scopeId: d.scopeId,
+          outcome: 'outstanding' as const,
+          attempts: 1,
+          error: 'held for the scheduled pass: this try could not record what the door answered',
+        }));
+      }),
     });
     const copies = await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scopeId);
     // A move in flight can still restore a copy no inventory read now would name. Its entries
@@ -12895,7 +12945,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // child scope at its parent too. Only
     // with a store to ask, a key held and a sign-in recorded; otherwise the erasure is as it was. A
     // lookup that fails refuses before anything is erased: naming the sign-ins in the body skips it.
-    if (!named.signIns && reach && reach.stores.length > 0) {
+    if (!actors && reach && reach.stores.length > 0) {
       actors = await foundStoreActors(c, scope, currentRef, subjectId);
     }
     // K-63: the dependents are held as owed here, after every refusal above and before the first
@@ -12935,14 +12985,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (currentRef || copies.some((copy) => copy.state !== 'done')) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
       }
-      return c.json(await withDependents(await shredHere()));
+      return withDependents(await shredHere());
     }
     // A scope nothing routes may still keep its store where its vertical resolves by slug (where
     // it was provisioned), so erasure reaches that deployment too, as reap does (`reapScopeStorage`).
     const reached = currentRef ? undefined : await deploymentForScope(c, scope);
     const bySlug = reached?.client;
     if (!currentRef && !bySlug && copies.every((copy) => copy.state === 'done')) {
-      return c.json(await withDependents(await shredHere()));
+      return withDependents(await shredHere());
     }
     const refs = new Set(copies.filter((copy) => copy.state !== 'done').map((copy) => copy.scriptRef));
     if (currentRef) refs.add(currentRef);
@@ -12954,8 +13004,193 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     if (bySlug) redactions.push(await bySlug.redactSubject(scopeId, subjectId));
     const storeErasures = await eraseStores();
-    return c.json(await withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
-      storeErasures).catch(relayHostRefusal)));
+    return withDependents(await c.var.admin.finalizeSubjectShred(c.get('actor'), tenantId, scopeId, subjectId, redactions, fence,
+      storeErasures).catch(relayHostRefusal));
+  };
+
+  /**
+   * #37: try an erasure held as owed once, and record what came of it. Every copy answered: the row
+   * settles and the receipt is answered. Any refusal met inside the try keeps the row, one attempt on:
+   * the request's own refusals (a malformed body or subject id, an unknown scope) are answered before
+   * the hold, so what a try meets is a copy's, a store's, a dependent's or the directory's answer, and
+   * it may have redacted some copies already. A row settles only when the erasure lands, or (in
+   * `retryOwedErasures`) when the scope is gone. A refusal of a real-no kind (a 4xx such as a copy
+   * answering 401, 403 or 404, or a store answering a shape it should not) files one ops failure at
+   * once; one that passes with time is reported only once it has been owed `OWED_ERASURE_ALERT_MS`.
+   * The staff digest and the Issues view carry both.
+   */
+  const tryOwedErasure = async (
+    c: ReqCtx,
+    scope: Scope,
+    before: DueOwedErasure,
+    actors: readonly string[] | undefined,
+  ): Promise<{ receipt: SubjectShredReceipt } | { owed: DueOwedErasure } | { refused: unknown }> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const key = [actor, scope.tenantId, scope.id, before.subjectId] as const;
+    let receipt: SubjectShredReceipt;
+    try {
+      receipt = await shredOnce(c, scope, before.subjectId, actors);
+    } catch (err) {
+      const { status } = mapError(err);
+      const reason = owedReasonOf(err, status);
+      console.error('owed erasure: a try did not finish', { tenantId: scope.tenantId, scopeId: scope.id, status });
+      // A ledger that cannot take the try leaves the hold standing, which the pass finds: the request is
+      // answered the refusal it met, rather than the ledger's.
+      const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason, actors: actors ?? null }).catch((e) => {
+        console.error('owed erasure: record failed', e);
+        return undefined;
+      });
+      if (!owed) return { refused: err };
+      if (ERASURE_REAL_NO.has(status)) await alertRefused(c, before, owed, status);
+      await alertLongOwed(c, before, owed);
+      return { owed };
+    }
+    // Erased: a settle that fails leaves a row whose retry converges on the same receipt.
+    await admin.recordOwedErasure!(...key, { outcome: 'done' }).catch((e) => console.error('owed erasure: settle failed', e));
+    return { receipt };
+  };
+
+  /**
+   * One ops failure when a try meets a refusal of a real-no kind, at once: the erasure stays owed, and
+   * staff look at why. Filed again only after some other answer came between, so a run of the same
+   * refusal is one row.
+   */
+  const alertRefused = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure, status: number): Promise<void> => {
+    if (ERASURE_REAL_NO.has(Number.parseInt(before.reason, 10))) return;
+    await c.var.admin.recordOpsFailure({
+      actor: c.get('actor'),
+      operation: 'subject-erasure',
+      stage: 'refused',
+      tenantId: after.tenantId as TenantId,
+      scopeId: after.scopeId as ScopeId,
+      status,
+      message: `a try at the erasure of subject ${after.subjectId} at scope ${after.scopeId} was refused, and it stays owed ` +
+        `(${after.attempts} tries; next ${after.nextAt}); reason: ${after.reason}`,
+    }).catch((e) => console.error('owed erasure: alert failed', e));
+  };
+
+  /** One ops failure when an owed erasure crosses `OWED_ERASURE_ALERT_MS` with this try, never again. */
+  const alertLongOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
+    const mark = Date.parse(after.firstAt) + OWED_ERASURE_ALERT_MS;
+    const previous = owedTriedAt(before);
+    const now = owedTriedAt(after);
+    if (!(previous < mark && mark <= now)) return;
+    await c.var.admin.recordOpsFailure({
+      actor: c.get('actor'),
+      operation: 'subject-erasure',
+      stage: 'owed',
+      tenantId: after.tenantId as TenantId,
+      scopeId: after.scopeId as ScopeId,
+      message: `the erasure of subject ${after.subjectId} at scope ${after.scopeId} has been owed since ${after.firstAt} ` +
+        `(${after.attempts} tries; next ${after.nextAt}); last reason: ${after.reason}`,
+    }).catch((e) => console.error('owed erasure: alert failed', e));
+  };
+
+  /**
+   * #37: the scheduled pass's half. Tries each owed erasure due now, at most `limit`, as the route
+   * does, and answers how many landed, how many settled without erasing, and how many are still owed.
+   * A row settles only when its erasure lands, or when the directory no longer has the scope or has
+   * reaped it: nothing is left to erase there. Every other answer keeps it on its ladder. One
+   * row's failure is logged and leaves it for a later pass; the rest are still tried.
+   */
+  const retryOwedErasures = async (input: { actor: PlatformActorId; now?: string; limit?: number; due?: readonly DueOwedErasure[] }) => {
+    const tally = { erased: 0, settled: 0, owed: 0 };
+    const admin = host.admin;
+    if (!admin.dueOwedErasures || !admin.recordOwedErasure) return tally;
+    const due = input.due ?? await admin.dueOwedErasures(input.actor, input.now ?? new Date().toISOString(), input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
+    const c: ReqCtx = { get: () => input.actor, var: { host, admin } };
+    for (const row of due) {
+      try {
+        const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
+        if (!scope || scope.status === 'reaped') {
+          await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
+            { outcome: 'refused', reason: `scope ${row.scopeId} is gone: nothing is left to erase there` });
+          tally.settled += 1;
+          continue;
+        }
+        const tried = await tryOwedErasure(c, scope, row, row.actors ?? undefined);
+        if ('receipt' in tried) tally.erased += 1;
+        else if ('owed' in tried) tally.owed += 1;
+        else tally.settled += 1;
+      } catch (err) {
+        console.error('owed erasure: retry failed', { tenantId: row.tenantId, scopeId: row.scopeId, status: mapError(err).status });
+        tally.owed += 1;
+      }
+    }
+    return tally;
+  };
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    // A ULID, like every other subject id the spine carries — parsed rather than trusted,
+    // so a wildcard or an injection attempt is a 400 and never reaches the UPDATE.
+    const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // K-67: the person's sign-ins, when the request names them, become the actor each held key makes
+    // of them, and every store is asked to erase those beside the subject. Worked out before anything
+    // is erased, so a control plane that holds no usable key refuses with the subject key kept.
+    // Only a zero-length body is "no body" (`readJsonBody`): one that does not parse, a sign-in list
+    // cut short on the wire among them, is refused rather than read as an erasure naming no sign-in.
+    let named: z.output<typeof subjectErasureBody>;
+    try {
+      named = await readJsonBody(c, subjectErasureBody);
+    } catch (err) {
+      if (!(err instanceof ControlPlaneError) && !(err instanceof z.ZodError)) throw err;
+      return refuse(c, 'validation_failed', `an erasure takes { signIns?: [{ issuer, sub }] }, at most ${SUBJECT_SIGN_INS_MAX} sign-ins`);
+    }
+    let actors: string[] | undefined;
+    if (named.signIns) {
+      const keys = await (options.storeActorKeys?.() ?? Promise.resolve(undefined)).catch(() => null);
+      if (keys === null) return refuse(c, 'unavailable', 'the store actor keys this control plane holds are not usable; nothing was erased');
+      if (!keys || keys.length === 0) {
+        return refuse(c, 'unavailable', 'this control plane holds no store actor key, so it cannot find the person in a scope store; nothing was erased');
+      }
+      actors = [...new Set((await Promise.all(named.signIns.map(({ issuer, sub }) => storePersonActors(keys, issuer, sub)))).flat())];
+    }
+    const admin = c.var.admin;
+    if (!admin.holdOwedErasure || !admin.recordOwedErasure) return c.json(await shredOnce(c, scope, subjectId, actors));
+    // #37: held as owed BEFORE anything is erased, so a try that stops half way is the scheduled
+    // pass's to finish. A second request while one is owed finds the same row and tries at once; with
+    // no sign-ins of its own, it asks the stores about the actors the first one named.
+    const held = await admin.holdOwedErasure(c.get('actor'), tenantId, scopeId, subjectId, actors ?? null);
+    const tried = await tryOwedErasure(c, scope, held, actors ?? held.actors ?? undefined);
+    if ('receipt' in tried) return c.json(tried.receipt);
+    if ('owed' in tried) return c.json({ owed: owedErasure.parse(tried.owed), status: new URL(c.req.url).pathname } satisfies SubjectShredOwed, 202);
+    throw tried.refused;
+  });
+
+  // #37: one erasure's status, where a `202` from the route points. Owed: the row. Done: the receipt the
+  // admin log holds for it, from the newest SHRED_STATUS_ROWS of the scope's erasures, and only when no
+  // later erasure of the person settled with its scope gone. Staff-only, as the route.
+  app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
+    if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
+    const owed = (await c.var.admin.owedErasures(c.get('actor'), tenantId)).erasures.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
+    if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
+    const shreds = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS });
+    const done = shreds.find((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
+    // An erasure settled without erasing (its scope gone) leaves an admin row; a receipt older than it
+    // belongs to an earlier erasure of the same person, not to that one.
+    const gone = done && (await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'subjectShredOwed', order: 'desc', limit: SHRED_STATUS_ROWS }))
+      .find((e) => {
+        const after = e.after as { subjectId?: unknown; outcome?: unknown } | null;
+        return after?.subjectId === subjectId && after.outcome === 'refused';
+      });
+    if (done && !(gone && gone.at > done.at)) return c.json({ state: 'done', at: done.at, receipt: subjectShredReceipt.parse(done.after) } as SubjectShredStatus);
+    return c.json({ state: 'none' } satisfies SubjectShredStatus);
+  });
+
+  // #37: everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest
+  // first. Staff-only, as the route; an erasure owed longer than a week is also in the staff digest.
+  app.get('/tenants/:tenantId/erasures/owed', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
+    return c.json(await c.var.admin.owedErasures(c.get('actor'), tenantId));
   });
 
   // -- subject access (D-74, GDPR Art. 15) ------------------------------------
@@ -25477,7 +25712,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
   });
 
-  return app;
+  return Object.assign(app, { retryOwedErasures });
 }
 
 /** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */
