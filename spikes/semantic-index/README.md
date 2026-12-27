@@ -4,8 +4,8 @@ Evidence for [#2500](https://github.com/substrat-run/substrat/issues/2500), the 
 [K-57](../../docs/decisions/K-057-a-semantic-index-is-scope-local-a-semantic-read-is-declared-eventual-an-external-index-only-as-a-store-driver.md)
 asks for before a semantic index is built: brute-force similarity over a table at 1k, 10k and 100k
 chunks per scope, which decides whether the first shape is an in-scope table or a scope-store driver.
-Only the findings are kept here. The experiment code is not: it ran from commit `f948ed884` of the
-pull request that added this file, whose commits hold it, and [Method](#method) below says what it did.
+Only the findings are kept here. The experiment code is not: it ran from commit `f948ed884` of
+[PR #5589](https://github.com/substrat-run/substrat/pull/5589), whose commits hold it, and [Method](#method) below says what it did.
 
 **The short answer.** An in-scope table is the first shape. A query reads every row of the index
 once, so its cost grows with the chunk count and nothing else: about 6 ms at 1k chunks, 24 ms at
@@ -86,7 +86,7 @@ the collector's timing, not the index.
 
 Neither run calls a model, so the rows written above are the storage half of a rebuild. The other
 half is one embedding per chunk: 100,000 chunks are 100,000 embeddings, which at a batch of 100 per
-call is 1,000 model calls, each metered as D-59's provider rows and D-101's budget would meter it.
+call is 1,000 model calls, each metered through D-59's provider rows.
 The writes are cheap beside them (a 500-row batch took about 18 ms in the object). What a rebuild
 costs is the model calls, and how long it takes is how fast the embedder answers and how the job is
 paced, not the table.
