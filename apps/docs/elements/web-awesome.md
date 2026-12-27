@@ -49,7 +49,7 @@ element (two copies of an element throw on load):
 | `@substrat-run/elements/controls/number-input` | `wa-number-input` | +14.0 / +2.7 KiB |
 
 All six together add +81.5 / +16.1 KiB. Each is typed by `@substrat-run/elements/jsx`, with the other
-`wa-*` elements. `/controls` itself holds the 25 in the table above (+66.7 / +12.3 KiB over the root).
+`wa-*` elements.
 
 There is no `icon` entry: the package root already registers `wa-icon`, because the table, the detail view and
 the row menu draw with it. `<wa-icon name="…">` in Web Awesome's default library is fetched by the visitor's
