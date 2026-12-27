@@ -4235,6 +4235,13 @@ export interface HostAdmin {
    */
   servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
   /**
+   * `servingPayersDue` with who pays for each: one pair per tenant of `tenantIds` whose payer a check is due
+   * for, in the payer order `servingPayersDue` answers (the longest unchecked first, one never checked before
+   * any other), so a caller can weigh each payer by its tenants' cost. Reads only, the same rows. An id no
+   * tenant has is left out. Optional: a caller without it walks `servingPayersDue`'s order.
+   */
+  servingPayersDueOf?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<{ tenantId: TenantId; payer: TenantId }[]>;
+  /**
    * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
    * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.
@@ -5366,8 +5373,17 @@ export interface HostAdmin {
     subjectId: string,
     attempt: OwedErasureAttempt,
   ): Promise<DueOwedErasure | null>;
-  /** The owed subject erasures due at `now`, the whole fleet's, oldest due first, at most `limit`. */
-  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number): Promise<DueOwedErasure[]>;
+  /**
+   * The owed subject erasures due at `now`, oldest due first, at most `limit`: the whole fleet's, or
+   * one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<DueOwedErasure[]>;
+  /**
+   * Claim a due owed erasure for one try (`claimOwedErasureIn`): its next try moves to `until`, only
+   * while it still holds the `readNextAt` the starter read. True when this starter has it; false when
+   * another starter, or a request's own try, moved or settled it first. Not audited: the try is.
+   */
+  claimOwedErasure?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   /** Everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest first. */
   owedErasures?(actor: PlatformActorId, tenantId: TenantId): Promise<OwedErasureList>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.

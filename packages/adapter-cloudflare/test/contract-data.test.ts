@@ -99,6 +99,7 @@ import {
   heldVersion,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
+  unreadableIndexContractSuite,
   entityTrashContractSuite,
   derivedHandlersContractSuite,
   updatedStampsContractSuite,
@@ -556,6 +557,10 @@ containerPassContractSuite('adapter-cloudflare', async (containerPasses) => ({
   forgetJobSeats: (_tenant, scope, moduleId) =>
     runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
       state.storage.sql.exec('DELETE FROM _substrat_tuples WHERE subject = ?', `system:${moduleId}`);
+    }),
+  abandonRun: (_tenant, scope, runId) =>
+    runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
+      state.storage.sql.exec("UPDATE _substrat_job_runs SET status = 'failed', lease_owner = NULL, lease_began_at = NULL, ended_at = updated_at WHERE id = ?", runId);
     }),
 }));
 
@@ -1653,6 +1658,27 @@ entityStateMigrationContractSuite(
         (instance as unknown as { applied: Set<string> }).applied.delete(`${moduleId}@${version}`);
       }),
   },
+);
+
+// A text index whose content table is gone, in workerd's SQLite: the listing, the export, the paged copy,
+// its estimate and an in-place restore go on without it.
+let unreadableHost: CloudflareScopeHost | undefined;
+unreadableIndexContractSuite(
+  'adapter-cloudflare',
+  async () => {
+    const host = new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    });
+    unreadableHost = host;
+    return { host, cleanup: async () => host.close() };
+  },
+  {
+    sql: (_tenant, scope, sql) =>
+      runInDurableObject(scopeStub(scope), (_, state) => state.storage.sql.exec(sql).toArray() as Record<string, unknown>[]),
+  },
+  (_tenant, scope) => unreadableHost!.estimateScopeCopyLocal(scope),
 );
 
 // #1773: the handlers the platform derives from a declaration, on a Durable Object's SQL. The

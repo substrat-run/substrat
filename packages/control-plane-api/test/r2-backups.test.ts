@@ -42,6 +42,19 @@ const dumpAt = (capturedAt: string, tenantId = 'ten1', scopeId = 'sc1'): ScopeDu
 });
 
 describe('r2 scope-backup store (#493)', () => {
+  it('names the text indexes a copy leaves out in the record, the listing and the manifest, and names none when it leaves none', async () => {
+    const { bucket } = fakeBucket();
+    const store = createR2BackupStore(bucket);
+    const left = { name: 'app_idx', contentTable: 'app_src', error: 'no such table: main.app_src' };
+    const taken = await putDump(store, null, { ...dumpAt('2026-08-06T10:00:00.000Z'), unreadableIndexes: [left] });
+    await putDump(store, null, dumpAt('2026-08-06T11:00:00.000Z'));
+    expect(taken.unreadableIndexes).toEqual(['app_idx']);
+    const listed = await store.list({ tenantId: 'ten1', scopeId: 'sc1' });
+    expect(listed.map((b) => b.unreadableIndexes)).toEqual([undefined, ['app_idx']]);
+    const held = await store.get({ tenantId: 'ten1', scopeId: 'sc1', capturedAt: '2026-08-06T10:00:00.000Z' });
+    expect(held?.header.unreadableIndexes).toEqual([left]);
+  });
+
   it('stores a backup as entries under a manifest written last, and reads each entry back (#2839)', async () => {
     const { bucket, objects } = fakeBucket();
     const store = createR2BackupStore(bucket);

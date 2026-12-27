@@ -67,6 +67,7 @@ import {
   type ScopeDumpPageTable,
   type ScopeDumpSample,
   type ScopeCopyEstimate,
+  type UnreadableIndexRecord,
   SCOPE_DUMP_PAGE_MAX_BYTES,
   type ScopeQueryResult,
   type ScopeTable,
@@ -148,6 +149,10 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_RUN_LIVE_PASSES_SQL,
+  takePassSlot,
+  releaseFreeSlots,
+  type PassSlot,
+  type PassSlotSql,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
@@ -263,6 +268,9 @@ import {
   sampleFilters,
   sampleGraph,
   rowCountTable,
+  unreadableIndexes,
+  unreadableIndexLogLine,
+  type UnreadableIndex,
   searchIndexPlans,
   NotListable,
   listIndexPlans,
@@ -331,6 +339,7 @@ import {
   readAttachmentTextPage,
   ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
+  readAttachmentTextRows,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
   type AttachmentTextCarryRow,
@@ -563,6 +572,7 @@ import {
   SCOPE_TRANSITION_FENCE_KEY,
   SCOPE_TRANSITION_ISSUED_KEY,
   SUPERSEDED_TRANSITION_REFUSAL,
+  ROUND_TEXT_LOST,
   type FacetMoveCheck,
   type FacetMoveProgressFacts,
   type FacetMoveRegistration,
@@ -2202,6 +2212,8 @@ const cutLogOf = (copyId: string): string => `cut:${copyId}`;
 const cutRowsTable = (copyId: string, n: number | ''): string => `_substrat_capture_cut_${copyId}_${n}`;
 /** Rowids per `IN (…)`: a Durable Object's SQLite binds at most 100 parameters to a statement. */
 const CAPTURE_IN_CHUNK = 90;
+/** The scope's attachment text (`ATTACHMENT_TEXT_DDL`), which a capture logs beside the dumped tables (`captureDefsOf`). */
+const ATTACHMENT_TEXT_TABLE = '_substrat_search__attachment_text';
 const CAPTURE_GONE = CAPTURE_REFUSALS.gone;
 const CAPTURE_SCHEMA_MOVED = CAPTURE_REFUSALS.schemaMoved;
 const CAPTURE_EXPRESSION_INDEX = CAPTURE_REFUSALS.expressionIndex;
@@ -8199,8 +8211,11 @@ function scopeClass(
      */
     private async runPurgeAlarm(): Promise<void> {
       let held: PurgeAlarmState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        read = true;
         held = state;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
@@ -8386,8 +8401,10 @@ function scopeClass(
       } catch (err) {
         console.error('substrat: due alarm failed; asking again after the recovery wait', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
         // A throw before the record was kept leaves nothing armed: the scope asks again by itself, on a wait
-        // that does not depend on the pass. Only where a record said it was due.
-        if (held) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        // that does not depend on the pass. Only where a record said it was due, or where the record could not be
+        // read at all: then whether one is due is unknown, and the alarm that ran was its only look. A read
+        // that found nothing arms nothing, so an idle scope still writes nothing.
+        if (held || !read) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 
@@ -8472,8 +8489,11 @@ function scopeClass(
       // Where a failure happened and what the wake held, for the line that names them.
       let step = 'read';
       let held: ScopeWakeState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        read = true;
         held = state;
         if (!state) return;
         if (!kick) {
@@ -8537,7 +8557,8 @@ function scopeClass(
         });
         // A throw before the next look is stored leaves the look it held in the past and its alarm spent: the next call
         // would heal it, a scope nobody calls waits for the pass. Asked again in a quarter of an hour, as the other steps are.
-        if (wakeDueAt(held) !== null && (step === 'kick' || step === 'store')) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        // So too when the wake could not be read at all: whether it holds a look is unknown, and this alarm was that look.
+        if (!read || (wakeDueAt(held) !== null && (step === 'kick' || step === 'store'))) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 
@@ -8773,8 +8794,11 @@ function scopeClass(
     /** K-74: the handoff's half of the alarm. Never throws. */
     private async retryHandoff(): Promise<void> {
       let held: HandoffState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+        read = true;
         held = state;
         if (state?.due === undefined) return;
         // The alarm is shared: another of its users may have fired it first. Keep this one's time.
@@ -8800,6 +8824,10 @@ function scopeClass(
           } catch (again) {
             console.error('substrat: the handoff retry could not be kept', again);
           }
+        } else if (!read) {
+          // The record could not be read, so its back-off cannot be stepped: whether a round is owed is unknown,
+          // and this alarm was its only look. Asked again after the recovery wait, storing nothing.
+          await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
         }
       }
     }
@@ -12076,13 +12104,18 @@ function scopeClass(
       // A compare-and-set on `running` (#1632) and on the pass's lease (#2034) — see
       // `JOB_RUN_PATCH_SQL`. `owner` is optional: a coordinator from before leases
       // sends none, and patches the unleased rows it drives.
-      return this.withJobRunEnd(scope, (announce, passEnded) => {
+      let freed = 0;
+      const out = await this.withJobRunEnd(scope, (announce, passEnded) => {
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         // D-85: a pass's end that is not a commit is its failure (`failOutcome`).
         this.closePassRecord(id, owner, 'failed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
+        freed = this.freeSlots(id, patch);
         return true;
       });
+      // The runs the end made due are driven by this scope's alarm.
+      if (freed > 0) await this.armAlarmBy(Date.now());
+      return out;
     }
 
     /**
@@ -12303,17 +12336,22 @@ function scopeClass(
       // `transactionSync` with both statements inline — NOT `await
       // this.jobRunPatch(...)` then the delete. The await is an output-gate
       // boundary, which is precisely the gap this method exists to close.
-      return this.withJobRunEnd(scope, (announce, passEnded) => {
+      let freed = 0;
+      const out = await this.withJobRunEnd(scope, (announce, passEnded) => {
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         this.closePassRecord(id, owner, 'committed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
+        freed = this.freeSlots(id, patch);
         // §6 row 30: after the end is announced, which reads the steps this drops; an ended process
         // keeps the rows that name a person (`JOB_STEPS_DROP_SQL`).
         this.sql.exec(JOB_STEPS_DROP_SQL, id, id);
         return true;
       });
+      // The runs the end made due are driven by this scope's alarm.
+      if (freed > 0) await this.armAlarmBy(Date.now());
+      return out;
     }
 
     /**
@@ -12380,6 +12418,32 @@ function scopeClass(
     async jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number> {
       const [row] = this.sql.exec(JOB_RUN_LIVE_PASSES_SQL, new Date().toISOString(), moduleId, job, exceptRunId).toArray();
       return Number((row as { n: number } | undefined)?.n ?? 0);
+    }
+
+    /** #3823: a slot of the job for a run (`takePassSlot`), by this object's clock. */
+    async jobPassSlot(moduleId: string, job: string, runId: string, max: number): Promise<PassSlot> {
+      return this.revision.transactionSync(() => takePassSlot(this.passSlotSql(), new Date().toISOString(), moduleId, job, runId, max));
+    }
+
+    /** #3823: the waiting runs of the job that fit its free slots are due now (`releaseFreeSlots`): the scope's one look before a drive. */
+    async jobSlotsRelease(moduleId: string, job: string, max: number): Promise<number> {
+      return this.revision.transactionSync(() => releaseFreeSlots(this.passSlotSql(), new Date().toISOString(), moduleId, job, max));
+    }
+
+    /** #3823: a write that ends a container pass frees its slot, inside that write's transaction. Answers how many runs became due. */
+    private freeSlots(id: string, patch: JobRunPatch): number {
+      if (patch.releaseSlots === undefined) return 0;
+      // A failed pass is not waiting: a run in backoff is no longer in the queue (`JobRunPatch.leavesQueue`).
+      if (patch.leavesQueue) this.sql.exec('UPDATE _substrat_job_runs SET queued_at = NULL WHERE id = ? AND queued_at IS NOT NULL', id);
+      const r = this.sql.exec('SELECT module_id, job FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as { module_id: string; job: string } | undefined;
+      return r ? releaseFreeSlots(this.passSlotSql(), new Date().toISOString(), r.module_id, r.job, patch.releaseSlots) : 0;
+    }
+
+    private passSlotSql(): PassSlotSql {
+      return {
+        first: <T>(sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray()[0] as T | undefined,
+        run: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).rowsWritten,
+      };
     }
 
     /** D-85: a page of this scope's pass records (`JOB_PASS_LIST_SQL`). */
@@ -13960,16 +14024,54 @@ function scopeClass(
       const names = this.tableNames();
       const known = new Set(names);
       const count = (sql: string) => Number((this.sql.exec(sql).toArray()[0] as { c: number }).c);
-      return names.map((name) => ({
-        name,
-        rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
-        system: isSystemTable(name),
-        // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`).
-        // Scope health reads it for `_substrat_roles`, where a dropped role is kept revoked.
-        ...(doBuiltColumnsOf(this.sql, name)?.includes('revoked_at')
-          ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) }
-          : {}),
-      }));
+      // A text index whose content table is gone fails every read of it; it is named, and counted by
+      // the documents it indexed, instead of failing the listing of every other table.
+      const unreadable = new Map(this.unreadableNow().unreadable.map((u) => [u.name, u]));
+      return names.map((name) => {
+        const broken = unreadable.get(name);
+        if (broken) {
+          const docsize = `${name}_docsize`;
+          return { name, rowCount: known.has(docsize) ? count(`SELECT COUNT(*) AS c FROM "${docsize}"`) : 0, system: isSystemTable(name), unreadable: broken.error };
+        }
+        return {
+          name,
+          rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
+          system: isSystemTable(name),
+          // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`).
+          // Scope health reads it for `_substrat_roles`, where a dropped role is kept revoked.
+          ...(doBuiltColumnsOf(this.sql, name)?.includes('revoked_at')
+            ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) }
+            : {}),
+        };
+      });
+    }
+
+    /** Each text index this instance already logged as left out, so a scope read again says it once. */
+    private readonly unreadableLogged = new Set<string>();
+
+    /**
+     * The text indexes here that read their rows from a table they cannot read, and every table a
+     * walk leaves out with them (`unreadableIndexes`), each logged once per instance. A row read,
+     * read to its end, not a count: a dump reads rows.
+     */
+    private unreadableNow(): { unreadable: UnreadableIndex[]; leaveOut: Set<string> } {
+      const tables = this.sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'table'`).toArray() as unknown as { name: string; sql: string | null }[];
+      const found = unreadableIndexes(tables, (name) => this.sql.exec(`SELECT * FROM ${quoteIdent(name)} LIMIT 1`).toArray());
+      for (const index of found.unreadable) {
+        if (this.unreadableLogged.has(index.name)) continue;
+        this.unreadableLogged.add(index.name);
+        console.warn(unreadableIndexLogLine(index));
+      }
+      return found;
+    }
+
+    /**
+     * The text indexes a dump of this store leaves out, unreadable (`dumpTableDefs`): what
+     * `exportDump`'s caller names beside the tables, since that reply is the tables alone. The
+     * platform's own search index is never carried, so it is never named here.
+     */
+    unreadableIndexesHere(): UnreadableIndexRecord[] {
+      return this.unreadableNow().unreadable.filter(({ name }) => !isSearchIndexTable(name));
     }
 
     /** A bounded page of one table. Unknown table names throw — never queried blind. Kept for a
@@ -14129,6 +14231,10 @@ function scopeClass(
      * and so are a capture's (#2450) and the wire nonce store (RFC wire-signing §4): a load builds it empty.
      */
     private dumpTableDefs(): { name: string; sql: string }[] {
+      // An app's own text index whose content table is gone, with its shadow tables: its rows are that
+      // table's, so leaving it out loses nothing, and every other table is still read in full. Any
+      // other table that cannot be read fails the read of it, as before.
+      const { leaveOut } = this.unreadableNow();
       return (
         this.sql
           .exec(
@@ -14138,7 +14244,13 @@ function scopeClass(
               ORDER BY name`,
           )
           .toArray() as unknown as { name: string; sql: string }[]
-      ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name));
+      ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name) && !leaveOut.has(name.toLowerCase()));
+    }
+
+    /** `unreadableIndexesHere`, as a field of a reply: absent when there are none. */
+    private unreadableField(): { unreadableIndexes?: UnreadableIndexRecord[] } {
+      const unreadable = this.unreadableIndexesHere();
+      return unreadable.length ? { unreadableIndexes: unreadable } : {};
     }
 
     /**
@@ -14175,8 +14287,8 @@ function scopeClass(
       const defs = this.dumpTableDefs();
       const objects = this.dumpObjects();
       if (capture !== undefined) {
-        if (cursor === null) this.openCapture(capture, defs);
-        else this.heldCapture(capture, defs);
+        if (cursor === null) this.openCapture(capture, this.captureDefsOf(defs));
+        else this.heldCapture(capture, this.captureDefsOf(defs));
       }
       const at = cursor === null ? null : decodeDumpCursor(cursor);
       // #3232: a sampled copy reads every page, and every change batch, under the plan its first page made.
@@ -14233,6 +14345,7 @@ function scopeClass(
         tables, next, loadStamp, revision: this.metaValue(WRITE_REVISION_KEY),
         ...(capture !== undefined ? { captured: true as const } : {}),
         ...(sampling ? { sample: sampling.plan } : {}),
+        ...this.unreadableField(),
       };
     }
 
@@ -14266,7 +14379,7 @@ function scopeClass(
           base: (name) => dumpRowFilter(name),
           ...(sampling ? { filters: sampling.filters, sample: sampling.plan } : {}),
         });
-        return { ...counted, ...(sampling ? { sample: sampling.plan } : {}) };
+        return { ...counted, ...(sampling ? { sample: sampling.plan } : {}), ...this.unreadableField() };
       });
     }
 
@@ -14410,6 +14523,18 @@ function scopeClass(
     }
 
     /**
+     * The tables a capture logs (#2450): the dumped ones, and the scope's attachment text, which no dump carries but a
+     * move that follows its source carries round by round beside the rows (scope-facets.md §6). Its changes are served
+     * apart from the rows (`ScopeDumpChanges.attachmentText`), and only to a capture that follows.
+     */
+    private captureDefsOf(defs: { name: string; sql: string }[]): { name: string; sql: string }[] {
+      const text = this.sql
+        .exec(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name = ?`, ATTACHMENT_TEXT_TABLE)
+        .toArray()[0] as { name: string; sql: string } | undefined;
+      return text ? [...defs, text] : defs;
+    }
+
+    /**
      * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes and
      * (#2820) their triggers, which the pages carry as the tables' own objects. The capture's own
      * triggers are not part of it: they come and go with captures.
@@ -14489,7 +14614,10 @@ function scopeClass(
         const follow = opts.follow === true ? (opts.followMaxRows ?? CAPTURE_FOLLOW_MAX_ROWS) : null;
         const changes = this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
         // In the same turn as the batch's revision, so the counts are the store's at it (S4, scope-facets.md §6).
-        return opts.counts === true ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()) } : changes;
+        // The attachment text's census beside them, which a move that follows the text compares there and not in its window.
+        return opts.counts === true
+          ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()), attachmentTextCensus: attachmentTextCensus(doSpineSql(this.sql)) }
+          : changes;
       });
     }
 
@@ -14511,11 +14639,12 @@ function scopeClass(
       const follow = followMaxRows !== null;
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a change batch is numbered from 0');
       const defs = this.dumpTableDefs();
-      this.heldCapture(copyId, defs);
+      const logs = this.captureDefsOf(defs);
+      this.heldCapture(copyId, logs);
       // #3232: a row the sample does not keep reads as gone, so a row that left it is deleted there.
       if (sample && !sample.floors) throw substratError('validation_failed', 'a sampled copy catches up under the floors its first page answered');
       const filters = sample ? this.samplingOf(defs, sample).filters : undefined;
-      const sqlOf = new Map(defs.map((d) => [d.name, d.sql]));
+      const sqlOf = new Map(logs.map((d) => [d.name, d.sql]));
       return this.revision.untracked(() => {
         let cut = this.cutOf(copyId);
         const log = () => (cut ? cutLogOf(copyId) : copyId);
@@ -14531,13 +14660,13 @@ function scopeClass(
           }
         }
         if (!cut && !follow && seq >= CAPTURE_CUT_BATCH) {
-          this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
+          this.revision.transactionSync(() => this.cutCapture(copyId, logs, filters));
           cut = this.cutOf(copyId);
         }
         /** Where a table's logged rows are read: the table, or what the cut kept of it (already filtered). */
         const readFrom = (name: string): { from: string; where: string; bindings: unknown[] } =>
           cut
-            ? { from: quoteIdent(cutRowsTable(copyId, defs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
+            ? { from: quoteIdent(cutRowsTable(copyId, logs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
             : { from: quoteIdent(name), ...sampledRowFilter(name, filters) };
         const logged = this.sql
           .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, log(), CAPTURE_BATCH_ROWS)
@@ -14549,9 +14678,46 @@ function scopeClass(
           byTable.set(tbl, rids);
         }
         const tables: ScopeDumpChange[] = [];
+        const text: NonNullable<ScopeDumpChanges['attachmentText']> = { rows: [], deleted: [] };
         let bytes = 0;
+        const markServed = (name: string, served: number[]): void => {
+          for (let i = 0; i < served.length; i += CAPTURE_IN_CHUNK) {
+            const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
+            this.sql.exec(
+              `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
+              seq, log(), name, ...chunk,
+            );
+          }
+        };
         for (const [name, rids] of byTable) {
           if (bytes >= maxBytes) break;
+          if (name === ATTACHMENT_TEXT_TABLE) {
+            // Served apart from the rows. A capture that does not follow (a carry, the frozen load) copies the text
+            // after its final batch if at all, so its logged text rows are only marked served here.
+            if (!follow) {
+              markServed(name, rids);
+              continue;
+            }
+            const served: number[] = [];
+            for (let i = 0; i < rids.length && bytes < maxBytes; i += CAPTURE_IN_CHUNK) {
+              const chunk = rids.slice(i, i + CAPTURE_IN_CHUNK);
+              const found = new Map(readAttachmentTextRows(doSpineSql(this.sql), chunk).map((r) => [r.rid!, r]));
+              for (const rid of chunk) {
+                if (bytes >= maxBytes) break;
+                const row = found.get(rid);
+                if (row) {
+                  text.rows.push({ ...row, rid });
+                  bytes += 64 + (row.body?.length ?? 0) + (row.detail?.length ?? 0);
+                } else {
+                  text.deleted.push(rid);
+                  bytes += 24;
+                }
+                served.push(rid);
+              }
+            }
+            markServed(name, served);
+            continue;
+          }
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
           const { from, where, bindings } = readFrom(name);
@@ -14592,13 +14758,7 @@ function scopeClass(
             }
             tables.push(change);
           }
-          for (let i = 0; i < served.length; i += CAPTURE_IN_CHUNK) {
-            const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
-            this.sql.exec(
-              `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
-              seq, log(), name, ...chunk,
-            );
-          }
+          markServed(name, served);
         }
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
@@ -14608,6 +14768,7 @@ function scopeClass(
           final,
           revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY),
           ...(follow ? { followed: true as const, sequences: this.dumpSequences(defs) } : {}),
+          ...(follow && (text.rows.length > 0 || text.deleted.length > 0) ? { attachmentText: text } : {}),
         };
       });
     }
@@ -14704,7 +14865,9 @@ function scopeClass(
         (this.sql.exec(`SELECT DISTINCT tbl FROM _substrat_capture_changes WHERE copy_id = ?`, copyId).toArray() as { tbl: string }[]).map((r) => r.tbl),
       );
       for (const [n, { name, sql }] of defs.entries()) {
-        if (!logged.has(name)) continue;
+        // Not the attachment text: only a capture that does not follow is cut, and it serves no text, so nothing would
+        // read a body kept here.
+        if (!logged.has(name) || name === ATTACHMENT_TEXT_TABLE) continue;
         const { columns, byRowid } = this.tableShape(name, sql);
         const { where, bindings } = sampledRowFilter(name, filters);
         const cells = columns.map((_, i) => `c${i}`).join(', ');
@@ -14791,7 +14954,7 @@ function scopeClass(
      * so the stamp handed out is present exactly while nothing has been loaded here since. One
      * synchronous method, so no load can land between the dump and the stamp.
      */
-    exportDumpStamped(): { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null } {
+    exportDumpStamped(): { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] } {
       let stamp = this.loadStamp();
       // A wiped copy takes no write, a stamp included; the carry refuses its tombstone anyway.
       if (!stamp && !this.carriedAwayCopy) {
@@ -14799,7 +14962,7 @@ function scopeClass(
         this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, stamp);
       }
       // Read after the stamp's own write, so it is the revision the store holds as it is dumped.
-      return { tables: this.exportDump(), loadStamp: stamp, revision: this.metaValue(WRITE_REVISION_KEY) };
+      return { tables: this.exportDump(), loadStamp: stamp, revision: this.metaValue(WRITE_REVISION_KEY), ...this.unreadableField() };
     }
 
     /**
@@ -14855,6 +15018,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN lease_began_at TEXT',
         // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN admission_misses INTEGER',
+        // #3823: when a run first waited for a slot of its job. NULL = not waiting, right for every run already there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN queued_at TEXT',
         // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
         'ALTER TABLE _substrat_job_runs ADD COLUMN definition_version INTEGER',
         // Track C process v0: the starter and the hold. NULL = not a process and no hold, which is
@@ -15264,6 +15429,12 @@ function scopeClass(
              AND name NOT GLOB '${STAGE_GLOB}'`,
         )
         .toArray() as unknown as { name: string }[];
+      // A capture's triggers go with its log, on a table the drops leave as well: the attachment text, which a
+      // capture logs and which is left alone below, would otherwise log its next write into a table gone.
+      const logTriggers = this.sql
+        .exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '${CAPTURE_GLOB}'`)
+        .toArray() as unknown as { name: string }[];
+      for (const { name } of logTriggers) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
       // Search index tables are left alone here and rebuilt below (#827): dropping a
       // shadow table directly is an error, and `sqlite_master` order would reach one
       // before its virtual table.
@@ -15889,9 +16060,14 @@ function scopeClass(
       stageId: string,
       round: LoadedRound,
       tables: ScopeDumpChange[],
-      opts: { transitionFence?: number; sequences?: { name: string; seq: number }[] } = {},
+      opts: {
+        transitionFence?: number;
+        sequences?: { name: string; seq: number }[];
+        /** The round's attachment text changes (`ScopeDumpChanges.attachmentText`), for a move that follows the text. */
+        attachmentText?: ScopeDumpChanges['attachmentText'];
+      } = {},
     ): Promise<DoReply<{ applied: boolean }>> {
-      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences));
+      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences, opts.attachmentText));
     }
 
     private async applyRound(
@@ -15900,6 +16076,7 @@ function scopeClass(
       tables: ScopeDumpChange[],
       transitionFence?: number,
       sequences?: { name: string; seq: number }[],
+      attachmentText?: ScopeDumpChanges['attachmentText'],
     ): Promise<{ applied: boolean }> {
       if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
@@ -15991,6 +16168,24 @@ function scopeClass(
           }
           // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
           this.setDumpSequences(sequences, (name) => defs.has(name));
+          // The round's attachment text, after its rows (a text row is taken only while its attachment is here), each
+          // row under its rowid, and a rowid the source no longer holds deleted.
+          if (attachmentText) {
+            const spine = doSpineSql(this.sql);
+            // Every row is taken, or the round is refused whole. One batch reads the capture's log in one synchronous
+            // turn, ordered by table, and `_substrat_attachments` sorts before the text table; a batch that stops inside
+            // a table ends there. The source drops an attachment's text in the same transaction as the attachment, so a
+            // text row read live has its attachment logged ahead of it and applied above: one missing here, the copy lost.
+            // (A load's own text pages skip such a row, rightly: an attachment newer than the load comes by the rounds.)
+            const taken = takeAttachmentTextPage(spine, attachmentText.rows, false, { keepRids: true });
+            if (taken < attachmentText.rows.length) {
+              throw substratError('precondition_failed', `${ROUND_TEXT_LOST} (${attachmentText.rows.length - taken} of ${attachmentText.rows.length}); nothing was applied`);
+            }
+            for (let i = 0; i < attachmentText.deleted.length; i += CAPTURE_IN_CHUNK) {
+              const chunk = attachmentText.deleted.slice(i, i + CAPTURE_IN_CHUNK);
+              this.sql.exec(`DELETE FROM ${ATTACHMENT_TEXT_TABLE} WHERE rid IN (${chunk.map(() => '?').join(', ')})`, ...chunk);
+            }
+          }
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
@@ -16055,7 +16250,7 @@ function scopeClass(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; roundsRefused?: string }> {
+    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; takesText?: true; roundsRefused?: string }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
@@ -16070,6 +16265,8 @@ function scopeClass(
       return {
         ...out,
         ...(state.phase !== 'rows' ? { rowsIn: true as const } : {}),
+        // It takes the scope's attachment text before its last step (`takeLoadedAttachmentText`), and in its rounds.
+        ...(state.keepRowids === true ? { takesText: true as const } : {}),
         ...(state.roundsRefused !== undefined ? { roundsRefused: state.roundsRefused } : {}),
       };
     }
@@ -16107,11 +16304,15 @@ function scopeClass(
             });
             // The store's marker moves at once: a carry or a wipe that read it before this step is refused.
             this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, LOAD_STAMP_KEY);
-            this.sql.exec(
-              `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`,
-              WRITE_REVISION_KEY,
-              String(Number(opened.before.revision ?? 0) + 1),
-            );
+            // Where the load keeps the source's rowids, this store's own revision row sits at a rowid no source row can
+            // hold (a negative one; SQLite hands out the next above the largest), so neither a piece nor a round, which
+            // deletes by rowid, meets it. The bump keeps a row's rowid, and the close writes the key again as an ordinary row.
+            const revision = String(Number(opened.before.revision ?? 0) + 1);
+            if (keepRowids === true) {
+              this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (rowid, key, value) VALUES (-1, ?, ?)`, WRITE_REVISION_KEY, revision);
+            } else {
+              this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, WRITE_REVISION_KEY, revision);
+            }
             kv.put(STAGED_LOAD_KEY, {
               stageId, destScopeId, opened, phase: 'rows', table: 0, after: null,
               ...(sourceScopeId !== undefined ? { sourceScopeId } : {}),
@@ -16635,7 +16836,7 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(opts: { counts?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { counts?: boolean; textCensus?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
         // `counts: false` (a move's window, S4): the facts alone, no table counted; the counts were compared before.
@@ -16658,7 +16859,9 @@ function scopeClass(
           peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
-          attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          // `textCensus: false` (a move's window that followed the text): none, since it walks every body's pages and was
+          // compared with the counts.
+          ...(opts.textCensus === false ? {} : { attachmentText: attachmentTextCensus(doSpineSql(this.sql)) }),
           // Track B: whether a move can follow this store round by round, by the rule its load applies when it opens.
           ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
           ...(opts.objects ? this.objectsALoadDrops(defs) : {}),
@@ -16727,7 +16930,37 @@ function scopeClass(
         if (this.carriedAwayCopy) throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
         const maxBytes = opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES;
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw substratError('validation_failed', 'a text page holds at least one byte');
-        return readAttachmentTextPage(doSpineSql(this.sql), after, maxBytes);
+        // `followed`: this store's captures log its text, so a move that follows it takes the text before its hold.
+        return { ...readAttachmentTextPage(doSpineSql(this.sql), after, maxBytes), followed: true as const };
+      });
+    }
+
+    /**
+     * Track B, a move that follows its source (scope-facets.md §6): take one page of the scope's attachment text into
+     * the load `stageId`, once its rows are all in and before its last step, each row under the rowid the source holds
+     * it by, so the rounds that follow find it by the rowid their capture logged. `first` replaces every text row held
+     * here. Fenced on the stage and on the transition token.
+     */
+    takeLoadedAttachmentText(
+      stageId: string,
+      rows: readonly AttachmentTextCarryRow[],
+      { first, transitionFence }: { first: boolean; transitionFence?: number },
+    ): Promise<DoReply<{ taken: number }>> {
+      return replyOf(() => {
+        const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+        if (state?.stageId !== stageId || this.stageHead()?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
+        if (state.keepRowids !== true || state.phase === 'rows') {
+          throw substratError('precondition_failed', 'this load takes the scope\'s attachment text only once its rows are all in under their rowids');
+        }
+        this.revisionSuspended = true;
+        try {
+          return this.revision.transactionSync(() => {
+            if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+            return { taken: takeAttachmentTextPage(doSpineSql(this.sql), rows, first, { keepRids: true }) };
+          });
+        } finally {
+          this.revisionSuspended = false;
+        }
       });
     }
 

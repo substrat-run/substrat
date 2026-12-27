@@ -36,8 +36,26 @@ export const scopeTable = z.object({
    * live role count there.
    */
   liveRowCount: z.number().int().nonnegative().optional(),
+  /**
+   * Set on a text index that reads its rows from another table (`content='<table>'`) and cannot
+   * read them, most often because that table is gone: what SQLite answered. Its `rowCount` is then
+   * the documents it indexed, or 0 when it keeps no count. Absent for every readable table.
+   */
+  unreadable: z.string().min(1).optional(),
 });
 export type ScopeTable = z.infer<typeof scopeTable>;
+
+/**
+ * A text index a dump, a dump page or a copy's estimate left out because it could not be read:
+ * an index whose rows live in `contentTable`, which is the data, so leaving it out loses no row.
+ * A table that holds rows of its own is never left out this way: it fails the read instead.
+ */
+export const unreadableIndex = z.object({
+  name: z.string().min(1),
+  contentTable: z.string().min(1),
+  error: z.string(),
+});
+export type UnreadableIndexRecord = z.infer<typeof unreadableIndex>;
 
 /**
  * A bounded page of rows from one table. `columns` is the column order; each row in
@@ -400,6 +418,8 @@ export const scopeDumpPage = z.object({
    * host that predates samples, leaves it out, and a reader that asked for one refuses such a page.
    */
   sample: scopeDumpSample.optional(),
+  /** The text indexes this page's tables leave out, unreadable (absent when none, and from an older host). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 
 /**
@@ -411,6 +431,8 @@ export const scopeCopyEstimate = z.object({
   rows: z.number().int().nonnegative(),
   tables: z.array(z.object({ name: z.string().min(1), rows: z.number().int().nonnegative(), estimated: z.literal(true).optional() })),
   sample: scopeDumpSample.optional(),
+  /** The text indexes the copy would leave out, unreadable (absent when none). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 export type ScopeCopyEstimate = z.infer<typeof scopeCopyEstimate>;
 export type ScopeDumpPage = z.infer<typeof scopeDumpPage>;
@@ -483,10 +505,42 @@ export const scopeDumpChanges = z.object({
    */
   counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
   /**
+   * Asked with `counts`, beside them: the scope's attachment text rows per status and the bytes indexed, at the same
+   * revision. A move that follows the text compares it with its load's there, so its window reads no text. Absent
+   * from a source built before it.
+   */
+  attachmentTextCensus: z
+    .object({ byStatus: z.record(z.string(), z.number().int().nonnegative()), bodyBytes: z.number().int().nonnegative() })
+    .optional(),
+  /**
    * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
    * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
    */
   sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
+  /**
+   * On a followed batch: the scope's attachment text rows its capture logged as changed (scope-facets.md §6), apart
+   * from `tables`, since no dump carries them. `rows` are the rows held now, each with its rowid; `deleted` the rowids
+   * no longer held. A move that follows the text applies them to its load; absent from a source built before it.
+   */
+  attachmentText: z
+    .object({
+      rows: z.array(
+        z.object({
+          rid: z.number().int(),
+          attachmentId: z.string(),
+          status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+          extractor: z.string().nullable(),
+          body: z.string().nullable(),
+          bodyBytes: z.number().int().nullable(),
+          truncated: z.boolean(),
+          detail: z.string().nullable(),
+          updatedAt: z.string(),
+          sha256: z.string().nullable().optional(),
+        }),
+      ),
+      deleted: z.array(z.number().int()),
+    })
+    .optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 
@@ -517,6 +571,8 @@ export const scopeDump = z.object({
    * scope stores still loads, as a scope that had none.
    */
   stores: z.array(scopeStoreDump).default([]),
+  /** The text indexes this dump leaves out, unreadable (absent when none, and from an older host). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 /** A dump a caller reads back. `stores` is always present; the schema fills `[]`. */
 export type ScopeDump = z.output<typeof scopeDump>;
@@ -553,6 +609,11 @@ export const scopeBackup = z.object({
   tables: z.number().int().nonnegative(),
   /** When the platform deletes this copy: a promote's safety copy (K-79) and every copy of a deleted scope (K-84) have one. */
   expiresAt: z.string().min(1).optional(),
+  /**
+   * The text indexes this copy leaves out because their content table is gone (names, the first ten;
+   * the copy's own manifest names them all). Absent when it leaves none, and on a copy from before this.
+   */
+  unreadableIndexes: z.array(z.string().min(1)).max(10).optional(),
   /**
    * The scope's erasure epoch (`HostAdmin.scopeErasureEpoch`) read BEFORE the copy's first page. An erasure moves it after
    * the rows it changes, so a copy whose epoch equals the scope's now holds nobody erased since. Absent on a copy written

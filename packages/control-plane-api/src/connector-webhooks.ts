@@ -211,7 +211,8 @@ export async function receiveConnectorWebhook(
     input.admission?.rememberUnknown(id.data, at);
     return refused('unknown connection');
   }
-  const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId })).find((c) => c.id === id.data);
+  // The one connection, never the tenant's roster (#4806): a call the platform has not verified yet costs one row read.
+  const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId, connectionId: id.data })).find((c) => c.id === id.data);
   if (!connection || !isVerticalConnectorProvider(connection.provider)) return refused('not an app-defined connection');
   // A named environment's own connection serves one scope on its own version, which no connection-level call reaches.
   if (connection.ownerScopeId !== null) return refused("a named environment's own connection takes no webhook");
