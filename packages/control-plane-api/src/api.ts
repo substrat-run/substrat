@@ -288,7 +288,7 @@ import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitl
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
-import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -417,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { owedErasure, subjectShredReceipt, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -1915,6 +1915,8 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 const SHRED_STATUS_ROWS = 200;
 /** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
 const FORK_SCAN_PAGE = 500;
+/** How many of the newest directory restores the status names as gaps in the record it reads. */
+const SHRED_STATUS_RESTORES = 20;
 
 /**
  * #37: the refusals of a real-no kind. Met inside a try they are a copy's, a store's or a dependent's
@@ -13428,12 +13430,81 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // #37: one erasure's status, where a `202` from the route points. Owed: the row. Done: the receipt the
   // admin log holds for it, from the newest SHRED_STATUS_ROWS of the scope's erasures, and only when no
   // later erasure of the person settled with its scope gone. Staff-only, as the route.
+  /**
+   * #37: the forks and dependent apps a person's erasure is still owed at (`SubjectShredStillOwed`), from the ledgers
+   * alone, never from a receipt (which a directory restore can lose while the ledgers are kept): each scope owed an
+   * erasure of the person whose `forkedFrom` chain reaches this one (`forksOfScope`, read only when one is owed
+   * elsewhere), and each dependent owed one for them.
+   */
+  const stillOwedOf = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjectId: string,
+    owedNow: readonly { subjectId: string; scopeId: string }[],
+    dependents: readonly { subjectId: string; vertical: string; scopeId: string }[],
+  ): Promise<SubjectShredStillOwed> => {
+    const elsewhere = owedNow.filter((o) => o.subjectId === subjectId && o.scopeId !== scopeId);
+    const forkIds = elsewhere.length === 0
+      ? new Set<string>()
+      : new Set((await forksOfScope(c, { id: scopeId, tenantId } as Scope)).map((f) => f.scope.id as string));
+    return {
+      forks: elsewhere.filter((o) => forkIds.has(o.scopeId)).map((o) => scopeIdSchema.parse(o.scopeId)).sort(),
+      dependents: dependents
+        .filter((d) => d.subjectId === subjectId)
+        .map((d) => ({ vertical: verticalSlug.parse(d.vertical), scopeId: scopeIdSchema.parse(d.scopeId) })),
+    };
+  };
+
+  /**
+   * #37: a person's dependents as the erasure's receipt names them, from the `eraseAtDependents` rows written
+   * after `since` (the person's previous erasure at the scope, if any): the newest outcome per dependent scope,
+   * outstanding where the ledger still holds it. The rows carry the tenant, not the master scope, so a
+   * dependent reached for this person from another of the tenant's masters is named too.
+   */
+  const dependentsSince = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    subjectId: string,
+    since: string | undefined,
+    owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string }[],
+  ): Promise<DependentErasure[]> => {
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: 'eraseAtDependents', order: 'desc', limit: SHRED_STATUS_ROWS });
+    const newest = new Map<string, DependentErasure>();
+    for (const row of rows) {
+      if (since !== undefined && row.at <= since) break;
+      const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
+      if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
+      for (const d of after.dependents) {
+        const parsed = dependentErasure.safeParse(d);
+        if (parsed.success && !newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+      }
+    }
+    return [...newest.values()].map((d) => {
+      const open = owedDependents.find((o) => o.subjectId === subjectId && o.scopeId === d.scopeId);
+      return open ? { vertical: d.vertical, scopeId: d.scopeId, outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason } : d;
+    });
+  };
+
+  /** #37: whether the scope's key for the person is a tombstone, read through the subject-ordered pages of `listShreddedSubjects`. */
+  const hasTombstone = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string): Promise<boolean> => {
+    for (let cursor: string | undefined; ; ) {
+      const page = await c.var.admin.listShreddedSubjects(c.get('actor'), tenantId, scopeId, cursor);
+      if (page.subjects.includes(subjectId)) return true;
+      const last = page.subjects.at(-1);
+      // Subject-id order: once a page ends past the person, no later page holds them.
+      if (page.nextCursor === null || last === undefined || last > subjectId) return false;
+      cursor = page.nextCursor;
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    const owedNow = (await c.var.admin.owedErasures(c.get('actor'), tenantId)).erasures;
+    const ledgers = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    const owedNow = ledgers.erasures;
     const owed = owedNow.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
     if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
     const shreds = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS });
@@ -13456,8 +13527,56 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...f,
         outcome: owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) ? ('owed' as const) : ('erased' as const),
       }));
-      const receipt = subjectShredReceipt.parse({ ...(done.after as object), ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}) });
+      // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
+      // outcome per dependent, and outstanding where the ledger still holds it.
+      const dependents = await dependentsSince(c, tenantId, subjectId, previous?.at, ledgers.dependents);
+      const receipt = subjectShredReceipt.parse({
+        ...(done.after as object),
+        ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}),
+        ...(dependents.length > 0 ? { dependents } : {}),
+      });
+      // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it.
+      const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents);
+      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0) {
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
+      }
       return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
+    }
+    // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
+    // keeps those): an erasure ran here, and its receipt is what was lost.
+    // Not when the person's newest erasure here settled with the scope gone: that one erased nothing, and an
+    // older tombstone is the earlier erasure's, whose receipt is not this one's.
+    if (!(done && gone) && (await hasTombstone(c, tenantId, scopeId, subjectId))) {
+      const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents);
+      return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
+    }
+    // The record read above is the directory's admin log, which a directory restore replaces with the copy's:
+    // an erasure asked between the copy and the restore is not in it. Each restore says so, on the
+    // `(action, id)` index, read only when the answer would otherwise be `none`.
+    const restores = await c.var.admin.auditLog(c.get('actor'), { action: 'restoreDirectory', order: 'desc', limit: SHRED_STATUS_RESTORES });
+    // A gap that closed before this scope existed cannot hide an erasure of it: a scope provisioned after a
+    // restore has its provisionScope row written after it, which that restore cannot have taken. One whose
+    // provision row is older (in the copy, or older still) keeps every gap.
+    const [provisioned] = restores.length > 0
+      ? await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'provisionScope', order: 'desc', limit: 1 })
+      : [];
+    // Both have to be after the restore: a provision row alone is not enough, since one is written again when a
+    // missing directory row is re-created under the same id, and a scope minted inside a gap then looks new.
+    // The id's own time (a ULID's) is when the scope was minted, which no restore rewrites. A tie keeps the gap.
+    const minted = (() => {
+      try {
+        return ulidTime(scopeId);
+      } catch {
+        return null;
+      }
+    })();
+    const open = restores.filter((r) => !(provisioned && provisioned.at > r.at && minted !== null && minted > Date.parse(r.at)));
+    if (open.length > 0) {
+      const gaps = open.map((r) => {
+        const from = instant.safeParse((r.after as { capturedAt?: unknown } | null)?.capturedAt);
+        return { from: from.success ? from.data : null, to: instant.parse(r.at) };
+      });
+      return c.json({ state: 'unknown', gaps, note: SHRED_STATUS_UNKNOWN_NOTE } satisfies SubjectShredStatus);
     }
     return c.json({ state: 'none' } satisfies SubjectShredStatus);
   });

@@ -101,6 +101,36 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(status).toMatchObject({ state: 'done', receipt: { forks: want.map((f) => ({ ...f, outcome: 'erased' })), forkNotes: [FORK_NOT_SEARCHED_NOTE] } });
   });
 
+  it("says 'done' only once no fork and no dependent app is still owed, and names the dependents on the receipt", async () => {
+    const target = await scope();
+    const fork = await scope(target);
+    refusing.add(fork);
+    const subject = dataSubjectId.parse(ulid());
+    const res = await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    // A dependent app whose door did not answer: held and recorded outstanding, as the route's own try records it.
+    const dependent = { vertical: 'dep-app', scopeId: scopeId.parse(ulid()) };
+    await host.admin.holdDependentErasures!(staff, t, subject, [dependent]);
+    await host.admin.recordDependentErasures!(staff, t, subject, [{ ...dependent, outcome: 'outstanding', attempts: 1, error: 'no answer' }]);
+    const status = async () => (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+
+    expect(await status()).toMatchObject({
+      state: 'done-here',
+      stillOwed: { forks: [fork], dependents: [dependent] },
+      receipt: { forks: [{ scopeId: fork, outcome: 'owed' }], dependents: [{ ...dependent, outcome: 'outstanding' }] },
+    });
+    // The fork lands; the dependent is still owed.
+    refusing.delete(fork);
+    await app.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject) });
+    expect(await status()).toMatchObject({ state: 'done-here', stillOwed: { forks: [], dependents: [dependent] } });
+    // The dependent answers: nothing is left open, and the receipt says so of both.
+    await host.admin.recordDependentErasures!(staff, t, subject, [{ ...dependent, outcome: 'erased', logins: 1, seats: 1, attempts: 2 }]);
+    expect(await status()).toMatchObject({
+      state: 'done',
+      receipt: { forks: [{ scopeId: fork, outcome: 'erased' }], dependents: [{ ...dependent, outcome: 'erased', logins: 1 }] },
+    });
+  });
+
   it('holds the forks before the erased scope, so a hold that fails there leaves the forks owed and nothing erased', async () => {
     const target = await scope();
     const fork = await scope(target);
@@ -206,4 +236,25 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
     expect(status).toMatchObject({ state: 'done', receipt: { forks: [{ scopeId: later, archived: false, outcome: 'erased' }] } });
   });
+  it("names a fork still owed after a directory restore lost the receipt: the forks come from the owed ledger and the fork links", async () => {
+    const target = await scope();
+    const fork = await scope(target);
+    const other = await scope();
+    const copy = await host.admin.exportDirectory(staff);
+    refusing.add(fork);
+    refusing.add(other);
+    const subject = dataSubjectId.parse(ulid());
+    try {
+      expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+      // The same person owed at a scope that is no fork of the target: not the target's to name.
+      expect((await app.request(`/tenants/${t}/scopes/${other}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(202);
+      await host.admin.restoreDirectory(staff, copy);
+      const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      expect(status).toMatchObject({ state: 'erased', receipt: null, stillOwed: { forks: [fork], dependents: [] } });
+    } finally {
+      refusing.delete(fork);
+      refusing.delete(other);
+    }
+  });
+
 });

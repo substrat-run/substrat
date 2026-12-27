@@ -743,11 +743,53 @@ export const owedErasureList = z.object({
 });
 export type OwedErasureList = z.infer<typeof owedErasureList>;
 
-/** One erasure's status: owed (with its row), done (with the receipt the admin log holds), or neither. */
+/**
+ * What the status says when it finds no erasure but the directory was restored from a copy: an erasure
+ * asked between the copy and the restore is not in the record it reads.
+ */
+export const SHRED_STATUS_UNKNOWN_NOTE =
+  'no erasure of this person at this scope is in the record, but the record was restored from a copy: ' +
+  'an erasure asked between the time the copy was taken and the restore is not in it, so this record cannot say ' +
+  '(the newest 20 restores are named)';
+
+/**
+ * One erasure's status: owed (with its row), done (with the receipt the admin log holds), neither, or
+ * `unknown`: neither is recorded, and the directory was restored from a copy, so an erasure asked in a
+ * gap between a copy and its restore (`gaps`, newest first; `from` null where the restore named no copy
+ * time) is not in the record. Only gaps that close after the scope's own provision are named: a scope
+ * provisioned after a restore answers `none`. The gaps are the fleet's restore times, for staff only: the
+ * route is staff's, and they are not for a tenant or builder door.
+ */
+/**
+ * What an erasure still owes beyond its own scope, for one person: each fork of the scope still owed it,
+ * and each dependent app still owed it (the dependents' ledger is keyed by tenant and person, so a
+ * dependent owed for this person by an erasure at another of the tenant's masters is named too).
+ */
+export const subjectShredStillOwed = z.object({
+  forks: z.array(scopeId),
+  dependents: z.array(z.object({ vertical: verticalSlug, scopeId })),
+});
+export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
+
+/** What the status says when the record has no receipt but the scope's key for the person is a tombstone. */
+export const SHRED_STATUS_ERASED_NOTE =
+  "this person's key at this scope is recorded as destroyed, so an erasure ran here, but its receipt is not in the record " +
+  '(the record was restored from a copy, or the erasure predates receipts): its counts and time are not known';
+
 export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
+  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it. */
   z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
+  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at. */
+  z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed }),
+  /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */
+  z.object({ state: z.literal('erased'), receipt: z.null(), note: z.string(), stillOwed: subjectShredStillOwed }),
   z.object({ state: z.literal('none') }),
+  z.object({
+    state: z.literal('unknown'),
+    gaps: z.array(z.object({ from: instant.nullable(), to: instant })).min(1),
+    note: z.string(),
+  }),
 ]);
 export type SubjectShredStatus = z.infer<typeof subjectShredStatus>;
 
