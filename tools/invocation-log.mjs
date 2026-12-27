@@ -51,7 +51,7 @@ import { deployedEntryOf, invocationLogOffence } from '../packages/boundary-lint
 import { packageJson } from '../packages/create-substrat/project-files.js';
 import { TEMPLATE_LIST } from './template-sync.mjs';
 
-/** Where verticals live. The template is not a workspace member, so it is named directly. */
+/** Where verticals live. The template is not a workspace member, so `TEMPLATE_LIST` names it. */
 const ROOTS = ['demos', 'engines', 'apps'];
 
 /** A top-level Hono app, however it is typed. */

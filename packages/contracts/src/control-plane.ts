@@ -778,10 +778,14 @@ export const SHRED_STATUS_ERASED_NOTE =
 
 export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
-  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it. */
-  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
-  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at. */
-  z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed }),
+  /**
+   * Done here and nothing left open: no fork of the scope and no dependent app is still owed it. `note`
+   * (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events were
+   * not counted when they were not. Optional only so a status read before it parses.
+   */
+  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
+  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at. `note` as on `done`. */
+  z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed, note: z.string().optional() }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */
   z.object({ state: z.literal('erased'), receipt: z.null(), note: z.string(), stillOwed: subjectShredStillOwed }),
   z.object({ state: z.literal('none') }),
