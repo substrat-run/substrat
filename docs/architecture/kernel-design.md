@@ -1840,7 +1840,16 @@ twelfth once a module's own tables were, #2068):
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until
    backup retention rotates it out. Both are the ordinary limit of erasure against copies
-   that have left, not a defect in this mechanism — but neither may be described as erased.
+   that have left, not a defect in this mechanism — but neither may be described as erased. A copy
+   the platform keeps is reached (#37): a preview, a snapshot, or a copy of either, found by the
+   `forkedFrom` chain from the erased scope through a copy deleted between (its lineage read from the
+   admin log), archived ones included. Each is held as owed before the erased scope's own hold, so no
+   crash forgets it, tried once in the request, and finished by the owed pass. The search runs again once
+   the scope's redaction has landed, before its owed row settles, and, for an erasure owed first, again
+   when the pass lands it, before and after its redaction: a fork made in between is held too. The receipt names each
+   (`forks`, an outcome each, kept in their own `eraseAtForks` row and read as they stand now) and says
+   what was not searched (`forkNotes`): another tenant, and a scope loaded from a copy that records no
+   `forkedFrom`.
 4. **PITR rewinds everything.** A point-in-time recovery of a scope restores its state
    before the redaction, bounded by the PITR window, and nothing in it erases again. So a
    rewind across an erasure is refused (#37), whatever `force` says: when a subject erasure
@@ -1994,14 +2003,19 @@ twelfth once a module's own tables were, #2068):
     a fix starts over at 60 s, and logs each failed try with its count and wait; any call past the gap still tries at once. The next call, wake or
     restore finishes it. A
     mark whose load never ran is harmless: the pass over live rows already erased changes nothing.
-    A deployment built before the list existed answers without taking it, and the platform erases
-    each subject there through its erasure door after the load: that deployment loads into the
-    live scope, so the scope serves between its load and the erasure, and the receipt says
-    `erasuresAfterServing`. The stores run `substrat.erase` again; erase is idempotent, so a failed
+    A deployment built before the list existed answers without taking it; the platform then erases
+    each subject there through its erasure door right after the load, and the restore's answer counts
+    them in `erasuresAfterServing`. Promote a current version before restoring into such a deployment. The stores run `substrat.erase` again; erase is idempotent, so a failed
     call leaves the restore incomplete and the next attempt finishes it. A source in another
     tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
     file itself, sitting unread in the bucket, and a rewind, which is not a load (a rewind across an
     erasure is refused instead, limit 4).
+    Each scope logs every redaction it makes for a day (`ERASURE_LOG_WINDOW_MS`), and every load owes
+    the logged subjects in its own transaction, beside the restore's list. The direct erasure always
+    logs; a load's owed pass logs only where it changed rows, so the scope's last-erasure time stays
+    the real erasure's. An erasure that does not finish stays owed, and its retry redacts and logs
+    again. Let an erasure answer, or let the owed pass finish it, before restoring the scope it was
+    asked for.
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer

@@ -21,7 +21,7 @@ directoryRestoreSuite('adapter-sqlite', {
     const dir = mkdtempSync(join(tmpdir(), 'directory-restore-tables-'));
     const host = new SqliteScopeHost({ dir });
     return {
-      snapshot: async () => readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_continuation_') && t.name !== 'private_owed_scope_erasures'),
+      snapshot: async () => readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_continuation_') && t.name !== 'private_owed_scope_erasures' && t.name !== 'private_scope_erasure_log'),
       restore: (tables) => host.admin.restoreDirectory(staff, { capturedAt: '2026-09-29T00:00:00.000Z', tables }),
       restorePaged: (pages) =>
         host.admin.restoreDirectoryPaged!(staff, {
@@ -52,6 +52,8 @@ it.each(['whole', 'paged'] as const)('the erasures a load left a scope owing out
   try {
     const directory = (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown; all(...a: unknown[]): unknown[] } } }).directory;
     directory.prepare('INSERT INTO private_owed_scope_erasures (scope_id, subject_id, owed_at) VALUES (?, ?, ?)').run('scope-a', 'subject-a', '2026-09-20T00:00:00.000Z');
+    // And the scope's recent erasures (#37), which every load into it owes.
+    directory.prepare('INSERT INTO private_scope_erasure_log (scope_id, subject_id, at) VALUES (?, ?, ?)').run('scope-a', 'subject-b', '2026-09-21T00:00:00.000Z');
     const tables = readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_'));
     if (how === 'whole') await host.admin.restoreDirectory(staff, { capturedAt: '2026-09-29T00:00:00.000Z', tables });
     else {
@@ -65,6 +67,9 @@ it.each(['whole', 'paged'] as const)('the erasures a load left a scope owing out
     }
     expect(directory.prepare('SELECT scope_id, subject_id, owed_at FROM private_owed_scope_erasures').all()).toEqual([
       { scope_id: 'scope-a', subject_id: 'subject-a', owed_at: '2026-09-20T00:00:00.000Z' },
+    ]);
+    expect(directory.prepare('SELECT scope_id, subject_id, at FROM private_scope_erasure_log').all()).toEqual([
+      { scope_id: 'scope-a', subject_id: 'subject-b', at: '2026-09-21T00:00:00.000Z' },
     ]);
   } finally {
     await host.close();

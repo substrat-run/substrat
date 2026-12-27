@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus } from '@substrat-run/contracts';
+import { ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredOwed, type SubjectShredStatus, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
@@ -229,6 +229,39 @@ describe('a subject erasure the platform owes (#37)', () => {
       db.prepare(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`).run(scoped);
       db.close();
     }
+  });
+
+  it('answers unknown, not none, once the directory was restored from a copy older than the erasure', async () => {
+    deployment.state = 'reachable';
+    const subject = dataSubjectId.parse(ulid());
+    const copy = await host.admin.exportDirectory(staff);
+    expect((await shred(subject)).status).toBe(200);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
+    await host.admin.restoreDirectory(staff, copy);
+    // The receipt went with the restore, but the key's tombstone was kept: erased, receipt lost.
+    expect(await status(subject)).toEqual({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed: { forks: [], dependents: [] } });
+    // A person never erased here: nothing in the record, which a restore may have emptied.
+    expect(await status(dataSubjectId.parse(ulid()))).toEqual({
+      state: 'unknown',
+      gaps: [{ from: copy.capturedAt, to: expect.any(String) }],
+      note: SHRED_STATUS_UNKNOWN_NOTE,
+    });
+    // An erasure asked after the restore is in the record again.
+    expect((await shred(subject)).status).toBe(200);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
+    // A scope provisioned after the restore had no erasure in its gap: none, not unknown.
+    const later = scopeId.parse(ulid());
+    const scopeRow = (await host.admin.listScopes(staff, { tenantId: t })).find((s) => s.id === scoped)!;
+    await host.provisionScope(staff, { tenantId: t, scopeId: later, vertical: scopeRow.vertical! });
+    const fresh = await (await app.request(`/tenants/${t}/scopes/${later}/subjects/${dataSubjectId.parse(ulid())}/shred`, { headers: auth })).json();
+    expect(fresh).toEqual({ state: 'none' });
+    // A scope minted inside the gap whose directory row is re-created after the restore: its provision row is
+    // new, but its id says it existed in the gap, so the gap stays.
+    // ulid() is monotonic and never mints an earlier time, so the in-gap id is the floor of that millisecond.
+    const inGap = scopeId.parse(ulidFloor(Date.parse(copy.capturedAt) + 1));
+    await host.provisionScope(staff, { tenantId: t, scopeId: inGap, vertical: scopeRow.vertical! });
+    const reborn = await (await app.request(`/tenants/${t}/scopes/${inGap}/subjects/${dataSubjectId.parse(ulid())}/shred`, { headers: auth })).json();
+    expect(reborn).toMatchObject({ state: 'unknown', gaps: [{ from: copy.capturedAt }] });
   });
 
   it('keeps ids alone: the row has no column beyond what is owed', async () => {
