@@ -97,4 +97,24 @@ describe('<sub-filter-bar>', () => {
     const { el } = await bar({ searchViews: ['all'] });
     expect(root(el).querySelector('wa-input')).toBeNull();
   });
+
+  it('does not drop what was typed on after a send when the owner, answering later, hands the sent term back', async () => {
+    const { el, sent } = await bar({ debounce: 60 });
+    // An owner that applies a change a moment later, as a store or the URL does.
+    el.addEventListener('sub-filter-change', (e) => {
+      const { query } = (e as CustomEvent<{ query: TableQuery }>).detail;
+      setTimeout(() => (el.query = query), 20);
+    });
+    typed(el, 'ab');
+    await flush(65);
+    expect(sent.map((s) => s.change)).toEqual([{ kind: 'search', q: 'ab' }]);
+    typed(el, 'abc');
+    await flush(30);
+    // The echo of 'ab' has landed by now; 'abc' is still on its way, and still in the field.
+    expect(((el.query as TableQuery).q)).toBe('ab');
+    await el.updateComplete;
+    expect((root(el).querySelector('wa-input') as HTMLElement & { value: string }).value).toBe('abc');
+    await flush(60);
+    expect(sent.map((s) => (s.change as { q?: string }).q)).toEqual(['ab', 'abc']);
+  });
 });

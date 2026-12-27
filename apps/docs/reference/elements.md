@@ -475,11 +475,11 @@ bar.addEventListener('sub-filter-change', (e) => {
 
 - **Who owns the state: whoever holds the query.** The bar keeps none. It draws the `query` it is given,
   and a change is `sub-filter-change` `{ query, change }`, carrying the *next* query for the owner to
-  apply (`change` is `{ kind: 'view' | 'filter' | 'search' | 'clear', … }`). Giving the owner's value
+  apply (`change` is `{ kind: 'view' | 'filter' | 'search' | 'clear', … }`; the event neither bubbles nor is composed, so listen on the bar itself). Giving the owner's value
   back is the whole contract, so a bar and a table bound to one query cannot fight: there is one value,
   and an echo of it changes nothing. A table inside a screen takes the same `query` property after its
   first read and applies only what differs. The one thing the bar holds is a term still being typed,
-  sent after `debounce` (250 ms) and dropped if the query changes under it.
+  sent after `debounce` (250 ms) and dropped if the term in the query changes under it. The owner handing back the term just sent is not a change, so an owner that answers later (a store, the URL) loses nothing typed in between.
 - Inside `<sub-entity-table>` the table is the owner: its toolbar is this bar over its model's query,
   and the bar's event stays inside the table. A screen hears the table's own `sub-query-change`.
 - `views` (a switch from two up), `filters` (a select each) and `searchable` (the read has a search;

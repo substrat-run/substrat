@@ -9,8 +9,9 @@
  * event carrying the NEXT query for the owner to apply (`sub-filter-change`, `{ query, change }`).
  * Applying it and giving it back is the whole contract, so two things bound to one query cannot
  * fight: there is one value, and an echo of it changes nothing. The one thing the bar holds is a
- * term still being typed; it is sent after `debounce` ms, and dropped if the query changes under it
- * (a search cleared elsewhere, a different view).
+ * term still being typed; it is sent after `debounce` ms, and dropped if the term in the query changes
+ * under it (a search cleared or replaced elsewhere). The owner handing back the term the bar just sent
+ * is not a change, so an owner that answers later (a store, the URL) loses nothing typed in between.
  *   - `<sub-entity-table>` is the owner of its own query: its toolbar is this bar, handed its model's
  *     query. A screen that shares one query between a table and a bar hands both the same value and
  *     applies `sub-filter-change` to it (the table takes a changed `query` property too).
@@ -26,8 +27,8 @@
  * `searching` — set it when the owner knows better than the term does (the table does, from its
  * read's mode); unset, a term of `min-search` letters in a searchable view is a search.
  * Events: `sub-filter-change` `{ query, change }`; `change` is `{ kind: 'view' | 'filter' |
- * 'search' | 'clear', … }`. Not composed, so a bar inside another element's shadow root is heard
- * by that element alone.
+ * 'search' | 'clear', … }`. It neither bubbles nor is composed: listen on the bar itself, and a bar
+ * inside another element's shadow root is heard by that element alone.
  * Methods: `cancel()` drops a term still being typed.
  *
  * ## Words
@@ -109,6 +110,10 @@ export class SubFilterBar<S extends string = string> extends SubstratElement {
   readonly #translations = new LabelsController<FilterBarLabels>(this, PREFIX, FILTER_BAR_LABELS, SHARED);
   #timer: ReturnType<typeof setTimeout> | undefined;
   #seenQ = '';
+  /** The term being typed, shown in the field until it is sent: the owner's older echo must not overwrite it. */
+  #typed = '';
+  /** The last term sent, so the owner handing it back is an echo, not a change under the person's hands. */
+  #sent: string | undefined;
 
   constructor() {
     super();
@@ -142,10 +147,15 @@ export class SubFilterBar<S extends string = string> extends SubstratElement {
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
     // The owner's query is the truth: a term the owner no longer has is not sent after it.
+    // Its echo of what the bar sent is not a change: with an owner that answers later (a store, the URL)
+    // the person may have typed on since.
     const q = this.#query.q;
     if (q !== this.#seenQ) {
       this.#seenQ = q;
-      this.cancel();
+      if (q !== this.#sent) {
+        this.cancel();
+        this.#sent = undefined;
+      }
     }
   }
 
@@ -166,8 +176,10 @@ export class SubFilterBar<S extends string = string> extends SubstratElement {
   #onSearch(e: Event): void {
     const q = (e.target as HTMLInputElement).value ?? '';
     this.cancel();
+    this.#typed = q;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
+      this.#sent = q;
       this.#send({ kind: 'search', q });
     }, this.debounce);
   }
@@ -237,7 +249,7 @@ export class SubFilterBar<S extends string = string> extends SubstratElement {
           type="search"
           with-clear
           placeholder=${this.searchLabel ?? words.search}
-          .value=${query.q}
+          .value=${this.#timer !== undefined ? this.#typed : query.q}
           @input=${(e: Event) => this.#onSearch(e)}
         >
           <span slot="label" class="vh">${this.searchLabel ?? words.search}</span>
