@@ -1852,13 +1852,23 @@ export const SWEEP_RUNS_KIND = 'sweep-runs';
 
 /**
  * How many `sweep-runs` intents may sit pending in one scope before the sweeper
- * DROPS the next report instead of enqueuing it. Telemetry gets its own low
- * sub-cap so it can never starve the shared 32-slot journal a
- * `provision-sibling` needs — and a drop is silent by design: a pass must never
- * fail, or even slow, because its record could not be queued. The next drained
- * pass reports again, and the gap reads as exactly what it was.
+ * DROPS the next report instead of enqueuing it. Telemetry has a room of its own,
+ * apart from the module intents' `MAX_PENDING_PLATFORM_REQUESTS`: a report never
+ * takes a place a `provision-sibling` needs, and a scope whose module intents fill
+ * theirs still reports how its schedules ran. A drop is silent by design: a pass
+ * must never fail, or even slow, because its record could not be queued. The next
+ * drained pass reports again, and the gap reads as exactly what it was.
  */
 export const MAX_PENDING_SWEEP_RUNS = 8;
+
+/**
+ * How long a scope may hold back a schedule's idle ok runs (`idle` on a sweep-runs entry) after the
+ * last row it filed for that schedule: at most one row per this window per schedule while nothing
+ * changes. Under the dashboard's readers, which take a schedule's last run and the sweeper's liveness
+ * from these rows: overdue is judged at the last row plus the cadence plus `SWEEP_WINDOW_MINUTES`, and
+ * silence at 32 minutes, so a row at least this often, plus a pass, keeps both true.
+ */
+export const SWEEP_IDLE_HOLD_MS = 10 * 60_000;
 
 /**
  * How long a freshness verdict may go unrecorded before the evaluator writes a
@@ -1912,6 +1922,13 @@ export const sweepRunsPayload = z.object({
           observedAt: instant.nullable().optional(),
           error: z.string().nullable().optional(),
           elapsedMs: z.number().int().nonnegative().nullable().optional(),
+          /**
+           * A schedule run that went ok and did nothing: emitted no event and asked the platform for
+           * nothing. The scope that files the report may hold it back instead of filing a row for each
+           * (`SWEEP_IDLE_HOLD_MS`). Only the sender's word to the scope: the scope removes it before the
+           * report is filed, so a control plane never sees it.
+           */
+          idle: z.literal(true).optional(),
         })
         .superRefine((e, ctx) => {
           // The identity field follows the kind: a schedule entry names its
@@ -1957,6 +1974,14 @@ export const sweepRunsPayload = z.object({
     )
     .min(1)
     .max(64),
+  /**
+   * The liveness pulse of a whole script's pass, in the one report that carries it: the scopes the sweeper
+   * reached that had nothing due, each with the schedule operation a stamp is named by. Not rows: the
+   * drain holds each as the scope's pulse stamp. A scope the sweeper did not reach is not named, so one it
+   * has lost still ages to silent. Optional, and an older drain that does not know it ignores it: the
+   * `entries` of such a report carry the one scope's own pulse as before.
+   */
+  pulses: z.array(z.object({ scopeId, operation: z.string().min(1) })).max(1000).optional(),
 });
 export type SweepRunsPayload = z.infer<typeof sweepRunsPayload>;
 

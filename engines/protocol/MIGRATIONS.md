@@ -18,3 +18,4 @@ once it is on the base branch: add a new migration instead.
 | @substrat-run/engine-protocol | 0005-party-contact | `258f0967fc59836cf4a80d8751a3eeeb17f2dcabbb1080d261e1cd98daf7df4f` |
 | @substrat-run/engine-protocol | 0006-by-instance-indexes | `681587d990d0a2b423ede21f2329c15ae5bbf2767944c1bd2be2a43ac7a004d2` |
 | @substrat-run/engine-protocol | 0007-party-sign-order | `ac178f3735c22601f9d2550b8a0b35f788b33e2b7cbc53ac111f1d7313780062` |
+| @substrat-run/engine-protocol | 0008-reminded-at | `f7e38001e57781ece1991453c953a34f1fb8c75bccae564b705a16537ce8ef81` |

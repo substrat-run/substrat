@@ -373,7 +373,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
+import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -392,7 +392,7 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readGatedCaller, type GatedCallerAnswer } from './gated-caller.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
-import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
+import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, NOT_MIRRORED, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
 import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, tenantClaimKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
@@ -764,6 +764,7 @@ import {
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
 import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
+import { platformAccessPairs, type AccessPairs } from './platform-access-pairs.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
@@ -1364,6 +1365,8 @@ export interface SweepRunRow {
   /** #1840: a `platform-request` row's drain totals, as JSON text. NULL on every other kind. */
   platform_requests: string | null;
   at: string;
+  /** The sender's `mayRepeat` (kernel `SweepRunInput`): never stored, read by `recordSweepRunIn`'s repeat rule. */
+  may_repeat?: boolean;
 }
 
 /** The sweep-run filter, flattened for the RPC hop (#1232). */
@@ -1981,7 +1984,6 @@ const DIRECTORY_DDL = `
     drained_at   TEXT,
     at           TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
   CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
   -- Per-subject encryption keys (#37). In the DIRECTORY, never in the scope DO whose rows
   -- they protect: these keys seal PII inside platform-retained COPIES of a scope, so a key
@@ -2258,6 +2260,12 @@ const DIRECTORY_DDL = `
  * Checked at module load: it is a constant, so a drift is a build that never works rather
  * than a directory that quietly skips or double-runs a statement.
  */
+/**
+ * K-73: the access log's index by actor, dropped (`ensureDirectoryColumns`, and each directory object's
+ * schema): no read outside the tests filtered on it, and every log row paid an entry in it.
+ */
+export const ACCESS_LOG_ACTOR_INDEX_DROP = 'DROP INDEX IF EXISTS _substrat_access_log_actor';
+
 export const DIRECTORY_DDL_PLAN = assertDirectoryDdlPlan(planDirectoryDdl(DIRECTORY_DDL));
 
 /** The scope columns added after the directory's first shape shipped. */
@@ -2672,10 +2680,15 @@ const closedForDelete = (err: unknown): boolean => err instanceof Error && err.m
 /** The part of a delete's lease it keeps in hand: a sixth, so 10 s of the production minute. */
 const installCloseMarginMs = (leaseMs: number): number => Math.ceil(leaseMs / 6);
 
+/** `TENANT_RETENTION_DAYS`: a whole number of days, `0` included (its reap is the tenant's own, Art. 17); the kernel's one reading of a window. */
+const tenantDays = retentionWindowDays;
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
   private readonly objectWork: PlatformObjectWork | undefined;
+  /** Whose reads the access rows record, per (who, method) and window (`platform-access-pairs.ts`); none without the dataset. */
+  private readonly accessPairs: AccessPairs | undefined;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
   private readonly kernelSql: ReturnType<typeof switchSqlOver>;
   /** Settles once the constructor's #1764 backfill check has run (awaited by the tests). */
@@ -2804,10 +2817,11 @@ export class ControlPlaneDO extends DurableObject {
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
     const raw = Reflect.get(this.env as object, setting) as string | undefined;
-    if (!raw?.trim()) return undefined;
-    const days = Number(raw);
+    // The scope window is the kernel's one reading of it: a day at least, since its sweep takes no copy.
+    const days = setting === 'SCOPE_RETENTION_DAYS' ? scopeRetentionDays(raw) : tenantDays(raw);
+    if (days === undefined) return undefined;
     const dueAt = at + days * 86_400_000;
-    return Number.isInteger(days) && days >= 0 && dueAt <= 8.64e15 ? dueAt : undefined;
+    return dueAt <= 8.64e15 ? dueAt : undefined;
   }
 
   private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
@@ -2823,6 +2837,7 @@ export class ControlPlaneDO extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.objectWork = platformObjectWork(ctx, env, 'ControlPlaneDO');
+    this.accessPairs = platformAccessPairs(ctx, env, 'ControlPlaneDO');
     this.sql = this.objectWork?.sql ?? ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
@@ -3056,7 +3071,7 @@ export class ControlPlaneDO extends DurableObject {
   /** Staff can read whether a flip on currently passes the gate without attempting it. */
   async directoryCutoverPreflight(tenantId: string): Promise<CutoverPreflight> {
     if (!this.directoryCutover) {
-      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
+      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound', notMirrored: NOT_MIRRORED };
     }
     return this.directoryCutover.preflight(tenantId);
   }
@@ -4027,6 +4042,10 @@ export class ControlPlaneDO extends DurableObject {
     // external-account leg so one tenant can hold the same provider under
     // several accounts. Existing rows always satisfy the wider key.
     this.sql.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: the access log's index by actor served only a filtered read tests make; the drain to R2
+    // reads by primary key. Each log row paid an index entry for it, at rest several thousand an hour.
+    // Added back by restoring the CREATE in the DDL above (it rebuilds from the rows on the next construction).
+    this.sql.exec(ACCESS_LOG_ACTOR_INDEX_DROP);
     for (const ddl of SCOPE_COLUMNS_ADDED) {
       this.addColumn('scopes', ddl);
     }
@@ -11071,6 +11090,8 @@ export class ControlPlaneDO extends DurableObject {
       entry.onBehalfOf == null ? null : JSON.stringify(entry.onBehalfOf),
       entry.at,
     );
+    // Every access row passes here: a host's call, a summary's row, and the rows another method writes itself.
+    this.accessPairs?.note(entry.actor, entry.method);
   }
 
   accessLog(query: {
@@ -11952,6 +11973,54 @@ export class ControlPlaneDO extends DurableObject {
     // An upstream handle is resolved here, where the staff rows are, and the object is asked by references.
     const references = query.reference && query.referenceInText === true ? upstreamReferencesIn(this.sql, query.reference) : undefined;
     return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
+  }
+
+  /**
+   * A script's whole liveness pulse in one call: each named scope the directory holds gets the row a pulse of
+   * its own would (`recordSweepRunIn` holds it back while the scope's newest is young), so a tenant cut over
+   * keeps its own object's rows. The list is the sender's word and is judged here: a scope is vouched for only
+   * when the SAME script serves it as serves the scope whose queue carried the report (one script serves
+   * all of its tenants, and no other copy's scopes), and `at` is never later than now, so a forged
+   * future time cannot hold off the honest pulses behind it. A scope of another vertical or version, a reaped
+   * or an unknown one is passed over.
+   */
+  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
+    if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+    // "The same script" is the one that SERVES the scope (`readRoute`'s own expression), not the version the
+    // scope is bound to: on a shared serving script a scope runs the served version whatever its binding
+    // says, and other tenants of a listed app keep older bindings.
+    const SCRIPT = 'COALESCE(s.serving_ref, vv.deployment_ref)';
+    const carrier = this.sql
+      .exec(
+        `SELECT s.vertical AS vertical, ${SCRIPT} AS script FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id WHERE s.scope_id = ? AND s.status <> 'reaped'`,
+        input.carrierScopeId,
+      )
+      .toArray()[0] as unknown as { vertical: string | null; script: string | null } | undefined;
+    if (!carrier || carrier.vertical !== input.vertical || carrier.script === null) return { held: 0 };
+    const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
+    const scopes = this.sql
+      .exec(
+        `SELECT s.scope_id AS scope_id, s.tenant_id AS tenant_id FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+          WHERE s.scope_id IN (SELECT value FROM json_each(?)) AND s.vertical = ? AND ${SCRIPT} = ? AND s.status <> 'reaped'`,
+        JSON.stringify([...operations.keys()]),
+        input.vertical,
+        carrier.script,
+      )
+      .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    // The time is the earliest of what the report says, when its request was made, and now: a report cannot
+    // stamp a time that holds off the pulses behind it.
+    const now = new Date().toISOString();
+    const at = [input.at, input.requestedAt, now].reduce((a, b) => (b < a ? b : a));
+    if (scopes.length < operations.size) console.warn(JSON.stringify({ msg: 'directory: a sweep report named scopes its own script does not serve', named: operations.size, dropped: operations.size - scopes.length }));
+    for (const s of scopes) {
+      const operation = operations.get(s.scope_id)!;
+      await this.recordSweepRun({
+        id: ulid(), kind: 'schedule', unit: `${s.scope_id}:${operation}`, outcome: 'skipped', tenant_id: s.tenant_id, scope_id: s.scope_id,
+        vertical: input.vertical, version: input.version, operation, connection_id: null, error: null, elapsed_ms: null,
+        request_id: null, event_type: null, observed_at: null, platform_requests: null, at,
+      });
+    }
+    return { held: scopes.length };
   }
 
   recordSweepRun(row: SweepRunRow): void | Promise<void> {

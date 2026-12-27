@@ -11,6 +11,7 @@ import {
   resolvedInsideRoot,
   sourceUploadExpiry,
   sourceUploadKey,
+  type SourceUploadFolder,
   sourceUploadLinkHeaders,
   sourceUploadPartSize,
   sourceUploadPartsRefusal,
@@ -34,6 +35,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { connectionUsableBy, type ScopeHost } from '@substrat-run/kernel';
+import { sourceConnectionLive } from './source-connection-live.js';
 import { effectScope } from './connection-binding-relay.js';
 import type { SourceInstallCap } from './source-item-presign.js';
 import type { SourceUploadPrepared } from './vertical-connectors.js';
@@ -100,6 +102,7 @@ const CODE_OF: Record<SourceUploadRefusal, 'forbidden' | 'conflict' | 'not_found
   source_type_refused: 'validation_failed',
   source_item_exists: 'conflict',
   source_upload_incomplete: 'conflict',
+  source_upload_folder_changed: 'conflict',
   source_disconnected: 'forbidden',
   source_presign_unsupported: 'conflict',
   source_item_gone: 'not_found',
@@ -108,7 +111,9 @@ const CODE_OF: Record<SourceUploadRefusal, 'forbidden' | 'conflict' | 'not_found
 };
 
 const SAID: Record<SourceUploadRefusal, string> = {
-  source_write_refused: 'this folder is connected to read only; its owner has not allowed uploads to it',
+  // #4315: where uploads are allowed, and why a new key ended them, so nobody is left guessing.
+  source_write_refused:
+    "this folder is connected to read only. Uploads are allowed when the connection's key is entered on the platform's credential form, in the space the connection belongs to; a new key sets every folder of the connection back to read, a shared one's in other spaces included",
   source_upload_refused: 'source upload refused: the proof is not a live one this scope minted for this upload',
   source_upload_expired: 'the upload has ended, or passed its life; start it again',
   source_name_refused: 'the directory or the name is not one the platform writes',
@@ -116,6 +121,7 @@ const SAID: Record<SourceUploadRefusal, string> = {
   source_type_refused: 'the file type is not one this app uploads',
   source_item_exists: 'a file of that name is already in the folder',
   source_upload_incomplete: 'what arrived is not the whole file; send the missing parts and complete again',
+  source_upload_folder_changed: 'the upload completes only into the folder it was started for; it is still open, and may be aborted',
   source_disconnected: 'the storage connection is not live or not bound to this scope',
   source_presign_unsupported: "the storage's connector cannot take uploads from a browser",
   source_item_gone: 'the file did not land inside the connected folder',
@@ -160,6 +166,11 @@ async function writeRecord(host: ScopeHost, connection: Connection, record: Sour
 type Ready = Extract<SourceUploadPrepared, { ok: true }>;
 
 /** The item id of `key` relative to the bound folder, as every other change of the binding names it. */
+/** Whether `key` is under the binding's root prefix (any key, when the prefix is empty). */
+function keyInsideRoot(root: FileSourceRoot, key: string): boolean {
+  return root.prefix === '' || key.startsWith(`${root.prefix}/`);
+}
+
 function itemIdOf(root: FileSourceRoot, key: string): string {
   return root.prefix === '' ? key : key.slice(root.prefix.length + 1);
 }
@@ -221,7 +232,7 @@ export async function relaySourceUpload<S extends SourceUploadStep>(
     throw sourceUploadRefusal(reason);
   };
 
-  if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
+  if (!sourceConnectionLive(connection) || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.uploader(connection, scope.id);
   if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
@@ -239,7 +250,7 @@ export async function relaySourceUpload<S extends SourceUploadStep>(
     case 'status':
       return (await status(run, record)) as SourceUploadRelayResult<S>;
     case 'complete':
-      return (await complete(run, record, input.etags as { number: number; etag: string }[] | undefined)) as SourceUploadRelayResult<S>;
+      return (await complete(run, record, input.etags as { number: number; etag: string }[] | undefined, input.folder as SourceUploadFolder | undefined)) as SourceUploadRelayResult<S>;
     default:
       return (await abort(run, record)) as SourceUploadRelayResult<S>;
   }
@@ -415,8 +426,17 @@ async function listParts(run: Run, record: SourceUploadRecord): Promise<{ number
   return answer.parts;
 }
 
-async function complete(run: Run, record: SourceUploadRecord, etags: { number: number; etag: string }[] | undefined): Promise<SourceUploadRelayResult<'complete'>> {
+async function complete(run: Run, record: SourceUploadRecord, etags: { number: number; etag: string }[] | undefined, folder: SourceUploadFolder | undefined): Promise<SourceUploadRelayResult<'complete'>> {
   const { prepared } = run;
+  // The upload completes only into the folder it was started for, judged before the provider is asked
+  // (§5.3): the key stays inside the root the binding names now, and, when the app names the folder, it is
+  // the key that folder builds. A refusal leaves the session open: nothing is aborted.
+  if (!keyInsideRoot(run.root, record.key)) return run.refuse(SOURCE_UPLOAD_REASON.folderChanged);
+  if (folder !== undefined) {
+    const own = sourceUploadKey(run.root, folder.directory, folder.name);
+    const renamed = sourceUploadKey(run.root, folder.directory, renamedSourceUploadName(folder.name, record.sessionId));
+    if (record.key !== own && record.key !== renamed) return run.refuse(SOURCE_UPLOAD_REASON.folderChanged);
+  }
   let resolved: ResolvedItem;
   if (record.plan.kind === 'single' || record.uploadId === null) {
     // The `PUT` itself was the write: a `HEAD` says whether the whole file is there.
@@ -650,7 +670,7 @@ export async function endSourceUploads(
   const open: { connection: Connection; record: SourceUploadRecord }[] = [];
   try {
     const connections = (await deps.host.admin.listConnections(deps.actor, { tenantId: ending.tenantId })).filter(
-      (c) => c.status === 'active' && isVerticalConnectorProvider(c.provider) && (ending.connectionId === undefined || c.id === ending.connectionId),
+      (c) => sourceConnectionLive(c) && isVerticalConnectorProvider(c.provider) && (ending.connectionId === undefined || c.id === ending.connectionId),
     );
     for (const connection of connections) {
       for (const row of await deps.host.admin.listConnectorState(connection.id, SOURCE_UPLOAD_RECORD_PREFIX, { tenantId: connection.tenantId })) {

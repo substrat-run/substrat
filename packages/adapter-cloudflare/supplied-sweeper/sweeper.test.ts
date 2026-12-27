@@ -14,7 +14,7 @@
  */
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { principalId, schedulePulseDue, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweepOutcome, type ScopeSweepReport } from '../src/scope-sweeper-do.js';
@@ -93,9 +93,16 @@ describe('the platform-supplied sweeper runs a vertical that wires none (#1902)'
         };
         try {
           const report = asReport(await (instance as unknown as SweeperStub).sweepNow());
+          // The second pass finds the scope idle. In the first minutes of every ten it reports the script's
+          // pulse, into this scope (the only carrier) and kicks its drain: a second kick, once a window.
+          // Whether it does depends on the clock the pass reads, so the test says which window it ran in. Neither
+          // the clock nor the switch can be set from here: the sweeper runs as the platform entry ships it
+          // (`scriptPulse: () => true`) and reads the runner's own time, so each run proves the half it is in;
+          // `test/sweep-net.test.ts` owns the pulse itself, with its clock and switch both set.
+          const inWindow = schedulePulseDue(Date.now());
           const next = asReport(await (instance as unknown as SweeperStub).sweepNow());
-          await vi.waitFor(() => expect(calls).toHaveLength(1));
-          return { report, next, calls };
+          await vi.waitFor(() => expect(calls).toHaveLength(inWindow ? 2 : 1));
+          return { report, next, calls: calls.slice(0, 1) };
         } finally {
           globalThis.fetch = originalFetch;
         }

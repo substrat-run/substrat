@@ -178,6 +178,8 @@ jobs:
         env:
           SUBSTRAT_SERVICE_TOKEN: ${{ secrets.SUBSTRAT_SERVICE_TOKEN }}
           SUBSTRAT_CP_URL: https://console.substrat.net/api
+          # A builder held for this version (tools/builder-hold.mjs) stops this step at once.
+          BUILDER_DEPLOY_HELD_FOR: ${{ vars.BUILDER_DEPLOY_HELD_FOR }}
         run: node tools/builder-toolchain-wait.mjs --attempts 90 --interval-ms 30000
       - name: Release to prod
         env:

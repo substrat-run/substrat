@@ -1,7 +1,8 @@
-import type { EntityGrantShape, FacetMoveRunProgress, RoleDefinition } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
+import { MIGRATION_PROOF_KEY, parseProofStamp, proofDigestInput, proofHolds, type MigrationProofStamp } from './migration-proof.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   PRODUCTION_ENVIRONMENT,
@@ -36,9 +37,11 @@ import {
   tenantId as tenantIdOf,
   platformRequestInput,
   platformRequestId,
-  MAX_PENDING_PLATFORM_REQUESTS,
   MAX_PENDING_SWEEP_RUNS,
+  SWEEP_IDLE_HOLD_MS,
   SWEEP_RUNS_KIND,
+  sweepRunsPayload,
+  type SweepRunsPayload,
   type DomainEvent,
   type DomainEventInput,
   type PlatformRequestInput,
@@ -208,6 +211,14 @@ import {
   rowSequencesOf,
   outboxSubscribersOf,
   pruneDrainedOutbox,
+  prunableOutbox,
+  outboxPruneHourStart,
+  outboxPruneLapOpen,
+  outboxPruneSummaryOf,
+  outboxSubscriberDigest,
+  OUTBOX_PRUNE_BATCH,
+  OUTBOX_RETENTION_DAYS,
+  type OutboxPruneAlarmAnswer,
   type SwitchedOff,
   type PeerGrantsRow,
   type SystemGrantsEntry,
@@ -261,6 +272,7 @@ import {
   migrationFailedError,
   migrationSetDivergence,
   migrationSteps,
+  migrationDigest,
   planMigrations,
   type MigrationStep,
   // #2993 part 3: the scope's type, recorded here and read at wake, decides which modules it runs.
@@ -297,6 +309,8 @@ import {
   isWireNonceWrite,
   type WireNonceClaim,
   type WireNonceMemo,
+  executorWalks,
+  readDueExecutorRows,
   clearOrphanSweepLicence,
   condemnLicensedOrphanAttachments,
   consumeOrphanSweepLicence,
@@ -488,9 +502,21 @@ import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_STALLS,
+  FACET_MOVE_STALL_MS,
+  FacetMoveStalled,
+  facetMoveStalledFor,
+  noteFacetMoveStopped,
   FACET_ROLLBACK_KEY,
+  FACET_ROLLBACK_REQUEST_KEY,
+  FACET_ROUTE_BY_WAKE_KEY,
   type FacetRollbackFence,
+  type FacetRollbackRequest,
+  type FacetRollbackRequestAnswer,
+  type FacetRollbackWithdrawn,
+  facetRollbackDueAt,
   type RouteBackRefusal,
+  type ServeCallOptions,
+  ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -503,6 +529,8 @@ import {
   copyAndSeal,
   facetMoveBackoffMs,
   FacetMoveClaimLost,
+  FacetMoveError,
+  definiteMoveFailure,
   FacetMovePaused,
   FACET_MOVE_MAX_COPIED_TRIES,
   FACET_MOVE_OBJECT_LIMIT_BYTES,
@@ -514,6 +542,8 @@ import {
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
   FACET_MOVE_CALL_HOLD_MS,
+  FACET_ROUTE_BACK_PENDING,
+  FACET_ROUTE_BACK_WAIT_MS,
   facetMoveDueAt,
   lifecycleKey,
   stalledOnce,
@@ -534,7 +564,7 @@ import {
 import { CallDoor } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
-import { reconcileOnWake } from './reconcile-on-wake.js';
+import { RECONCILE_ASKED_KEY, reconcileOnWake } from './reconcile-on-wake.js';
 import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import { tableExists } from './table-exists.js';
@@ -687,8 +717,11 @@ import {
   pausedUntilAt,
   purgeHeldBy,
   type PurgeGateFacts,
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
@@ -805,6 +838,7 @@ import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSett
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
+import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -838,9 +872,10 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
-import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
+import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
@@ -1008,6 +1043,20 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+
+/**
+ * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it
+ * (`SWEEP_IDLE_HOLD_MS`). Written only when a row is filed, so a held run writes nothing: the run itself
+ * is in `_substrat_schedule_state.last_run_at`. Store-local, as the alarm's state is: a dump never
+ * carries it, so a copy files its first run.
+ */
+export const LAST_FILED_PREFIX = 'substrat:last-filed:';
+export interface LastFiled {
+  /** When the row was filed (ms). */
+  at: number;
+  outcome: string;
+  version: string | null;
+}
 /**
  * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
  * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
@@ -1118,6 +1167,31 @@ export interface DueScheduleGate {
   readonly overdue?: true;
   /** To the scope's alarm: this schedule is the alarm's, and its cadence says when (`CADENCE_DUE_BINDING`). */
   readonly byCadence?: true;
+}
+
+/**
+ * A move side run in place, each call made in a turn of its own, as a call from another object is. A load
+ * piece turns foreign keys off (`PRAGMA foreign_keys`), which SQLite ignores inside a transaction, and writes
+ * made earlier in the same turn are still in the one the runtime opens around them; one macrotask closes it.
+ */
+function inOwnTurn(side: FacetMoveSide): FacetMoveSide {
+  return new Proxy(side, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
+
+/** What a rollback asks the facet beyond `FacetMoveSide`, through the supervisor that forwards it. */
+interface RollbackFacet {
+  fenceRollback(fence: number): Promise<FacetRollbackFence>;
+  sweepFenceFacts(): Promise<{ tenant: string | null }>;
+  databaseSize(): Promise<number>;
 }
 
 interface RegisteredModule {
@@ -1602,6 +1676,10 @@ const KERNEL_DDL = `
     invocation_id TEXT,
     PRIMARY KEY (event_id, consumer_module)
   );
+  -- K-69: the executor retries still to make, by when they are due. Partial, so it holds those rows alone
+  -- and a delivered or dead row pays nothing: a drain and the alarm find the due retries without walking
+  -- the journal or the outbox. IF NOT EXISTS in the spine DDL, so existing scopes get it on wake.
+  CREATE INDEX IF NOT EXISTS _substrat_deliveries_retry_due ON _substrat_deliveries (next_attempt_at) WHERE next_attempt_at IS NOT NULL;
   -- Scope-local permissions (docs/architecture/scope-local-permissions.md): the
   -- tenant-level tuples + role definitions PROJECTED into this scope, so the
   -- checker evaluates permissions from local storage instead of reading the shared
@@ -1954,6 +2032,8 @@ type StagedLoadState = {
 };
 /** How many rows one step of a load in pieces inserts at most. */
 export const STAGED_LOAD_PIECE_ROWS = 5_000;
+const FOREIGN_KEYS_OFF_REFUSAL =
+  'foreign keys are not on again yet after a piece of a load into this store; nothing ran, make the call again';
 const STAGED_LOAD_REFUSAL =
   'a load into this store is not finished (a scope move loads it in pieces); it serves nothing until the load ' +
   'finishes, or the copy is wiped';
@@ -2099,7 +2179,7 @@ const ROWID_NAMES: ReadonlySet<string> = new Set(['rowid', '_rowid_', 'oid']);
  * The rows of `name` a dump carries, as a WHERE clause and its bindings. #1722: the load stamp and
  * the write revision describe THIS store, so they never leave in a dump (`exportDumpStamped` hands
  * the stamp over beside one); every load writes its own. #2350: the orphan sweep's licence is this
- * store's own, so its rows never leave either.
+ * store's own, so its rows never leave either, and (K-69) nor do the executor walk stamps.
  */
 /** `dumpRowFilter`, narrowed by a sample's filter for the table when it has one (#3232). */
 function sampledRowFilter(name: string, filters: ReadonlyMap<string, string> | undefined): { where: string; bindings: unknown[] } {
@@ -2110,7 +2190,11 @@ function sampledRowFilter(name: string, filters: ReadonlyMap<string, string> | u
 
 function dumpRowFilter(name: string): { where: string; bindings: unknown[] } {
   if (name === '_substrat_meta') {
-    return { where: `key NOT IN (${STORE_LOCAL_META_KEYS.map(() => '?').join(', ')})`, bindings: [...STORE_LOCAL_META_KEYS] };
+    // K-69: an executor walk stamp records what this store's drains read, so it never leaves either.
+    return {
+      where: `key NOT IN (${STORE_LOCAL_META_KEYS.map(() => '?').join(', ')}) AND ${executorWalks.notInDump}`,
+      bindings: [...STORE_LOCAL_META_KEYS],
+    };
   }
   if (name === ATTACHMENT_SWEEP_LICENCE_TABLE) return { where: '0', bindings: [] };
   return { where: '1', bindings: [] };
@@ -2256,11 +2340,12 @@ class WriteRevision {
         else this.wroteWhileQuiet = true;
       }
       if (this.keeping && write) {
-        // Bookkeeping takes the copy-marker insert, the lifecycle delivery (#1713) and the wire
-        // nonce claim's own statements (RFC wire-signing §4) and nothing else: any other write here would be one the revision never saw, which is the hole this
-        // class exists to close.
-        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query)) {
-          throw substratError('internal', `the bookkeeping path takes only the copy-marker insert, the lifecycle delivery and the wire nonce claim (#1722, #1713), not: ${query.slice(0, 80)}`);
+        // Bookkeeping takes the copy-marker insert, the lifecycle delivery (#1713), the wire
+        // nonce claim's own statements (RFC wire-signing §4) and an executor walk stamp (what a drain
+        // read, never data; a load drops it) and nothing else: any other write here would be one the
+        // revision never saw, which is the hole this class exists to close.
+        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query) && !executorWalks.isWrite(query, bindings)) {
+          throw substratError('internal', `the bookkeeping path takes only the copy-marker insert, the lifecycle delivery, the wire nonce claim and an executor walk stamp (#1722, #1713), not: ${query.slice(0, 80)}`);
         }
         return raw.exec(query, ...bindings);
       }
@@ -2287,6 +2372,17 @@ class WriteRevision {
         return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
       },
     });
+  }
+
+  /**
+   * The foreign-key switch, set to `set` when given, then read back (1 on, 0 off). On the handle itself rather
+   * than through `sql`: it changes no row, so it is no write the revision has to see, and through `sql` it would
+   * count as one and its bump would open the very transaction SQLite ignores the pragma inside. This pragma alone.
+   */
+  foreignKeys(set?: 'ON' | 'OFF'): number {
+    if (set !== undefined) this.raw.exec(`PRAGMA foreign_keys = ${set}`);
+    const row = this.raw.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+    return Number(row?.foreign_keys);
   }
 
   /**
@@ -3151,7 +3247,14 @@ function scopeClass(
      */
     private readonly mintIntentId: UlidMint = createUlid();
     /** `module@version` → the SQL digest its journal row recorded, null for a row from before #2066. */
-    private applied = new Map<string, string | null>();
+    private appliedMap?: Map<string, string | null>;
+    /** Read on first use, not at construction: a wake with a standing proof (`migration-proof.ts`) never reads the journal. */
+    private get applied(): Map<string, string | null> {
+      return (this.appliedMap ??= readAppliedMigrations(this.sql));
+    }
+    private set applied(next: Map<string, string | null>) {
+      this.appliedMap = next;
+    }
     private migrationPromise?: Promise<boolean>;
     /** Latch: the applied count is reported to the directory once per DO instance. */
     private schemaVersionReported = false;
@@ -3213,6 +3316,11 @@ function scopeClass(
     private carriedAwayCopy = false;
     /** Track B: a move's load in pieces is begun here and not finished (`STAGED_LOAD_KEY`): serve nothing. */
     private loadInPieces = false;
+    /**
+     * Foreign keys were turned off on this object (`withForeignKeysOff`) and have not been read back on since.
+     * Set before the pragma, cleared only by `foreignKeysBackOn` reading 1. A new object starts with them on.
+     */
+    private foreignKeysOff = false;
     /** #1722: the write revision, and the one way this object opens a transaction. */
     private readonly revision: WriteRevision;
     /** #3316: this object's rows by origin, or undefined when the upload bound no dataset. */
@@ -3369,8 +3477,7 @@ function scopeClass(
       for (const registration of modules) this.registerModule(registration);
       for (const [name, handler] of Object.entries(bareOps)) this.defineOperation(name, handler);
 
-      // Which migrations have already run (a warm DO wakes with rows here).
-      this.applied = readAppliedMigrations(this.sql);
+      // Which migrations have already run is read when a pass needs it (`applied`), not here.
       // #4361 row 6: every write from here on may queue a signal pass.
       this.revision.onWrite = () => this.noteWriteForSignals();
 
@@ -3421,6 +3528,8 @@ function scopeClass(
 
     private registerModule(registration: ModuleRegistration): void {
       const manifest = registration.manifest;
+      // A module may not take the routing's system name: its requests would pass for routed ones.
+      assertModuleIdNotReserved(manifest.id);
       // #2412: one id, one registration — the refusal the coordinator and the pure host make, so a
       // module list they would turn away cannot start here.
       if (this.modules.has(manifest.id)) {
@@ -3672,9 +3781,27 @@ function scopeClass(
      */
     async migrate(): Promise<number | null> {
       const applied = await this.ensureMigrations();
+      await this.armDueFacetMove();
       if (!applied || this.schemaVersionReported) return null;
       this.schemaVersionReported = true;
       return this.applied.size;
+    }
+
+    /**
+     * A registered move that no alarm covers is woken by whatever reaches this object next: a sweeper's
+     * visit and every call migrate it first (`migrate`). Arms only earlier, at the move's due time (now, or
+     * the end of its back-off), so with an alarm in place it writes nothing; a move that stopped by itself
+     * is a person's to ask again, and arms nothing. One kv read where no move is registered.
+     */
+    private async armDueFacetMove(): Promise<void> {
+      if (runtime === 'facet') return;
+      const registration = this.ctx.storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (!registration || registration.stopped) return;
+      // The wake's own gate: with the switch off (the kill switch) or no tenant, its wake gives up at once,
+      // and arming it on every call would cost an alarm write and an empty run per call. The registration
+      // stays, so the first call after the switch is on again arms it.
+      if (!this.facetMoveRunnable()) return;
+      await this.armAlarmBy(Math.max(facetMoveDueAt(registration), Date.now()));
     }
 
     /**
@@ -3697,6 +3824,7 @@ function scopeClass(
     async retryMigrations(): Promise<number | null> {
       this.migrationPromise = undefined;
       this.lastFailure = null;
+      this.dropMigrationProof();
       // The reported latch is NOT reset: a successful retry returns the fresh
       // count below, and the coordinator records it on this same call.
       const applied = await this.ensureMigrations();
@@ -4497,6 +4625,8 @@ function scopeClass(
     /**
      * The retention prune (#1334): the kernel's `pruneDrainedOutbox`, on the queue and in one
      * transaction, so the rows, their deliveries and the pruned-through floor go together.
+     * #3540: a plain prune forgets the alarm prune's state, so a pass that no longer compares
+     * (`pruneDrainedEventsCompared`) leaves no alarm prune behind it.
      */
     async pruneDrainedEvents(
       drainedBefore: string,
@@ -4504,13 +4634,8 @@ function scopeClass(
       executors: readonly OutboxSubscriber[],
       due = true,
     ): Promise<number> {
-      // K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
-      // which are only ever at or below what the broker holds, so the prune keeps more, never less.
-      // A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
-      const handedOffThrough = this.platformSwitches().broker && (await this.handoffOptions()) !== null
-        ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
-        : undefined;
-      return this.queue.enqueue(() =>
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const pruned = await this.queue.enqueue(() =>
         this.revision.transactionSync(() =>
           pruneDrainedOutbox(this.switchSql(), {
             drainedBefore,
@@ -4523,6 +4648,166 @@ function scopeClass(
           }),
         ),
       );
+      if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
+        await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      }
+      return pruned;
+    }
+
+    /**
+     * K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
+     * which are only ever at or below what the broker holds, so the prune keeps more, never less.
+     * A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
+     */
+    private async pruneHandedOffThrough(): Promise<string | null | undefined> {
+      return this.platformSwitches().broker && (await this.handoffOptions()) !== null
+        ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
+        : undefined;
+    }
+
+    /**
+     * #3540: the subscribers this scope's alarm would prune with, named without a pass: its modules'
+     * consumers and the executors its own vertical's host registers (`dueRunHost`), and their digest.
+     * Unavailable where the bundle gives the scope no host, in a facet (whose env builds none), or where
+     * naming them fails: the alarm then judges nothing, so it could prune nothing.
+     */
+    private async alarmPruneSubscribers(): Promise<{ subscribers: OutboxSubscriber[]; digest: string } | { unavailable: string }> {
+      if (runtime === 'facet') return { unavailable: "a facet's env builds no host, so its executors are not known here" };
+      const host = this.dueRunHost();
+      if (!host) return { unavailable: 'this bundle registers no scope host that names its executors' };
+      if (typeof host.outboxExecutorSubscribers !== 'function') return { unavailable: "this bundle's scope host does not name its executors" };
+      try {
+        const subscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...host.outboxExecutorSubscribers()];
+        return { subscribers, digest: await outboxSubscriberDigest(subscribers) };
+      } catch (err) {
+        return { unavailable: `naming the executors failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+      }
+    }
+
+    /**
+     * #3540: arm the alarm prune's next run, in the scope's one alarm slot: only when nothing else is due
+     * within a day (`outboxPruneWakeWanted`), and through `armAlarmBy`, which never moves the alarm later.
+     */
+    private async armOutboxPrune(at: number): Promise<void> {
+      if (runtime === 'facet') return;
+      if (!outboxPruneWakeWanted(await this.ctx.storage.getAlarm(), Date.now())) return;
+      await this.armAlarmBy(at);
+    }
+
+    /**
+     * #3540: the pass's prune, as `pruneDrainedEvents`, with this scope's alarm prune set beside it. A
+     * compare visit arms the alarm prune where nothing has, and in the same transaction, over the same rows,
+     * judges what the alarm's own inputs (its retention cutoff, its hour, its subscribers) would take next to
+     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing.
+     */
+    async pruneDrainedEventsCompared(
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+    ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
+      const alarmIn = await this.alarmPruneSubscribers();
+      const now = Date.now();
+      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      const passDigest = await outboxSubscriberDigest(passSubscribers);
+      const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
+      // Unknown is never agreement: a visit that cannot name the executors, and a last run that could not.
+      if ('unavailable' in alarmIn) answer.unavailable = alarmIn.unavailable;
+      else if (state?.unavailable !== undefined) answer.unavailable = `its last run: ${state.unavailable}`.slice(0, 300);
+      if (!('unavailable' in alarmIn)) {
+        if (state?.last && state.last.digest !== alarmIn.digest) answer.digestChanged = true;
+        // On every compare visit, inside the prune hour or not: the pass's subscribers against the alarm's.
+        if (passDigest !== alarmIn.digest) answer.subscribersDiffer = true;
+      }
+      if (!state && scope.success && !('unavailable' in alarmIn)) {
+        // The first compare visit arms it: an idle scope that never hands anything off is armed here too.
+        // The latest prune hour started at or before now, so the next starts a day after it.
+        state = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000 };
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+        await this.armOutboxPrune(state.armedFor);
+      } else if (state) {
+        // A wake lost since is armed again; one still set, or another within the day, writes nothing.
+        await this.armOutboxPrune(state.armedFor);
+      }
+      const alarmBefore = now - OUTBOX_RETENTION_DAYS * 86_400_000;
+      const alarmDue = scope.success && now - outboxPruneHourStart(scope.data, now) < 3_600_000;
+      const exportTypes = this.crossVertical.exportTypes();
+      const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
+      const done = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          const sql = this.switchSql();
+          const passInput = { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes };
+          let compare: OutboxPruneAlarmAnswer['compare'];
+          if (!('unavailable' in alarmIn) && (due || alarmDue || outboxPruneLapOpen(sql))) {
+            const passIds = prunableOutbox(sql, passInput);
+            const alarmIds = prunableOutbox(sql, {
+              drainedBefore: new Date(alarmBefore).toISOString(),
+              limit,
+              due: alarmDue,
+              ...broker,
+              subscribers: alarmIn.subscribers,
+              exportTypes,
+            });
+            const inAlarm = new Set(alarmIds);
+            const inPass = new Set(passIds);
+            compare = {
+              pass: outboxPruneSummaryOf(passIds, passDigest),
+              alarm: outboxPruneSummaryOf(alarmIds, alarmIn.digest),
+              onlyPass: passIds.filter((id) => !inAlarm.has(id)).length,
+              onlyAlarm: alarmIds.filter((id) => !inPass.has(id)).length,
+              cutoffMs: alarmBefore - Date.parse(drainedBefore),
+              ...(due !== alarmDue ? { dueDiffers: true } : {}),
+            };
+          }
+          return { pruned: pruneDrainedOutbox(sql, passInput), compare };
+        }),
+      );
+      if (done.compare) answer.compare = done.compare;
+      return { pruned: done.pruned, alarm: answer };
+    }
+
+    /**
+     * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
+     * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
+     * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
+     */
+    private async runOutboxPruneAlarm(): Promise<void> {
+      try {
+        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        if (!state || !scope.success) return;
+        const now = Date.now();
+        if (now < state.armedFor) {
+          await this.armOutboxPrune(state.armedFor);
+          return;
+        }
+        await this.ensureMigrations();
+        const alarmIn = await this.alarmPruneSubscribers();
+        const handedOffThrough = await this.pruneHandedOffThrough();
+        const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
+        if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
+        else {
+          const ids = await this.queue.enqueue(() =>
+            prunableOutbox(this.switchSql(), {
+              drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
+              limit: OUTBOX_PRUNE_BATCH,
+              due: true,
+              ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
+              subscribers: alarmIn.subscribers,
+              exportTypes: this.crossVertical.exportTypes(),
+            }),
+          );
+          next.last = outboxPruneSummaryOf(ids, alarmIn.digest);
+        }
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
+        await this.armOutboxPrune(next.armedFor);
+      } catch (err) {
+        // Never thrown into the shared alarm: the next compare visit sees it overdue.
+        console.error('substrat: the alarm prune could not judge', err);
+      }
     }
 
     /**
@@ -6761,6 +7046,8 @@ function scopeClass(
         await this.runScopeWake();
         await this.retryHandoff();
         await this.runPurgeAlarm();
+        // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
+        await this.runOutboxPruneAlarm();
       } finally {
         this.#alarmRuns--;
       }
@@ -6792,11 +7079,14 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
       // A caller that remembered this facet as the scope's (`servingScopeStub`): a seal or a load since
       // the route moved here was admitted under a later token, whether or not the route came back.
       if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
+      // A caller sent here by the object form's record (`upTo`, the last token it had issued then): a load
+      // under a token issued since, a later move's into this facet wiped since, answers that it moved.
+      if (upTo !== undefined && this.admittedTransitionFence() > upTo) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -7147,8 +7437,9 @@ function scopeClass(
     private executorRetryDueAt(): number | null {
       const row = this.sql
         .exec(
-          `SELECT MIN(next_attempt_at) AS at FROM _substrat_deliveries
-            WHERE consumer_module LIKE 'executor:%' AND next_attempt_at IS NOT NULL`,
+          `SELECT next_attempt_at AS at FROM _substrat_deliveries
+            WHERE next_attempt_at IS NOT NULL AND consumer_module LIKE 'executor:%'
+            ORDER BY next_attempt_at LIMIT 1`,
         )
         .toArray()[0] as { at: string | null } | undefined;
       return row?.at ? Date.parse(row.at) : null;
@@ -7188,46 +7479,33 @@ function scopeClass(
     /**
      * K-69, K-74: when the earliest first attempt of these deliveries falls to the alarm: its event's
      * time plus the grace its tail has, or null for none. `since` bounds the events read (a commit's
-     * own, `noteFirstAttemptDue`); null reads them all.
+     * own, `noteFirstAttemptDue`); null reads them by the drain's bound (`executorWalks.firstAttemptEdge`): the last
+     * day's, or all of them once a day, and an unbounded ask that walked them all and found none stamps
+     * the walk as a drain's does.
      */
     private firstAttemptDueAt(pairs: Readonly<Record<string, string>>, since: string | null, after: string | null = null): number | null {
       let earliest: number | null = null;
+      const now = Date.now();
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
-        const row = this.sql
-          .exec(
-            `SELECT MIN(o.occurred_at) AS at FROM _substrat_outbox o
-              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?) AND (? IS NULL OR o.occurred_at > ?)`,
-            deliveryId,
-            eventType,
-            since,
-            since,
-            after,
-            after,
-          )
-          .toArray()[0] as { at: string | null } | undefined;
-        const at = row?.at ? Date.parse(row.at) + firstAttemptGraceMs : null;
+        const spine = doSpineSql(this.sql);
+        // Bookkeeping: an unbounded ask that walked everything and found nothing stamps the walk.
+        const oldest = this.revision.bookkeeping(() =>
+          executorWalks.firstAttemptEdge(spine, executorWalks.inMeta(spine), deliveryId, eventType, { now, edge: 'oldest', since, after }),
+        );
+        const at = oldest ? Date.parse(oldest) + firstAttemptGraceMs : null;
         if (at !== null && (earliest === null || at < earliest)) earliest = at;
       }
       return earliest;
     }
 
-    /** K-69, K-74: the newest event of these deliveries that has no delivery yet, or null for none. */
+    /** K-69, K-74: the newest event of these deliveries that has no delivery yet, or null for none; read by the drain's bound. */
     private firstAttemptNewest(pairs: Readonly<Record<string, string>>, dueBy: string | null = null): string | null {
       let newest: string | null = null;
+      const now = Date.now();
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
-        const row = this.sql
-          .exec(
-            `SELECT MAX(o.occurred_at) AS at FROM _substrat_outbox o
-              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${emittedHere('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?)`,
-            deliveryId,
-            eventType,
-            dueBy,
-            dueBy,
-          )
-          .toArray()[0] as { at: string | null } | undefined;
-        if (row?.at && (newest === null || row.at > newest)) newest = row.at;
+        const spine = doSpineSql(this.sql);
+        const at = executorWalks.firstAttemptEdge(spine, executorWalks.inMeta(spine), deliveryId, eventType, { now, edge: 'newest', dueBy });
+        if (at && (newest === null || at > newest)) newest = at;
       }
       return newest;
     }
@@ -11186,10 +11464,15 @@ function scopeClass(
       if (types.length === 0) return out;
       // Each list travels as ONE bound JSON array (#1776): a DO binds at most 100 parameters,
       // and nothing caps how many event types the registered modules declare a window for.
+      // The newest per type is its newest id: one seek on `_substrat_outbox_type_id` for each type.
+      // Every id is minted from its event's `occurred_at` on one rising floor per scope (#956), so
+      // the newest id carries the newest time, and `(type, occurred_at)` needs no reader here.
+      // `MAX … WHERE type IN (…) GROUP BY type` walked every event of each type instead, so each
+      // pass read the type's whole history, which grows for as long as the scope emits it.
       for (const row of this.sql
         .exec(
-          `SELECT type, MAX(occurred_at) AS at FROM _substrat_outbox
-            WHERE type IN (SELECT value FROM json_each(?)) GROUP BY type`,
+          `SELECT t.value AS type, (SELECT o.occurred_at FROM _substrat_outbox o WHERE o.type = t.value ORDER BY o.id DESC LIMIT 1) AS at
+             FROM json_each(?) t`,
           JSON.stringify(types),
         )
         .toArray() as unknown as { type: string; at: string | null }[]) {
@@ -11759,9 +12042,11 @@ function scopeClass(
     private ensureMigrations(): Promise<boolean> {
       // Track B: a store holding part of a load serves nothing, and runs no migration over it.
       if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
+      // Nor does one whose foreign keys did not read back on after a load piece: no module code or erasure runs without them.
+      if (!this.foreignKeysBackOn()) return Promise.reject(substratError('unavailable', FOREIGN_KEYS_OFF_REFUSAL));
       if (!this.migrationPromise) {
         // K-69: read before the pass, so a scope with nothing applied yet reads as a provision.
-        const upgrade = this.applied.size > 0;
+        const upgrade = this.appliedMap ? this.appliedMap.size > 0 : this.sql.exec('SELECT 1 FROM _substrat_migrations LIMIT 1').toArray().length > 0;
         // #3316: counted as the migration it is, not as whichever entry woke it — the first
         // operation after a promote runs the whole pass.
         const pass = this.scopeWork
@@ -11969,6 +12254,73 @@ function scopeClass(
       for (const stmt of executableSqlStatements(ddl)) this.sql.exec(stmt);
     }
 
+    /** The stamp's check: the registered set's digest, and whether a stamp stands for it and the journal's head. */
+    private async migrationProofState(): Promise<{ holds: boolean; fp: string }> {
+      const steps: string[] = [];
+      for (const mod of this.modulesRun()) for (const step of await mod.steps) steps.push(`${mod.id}@${step.migration.version}:${step.digest}`);
+      const plans = this.derivedPlans();
+      const byKey = (m: ReadonlyMap<string, unknown>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      // The guard triggers' versions are the kernel's own format: a kernel that builds them differently names them differently.
+      const guards = [...plans.state.values()].map((p) => entityStateGuardVersion(p)).sort();
+      // `storageId` binds the stamp to its storage. A facet inherits its supervisor's id unless `get()` is
+      // given one, so this relies on ONE scope facet per supervisor: if a supervisor ever holds two, pass
+      // an id of its own to `get()` or put the facet's name into `storageId`.
+      const fp = await migrationDigest(
+        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', storageId: this.ctx.id.toString(), steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search), guards.map((g) => [g, 0] as const)] }),
+      );
+      // No version id (a worker deployed by hand) names no script, so nothing can tell this one from
+      // an older or newer one over the same journal: no stamp is trusted, and none is written.
+      const version = this.env.SUBSTRAT_VERSION_ID;
+      if (!version) return { holds: false, fp };
+      // A script of another version that woke since leaves its own id here (`reconcileOnWake`, which
+      // an older script runs too), and it repairs the derived objects to its own plans without
+      // journaling anything: the stamp then says nothing about what is on the tables now.
+      if (this.metaValue(RECONCILE_ASKED_KEY) !== version) return { holds: false, fp };
+      const stamp = parseProofStamp(this.metaValue(MIGRATION_PROOF_KEY));
+      if (!stamp) return { holds: false, fp };
+      if (!proofHolds(stamp, Date.now(), fp, this.journalHead())) return { holds: false, fp };
+      // A search index lost since the stamp is found by name at once (an empty answer reads no row),
+      // not at the stamp's age: it is the one derived table, and a search then answers from nothing.
+      for (const plan of this.derivedPlans().search.values()) {
+        if (this.sql.exec(`SELECT 1 FROM pragma_table_info(?, 'main') LIMIT 1`, plan.indexTable).toArray().length === 0) return { holds: false, fp };
+      }
+      return { holds: true, fp };
+    }
+
+    /** The journal's highest rowid (one row read), or null for an empty journal. */
+    private journalHead(): number | null {
+      const row = this.sql.exec('SELECT max(rowid) AS head FROM _substrat_migrations').toArray()[0] as { head: number | null } | undefined;
+      return row?.head ?? null;
+    }
+
+    /** Record that this pass found nothing to migrate and repaired what it had to: the next wake may skip both. */
+    private writeMigrationProof(fp: string): void {
+      if (!this.env.SUBSTRAT_VERSION_ID) return;
+      const head = this.journalHead();
+      if (head === null) return;
+      this.withoutRevision(() => {
+        this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, MIGRATION_PROOF_KEY, JSON.stringify({ v: 1, fp, head, at: Date.now() } satisfies MigrationProofStamp));
+      });
+    }
+
+    /** Forget the stamp: a load into this scope or a retry runs the whole pass. */
+    private dropMigrationProof(): void {
+      this.withoutRevision(() => {
+        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, MIGRATION_PROOF_KEY);
+      });
+    }
+
+    /** A write that is the platform's own record, not the scope's data: it advances no write revision, as a migration's journal row does not. */
+    private withoutRevision(run: () => void): void {
+      const was = this.revisionSuspended;
+      this.revisionSuspended = true;
+      try {
+        run();
+      } finally {
+        this.revisionSuspended = was;
+      }
+    }
+
     /**
      * #2090: the repair a pass with nothing pending runs, in a transaction of its own. A lost
      * state column fails the scope closed like a failed migration, named by the journaled
@@ -11995,6 +12347,10 @@ function scopeClass(
 
     /** Resolves true if this call applied at least one migration. */
     private async applyPendingMigrations(): Promise<boolean> {
+      // A stamp from a pass that found nothing to migrate or repair, still standing for this script and
+      // this journal: nothing to read, plan or repair (`migration-proof.ts`).
+      const proof = await this.migrationProofState();
+      if (proof.holds) return false;
       // #2993 part 3: a scope applies only its type's migrations, so it carries no other type's tables.
       const { pending, diverged } = await planMigrations(this.modulesRun(), this.applied);
       if (diverged) {
@@ -12007,6 +12363,7 @@ function scopeClass(
         // repair what the kernel derived onto the tables. Their migrations are journaled and will
         // never run again, so this is what reaches a scope stripped before the pass checked.
         await this.queue.enqueue(async () => this.repairDerived());
+        this.writeMigrationProof(proof.fp);
         return false;
       }
       // #2349: before the bookmark and before any SQL, the registered set is held to the one
@@ -12227,23 +12584,10 @@ function scopeClass(
       firstOnly: boolean,
       firstBefore: string | null = null,
     ): { events: DomainEvent[]; undecodable: { eventId: string; error: string }[] } {
-      const rows = this.sql
-        .exec(
-          `SELECT o.* FROM _substrat_outbox o
-           LEFT JOIN _substrat_deliveries d
-             ON d.event_id = o.id AND d.consumer_module = ?
-           WHERE o.type = ? AND ${emittedHere('o.')}
-             AND ((d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?))
-                  OR (? = 0 AND d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
-           ORDER BY o.id`,
-          deliveryId,
-          eventType,
-          firstBefore,
-          firstBefore,
-          firstOnly ? 1 : 0,
-          new Date().toISOString(),
-        )
-        .toArray() as unknown as OutboxRow[];
+      // The last day's events, walking them all once a day (`readDueExecutorRows`); its stamp is bookkeeping.
+      const rows = this.revision.bookkeeping(() =>
+        readDueExecutorRows<OutboxRow>(doSpineSql(this.sql), executorWalks.inMeta(doSpineSql(this.sql)), deliveryId, eventType, { now: Date.now(), firstOnly, firstBefore }),
+      );
       const events: DomainEvent[] = [];
       const undecodable: { eventId: string; error: string }[] = [];
       for (const r of rows) {
@@ -12786,6 +13130,9 @@ function scopeClass(
      */
     retryExecutorDelivery(eventId: string, deliveryId: string): boolean {
       if (!deliveryId.startsWith('executor:')) return false;
+      // K-69: a re-drive is a retry, found by `_substrat_deliveries_retry_due`; the next drain walks
+      // every first attempt as well, as after any change to the journal a person makes.
+      executorWalks.clear(doSpineSql(this.sql));
       return (
         this.sql.exec(
           `UPDATE _substrat_deliveries
@@ -12800,38 +13147,46 @@ function scopeClass(
 
     /**
      * #1232: a CP-less pass's ONLY exit for its schedule outcomes — `admin.recordSweepRun`
-     * is a control-plane write the null-CP proxy refuses. One batched intent per pass,
-     * under its own low sub-cap, and a full journal DROPS the report (null) instead of
-     * throwing: telemetry must never sink a pass, and must never starve the shared
-     * 32-slot budget a provision-sibling needs. The next drained pass reports again.
+     * is a control-plane write the null-CP proxy refuses. One batched intent per pass, in a
+     * room of its own (`MAX_PENDING_SWEEP_RUNS`), and a full room DROPS the report (null)
+     * instead of throwing: telemetry must never sink a pass. The room is apart from the
+     * module intents' `MAX_PENDING_PLATFORM_REQUESTS` (`MODULE_INTENT_ROOM_SQL`), in both
+     * directions: a report never takes a place a module intent needs, and a scope whose
+     * module intents fill theirs still reports how its schedules ran.
      */
     async enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null> {
-      const counts = this.sql
-        .exec(
-          `SELECT COUNT(*) AS c, SUM(CASE WHEN kind = ? THEN 1 ELSE 0 END) AS k
-             FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-          SWEEP_RUNS_KIND,
-          // #3365: routed connector deliveries have a room of their own.
-          CONNECTOR_DISPATCH_REQUESTED_BY,
-        )
-        .toArray()[0] as { c: number; k: number | null };
-      // B18: lifted, the shared cap gives way (the drain pages, #4183); the report's own sub-cap stays.
-      const full = !this.intentCapsLifted() && counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
-      if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
+      const reports = Number(
+        (
+          this.sql
+            .exec(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND kind = ?`, SWEEP_RUNS_KIND)
+            .toArray()[0] as { c: number }
+        ).c,
+      );
+      if (reports >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
+      // Idle ok runs are held back, at most one row per schedule per window; past the cap above, so a
+      // dropped report never moves the mark. Nothing left to file files nothing. The marks are written
+      // after the report's row, in one transaction with it: a row that is not filed moves no mark.
       const now = instant.parse(new Date().toISOString());
-      const id = platformRequestId.parse(this.mintIntentId());
-      this.sql.exec(
-        `INSERT INTO _substrat_platform_requests
-           (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
-         VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
-        id,
-        SWEEP_RUNS_KIND,
-        payload,
-        requestedBy,
-        now,
-      );
+      const id = this.revision.transactionSync(() => {
+        const filed = this.holdIdleRuns(payload);
+        if (filed === null) return null;
+        const id = platformRequestId.parse(this.mintIntentId());
+        this.sql.exec(
+          `INSERT INTO _substrat_platform_requests
+             (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
+          id,
+          SWEEP_RUNS_KIND,
+          filed.payload,
+          requestedBy,
+          now,
+        );
+        for (const [key, mark] of filed.marks) this.ctx.storage.kv.put(key, mark);
+        return id;
+      });
+      if (id === null) return null;
       // #4282: the reports that landed long ago go as new ones come, one bounded batch each time. The
       // scope that files them is the one that holds them. Never in the way of the report just filed.
       try {
@@ -12844,6 +13199,46 @@ function scopeClass(
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * The report as it is filed, or null when every entry was held. A schedule's idle ok run (`idle`)
+     * is held while the last row filed for it went ok, under the same version, less than
+     * `SWEEP_IDLE_HOLD_MS` ago (`LAST_FILED_PREFIX`). Any other entry of the schedule is filed at once:
+     * a first run, a failure, an ok after a failure, a new version, a run that did something. A held run
+     * writes nothing. A reason-less skipped entry (the pulse) passes untouched and moves no mark.
+     * Writes nothing itself: the marks of the filed entries are returned, for the caller to write with
+     * the report's row.
+     */
+    private holdIdleRuns(payload: string): { payload: string; marks: Map<string, LastFiled> } | null {
+      const marks = new Map<string, LastFiled>();
+      // A report this scope cannot read is filed as it came, as it always was: the drain judges it.
+      let parsed: ReturnType<typeof sweepRunsPayload.safeParse>;
+      try {
+        parsed = sweepRunsPayload.safeParse(JSON.parse(payload));
+      } catch {
+        return { payload, marks };
+      }
+      if (!parsed.success) return { payload, marks };
+      const report = parsed.data;
+      const kv = this.ctx.storage.kv;
+      const nowMs = Date.now();
+      const entries: SweepRunsPayload['entries'] = [];
+      for (const { idle, ...entry } of report.entries) {
+        if (entry.kind !== 'schedule' || !entry.operation || (entry.outcome === 'skipped' && !entry.error)) {
+          entries.push(entry);
+          continue;
+        }
+        const key = `${LAST_FILED_PREFIX}${entry.operation}`;
+        // An earlier entry of this report counts as filed already.
+        const last = marks.get(key) ?? kv.get<LastFiled>(key);
+        const age = last ? nowMs - last.at : -1;
+        if (idle && entry.outcome === 'ok' && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
+        entries.push(entry);
+        marks.set(key, { at: nowMs, outcome: entry.outcome, version: report.version });
+      }
+      if (entries.length === 0) return null;
+      return { payload: JSON.stringify({ ...report, entries }), marks };
     }
 
     /**
@@ -13071,8 +13466,8 @@ function scopeClass(
         // Raw positional rows, cells as-is (blobs kept as bytes, not nulled like a UI
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
-        const cursor = this.sql.exec(`SELECT * FROM "${name}" WHERE ${where}`, ...bindings);
-        const columns = cursor.columnNames;
+        const { columns } = this.tableShape(name, sql);
+        const cursor = this.sql.exec(`SELECT ${quotedColumnList(columns)} FROM "${name}" WHERE ${where}`, ...bindings);
         const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
         return { name, ddl: sql, columns, rows, ...objects(name) };
       });
@@ -13153,16 +13548,17 @@ function scopeClass(
         const after = at && name === at.table ? at.after : null;
         const { where, bindings } = sampledRowFilter(name, sampling?.filters);
         const { columns, byRowid } = this.tableShape(name, sql);
+        const select = quotedColumnList(columns);
         // In batches, each read to its end: a cursor left part-read keeps its table locked, and
         // the next statement that drops or alters it fails with SQLITE_LOCKED.
         const batch = (from: number | null): unknown[][] =>
           Array.from(
             !byRowid
-              ? this.sql.exec(`SELECT * FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
+              ? this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
               : from === null
-                ? this.sql.exec(`SELECT rowid, * FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
+                ? this.sql.exec(`SELECT rowid, ${select} FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
                 : this.sql
-                    .exec(`SELECT rowid, * FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
+                    .exec(`SELECT rowid, ${select} FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
                     .raw(),
             (raw) => raw as unknown[],
           );
@@ -13232,13 +13628,16 @@ function scopeClass(
     }
 
     /** A dumped table's columns, and whether its rows are read, and named, by rowid. */
-    private tableShape(name: string, sql: string): { columns: string[]; byRowid: boolean } {
+    private tableShape(name: string, sql: string): { columns: string[]; allColumns: string[]; byRowid: boolean } {
       // Read to its end (it holds no row), as every cursor here is: see `dumpPage`'s batches.
       const probe = this.sql.exec(`SELECT * FROM ${quoteIdent(name)} WHERE 0`);
       probe.toArray();
-      const columns = probe.columnNames;
+      const allColumns = probe.columnNames;
+      // A dump carries what the table stores: a generated column is computed again by the table's own DDL.
+      const generated = (this.sql.exec(GENERATED_COLUMNS_SQL, name).toArray() as { name: string }[]).map((r) => r.name);
+      const columns = generated.length === 0 ? allColumns : withoutGeneratedColumns(allColumns, generated).columns;
       // A table without a rowid, or with a column that takes the name, is read by offset.
-      return { columns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !columns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
+      return { columns, allColumns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !allColumns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
     }
 
     /**
@@ -13267,8 +13666,8 @@ function scopeClass(
       // Every trigger is worked out before anything is written, so a table a capture cannot follow
       // refuses it with nothing left behind.
       const triggers = defs.flatMap(({ name, sql }) => {
-        const { columns, byRowid } = this.tableShape(name, sql);
-        return captureTriggers(name, byRowid, columns, byRowid ? this.uniqueKeysOf(name, columns) : []);
+        const { allColumns, byRowid } = this.tableShape(name, sql);
+        return captureTriggers(name, byRowid, allColumns, byRowid ? this.uniqueKeysOf(name, allColumns) : []);
       });
       const schema = this.captureSchema(defs);
       this.revision.untracked(() => {
@@ -13488,9 +13887,11 @@ function scopeClass(
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
           const { from, where, bindings } = readFrom(name);
+          // A cut's rows were set aside as the stored columns alone (`cutCapture`), under the names c0, c1, …
+          const selected = cut ? '*' : quotedColumnList(columns);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT * FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = Array.from(this.sql.exec(`SELECT ${selected} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -13501,7 +13902,7 @@ function scopeClass(
               const found = new Map<number, unknown[]>();
               for (const cells of this.sql
                 .exec(
-                  `SELECT rowid, * FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
+                  `SELECT rowid, ${selected} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
                   ...bindings, ...chunk,
                 )
                 .raw()) {
@@ -13557,6 +13958,27 @@ function scopeClass(
       });
       this.readCaptureClock();
       return ended;
+    }
+
+    /**
+     * End every open capture (#2450): its log and the rows a cut kept go, so its copy's next page or
+     * batch is refused as gone and the copy starts over. In the caller's transaction, and no DDL, as
+     * `expireIdleCaptures`: the caller may run under a read cursor a module left open, and a DROP under
+     * one fails. The emptied tables and the triggers go in a turn of their own (`dropIdleCaptureLater`);
+     * a trigger with no capture to log for logs nothing meanwhile.
+     */
+    private endEveryCapture(): void {
+      this.revision.untracked(() => {
+        if (!this.hasTable('_substrat_capture')) return;
+        this.sql.exec(`DELETE FROM _substrat_capture_changes`);
+        this.sql.exec(`DELETE FROM _substrat_capture`);
+        if (!this.hasTable('_substrat_capture_cut')) return;
+        const kept = this.sql
+          .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_capture_cut_*'`)
+          .toArray() as { name: string }[];
+        for (const { name } of kept) this.sql.exec(`DELETE FROM ${quoteIdent(name)}`);
+        this.sql.exec(`DELETE FROM _substrat_capture_cut`);
+      });
     }
 
     /**
@@ -13616,7 +14038,7 @@ function scopeClass(
         const kept = quoteIdent(cutRowsTable(copyId, n));
         // Untyped columns, as a stage's: no affinity, so a cell is kept exactly as it is.
         this.sql.exec(`CREATE TABLE IF NOT EXISTS ${kept} (${cells})`);
-        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
+        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, select: quotedColumnList(columns), where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
       }
       this.sql.exec(`UPDATE _substrat_capture_changes SET copy_id = ?, batch = NULL WHERE copy_id = ?`, cutLogOf(copyId), copyId);
       this.sql.exec(`INSERT INTO _substrat_capture_cut (copy_id, revision) VALUES (?, ?)`, copyId, this.metaValue(WRITE_REVISION_KEY));
@@ -13734,6 +14156,7 @@ function scopeClass(
       // Every column here is nullable with no DEFAULT (`attempts` is grandfathered): a restore may
       // have added it bare already, and then this ALTER is skipped as a duplicate (#1883).
       // `lint:spine-ddl` refuses one that is not.
+      let digestColumnAdded = false;
       for (const alter of [
         // #1763: rows written before these fields keep NULL, meaning unrecorded.
         'ALTER TABLE _substrat_migrations ADD COLUMN duration_ms INTEGER',
@@ -13847,6 +14270,8 @@ function scopeClass(
       ]) {
         try {
           this.sql.exec(alter);
+          // The one wake that adds the journal's digest column (#2066) is told from every later one by the column's name.
+          if (alter.endsWith('ADD COLUMN sql_digest TEXT')) digestColumnAdded = true;
         } catch (err) {
           if (!/duplicate column name/i.test((err as Error).message)) throw err;
         }
@@ -13865,8 +14290,12 @@ function scopeClass(
       // both adapters by the query-plan test rather than by that gate.
       this.sql.exec('CREATE INDEX IF NOT EXISTS _substrat_outbox_invocation ON _substrat_outbox (invocation_id, id)');
       this.sql.exec(GRANT_CHILDREN_INDEX_DDL);
-      // #2066: what they ran was never measured. KERNEL_DDL's fence keeps any other NULL out.
-      this.sql.exec(MIGRATION_DIGEST_MARK_LEGACY);
+      // #2066: what they ran was never measured. KERNEL_DDL's fence keeps any other NULL out, so
+      // the rows to mark are the ones present when the column arrives, which is this wake: the
+      // alter above and this run in one synchronous constructor, so no wake sees the column
+      // without its mark. Run on every wake it was a scan of the whole journal (no index leads
+      // with the digest), about as many rows as the scope has migrations.
+      if (digestColumnAdded) this.sql.exec(MIGRATION_DIGEST_MARK_LEGACY);
       this.ensureScheduleStateKind();
       this.ensureRefusalsAdmitGuards();
     }
@@ -14177,6 +14606,22 @@ function scopeClass(
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
+    /**
+     * What a load inserts of a dumped table, once the table is built: the columns it stores, and how to cut
+     * a row to them. A column the table's own DDL generates is computed again, so a dump naming one (taken
+     * before dumps left them out) loads without it.
+     */
+    private insertShape(t: { name: string; columns: readonly string[] }): {
+      table: { name: string; columns: string[] };
+      pick: ((row: readonly unknown[]) => unknown[]) | null;
+    } {
+      const { columns, pick } = withoutGeneratedColumns(
+        t.columns,
+        (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name),
+      );
+      return { table: { name: t.name, columns }, pick };
+    }
+
     private loadRows(replayable: LoadTable[]): void {
       const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
       for (const t of replayable) {
@@ -14187,8 +14632,11 @@ function scopeClass(
           const at = t.columns.indexOf('id');
           refuseCondemnedInDump(doSpineSql(this.sql), [{ name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) }]);
         }
-        const insert = dumpRowsInsert(t, columnsOf);
-        for (const row of t.rows()) this.sql.exec(insert, ...row);
+        // A column the table's own DDL generates is computed again, so a dump naming one (one taken before
+        // dumps left them out) loads without it: the table is built by now, and says which they are.
+        const { table, pick } = this.insertShape(t);
+        const insert = dumpRowsInsert(table, columnsOf);
+        for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
       }
     }
 
@@ -14274,6 +14722,9 @@ function scopeClass(
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
       // loaded store's next pass is a dry run.
       clearOrphanSweepLicence(doSpineSql(this.sql));
+      // K-69: a walk stamp says every event here had its journal row when it was written. A dump's events
+      // arrive with their old ids beside whatever journal it carries, so the next drain walks them all.
+      executorWalks.clear(doSpineSql(this.sql));
       // Re-point the restored grants at THIS scope (after the spine exists, so a dump
       // that carried no tuples table still finds one here).
       if (destScopeId) {
@@ -14369,6 +14820,7 @@ function scopeClass(
       // is complete applies nothing, so there is nothing to report either way.
       this.migrationPromise = undefined;
       this.lastFailure = null;
+      this.dropMigrationProof();
       // The KV key never travels in a SQL dump. A load into this same DO would
       // otherwise retain its old epoch, so explicitly invalidate all old tokens.
       await this.ctx.storage.delete('continuation:keys');
@@ -14763,13 +15215,10 @@ function scopeClass(
       }
 
       if (state.phase === 'rows') {
-        // Off for the piece alone, and back on whatever it does: no other write here runs without them.
+        // Off for the piece alone, its writes in a transaction of their own, and on again once it has committed.
         this.revisionSuspended = true;
-        this.sql.exec('PRAGMA foreign_keys = OFF');
         try {
-          const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-          if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a load piece; nothing more was loaded');
-          this.revision.transactionSync(() => {
+          await this.withForeignKeysOff(() => this.revision.transaction(async () => {
             if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
             const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
             let { table, after } = state;
@@ -14779,8 +15228,9 @@ function scopeClass(
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
               // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
               refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
-              const insert = dumpRowsInsert(d.table, columnsOf);
-              for (const row of rows) this.sql.exec(insert, ...row.slice(1));
+              const { table: shape, pick } = this.insertShape(d.table);
+              const insert = dumpRowsInsert(shape, columnsOf);
+              for (const row of rows) this.sql.exec(insert, ...(pick ? pick(row.slice(1)) : row.slice(1)));
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
               // Fewer than asked for: the table is in.
@@ -14793,13 +15243,15 @@ function scopeClass(
               STAGED_LOAD_KEY,
               (table < defs.length ? { ...state, table, after } : { ...state, phase: 'check', table: 0, after: null }) satisfies StagedLoadState,
             );
-          });
+          }));
         } finally {
-          this.sql.exec('PRAGMA foreign_keys = ON');
           this.revisionSuspended = false;
         }
         return false;
       }
+
+      // A piece whose foreign keys did not read back on: the load goes no further until they do.
+      if (!this.foreignKeysBackOn()) throw substratError('unavailable', FOREIGN_KEYS_OFF_REFUSAL);
 
       if (state.phase === 'check') {
         this.revision.transactionSync(() => {
@@ -14858,6 +15310,38 @@ function scopeClass(
       onObjects(objects);
       await this.afterLoad();
       return true;
+    }
+
+    /**
+     * `run` with foreign keys off, and on again after it, each read back rather than trusted. SQLite ignores the
+     * pragma inside a transaction, and a call's own writes hold one open until the call ends; so `run` writes in
+     * a transaction of its own (`this.revision.transaction`), the pragma is set before it and after its commit,
+     * and both are asked before this call writes anything else. Through the revision's own switch
+     * (`WriteRevision.foreignKeys`): through `this.sql` the pragma counts as a write, and the revision bump
+     * written ahead of it would open that very transaction.
+     *
+     * No other call runs on this object while they are off: between the two pragmas only the storage
+     * transaction is awaited, and the input gate delivers no other event while a storage operation is pending.
+     * That holds only while nothing in `run` awaits a timer, a fetch or an RPC. A throw in `run` rolls its
+     * writes back and turns them on all the same; a new object starts with them on. Should they still read off,
+     * that is remembered (`foreignKeysOff`), and no module call, erasure or next step runs until a later call
+     * reads them on.
+     */
+    private async withForeignKeysOff<T>(run: () => Promise<T>): Promise<T> {
+      this.foreignKeysOff = true;
+      try {
+        if (this.revision.foreignKeys('OFF') !== 0) throw substratError('internal', 'foreign keys could not be turned off; nothing was written');
+        return await run();
+      } finally {
+        if (!this.foreignKeysBackOn()) console.error('scope: foreign keys still read off after a load piece; calls are refused until they read on');
+      }
+    }
+
+    /** Foreign keys on again after `withForeignKeysOff` left them off, read back: true once they read 1. */
+    private foreignKeysBackOn(): boolean {
+      if (!this.foreignKeysOff) return true;
+      if (this.revision.foreignKeys('ON') === 1) this.foreignKeysOff = false;
+      return !this.foreignKeysOff;
     }
 
     /** A whole load replaces a load begun in pieces (`loadStagedStep`), and its stage. In the load's transaction. */
@@ -15183,10 +15667,11 @@ function scopeClass(
     // -- Track B: an existing scope moved into a facet, and back (`scope-facet-move.ts`) -------
 
     /**
-     * The facet's answer to a rollback's new claim holder, before that holder touches the facet: decided
-     * here, where the rollback's seal is written, in one synchronous step. `sealed` when this store's
-     * tombstone toward the object form is written; otherwise the token is admitted, so a tombstone under a
-     * lower one (a holder whose lease lapsed) is refused from now on (`admitTransitionFence`), and `fenced`.
+     * The facet's answer to a rollback's new claim holder (a wake, the platform's call, a withdrawal, an
+     * erasure or a deletion), before it touches the facet or wipes the object form's copy: decided here,
+     * where the rollback's seal is written, in one synchronous step. `sealed` when this store's tombstone
+     * toward the object form is written; otherwise the token is admitted, so a tombstone under a lower one
+     * (a holder whose lease lapsed) is refused from now on (`admitTransitionFence`), and `fenced`.
      */
     async fenceRollback(fence: number): Promise<FacetRollbackFence> {
       const away = this.metaValue(CARRIED_AWAY_KEY);
@@ -15588,14 +16073,17 @@ function scopeClass(
      * the method run in one request, so a scope the object form serves costs what it costs an app that
      * runs no other class. Listed RPC methods only.
      */
-    async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+    async serveCall(method: string, args: unknown[], opts?: ServeCallOptions): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
       if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
-      return this.#throughDoor(() => this.#serveCallHere(method, args));
+      return this.#throughDoor(() => this.#serveCallHere(method, args, opts?.routeBack === true));
     }
 
-    /** `serveCall` past the door: the record read, then the method run here or the caller sent on. */
-    async #serveCallHere(method: string, args: unknown[]): Promise<ServedCall> {
+    /**
+     * `serveCall` past the door: the record read, then the method run here or the caller sent on. `routeBack`: the
+     * route's second ask after the supervisor answered moved, which may finish a rollback's route back first.
+     */
+    async #serveCallHere(method: string, args: unknown[], routeBack = false): Promise<ServedCall> {
       if ((await this.scopeClassHere()) === 'supervised') {
         // An erasure or a deletion reaches a copy a rollback left here first, or is refused before the
         // facet runs it (`servingScopeStub` never sends either under a moved hint).
@@ -15607,8 +16095,12 @@ function scopeClass(
             throw err;
           }
         }
-        const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
-        return { moved: true, ...(under !== undefined ? { under } : {}) };
+        // Reaching the copy may have moved the route back here (the facet was sealed toward this copy), and so
+        // may the route's second ask meeting a rollback between its seal and its route back (`routeBackForCall`).
+        if ((await this.scopeClassHere()) === 'supervised' && !(routeBack && (await this.routeBackForCall()))) {
+          const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
+          return { moved: true, ...(under !== undefined ? { under } : {}), upTo: this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0 };
+        }
       }
       return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
     }
@@ -15619,13 +16111,15 @@ function scopeClass(
      * the control plane's calls to one; an object is not Track B's), so it serves the call as
      * `serveCall` does.
      */
-    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown, opts?: ServeCallOptions): Promise<ServedCall> {
       this.assertObjectForm('serveSigned');
       if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
+      const routeBack = opts?.routeBack === true;
       return this.#throughDoor(async () => {
         // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
-        // only where this object serves the call, so a moved scope's answer costs no parse.
-        if ((await this.scopeClassHere()) === 'supervised') return this.#serveCallHere(method, args);
+        // only where this object serves the call, so a moved scope's answer costs no parse. A route back the
+        // call finishes first leaves it served here, with its dump read back.
+        if ((await this.scopeClassHere()) === 'supervised' && !(routeBack && (await this.routeBackForCall()))) return this.#serveCallHere(method, args);
         return this.#serveCallHere(method, argsWithSignedTables(method, args, proof));
       });
     }
@@ -15651,6 +16145,29 @@ function scopeClass(
       return this.#door.release(holdId);
     }
 
+    /** Who moved the route last: a wake's move is kept for the state read, the platform's call clears it. */
+    private noteRouteMoved(to: ScopeClass, by: 'wake' | undefined): void {
+      const kv = this.ctx.storage.kv;
+      if (by === 'wake') kv.put(FACET_ROUTE_BY_WAKE_KEY, { to, at: new Date().toISOString(), by } satisfies FacetRouteByWake);
+      else kv.delete(FACET_ROUTE_BY_WAKE_KEY);
+    }
+
+    /**
+     * Why the route may not move back to this store, or null: only to a whole store, never to a tombstone or
+     * an empty object, never to a copy still loading, and never to another load than the facet's seal handed
+     * the scope to. Such a copy is not the scope, and the facet keeps refusing calls until a rollback lands
+     * the right one. Reads only, for the route and for the state read alike.
+     */
+    private routeBackRefusal(sealedLoad?: LoadMarker): 'no-rows' | 'loading' | 'other-load' | null {
+      if (this.loadInPieces) return 'loading';
+      if (this.metaValue(CARRIED_AWAY_KEY) !== null || this.provisionedFor() === null) return 'no-rows';
+      if (sealedLoad) {
+        const here = this.loadMarker();
+        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return 'other-load';
+      }
+      return null;
+    }
+
     /**
      * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
      * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
@@ -15664,6 +16181,9 @@ function scopeClass(
        *  that load; to any other it is refused `other-load`. A tombstone that names none (one a release before
        *  it wrote) leaves the whole store here as the only check. */
       sealedLoad?: LoadMarker,
+      /** `wake`: the scope's own wake moves the route, and it is recorded for the state read. Else the
+       *  platform's call moves it, which the admin log records, and an older record is cleared. */
+      by?: 'wake',
     ): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }> {
       this.assertObjectForm('setScopeClassHere');
       if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
@@ -15676,17 +16196,11 @@ function scopeClass(
           if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
         }
         await this.recordSupervised();
+        this.noteRouteMoved('supervised', by);
         return { class: 'supervised' };
       }
-      // Only to a whole store: never to a tombstone or an empty object, never to a copy still loading, and
-      // never to another load than the facet's seal handed the scope to. Such a copy is not the scope, and
-      // the facet keeps refusing calls until a rollback lands the right one.
-      if (this.loadInPieces) return { refused: 'loading' };
-      if (away !== null || this.provisionedFor() === null) return { refused: 'no-rows' };
-      if (sealedLoad) {
-        const here = this.loadMarker();
-        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'other-load' };
-      }
+      const refused = this.routeBackRefusal(sealedLoad);
+      if (refused) return { refused };
       // A stage another run left beside the whole store holds rows nothing will load.
       const stage = this.stageHead();
       if (stage) this.discardStagedDump(stage.stageId);
@@ -15694,6 +16208,9 @@ function scopeClass(
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
       this.ctx.storage.kv.delete(FACET_ROLLBACK_KEY);
+      this.noteRouteMoved('object', by);
+      // A rollback registered to run on this scope's wakes is done, whoever moved the route.
+      this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
       // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
       await this.armAlarmBy(Date.now());
       return { class: 'object' };
@@ -15761,10 +16278,13 @@ function scopeClass(
       id: string,
       to: ScopeClass,
       ttlMs: number = SCOPE_TRANSITION_LEASE_MS,
+      /** `wake`: the claim of a wake running a rollback by wakes (`ScopeTransitionClaim.wake`). `preempt`: take
+       *  the scope from such a wake's live claim at once, with the next token; any other live claim still refuses. */
+      opts: { wake?: boolean; preempt?: boolean } = {},
     ): Promise<{ claimed: true; fence: number } | { refused: 'held' | 'not-serving' }> {
       this.assertObjectForm('claimScopeTransition');
       const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-      if (held && held.id !== id && held.until > Date.now()) return { refused: 'held' };
+      if (held && held.id !== id && held.until > Date.now() && !(opts.preempt && held.wake)) return { refused: 'held' };
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       // A forward move only while no record names the facet: a move sealed and not yet recorded is
       // admitted, and finds its own seal. A rollback while the facet serves, by its record or by a
@@ -15785,7 +16305,7 @@ function scopeClass(
         fence = (kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1;
         kv.put(SCOPE_TRANSITION_ISSUED_KEY, fence);
       }
-      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs, fence } satisfies ScopeTransitionClaim);
+      await this.ctx.storage.put(SCOPE_TRANSITION_KEY, { id, to, until: Date.now() + ttlMs, fence, ...(opts.wake ? { wake: true as const } : {}) } satisfies ScopeTransitionClaim);
       return { claimed: true, fence };
     }
 
@@ -15805,10 +16325,171 @@ function scopeClass(
         return;
       }
       try {
-        await this.setScopeClassHere('supervised', claimed.fence);
+        await this.setScopeClassHere('supervised', claimed.fence, undefined, 'wake');
       } finally {
         await this.releaseScopeTransition(claim);
       }
+    }
+
+    /**
+     * Run a rollback registered on this scope (`FACET_ROLLBACK_REQUEST_KEY`) for one wake's budget, as a
+     * move's wake runs a move: under a claim leased for the wake (marked `wake`, so a withdrawal, an erasure
+     * and a deletion take it at once), the facet fenced on its token before anything else touches it, the
+     * copy paused at the budget and continued by the next wake from where it was recorded
+     * (`FACET_ROLLBACK_KEY`), the route moved back after the facet's seal. A try that fails is counted, and
+     * the next waits out the move's backoff; after as many failed tries that copied as a move may, it stops
+     * by itself. A request whose move is no longer the one the record names is void and dropped.
+     */
+    private async facetRollbackOnWake(): Promise<void> {
+      const { storage } = this.ctx;
+      const request = storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      if (!request || request.stopped) return;
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!target || !this.rollbackRequestCurrent(request, await storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))) {
+        this.dropRollbackRequest(request);
+        return;
+      }
+      const dueAt = facetRollbackDueAt(request);
+      if (Date.now() < dueAt) {
+        await this.armAlarmBy(dueAt);
+        return;
+      }
+      const scope = request.scopeId as ScopeId;
+      const facet = target.get(target.idFromName(scope)) as unknown as FacetMoveSide & RollbackFacet;
+      const claim = ulid();
+      const leaseMs = facetMoveWakeLeaseMs(facetMoveWake);
+      const claimed = await this.claimScopeTransition(claim, 'object', leaseMs, { wake: true });
+      if ('refused' in claimed) {
+        if (claimed.refused === 'not-serving') this.dropRollbackRequest(request);
+        else await this.armAlarmBy(Date.now() + facetMoveBackoffMs(request.attempts + 1));
+        return;
+      }
+      const fence = claimed.fence;
+      const copyUntil = Date.now() + facetMoveWake.budgetMs;
+      let copied = false;
+      let wipe = false;
+      try {
+        // Decided in the facet: sealed toward this object already (the route is all that is left), or
+        // fenced, so no holder whose lease lapsed can seal it after this one.
+        const fenced = await facet.fenceRollback(fence);
+        if ('refused' in fenced) throw new FacetMoveClaimLost();
+        let routedBack = false;
+        const routeBack = async (): Promise<void> => {
+          // Only to the load the facet's seal names; moved by this scope's own wake, so the move state shows it.
+          const sealedLoad = unwrapReply(await facet.moveCheck()).carriedAwayLoaded;
+          const routed = await this.setScopeClassHere('object', fence, sealedLoad, 'wake');
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
+          routedBack = true;
+        };
+        if ('fenced' in fenced) {
+          const tenantId = (await facet.sweepFenceFacts()).tenant as TenantId | null;
+          if (!tenantId) throw new FacetMoveError(`scope ${scope}'s facet has no provision receipt; nothing was rolled back`);
+          // Taken up under this claim, counted as one more run from where the last wake stopped.
+          const resume = await this.facetRollbackCopy(fence);
+          copied = resume !== null;
+          if (resume && stalledOut(resume)) {
+            throw new FacetMoveError(
+              `the rollback was continued ${FACET_MOVE_MAX_STALLS} times from the same point of its copy and got no further ` +
+                `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); its copy in the object form ` +
+                'is wiped and the facet still serves the scope',
+            );
+          }
+          await copyAndSeal({
+            scopeId: scope,
+            tenantId,
+            from: facet,
+            // The target is this object: its stage and its load, run in place, each step in a turn of its
+            // own as a call from outside would be (`inOwnTurn`).
+            to: inOwnTurn(this as unknown as FacetMoveSide),
+            toClass: 'object',
+            fence,
+            keepCopying: () => Date.now() < copyUntil,
+            // A wake never pauses while it holds the scope's calls (`copyAndSeal`'s boundary): they wait at
+            // most the hold's bound, and the hold ends with the run.
+            holdCallsMs: facetMoveWake.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
+            afterSeal: routeBack,
+            beforeAttempt: async () => {
+              if (!this.rollbackWakeHolds(claim, request)) throw new FacetMoveClaimLost();
+              if ('refused' in (await this.claimScopeTransition(claim, 'object', leaseMs, { wake: true }))) throw new FacetMoveClaimLost();
+            },
+            onProgress: async (copy) => {
+              if (copy.pages > 0) copied = true;
+              if (!this.rollbackWakeHolds(claim, request) || 'refused' in (await this.noteFacetRollback(fence, copy))) throw new FacetMoveClaimLost();
+            },
+            ...(resume ? { resume } : {}),
+            ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
+            // An error that says nothing about the copy keeps it, for the next wake to continue.
+            keepOnError: (err) => !definiteMoveFailure(err),
+          });
+        }
+        if (!routedBack) await routeBack();
+      } catch (err) {
+        if (err instanceof FacetMovePaused) {
+          // Not a failure: recorded at the boundary it paused at; the next wake, armed now, goes on from there.
+          if (this.rollbackWakeHolds(claim, request)) await this.armAlarmBy(Date.now());
+          return;
+        }
+        // A wake that lost the scope (withdrawn, or an erasure or a deletion took it) records nothing: what
+        // took the scope decides what follows.
+        if (err instanceof FacetMoveClaimLost || !this.rollbackWakeHolds(claim, request)) return;
+        const attempts = request.attempts + 1;
+        const copiedTries = (request.copiedTries ?? 0) + (copied ? 1 : 0);
+        const lastError = err instanceof Error ? err.message : String(err);
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
+        const stopped: FacetMoveStopped | undefined = stop
+          ? await this.facetRollbackStopped(facet, facetMoveTriesDetail(copiedTries, lastError))
+          : undefined;
+        const recorded = storage.transactionSync(() => {
+          if (!this.rollbackWakeHolds(claim, request)) return false;
+          storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, {
+            ...request,
+            attempts,
+            lastError,
+            lastTriedAt: new Date().toISOString(),
+            ...(copiedTries > 0 ? { copiedTries } : {}),
+            ...(stopped ? { stopped } : {}),
+          } satisfies FacetRollbackRequest);
+          return true;
+        });
+        if (recorded && !stop) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        // A copy that cannot be continued serves nothing and holds the scope's rows: wiped below, never one
+        // the facet is sealed toward (`wipeObjectCopy` decides that in the facet).
+        wipe = recorded && (stop || definiteMoveFailure(err));
+      } finally {
+        await this.releaseScopeTransition(claim);
+        if (wipe) await this.wipeObjectCopy().catch(() => undefined);
+      }
+    }
+
+    /** Whether a rollback request still undoes the move the class record names (`FacetRollbackRequest.move`). */
+    private rollbackRequestCurrent(request: FacetRollbackRequest, record: ScopeClassRecord | undefined): boolean {
+      return record?.class === 'supervised' && record.since === request.move?.since && (record.under ?? null) === (request.move?.under ?? null);
+    }
+
+    /** Drop the rollback request `request`, only if it is still the one stored. */
+    private dropRollbackRequest(request: FacetRollbackRequest): void {
+      const { storage } = this.ctx;
+      storage.transactionSync(() => {
+        if (storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)?.requestedAt === request.requestedAt) {
+          storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
+        }
+      });
+    }
+
+    /** Whether the rollback wake that claimed `claim` for `request` still holds both. */
+    private rollbackWakeHolds(claim: string, request: FacetRollbackRequest): boolean {
+      const { kv } = this.ctx.storage;
+      return (
+        kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY)?.id === claim &&
+        kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)?.requestedAt === request.requestedAt
+      );
+    }
+
+    /** Why a rollback by wakes stopped by itself, with the rows and size of the facet it would copy. */
+    private async facetRollbackStopped(facet: FacetMoveSide & RollbackFacet, detail: string): Promise<FacetMoveStopped> {
+      const rows = await facet.moveCheck().then((r) => unwrapReply(r).tables.reduce((n, t) => n + t.rows, 0), () => 0);
+      const bytes = await facet.databaseSize().catch(() => 0);
+      return { at: new Date().toISOString(), reason: 'tries', detail, rows, bytes };
     }
 
     /**
@@ -15822,12 +16503,12 @@ function scopeClass(
      * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
      * this scope's own work, so a scope not mid-rollback pays one key read.
      */
-    private async routeSealedRollback(): Promise<void> {
+    private async routeSealedRollback(): Promise<'none' | 'not-sealed' | 'held' | 'routed' | { refused: RouteBackRefusal }> {
       const kv = this.ctx.storage.kv;
       const scopeId = kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
-      if (!scopeId || !target) return;
-      if (this.carriedAwayCopy || this.loadInPieces) return;
+      if (!scopeId || !target) return 'none';
+      if (this.carriedAwayCopy || this.loadInPieces) return 'none';
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
       const sealed = unwrapReply(await facet.moveCheck());
       if (sealed.carriedAwayTo !== classMoveTarget('object')) {
@@ -15835,20 +16516,54 @@ function scopeClass(
         // With none, nothing is left to finish here: the platform's next rollback continues the copy.
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
         if (held?.to === 'object' && held.until > Date.now()) await this.armAlarmBy(held.until);
-        return;
+        return 'not-sealed';
       }
       const claim = ulid();
       const claimed = await this.claimScopeTransition(claim, 'object');
       if ('refused' in claimed) {
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
         if (claimed.refused === 'held' && held) await this.armAlarmBy(held.until);
-        return;
+        // Not serving: the route is back already.
+        return claimed.refused === 'held' ? 'held' : 'routed';
       }
       try {
         // Only to the load the facet's seal names; to any other copy it is refused, and the scope waits for a person.
-        await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded);
+        const moved = await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded, 'wake');
+        return 'refused' in moved ? moved : 'routed';
       } finally {
         await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /**
+     * A call the route sends here a second time as moved (`servingScopeStub`'s `routeBack`): the supervisor answered
+     * that the facet moved on, and the record still names the facet. Where that is a rollback between its seal and
+     * its route back, the facet serves nothing from its seal on, so the call finishes the route back as the scope's
+     * next wake would (`routeSealedRollback`, unchanged: its own claim, the seal checked, the route fenced and only
+     * to the load the seal names) rather than reach the sealed facet. Where another run holds the claim (the
+     * rollback itself, about to move the route), the call waits once for that run to move it, at most
+     * `FACET_ROUTE_BACK_WAIT_MS`, and is refused as not yet moved back (`FACET_ROUTE_BACK_PENDING`) otherwise; a
+     * route back that is refused refuses the call. Nothing runs here before the route is back. True once it is;
+     * false where no rollback's copy here is one the facet is sealed toward, and the call goes on as moved.
+     */
+    private async routeBackForCall(): Promise<boolean> {
+      const routed = await this.routeSealedRollback();
+      if (routed === 'routed') return true;
+      if (routed === 'none' || routed === 'not-sealed') return false;
+      if (routed !== 'held') {
+        throw substratError(
+          'conflict',
+          `the scope's facet is sealed toward the object form, and its route cannot move back there (${routed.refused}); ` +
+            'nothing ran — the scope waits for its rollback to land again',
+        );
+      }
+      const until = Date.now() + (facetMoveWake.routeBackWaitMs ?? FACET_ROUTE_BACK_WAIT_MS);
+      for (;;) {
+        if ((await this.scopeClassHere()) !== 'supervised') return true;
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        // The holder let the claim go without moving the route, or the wait is over: answered, not tried again.
+        if (!held || held.until <= Date.now() || Date.now() >= until) throw substratError('unavailable', FACET_ROUTE_BACK_PENDING);
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }
 
@@ -15984,6 +16699,74 @@ function scopeClass(
     }
 
     /**
+     * Register a rollback that this scope's own wakes run (`FACET_ROLLBACK_REQUEST_KEY`), for a moved scope
+     * whose rollback does not fit one platform call. Refused, nothing is written: `not-moved` (no facet
+     * serves the scope), `no-class` (the script binds no supervisor class to read the facet through). One
+     * registered already is answered as it stands; one that stopped by itself is asked afresh.
+     */
+    async requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer> {
+      this.assertObjectForm('requestFacetRollback');
+      if (!this.env.SCOPE_SUPERVISED) return { refused: 'no-class' };
+      if ((await this.scopeClassHere()) !== 'supervised') return { refused: 'not-moved' };
+      // A move sealed and not yet recorded is recorded first: the request is bound to the record.
+      await this.recordSealedMove();
+      const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
+      if (record?.class !== 'supervised') return { refused: 'not-moved' };
+      const { kv } = this.ctx.storage;
+      const held = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      const fresh = !held || held.stopped !== undefined || !this.rollbackRequestCurrent(held, record);
+      const request: FacetRollbackRequest = fresh
+        ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0, move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) } }
+        : held;
+      if (fresh) kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
+      await this.armAlarmBy(Date.now());
+      return { registered: request };
+    }
+
+    /** The rollback by wakes registered on this scope (`FACET_ROLLBACK_REQUEST_KEY`), or null. Reads only. */
+    async facetRollbackRequested(): Promise<FacetRollbackRequest | null> {
+      this.assertObjectForm('facetRollbackRequested');
+      return this.ctx.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY) ?? null;
+    }
+
+    /**
+     * Withdraw a rollback by wakes, so the facet goes on serving the scope. It takes the scope from a wake
+     * running it at once (the next token), then asks the facet, where the seal is written: past the seal it
+     * is refused `sealed` (the copy here is the scope, and the route moves back at the next wake); before
+     * it, the facet is fenced on the new token, so the wake whose claim was taken can no longer seal it, and
+     * the copy here is wiped. `held`: the platform's own rollback call, or a move, holds the scope.
+     */
+    async withdrawFacetRollback(): Promise<FacetRollbackWithdrawn> {
+      this.assertObjectForm('withdrawFacetRollback');
+      const { kv } = this.ctx.storage;
+      const request = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      if (!request) return { withdrawn: false };
+      const target = this.env.SCOPE_SUPERVISED;
+      const claim = ulid();
+      const claimed = target ? await this.claimScopeTransition(claim, 'object', SCOPE_TRANSITION_LEASE_MS, { preempt: true }) : null;
+      if (!claimed || ('refused' in claimed && claimed.refused === 'not-serving')) {
+        // Nothing to roll back from: no supervisor class, or this object serves the scope again.
+        this.dropRollbackRequest(request);
+        return { withdrawn: !claimed };
+      }
+      if ('refused' in claimed) return { refused: 'held' };
+      try {
+        const facet = target!.get(target!.idFromName(request.scopeId)) as unknown as FacetMoveSide & RollbackFacet;
+        const fenced = await facet.fenceRollback(claimed.fence);
+        if ('sealed' in fenced) return { refused: 'sealed' };
+        if ('refused' in fenced) return { refused: 'held' };
+        const wiped = await this.wipeObjectCopyHeld(request.scopeId, facet, claimed.fence);
+        if (wiped === 'changed') return { refused: 'held' };
+        this.dropRollbackRequest(request);
+        return { withdrawn: true };
+      } finally {
+        await this.releaseScopeTransition(claim);
+        // A facet sealed toward this copy: the route moves back at the next wake (`routeSealedRollback`).
+        if (kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)) await this.armAlarmBy(Date.now());
+      }
+    }
+
+    /**
      * Withdraw a move registered on this scope, so the scope stays served by this object: how a wave is
      * paused or stopped, scope by scope. A move's one point of no return is its seal, the fenced tombstone
      * written here, and the withdrawal is decided against it in one step, in which the seal's own fenced
@@ -16073,22 +16856,30 @@ function scopeClass(
       const claimed = await this.claimScopeTransition(claim, 'supervised');
       if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
       try {
-        if ((await this.scopeClassHere()) !== 'object') return { wiped: false, reason: 'serving' };
-        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-        const marker = await facet.loadMarker();
-        const wiped = await facet.wipeCarried(
-          scopeId as ScopeId,
-          marker.loadStamp,
-          { to: classMoveTarget('object'), at: new Date().toISOString() },
-          // A copy staged and not loaded is the scope's rows too.
-          { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
-        );
-        if (!wiped) return { wiped: false, reason: 'changed' };
-        this.ctx.storage.kv.delete(FACET_COPY_KEY);
-        return { wiped: true };
+        return await this.wipeFacetCopyUnder(claimed.fence);
       } finally {
         await this.releaseScopeTransition(claim);
       }
+    }
+
+    /** `wipeFacetCopy` under a transition claim the caller already holds (`fence`), which it also releases. */
+    private async wipeFacetCopyUnder(fence: number): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'changed' }> {
+      const scopeId = this.ctx.storage.kv.get<string>(FACET_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return { wiped: false, reason: 'none' };
+      if ((await this.scopeClassHere()) !== 'object') return { wiped: false, reason: 'serving' };
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      const marker = await facet.loadMarker();
+      const wiped = await facet.wipeCarried(
+        scopeId as ScopeId,
+        marker.loadStamp,
+        { to: classMoveTarget('object'), at: new Date().toISOString() },
+        // A copy staged and not loaded is the scope's rows too.
+        { expectRevision: marker.revision, transitionFence: fence, dropStage: true },
+      );
+      if (!wiped) return { wiped: false, reason: 'changed' };
+      this.ctx.storage.kv.delete(FACET_COPY_KEY);
+      return { wiped: true };
     }
 
     /** Before a rollback stages anything here (`copyAndSeal`): this object may hold a copy of the scope it does not serve. */
@@ -16150,37 +16941,59 @@ function scopeClass(
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return { wiped: false, reason: 'none' };
       const claim = ulid();
-      // A rollback's claim: admitted only while the facet serves the scope.
-      const claimed = await this.claimScopeTransition(claim, 'object');
+      // A rollback's claim: admitted only while the facet serves the scope. A wake running a rollback by
+      // wakes is taken over at once; the platform's own call and a move are waited for.
+      const claimed = await this.claimScopeTransition(claim, 'object', SCOPE_TRANSITION_LEASE_MS, { preempt: true });
       if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
+      let routed = false;
       try {
-        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-        // The facet's own unfinished work, taken back as it is: the one fenced write it takes that loads
-        // and seals nothing, so the token is admitted there and an older attempt's seal refused from now on.
-        if ('refused' in (await facet.takeScopeWorkState(await facet.scopeWorkState(), claimed.fence))) {
-          return { wiped: false, reason: 'held' };
+        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide & RollbackFacet;
+        // Decided in the facet: sealed toward this copy (which is then the scope: the route moves back
+        // here now, under this claim), or fenced, so a holder whose lease lapsed can no longer seal it.
+        const fenced = await facet.fenceRollback(claimed.fence);
+        if ('refused' in fenced) return { wiped: false, reason: 'held' };
+        if ('sealed' in fenced) {
+          if (!this.carriedAwayCopy && !this.loadInPieces && this.stageHead() === null) {
+            // Only to the load the facet's seal names.
+            const sealedLoad = unwrapReply(await facet.moveCheck()).carriedAwayLoaded;
+            routed = !('refused' in (await this.setScopeClassHere('object', claimed.fence, sealedLoad)));
+          }
+          return { wiped: false, reason: 'serving' };
         }
-        if (unwrapReply(await facet.moveCheck()).carriedAwayTo === classMoveTarget('object')) return { wiped: false, reason: 'serving' };
-        const progress = kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY);
-        // Anything but the tombstone, a stage included, holds the scope's rows.
-        if (this.loadInPieces || !this.carriedAwayCopy || this.stageHead() !== null) {
-          const marker = this.loadMarker();
-          const wiped = await this.wipeCarried(
-            scopeId as ScopeId,
-            marker.loadStamp,
-            { to: classMoveTarget('supervised'), at: new Date().toISOString() },
-            { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
-          );
-          if (!wiped) return { wiped: false, reason: 'changed' };
-        }
-        // The capture the rollback held open on the facet logs every write there until it idles out.
-        if (progress) await facet.endDumpCapture(progress.copy.copyId).catch(() => undefined);
-        kv.delete(FACET_ROLLBACK_KEY);
-        kv.delete(OBJECT_COPY_KEY);
-        return { wiped: true };
+        const wiped = await this.wipeObjectCopyHeld(scopeId, facet, claimed.fence);
+        return wiped === 'changed' ? { wiped: false, reason: 'changed' } : { wiped: true };
       } finally {
         await this.releaseScopeTransition(claim);
+        // A rollback by wakes still registered goes on at the next wake, from the start.
+        if (!routed && kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY)) await this.armAlarmBy(Date.now());
       }
+    }
+
+    /**
+     * `wipeObjectCopy`'s wipe, under a rollback claim held now whose token the facet has admitted unsealed:
+     * the copy here back to the tombstone the move left, the facet's capture ended, the rollback's record
+     * and the copy mark dropped. A rollback by wakes stays registered without its copy. `changed`: this
+     * object moved while it was read, and nothing was dropped.
+     */
+    private async wipeObjectCopyHeld(scopeId: string, facet: FacetMoveSide, fence: number): Promise<'wiped' | 'changed'> {
+      const kv = this.ctx.storage.kv;
+      const progress = kv.get<FacetRollbackProgress>(FACET_ROLLBACK_KEY);
+      // Anything but the tombstone, a stage included, holds the scope's rows.
+      if (this.loadInPieces || !this.carriedAwayCopy || this.stageHead() !== null) {
+        const marker = this.loadMarker();
+        const wiped = await this.wipeCarried(
+          scopeId as ScopeId,
+          marker.loadStamp,
+          { to: classMoveTarget('supervised'), at: new Date().toISOString() },
+          { expectRevision: marker.revision, transitionFence: fence, dropStage: true },
+        );
+        if (!wiped) return 'changed';
+      }
+      // The capture the rollback held open on the facet logs every write there until it idles out.
+      if (progress) await facet.endDumpCapture(progress.copy.copyId).catch(() => undefined);
+      kv.delete(FACET_ROLLBACK_KEY);
+      kv.delete(OBJECT_COPY_KEY);
+      return 'wiped';
     }
 
     /** `reachFacetCopies`' other half, for a scope the facet serves: a copy a rollback left here goes first. */
@@ -16193,25 +17006,56 @@ function scopeClass(
 
     /**
      * Erasure and deletion reach what a move left of this scope outside this object: a paused copy's
-     * capture and stage (the copy starts again) and an unserved copy in the facet. Refused while a move
-     * or a rollback holds the scope, or when the facet moved under the wipe: the caller is retried, so
-     * neither finishes with a copy it never reached.
+     * capture and stage (the copy starts again) and an unserved copy in the facet. They hold the scope's
+     * transition claim from here until their own work is done (the answer is its release), so no move's
+     * wake can start a copy between the wipe and the redaction or the deletion: the wake is refused, and
+     * comes back after a backoff, to a scope already redacted. Refused while a move or a rollback holds the
+     * scope, or when the facet moved under the wipe: the caller is retried, so neither finishes with a copy
+     * it never reached. A scope the facet serves takes no move from here, and is reached as before. A run that
+     * dies holding the claim frees it when its lease lapses (`SCOPE_TRANSITION_LEASE_MS`, 15 minutes): a move's
+     * wake and another erasure are refused meanwhile, and retried.
      */
-    private async reachFacetCopies(door: string): Promise<void> {
-      if (runtime !== 'object') return;
-      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (held?.copy) {
-        const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-        if (claim && claim.until > Date.now()) {
-          throw substratError('conflict', `${door} waits for the move under way on this scope; nothing was changed, retry`);
+    private async reachFacetCopies(door: string): Promise<() => Promise<void>> {
+      const none = async (): Promise<void> => {};
+      if (runtime !== 'object') return none;
+      if (!this.env.SCOPE_SUPERVISED) {
+        // No facet class bound: no move's wake can run here, and no facet holds a copy; a paused copy's capture ends.
+        const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held?.copy) {
+          await this.endPausedCopy(held.scopeId, held.copy);
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
+          await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
-        await this.endPausedCopy(held.scopeId, held.copy);
-        const { copy: _ended, ...rest } = held;
-        await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+        return none;
       }
-      const wipe = await this.wipeFacetCopy();
-      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
-        throw substratError('conflict', `${door} could not reach this scope's copy in its facet (${wipe.reason}); nothing was changed, retry`);
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        if (claimed.refused === 'held') {
+          throw substratError('conflict', `${door} waits for the transition under way on this scope (a move, a rollback, an erasure or a deletion); nothing was changed, retry`);
+        }
+        const wipe = await this.wipeFacetCopy();
+        if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+          throw substratError('conflict', `${door} could not reach this scope's copy in its facet (${wipe.reason}); nothing was changed, retry`);
+        }
+        return none;
+      }
+      const release = () => this.releaseScopeTransition(claim).then(() => undefined);
+      try {
+        const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held?.copy) {
+          await this.endPausedCopy(held.scopeId, held.copy);
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
+          await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+        }
+        const wipe = await this.wipeFacetCopyUnder(claimed.fence);
+        if (!wipe.wiped && wipe.reason === 'changed') {
+          throw substratError('conflict', `${door} could not reach this scope's copy in its facet (changed); nothing was changed, retry`);
+        }
+        return release;
+      } catch (err) {
+        await release();
+        throw err;
       }
     }
 
@@ -16220,11 +17064,36 @@ function scopeClass(
      * one under way has come (`facetMoveProgressOf`). Reads only: the registration, the seal, the capture's
      * last touch and the newest outbox id, each kept by the move or the scope anyway.
      */
-    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
+    async facetMoveState(
+      /** `wakeRoute`: also the route's last move by the scope's own wake (`lastWakeRoute`), for the staff read. */
+      opts: { wakeRoute?: boolean } = {},
+    ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
       this.assertObjectForm('facetMoveState');
       const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
       const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
-      return { class: await this.scopeClassHere(), registration, ...(progress ? { progress } : {}) };
+      const cls = await this.scopeClassHere();
+      const routeBack = cls === 'supervised' ? await this.routeBackHeld() : null;
+      const lastWakeRoute = opts.wakeRoute ? this.ctx.storage.kv.get<FacetRouteByWake>(FACET_ROUTE_BY_WAKE_KEY) : undefined;
+      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}) };
+    }
+
+    /**
+     * A rollback's route the object form refuses after the facet's seal, read live: only where a rollback's
+     * copy is marked here and the facet answers that it is sealed toward this object. Nothing else pays the
+     * facet's read. For the staff read only: nothing routes, wipes or retries by it. A facet that does not
+     * answer (a failed call, or an error reply) leaves it unknown, and the read shows no reason rather than
+     * failing; so an absent `routeBack` says no refusal is known, never that the route is not held.
+     */
+    private async routeBackHeld(): Promise<FacetRouteBackHeld | null> {
+      const scopeId = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return null;
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      // Unknown, not "nothing held": a facet that cannot answer now says nothing about the route.
+      const sealed = await facet.moveCheck().then(unwrapReply).catch(() => null);
+      if (sealed?.carriedAwayTo !== classMoveTarget('object')) return null;
+      const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
+      return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
     }
 
     /** What the state read knows of a move under way besides its registration, read and never written. */
@@ -16255,6 +17124,17 @@ function scopeClass(
     }
 
     /**
+     * Whether a registered move can run here: the switch on, the supervisor class bound, and the tenant this
+     * object was provisioned for. The one gate for the wake that runs a move and the call that arms one
+     * (`armDueFacetMove`), so the two cannot part: an arm the wake would refuse is an alarm run for nothing.
+     */
+    private facetMoveRunnable(): { target: DurableObjectNamespace; tenant: string } | null {
+      const target = this.facetMoveTarget();
+      const tenant = this.provisionedFor();
+      return target && tenant ? { target, tenant } : null;
+    }
+
+    /**
      * The alarm's first step on the object form. True when this object has nothing of its own to do:
      * a facet serves the scope (moved, or a rollback still running), or this wake just moved it. A
      * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
@@ -16263,14 +17143,18 @@ function scopeClass(
       if ((await this.scopeClassHere()) === 'supervised') {
         await this.recordSealedMove();
         await this.routeSealedRollback();
+        await this.facetRollbackOnWake();
         return true;
       }
+      // A rollback by wakes found while this object serves the scope again is done, whoever moved the
+      // route back (an older adapter's route-back does not know the record).
+      this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       // A move that stopped by itself waits for a person: nothing is armed for it.
       if (!registration || registration.stopped) return false;
-      const target = this.facetMoveTarget();
-      const tenant = this.provisionedFor();
-      if (!target || !tenant) return false;
+      const runnable = this.facetMoveRunnable();
+      if (!runnable) return false;
+      const { target, tenant } = runnable;
       // The alarm is shared: a wake the live reaper, the scope's wake or a handoff armed earlier is not
       // this move's retry. Not due yet, it re-arms for its own time and the ordinary work runs.
       const dueAt = facetMoveDueAt(registration);
@@ -16283,15 +17167,16 @@ function scopeClass(
       const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
       if (tooLarge) {
         if (registration.copy) await this.endPausedCopy(scope, registration.copy);
-        const { copy: _ended, ...rest } = registration;
+        const { copy: _ended, progressAt: _clock, ...rest } = registration;
         const stopped = await this.facetMoveStopped('too-large', tooLarge);
         const { storage } = this.ctx;
         // Only over the registration this wake read: a withdrawal while the copy was ended stands.
-        storage.transactionSync(() => {
-          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt === registration.requestedAt) {
-            storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
-          }
+        const recorded = storage.transactionSync(() => {
+          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt !== registration.requestedAt) return false;
+          storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
+          return true;
         });
+        if (recorded) noteFacetMoveStopped(scope, stopped, { attempts: registration.attempts });
         await this.wipeFacetCopy().catch(() => undefined);
         return false;
       }
@@ -16315,16 +17200,21 @@ function scopeClass(
       let copied = resume !== undefined;
       try {
         if (resume) {
-          if (stalledOut(resume)) {
-            // Continued from the same point as often as it may and no further: ended, and counted below
-            // as a failed attempt, so the next try copies from the start after its backoff.
+          // Paused and no further for longer than any pause a move that goes on takes (`FACET_MOVE_STALL_MS`).
+          const stalledMs = facetMoveStalledFor(registration, Date.now());
+          if (stalledOut(resume) || stalledMs > FACET_MOVE_STALL_MS) {
+            // Continued from the same point as often as it may and no further, or paused that long: ended,
+            // and counted below as a failed attempt, so the next try copies from the start after its backoff.
             await this.endPausedCopy(scope, resume);
+            if (!stalledOut(resume)) throw new FacetMoveStalled(stalledMs, resume);
             throw new Error(
               `the paused copy was continued ${FACET_MOVE_MAX_STALLS} times from the same point and got no further ` +
                 `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
             );
           }
-          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume })) throw new FacetMoveClaimLost();
+          // A record from before the clock starts it here, never as already stalled.
+          const progressAt = registration.progressAt ?? new Date().toISOString();
+          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume, progressAt })) throw new FacetMoveClaimLost();
         }
         await copyAndSeal({
           scopeId: scope,
@@ -16341,7 +17231,8 @@ function scopeClass(
           // Only while this wake still holds the scope: one that lost it stops here (`FacetMoveClaimLost`).
           onProgress: async (copy) => {
             if (copy.pages > 0) copied = true;
-            if (!this.putWakeRegistration(claim, registration, { ...registration, copy })) throw new FacetMoveClaimLost();
+            // Every boundary is the copy getting further: the stall clock starts again (`progressAt`).
+            if (!this.putWakeRegistration(claim, registration, { ...registration, copy, progressAt: new Date().toISOString() })) throw new FacetMoveClaimLost();
           },
           ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
@@ -16357,13 +17248,13 @@ function scopeClass(
         });
         // The route moves, the owed move is settled and the live reads held here are closed, as on
         // the platform's own move: one step for both.
-        const routed = await this.setScopeClassHere('supervised', claimed.fence);
+        const routed = await this.setScopeClassHere('supervised', claimed.fence, undefined, 'wake');
         if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {
         if (err instanceof FacetMovePaused) {
           // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
-          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress })) await this.armAlarmBy(Date.now());
+          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress, progressAt: new Date().toISOString() })) await this.armAlarmBy(Date.now());
           return false;
         }
         // A failed attempt ended its capture and discarded its stage, a continuation that failed before
@@ -16372,12 +17263,15 @@ function scopeClass(
         // no retry: what took the scope decides what follows. Its copy in the facet is still wiped below.
         // After as many failed tries that copied as it may, the move stops by itself rather than copy
         // (and write the scope's rows again) after every backoff, for ever.
-        const { copy: _dropped, ...rest } = registration;
+        // No copy is held from here, so no stall clock either: a back-off is never counted as a stall.
+        const { copy: _dropped, progressAt: _clock, ...rest } = registration;
         const attempts = registration.attempts + 1;
         const copiedTries = (registration.copiedTries ?? 0) + (copied ? 1 : 0);
         const lastError = err instanceof Error ? err.message : String(err);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
-        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError)) : undefined;
+        // A stall right after a stall stops the move: the try from the start got stuck again.
+        const stalledTwice = err instanceof FacetMoveStalled && FacetMoveStalled.was(registration.lastError);
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice;
+        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError, stalledTwice)) : undefined;
         const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,
@@ -16387,6 +17281,8 @@ function scopeClass(
           ...(stopped ? { stopped } : {}),
         });
         if (recorded && !stop) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        // Said once: only the wake that records the stop gets here with it.
+        if (recorded && stopped) noteFacetMoveStopped(scope, stopped, { attempts, copiedTries, lastError });
         failed = true;
         return false;
       } finally {
@@ -16433,9 +17329,18 @@ function scopeClass(
     async destroyStorage(): Promise<void> {
       // Track B: what a move left of this scope in its facet goes first, while the mark that finds it is
       // still here (`deleteAll` takes it); refused, nothing is deleted and the deletion is retried.
-      await this.reachFacetCopies('a deletion');
-      await this.ctx.storage.deleteAll();
-      this.applied.clear();
+      // Held to the end: `deleteAll` takes the claim with everything else. The alarm goes too, so no move's
+      // wake runs on the emptied object: `deleteAll` takes it itself at a recent compatibility date, and a
+      // script on an older one keeps it unless it is dropped here.
+      const release = await this.reachFacetCopies('a deletion');
+      try {
+        await this.ctx.storage.deleteAll();
+      } catch (err) {
+        await release();
+        throw err;
+      }
+      await this.ctx.storage.deleteAlarm();
+      this.appliedMap = new Map();
       // The tombstone is written AFTER the wipe, on purpose: `deleteAll()` takes
       // everything, so a marker written before would go with it and a reaped DO
       // would be indistinguishable from a fresh one. Which is exactly how a
@@ -16492,11 +17397,22 @@ function scopeClass(
     async redactSubject(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
       // Track B: a copy a move left in the facet, or a paused copy's stage there, holds the subject's
       // rows too and serves nothing: wiped first, or the erasure is refused before anything changes.
+      let release: () => Promise<void>;
       try {
-        await this.reachFacetCopies('an erasure');
+        release = await this.reachFacetCopies('an erasure');
       } catch (err) {
         return { failure: toWireFailure(err) };
       }
+      // Held until the redaction and the broker's are done, so no move copies the subject's rows meanwhile.
+      try {
+        return await this.redactSubjectHeld(subjectId);
+      } finally {
+        await release();
+      }
+    }
+
+    /** `redactSubject` once a move left nothing of the scope outside this object, under its claim. */
+    private async redactSubjectHeld(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
       // #2068: the module half reaches the scope's own tables, so they have to exist.
       await this.ensureMigrations();
       // One instant for the whole erasure — the intent tombstones must not disagree with
@@ -16513,7 +17429,16 @@ function scopeClass(
       // one reads a failure as a reply missing its counts and refuses before the key, which is
       // the safe reading.
       try {
-        const counts = this.revision.transactionSync(() => this.redactSubjectInTransaction(subjectId, at));
+        // The copies in flight end in the same transaction (#2450), so each restarts from the scope as
+        // erased. All of them, whatever this erasure found: a cut keeps rows as they were at the cut,
+        // and a row deleted since is in no table the erasure reads.
+        const counts = this.revision.transactionSync(() => {
+          const erased = this.redactSubjectInTransaction(subjectId, at);
+          this.endEveryCapture();
+          return erased;
+        });
+        this.readCaptureClock();
+        this.dropIdleCaptureLater();
         // #3484: the broker's copies, after the spine (so a handoff that reads the outbox from here on
         // reads it redacted) and before this answers, so before the coordinator reaches the key. A
         // broker that cannot be reached answers a failure, and the erasure is refused before the key.
@@ -17283,6 +18208,8 @@ function scopeClass(
           // intents, so a stuck or runaway vertical cannot flood the platform drain.
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
+          // Nor are the sweeper's reports, which have theirs (`MAX_PENDING_SWEEP_RUNS`).
+          // `MODULE_INTENT_ROOM_SQL` is the one count, shared with the SQLite host.
           // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
           // refuses at nothing: the drain reads its pending intents in pages (#4183), so no read grows
           // with them.
@@ -17294,10 +18221,7 @@ function scopeClass(
             const pending = Number(
               (
                 sql
-                  .exec(
-                    `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-                    CONNECTOR_DISPATCH_REQUESTED_BY,
-                  )
+                  .exec(MODULE_INTENT_ROOM_SQL, ...MODULE_INTENT_ROOM_PARAMS)
                   .toArray()[0] as { c: number }
               ).c,
             );
