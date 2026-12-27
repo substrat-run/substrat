@@ -606,6 +606,11 @@ export interface ConnectionScopeBindingInput {
    */
   folder?: string;
 }
+/**
+ * The `reason` of the `conflict` a scope binding write answers for a connection whose provider holds no
+ * scope bindings (mail, e-signing): there is nothing to bind. Its read answers an empty list.
+ */
+export const NO_SCOPE_BINDINGS_REASON = 'no_scope_bindings';
 export interface ConnectionScopeBinding extends ConnectionScopeBindingInput {
   /** Read from the target scope's live projection; omitted when inspection fails. */
   permissionHeld?: boolean;
