@@ -167,6 +167,12 @@ export {
   type ScopeStoreStubOptions,
   type StoreCallReport,
   type StoreErasureReplay,
+  type ErasureReapply,
+  withErasureReapply, OWED_ERASURE_STAGE_MAX,
+  OWED_ERASURE_REFUSAL, OWED_ERASURE_RETRY_GAP_MS, OWED_ERASURE_BACKOFF_FIRST_MS, OWED_ERASURE_BACKOFF_MAX_MS,
+  owedErasureBackoffMs, erasureFailureClass,
+  shreddedSubjectsOf,
+  type ShreddedSubjects,
   type StoreStub,
 } from './scope-store.js';
 export type { GrantedEntitiesPage, GrantedEntityIdsMayRepeatPage } from './grant-scoped-read.js';
@@ -843,6 +849,7 @@ export {
   issueExemplarOwner,
   redactSubjectDirectoryText,
   platformIntentFailureMessage,
+  subjectRedactionRows,
 } from './subject-redaction.js';
 export type {
   LegacySubjectRedactionCounts,
@@ -1581,7 +1588,11 @@ export {
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
   DEPENDENT_ERASURE_RETRY_MS,
+  DEPENDENT_ERASURE_PASS_MAX,
   DEPENDENT_ERASURE_SETTLE_SQL,
+  DEPENDENT_ERASURE_LIST_SQL,
+  type OwedLedger,
+  type OwedLedgerSql,
   holdDependents,
   nextDependentErasureAt,
   reachDependents,
@@ -1589,6 +1600,23 @@ export {
   type DependentScope,
   type ErasePersonAt,
 } from './dependent-erasure.js';
+export {
+  OWED_ERASURES_DDL,
+  OWED_ERASURE_ALERT_MS,
+  OWED_ERASURE_LIST_SQL,
+  OWED_ERASURE_SQL,
+  OWED_ERASURE_SUBJECTS_SQL,
+  dueOwedErasureOf,
+  holdOwedErasureIn,
+  nextOwedErasureAt,
+  owedErasureOf,
+  recordOwedErasureIn,
+  type DueOwedErasure,
+  type OwedErasureAttempt,
+  type OwedErasureKey,
+  type OwedErasureRow,
+  type OwedErasureSql,
+} from './owed-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';

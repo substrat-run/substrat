@@ -369,6 +369,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'isCleanRoomCopy',
       'keptCopy',
       'rewindProbe',
+      // Subject ids a coming restore owes, and no data: the load that names the stage clears the guard.
+      'stageOwedErasures',
       'importStateRead',
       'importApply',
       'importPushed',

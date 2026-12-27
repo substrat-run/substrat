@@ -19,7 +19,7 @@ directoryRestoreSuite('adapter-sqlite', {
     const dir = mkdtempSync(join(tmpdir(), 'directory-restore-tables-'));
     const host = new SqliteScopeHost({ dir });
     return {
-      snapshot: async () => readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_continuation_')),
+      snapshot: async () => readDirectoryFile(dir).filter((t) => !t.name.startsWith('private_continuation_') && t.name !== 'private_owed_scope_erasures'),
       restore: (tables) => host.admin.restoreDirectory(staff, { capturedAt: '2026-09-29T00:00:00.000Z', tables }),
       restorePaged: (pages) =>
         host.admin.restoreDirectoryPaged!(staff, {

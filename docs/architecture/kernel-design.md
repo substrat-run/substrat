@@ -1913,13 +1913,62 @@ twelfth once a module's own tables were, #2068):
     inspection: a self-host operator opening a scope file with an older `sqlite3` (Debian 12
     ships 3.40.1) reads everything but that index. Chosen over a full index merge, which leaves
     no format change but rewrites the whole index inside the erasure (0.5 s at 100 000 rows).
-13. **A restored scope store is erased again for every tombstoned subject.** A backup's
-    store tables are opaque, so they are not sealed per subject. Restoring one, or copying
-    one into a snapshot, runs `substrat.erase` for every subject whose key row has
-    `shredded_at` set, whatever the time on the backup. The directory keeps those rows, and
-    a copy that does not carry them uses the source scope's. Erase is idempotent, so a
-    failed call leaves the restore incomplete and the next attempt finishes it. What a
-    restore cannot reach is the backup file itself, sitting unread in the bucket.
+13. **A restored scope, and its stores, are erased again for every tombstoned subject.** A
+    backup seals only the outbox payload per subject; its module tables, intents, job runs,
+    text copies and store tables are not sealed. Restoring one, importing it, or copying a
+    scope into another or into a snapshot or preview owes an erasure for every subject whose
+    key row has `shredded_at` set in the target or in the source (within the target's tenant),
+    and for every subject an erasure is still owed for there (`_substrat_owed_erasures`: one that
+    redacted the scope and failed before shredding the key has no tombstone yet), whatever the time
+    on the copy. `listShreddedSubjects` with `{ owed: true }` answers both, so the platform's list
+    and the stores' replay read them alike. The owed list is written before the load: in the pure host's
+    directory, and in the Durable Object's key-value storage, which no SQL load drops and a
+    deletion's `deleteAll` takes. A deployment holds no directory, so the platform sends the list
+    with the load; a list longer than one call carries (`OWED_ERASURE_STAGE_MAX`) is staged in
+    pages first, and a staged subject is owed only once the load naming the stage starts. After
+    the load the scope erases each again through the same scope half `shredSubject` runs (its own
+    tables and its spine copies, and on the Durable Object the copies in flight end with it, as a
+    subject erasure's do), after its migrations, one transaction per subject with its mark
+    removed in it (on the pure host the mark is in another database, so it goes right after that
+    commit), so a long list resumes where it stopped. Until none is owed nothing restored leaves
+    the scope. On the Durable Object every entry is held, the class's listed RPC methods, the
+    request and socket handlers, the live and signal reads and the alarm (`holdOwedErasureEntries`),
+    so an operation, a drain to the lake, a delivery or broker hand-off, a job, a search, an export,
+    a backup, a snapshot, a fork and a move's first page all wait; the loads, the wipes, deletion,
+    the route's transition claims and the migration status pass (`OWED_ERASURE_PASSES`), since
+    none carries a row out. The pass is told apart from a held entry per call chain, not per
+    object: an entry that waits on the input gate opened by a load's awaits (its broker hand-off)
+    must still be held, while a pass's own calls into the class must not wait on themselves. Where
+    the runtime gives `AsyncLocalStorage` (a pushed app and the control plane, through the platform
+    entry) the chain carries the mark; where it does not (the dashboard, local scaffold dev) a
+    counter stands in, and a load that owes runs its settling inside `blockConcurrencyWhile`, so no
+    other entry starts until it ends. The counter still spans every passing entry's own awaits, so an
+    entry arriving while one of them waits outside the object runs past the hold; that is enough
+    because no other passing entry can let restored rows out in that wait: `migrate` runs the pass
+    before any outward await (and is refused inside the gap after a failure), and the rest that await
+    outside (deletion, the wipes) replace the store rather than read it. A move therefore never starts
+    from a scope that owes. On the pure host
+    every path that runs work in a scope goes through its migration pass, and every read from
+    outside the scope's actor through one read connection, and both refuse while it owes. A scope
+    that never owes pays one key read per wake on the Durable Object and nothing on the pure host,
+    which reads its directory once. A failure leaves the scope refusing as `unavailable`
+    (retryable), every caller told one fixed sentence (`OWED_ERASURE_REFUSAL`): an app's own error
+    message may name the person, so it never leaves the scope, and the cause goes as its code or
+    class only to the scope's log and to the one ops-failure entry the platform writes wherever the
+    load ended (`restore.erasure`, ids, a status and that cause). The restore answers `incomplete`.
+    After a failed pass a call is refused at once for `OWED_ERASURE_RETRY_GAP_MS` (5 s), so a hook
+    that always throws costs one try per gap rather than one per call. The Durable Object also
+    retries on its alarm, 60 s after the first failure and doubling to an hour, counted per code so
+    a fix starts over at 60 s, and logs each failed try with its count and wait; any call past the gap still tries at once. The next call, wake or
+    restore finishes it. A
+    mark whose load never ran is harmless: the pass over live rows already erased changes nothing.
+    A deployment built before the list existed answers without taking it, and the platform erases
+    each subject there through its erasure door after the load: that deployment loads into the
+    live scope, so the scope serves between its load and the erasure, and the receipt says
+    `erasuresAfterServing`. The stores run `substrat.erase` again; erase is idempotent, so a failed
+    call leaves the restore incomplete and the next attempt finishes it. A source in another
+    tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
+    file itself, sitting unread in the bucket, and a rewind, which is not a load.
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer
