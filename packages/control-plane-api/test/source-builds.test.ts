@@ -622,8 +622,8 @@ describe('platform source releases', () => {
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
       sourceBuilds: { build, projects, record, changes, accept: acceptor }, deployVertical: deploy, serviceActor: staff,
     });
-    const handOver = async (opts: { tenant?: string; headers?: Record<string, string>; slug?: string } = {}) => {
-      const { form, ...result } = await build(tenant, 'demo', { version: '1.0.0', revision } as never);
+    const handOver = async (opts: { tenant?: string; headers?: Record<string, string>; slug?: string; version?: string } = {}) => {
+      const { form, ...result } = await build(tenant, 'demo', { version: opts.version ?? '1.0.0', revision } as never);
       form.set('buildResult', JSON.stringify(result));
       form.set('tenant', opts.tenant ?? 'platform');
       return app.request(`/verticals/${encodeURIComponent(opts.slug ?? 'demo')}/builds/build-1/release`, {
@@ -645,6 +645,10 @@ describe('platform source releases', () => {
       expect(await released.json()).toMatchObject({ verticalSlug: 'demo', version: '1.0.0', admission: 'admitted' });
       expect(deploy).toHaveBeenCalledOnce();
       expect(await host.admin.listTenantBuildUsage(staff, { tenantId: tenant, since: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z', limit: 10 })).toEqual([]);
+      // The app is registered now, owned by no workspace, and its next release is handed over the same way.
+      expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'demo')?.ownerTenant).toBeNull();
+      const again = await handOver({ version: '1.0.1' });
+      expect(again.status, await again.clone().text()).toBe(201);
     });
 
     it('refuses the hand-over of such a build to anyone but the build service naming the staff push it was accepted for', async () => {

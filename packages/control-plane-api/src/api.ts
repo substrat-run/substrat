@@ -24929,7 +24929,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const platformBuild = tenantId === PLATFORM_BUILD_TENANT;
     if (platformBuild) {
       if (!fromBuilder || pushedBy === undefined || builtForScope !== undefined) return refuse(c, 'forbidden', 'a build of the platform\'s own app is handed over by the build service alone');
-      if (await ownerOf(c.var.admin, c.get('actor'), slug) !== undefined) return refuse(c, 'forbidden', 'forbidden');
+      if (typeof await ownerOf(c.var.admin, c.get('actor'), slug) === 'string') return refuse(c, 'forbidden', 'forbidden');
     } else if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
     let decoded: unknown = null;
