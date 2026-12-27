@@ -188,7 +188,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(null).exportAttachmentTextPageLocal(s, null)).rejects.toThrow(FOR_NOW);
     const proof = await signed(t, s, read(null));
     await expect(host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, 'other')).rejects.toThrow(FINALLY);
-    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null });
+    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null, followed: true });
     // The take is held to its signed rows and fence: other rows, or another `last`, are refused before the nonce is spent.
     const take = await signed(t, s, post('/internal/attachment-text', { scopeId: s, rows: [], first: true, last: true }));
     await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: false })).rejects.toThrow(FINALLY);

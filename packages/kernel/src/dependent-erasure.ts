@@ -69,8 +69,20 @@ export interface OwedLedgerSql {
   settle: string;
   /** The owed erasures due at `now`, oldest due first: now, limit. */
   due: string;
+  /**
+   * One tenant's owed erasures due at `now`, oldest due first: tenant, now, limit. Read on the key's
+   * tenant prefix, so it needs no index of its own. With a `now` far ahead it answers the earliest.
+   */
+  dueOf: string;
   /** One owed erasure: key. */
   row: string;
+  /**
+   * Claim a due row for one try: count the try (`attempts + 1`) and move its `next_at` to that try's
+   * rung, only while it still holds the `next_at` the starter read. Answers the row when claimed,
+   * nothing when another starter (or a request's own try) moved it first: until, key, next_at read.
+   * The try's own record must know it was claimed, or it counts the try twice.
+   */
+  claim: string;
 }
 
 /** The statements of `ledger`. */
@@ -91,7 +103,10 @@ export function owedLedgerSql(ledger: OwedLedger): OwedLedgerSql {
     settle: `DELETE FROM ${ledger.table} WHERE ${keyed}`,
     due: `SELECT ${columns.join(', ')}
   FROM ${ledger.table} WHERE next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
+    dueOf: `SELECT ${columns.join(', ')}
+  FROM ${ledger.table} WHERE tenant_id = ? AND next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
     row: `SELECT ${columns.join(', ')} FROM ${ledger.table} WHERE ${keyed}`,
+    claim: `UPDATE ${ledger.table} SET next_at = ?, attempts = attempts + 1 WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
   };
 }
 
@@ -143,6 +158,8 @@ export function nextDependentErasureAt(now: string, attempts: number): string {
 export interface DependentScope {
   vertical: string;
   scopeId: ScopeId;
+  /** The app it takes its people from, when it is further down the chain than the erased app's own dependents. */
+  via?: string;
 }
 
 /**
@@ -196,7 +213,7 @@ export async function reachDependents(input: {
   const outcomes: DependentErasure[] = [];
   for (const dependent of input.dependents) {
     const attempts = (dependent.attempts ?? 0) + 1;
-    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId };
+    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId, ...(dependent.via === undefined ? {} : { via: dependent.via }) };
     try {
       const removed = personErasure.parse(await input.erase(at, input.subjectId));
       outcomes.push({

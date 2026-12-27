@@ -338,15 +338,30 @@ later claim wrote, seal one, or move the route:
    The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
    dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
    back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
-   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
-   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
-   boundary like a load step, the target held to the load from page to page. A text write on the source
-   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   the same scope beside the same bytes. A move that follows its source takes the text rows into the load
+   once its rows are in, before the rounds (`exportAttachmentTextPage`, `takeLoadedAttachmentText`), each
+   row under the rowid the source holds it by and each page a boundary like a load step. The capture logs the
+   text table beside the dumped ones, so each round carries the text written, changed or deleted since its
+   page was read, by rowid (`ScopeDumpChanges.attachmentText`), and the window reads no text at all. A round
+   takes every text row it carries or is refused whole, and the move copies again: one batch reads the log in
+   one turn, ordered by table, with the attachments ahead of the text, so a text row without its attachment at
+   the target is one the copy lost (a load's own text pages skip such a row, rightly). A body that differs
+   after the census but has the same length is caught by nothing, as for ordinary rows. A capture that does not
+   follow serves no text, so its logged text rows are only marked served, and its cut keeps no text body. The
+   first page is taken before the boundary after the rows, so a copy continued from any later one knows it
+   follows the text by its progress. A source that does not say it logs the text (`followed` on its page), a
+   target whose load does not say it takes it (`takesText`), and the frozen load, carry it as before: after the
+   load, in pages read after the final batch (`takeAttachmentTextPage`), the target held to the load from page
+   to page. A text write on the source moves its revision, so one after the read is a write after the batch
+   (5, 6). Until this was built a
    move's load queued a run per attachment, which the check refused, and an attempt that copied again
    loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
    second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
-   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A move
+   that followed the text compares that census at the drained round, beside the counts
+   (`attachmentTextCensus`), since it reads every body's pages, and its window's check leaves it out
+   (`textCensus: false`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
    things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
    delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
@@ -698,8 +713,9 @@ capture round by round (`follow`, so a round that leaves the capture's log empty
 round to the load as it comes. The rows are counted once, on both sides, when a round first drains the log, in
 the source's turn that serves that round: a difference at the same revision is a fault of the copy and fails the
 try; a write since is one more round. Only then does the window begin. On a drained round the calls are held,
-and a source still at the revision that round ended at has caught up: the load's last steps, the attachment
-text, the check (facts only, since the counts were compared) and the fenced seal follow, under the hold. A source
+and a source still at the revision that round ended at has caught up: the load's last steps, the check (facts
+only, since the counts and the text's census were compared) and the fenced seal follow, under the hold. The
+attachment text came into the load before the rounds, which carried its changes. A source
 written since is one more round under the same hold. The copy's progress carries what a continuing run needs
 (`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
 there, and a copy that starts over counts again. An AUTOINCREMENT table's counter, which no row carries, moves too:
@@ -709,8 +725,8 @@ used and deleted are never handed out again. The frozen load stays, once per try
 be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
 bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
 rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a
-deployed object): the window was about half a second, the attachment text most of it. That says nothing yet
-about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
+deployed object): the window was about half a second while the attachment text was carried in it, and about a
+sixth of a second once it was not. That says nothing yet about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
 `busy-rollback.test.ts`).
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
@@ -745,6 +761,34 @@ with nothing lost or doubled; a part-done load wiped, erased and deleted; a face
 form never wiped; a lapsed rollback's seal refused after a wipe; a lapsed run's first page landing before or
 after an erasure, either way (into the facet too), with no stage left; and a copy a transient error stopped,
 continued by the next run in its first attempt.
+
+**A time limit on a copy left.** A copy marked by either key that no run will continue (the platform's
+rollback kept it after an error that says nothing about it, or a wipe could not run: the claim was held or the
+facet changed under it) is wiped once it has been left for a window (`facetMoveWake.keptCopyMs`, by default
+`KEPT_COPY_MS`, 15 minutes). The object form keeps a timer for it (`KEPT_COPY_KEY`), started by the call that
+kept the copy and by a wipe that could not run, and arms its alarm for the window's end. Its wake wipes the copy
+through `wipeFacetCopy` or `wipeObjectCopy`, so the decision is the one above, made under the scope's transition
+claim from what serves the scope then: never the side that serves, never a copy the facet is sealed toward (the
+route moves back to it instead), and never while a move, a rollback (one by wakes included: the timer takes no
+claim over), an erasure or a deletion holds the scope. A copy a move registered on the scope, or a rollback by
+wakes, will continue is left to it, and a run that starts again marks its copy afresh and starts the timer over;
+a registered move that cannot run here (its switch off, or no tenant) arms no wake of its own, so its copy is
+timed too, and its paused copy's capture and stage end first, under the claim, as an erasure's do.
+A wipe that cannot run is tried again after the move's growing backoff, each try a line in the log
+(`kept-copy-wipe-later`), and after `KEPT_COPY_MAX_TRIES` it stops and says so (`kept-copy-wipe-stopped`), and the
+copy waits for a move, a rollback, an erasure or a deletion. A mark the wipe answers is not a copy it may wipe keeps
+its timer, said once (`kept-copy-not-wiped`), and counts no try: with no facet class bound the timer arms nothing and
+is asked again at each wake, which takes no claim, so the copy has its limit once the class is bound; with a facet
+sealed toward a load here that is not whole it is stopped, since each ask would take a claim and ask the facet. A
+route moved back clears the mark and the timer. A run that leaves its copy again (the platform's rollback keeping it,
+or a run's own wipe that could not run) starts a stopped timer over; a wake that only finds the mark never does. A copy marked with no timer gets one at the scope's
+own next wake; a scope that sleeps waits until it wakes, and no pass over scopes looks for one. A scope with no
+copy marked pays no alarm and no write for any of this: both marks, and a rollback request (deleted only when
+there), are read in the one read its wake makes for a registered move while this object serves, and the rollback copy's mark in the read the sealed rollback's route
+already made while the facet serves. A rollback copy's mark found while this object serves (the route back clears
+it) is said once in the log (`kept-copy-mark-on-serving-side`) and only the mark goes: this object's rows are the
+scope's. Shown in
+local workerd (`kept-copy.test.ts`).
 
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge

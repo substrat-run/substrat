@@ -6,9 +6,11 @@
  * team's usage is written (each model-usage line, and the cost rollup recording a day the team has
  * usage on), at most once per 15 minutes per team (`HostAdmin.claimServingCheck`). The cost rollup's
  * hook runs inside the scheduled pass, so it is a BOUNDED walk over the payers with cost on the day it
- * recorded: at most `SERVING_DAY_PAYERS_MAX` of them in `SERVING_DAY_BUDGET_MS`, the longest unchecked
- * first (`HostAdmin.servingPayersDue`), so a walk either bound cuts short goes on where it stopped. A
- * team it leaves out is checked at its next model-usage write, or first on the next day it has cost.
+ * recorded: at most `SERVING_DAY_PAYERS_MAX` of them in `SERVING_DAY_BUDGET_MS`, the biggest spenders
+ * that day first, with every fifth visit (the first included) the payer checked longest ago
+ * (`servingWalkOrder`), so the payers a day's lag lets go furthest are not the ones the bounds leave out,
+ * and every payer is still reached in a bounded number of days. A team it leaves out is also checked at
+ * its next model-usage write.
  * It acts on the PAYER,
  * the root of the tenant's provisioning chain, and reads the payer's month as the allowance route
  * and the gate do (`readTeamAllowanceOf`). It never holds a team with a card, and it never holds
@@ -33,8 +35,12 @@
  * staff clear, whose `cleared` keeps the check from pausing the team again that month.
  */
 import {
+  addDecimal,
+  COST_DIMENSION_BILLED,
   compareDecimal,
+  listCostOf,
   mulDecimal,
+  platformQuantityOf,
   readPayerStanding,
   UNBILLED_ATTRIBUTIONS,
   type PlatformActorId,
@@ -60,6 +66,67 @@ export const SERVING_CHECK_INTERVAL_MS = 15 * 60_000;
 export const SERVING_DAY_PAYERS_MAX = 100;
 /** How long the cost rollup's hook may spend on one recorded day, inside the scheduled pass. */
 export const SERVING_DAY_BUDGET_MS = 10_000;
+/**
+ * The day's walk visits the payers by the day's cost, largest first, except every this-many-th visit, the
+ * first included, which takes the payer checked longest ago (`servingWalkOrder`).
+ */
+export const SERVING_WALK_OLDEST_EVERY = 5;
+
+/**
+ * The order the cost rollup's hook visits a recorded day's payers in. `due` is every due payer with one of
+ * its tenants, in `servingPayersDueOf`'s order (the longest unchecked first); `costOf` is a tenant's cost
+ * that day at list price.
+ *
+ * Visits 1, 1 + n, 1 + 2n, … (n = `SERVING_WALK_OLDEST_EVERY`) take the payer checked longest ago that is not
+ * yet in the order; every other visit takes the payer whose tenants cost the most that day (ties: the longest
+ * unchecked). So the payers spending fastest, the ones a day's lag lets go furthest past their ceiling, come
+ * before the walk's bounds cut it short, and a payer that spends little is not left out for ever.
+ *
+ * The longest a payer can wait: the walk makes at least one visit whenever it has a payer and a time budget
+ * above zero (a visit, once begun, is finished), and that visit is
+ * the payer checked longest ago, which the check then moves to the back. So a payer with cost on a recorded
+ * day is reached within as many recorded days as there are due payers ahead of it in the oldest-first order,
+ * and within ⌈ahead ÷ (visits ÷ n)⌉ days when the bounds allow `visits` a day (100 visits, n = 5: 20 of the
+ * oldest a day). Its next model-usage write checks it sooner.
+ */
+export function servingWalkOrder(due: readonly { tenantId: string; payer: TenantId }[], costOf: (tenantId: string) => string): TenantId[] {
+  const oldest: TenantId[] = [];
+  const cost = new Map<TenantId, string>();
+  for (const { tenantId, payer } of due) {
+    if (!cost.has(payer)) oldest.push(payer);
+    cost.set(payer, addDecimal(cost.get(payer) ?? '0', costOf(tenantId)));
+  }
+  // A stable sort: payers of equal cost keep the oldest-first order.
+  const biggest = [...oldest].sort((a, b) => compareDecimal(cost.get(b)!, cost.get(a)!));
+  const order: TenantId[] = [];
+  const taken = new Set<TenantId>();
+  const next = (from: TenantId[], at: { i: number }): void => {
+    while (at.i < from.length && taken.has(from[at.i]!)) at.i += 1;
+    if (at.i < from.length) {
+      taken.add(from[at.i]!);
+      order.push(from[at.i]!);
+    }
+  };
+  const [o, b] = [{ i: 0 }, { i: 0 }];
+  // Both lists hold every payer, so each step adds one.
+  while (order.length < oldest.length) {
+    if (order.length % SERVING_WALK_OLDEST_EVERY === 0) next(oldest, o);
+    else next(biggest, b);
+  }
+  return order;
+}
+
+/** A tenant's cost on the day of `totals` at list price, USD: the billed dimensions only, as a sum of decimals. */
+function dayCostByTenant(totals: readonly { tenantId: string | null; attribution: string; dimension: string; quantity: string }[], day: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const t of totals) {
+    if (!t.tenantId || UNBILLED_ATTRIBUTIONS.has(t.attribution as never)) continue;
+    const billed = COST_DIMENSION_BILLED[t.dimension as keyof typeof COST_DIMENSION_BILLED];
+    const usd = billed && typeof t.quantity === 'string' ? listCostOf(billed, platformQuantityOf(t.dimension as never, t.quantity), day) : null;
+    out.set(t.tenantId, addDecimal(out.get(t.tenantId) ?? '0', usd ?? '0'));
+  }
+  return out;
+}
 
 /** What a team's owners are told, and why. */
 export interface ServingNotice {
@@ -209,10 +276,31 @@ export interface ServingCeilingCheck {
   /** After a usage write for `tenantId`. */
   afterUsage(admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void>;
   /**
-   * After the cost rollup recorded `day`: the payers with usage on it, the longest unchecked first, as
+   * After the cost rollup recorded `day`: the payers with usage on it, in `servingWalkOrder`, as
    * many as the day's bounds allow (`ServingCeilingOptions.day`).
    */
   afterCostDay(admin: HostAdmin, actor: PlatformActorId, day: string): Promise<void>;
+}
+
+/**
+ * The day's payers in `servingWalkOrder`: the day's cost decides the order, so the payers spending fastest are
+ * not the ones the bounds leave out. Should that order fail (a cost row it cannot price, or a directory still on
+ * code without `servingPayersDueOf` while a deploy rolls out), the walk runs in `servingPayersDue`'s order, as it
+ * did before, rather than skipping the day.
+ */
+async function walkOrderOf(
+  admin: HostAdmin, actor: PlatformActorId, tenants: TenantId[], notBefore: string,
+  totals: readonly { tenantId: string | null; attribution: string; dimension: string; quantity: string }[], day: string,
+): Promise<TenantId[]> {
+  if (admin.servingPayersDueOf) {
+    try {
+      const costs = dayCostByTenant(totals, day);
+      return servingWalkOrder(await admin.servingPayersDueOf(actor, tenants, notBefore), (t) => costs.get(t) ?? '0');
+    } catch (e) {
+      console.warn(JSON.stringify({ event: 'serving-ceiling.walk-order-failed', day, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+  return admin.servingPayersDue!(actor, tenants, notBefore);
 }
 
 export function servingCeilingCheck(options: ServingCeilingOptions, clock: () => Date = () => new Date()): ServingCeilingCheck {
@@ -236,7 +324,7 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
         // no month the check reads, and would take the walk's places from payers that are.
         const tenants = [...new Set(totals.flatMap((t) => (t.tenantId && !UNBILLED_ATTRIBUTIONS.has(t.attribution) ? [t.tenantId as TenantId] : [])))];
         const notBefore = new Date(clock().getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
-        payers = await admin.servingPayersDue(actor, tenants, notBefore);
+        payers = await walkOrderOf(admin, actor, tenants, notBefore, totals, day);
       } catch (e) {
         console.warn(JSON.stringify({ event: 'serving-ceiling.day-read-failed', day, error: e instanceof Error ? e.message : String(e) }));
         return;

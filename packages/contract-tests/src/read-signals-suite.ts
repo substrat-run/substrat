@@ -74,6 +74,7 @@ const TABLE: ReadTable = {
   'together/count': { paged: false, takesInput: true },
   'together/list': { paged: true, takesInput: true },
   'together/list-visible': { paged: true, takesInput: true },
+  'together/entity-note': { paged: false, takesInput: false },
   'together/clock': { paged: false, takesInput: false },
   'together/shuffled': { paged: false, takesInput: false },
   'together/refused': { paged: false, takesInput: false },
@@ -270,6 +271,28 @@ export function readSignalsContractSuite(adapterName: string, makeFixture: () =>
       page.send({ have: [{ id: 'visible', token: tokenOf(answered) }] });
       await fixture.local.admin.unassignRole(staff, reader);
       expect(await page.next(stale)).toEqual(['visible']);
+      page.done();
+    });
+
+    it('tells a page `stale` when a per-entity grant is given to its person, and again when staff take it back (#4586)', async () => {
+      const s = await freshScope(fixture.local);
+      const erin = principalId.parse(ulid());
+      const stub = await stubOf(fixture.local, erin, s);
+      const read = { id: 'one', operation: 'together/entity-note', input: {}, pages: 1 };
+      const [refused] = await stub.readTogether!([read]);
+      expect(refused).toMatchObject({ error: expect.anything(), token: expect.any(String) });
+      const page = await open(stub);
+      page.send({ watch: [{ ...read, have: tokenOf(refused) }] });
+      expect(await page.next(marks)).toEqual({ one: 'full' });
+      const at = { tenantId: tenants.get(fixture.local)!, scopeId: s };
+      const held = { principalId: erin, permission: READ_TOGETHER_USE, node: at, entity: { entityType: 'togethernote', entityId: '000001' } };
+      await fixture.local.admin.grant(staff, { ...held, grantedBy: alice });
+      expect(await page.next(stale)).toEqual(['one']);
+      const [answered] = await stub.readTogether!([read]);
+      expect(answered).not.toHaveProperty('error');
+      page.send({ have: [{ id: 'one', token: tokenOf(answered) }] });
+      expect(await fixture.local.admin.revokeEntityGrant(staff, held)).toEqual({ changed: true });
+      expect(await page.next(stale)).toEqual(['one']);
       page.done();
     });
 

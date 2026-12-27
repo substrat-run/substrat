@@ -219,6 +219,7 @@ import {
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -395,7 +396,7 @@ import {
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
-import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_OF_SQL, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -421,6 +422,7 @@ import {
   appInstallIndexStub,
   compareInstallPage,
   installIndexReadsOf,
+  installIndexReadsModeOf,
   installIntentsOn,
   installIndexWalksOn,
   INSTALL_INDEX_CLOSED,
@@ -428,6 +430,7 @@ import {
   DIRECTORY_INSTALL_INTENTS_SWITCH,
   DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
   type InstallIntent,
+  type HeldRead,
   type InstallsHeld,
   type IntentTruth,
   installProjectionConfigOf,
@@ -5552,6 +5555,12 @@ export class ControlPlaneDO extends DurableObject {
     ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
   }
 
+  /** D-88: `servingPayersDue` with who pays for each asked tenant (`HostAdmin.servingPayersDueOf`), one statement both directories run. */
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): { tenantId: string; payer: string }[] {
+    return (this.sql.exec(SERVING_PAYERS_DUE_OF_SQL, JSON.stringify(tenantIds), notBefore).toArray() as { tenantId: string; payer: string }[])
+      .map((r) => ({ tenantId: r.tenantId, payer: r.payer }));
+  }
+
   /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */
   recordServingNotice(payer: string, notice: string): boolean | Promise<boolean> {
     if (this.tenantRowCutOver(payer)) return this.scopeStep(payer, () => this.tenantRowFirst<boolean>(payer, { kind: 'notice', notice }));
@@ -6154,6 +6163,8 @@ export class ControlPlaneDO extends DurableObject {
       vertical?: string;
       /** #2995: the children of this scope only. */
       parentScopeId?: string;
+      /** K-68 3f: a read of one app's installs that only shows its answer, by name (`ScopeFilter.unsettled`). Without it, refused while one is being added, where the index answers alone. */
+      unsettled?: string;
     } & ListPage,
   ): ScopeRow[] | Promise<ScopeRow[]> {
     // K-68 step 3e: one cut-over tenant's scopes are its object's; the fleet's are read here, the fallback.
@@ -6161,10 +6172,34 @@ export class ControlPlaneDO extends DurableObject {
     // K-68 step 3f, part B: one app's installs across tenants are its install index's.
     if (!filter.tenantId && filter.vertical) {
       const vertical = filter.vertical;
-      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(filter) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, filter),
-        (copy, index) => diffScopePages(copy, index, filter));
+      const { unsettled, ...page } = filter;
+      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(page) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, page),
+        (copy, index) => diffScopePages(copy, index, page),
+        { held: (index) => index.listScopesHeld(page) as Promise<HeldRead<ScopeRow[]>>, settled: unsettled === undefined });
     }
     return listScopesIn(this.sql, filter);
+  }
+
+  /**
+   * K-68 step 3f: the app's install index's mark (`HostAdmin.appInstallsMark`), for a walk in pages that must not
+   * miss an install. Null unless the index answers alone (`DIRECTORY_INSTALL_INDEX_READS=index`): elsewhere the
+   * copy answers, which holds an install's row as it commits. Refused, as the reads it brackets are, without
+   * `DIRECTORY_INSTALL_INTENTS` or when the index cannot be read.
+   */
+  async appInstallsMark(vertical: string): Promise<string | null> {
+    const ns = installIndexReadsOf(this.env);
+    if (!ns || installIndexReadsModeOf(this.env) !== 'index') return null;
+    if (!installIntentsOn(this.env)) {
+      throw substratError('unavailable',
+        `the installs of app '${vertical}' are read from its install index alone, which needs ${DIRECTORY_INSTALL_INTENTS_SWITCH} on; ` +
+          'it is off, so the index can lack an install and the read is refused');
+    }
+    try {
+      return await appInstallIndexStub(ns, vertical).installsMark();
+    } catch (err) {
+      console.error(`install index: appInstallsMark of '${vertical}' could not be read, and the read was refused`, err);
+      throw substratError('unavailable', `the install index of app '${vertical}' could not be read. Try again.`);
+    }
   }
 
   /**
@@ -6178,8 +6213,9 @@ export class ControlPlaneDO extends DurableObject {
    *
    * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
    * here to decide that no install of an app is left, and deletes the app's store script on that answer.
-   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
-   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
+   * Its read is settled, as every read of one app's installs is unless it names itself `unsettled`, so where the index answers alone (`=index`, `fromInstallIndexAlone`) it gets
+   * index rows plus no open intent or a refusal, never a list lacking an install; `app-install-index.test.ts`
+   * pins the shadow half and `app-install-index-alone.test.ts` the other.
    */
   private fromInstallIndex<T>(
     what: string,
@@ -6187,9 +6223,11 @@ export class ControlPlaneDO extends DurableObject {
     fromIndex: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<T>,
     fromCopy: () => T,
     diff: (copy: T, index: T) => InstallReadDiff,
+    alone: { held: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<HeldRead<T>>; settled: boolean },
   ): T | Promise<T> {
     const ns = installIndexReadsOf(this.env);
     if (!ns) return fromCopy();
+    if (installIndexReadsModeOf(this.env) === 'index') return this.fromInstallIndexAlone(what, vertical, ns, alone, fromCopy, diff);
     return fromIndex(appInstallIndexStub(ns, vertical)).then(
       (index) => {
         // The copy is read after the index answered, in one synchronous step, so it is never older than the index's read.
@@ -6202,6 +6240,46 @@ export class ControlPlaneDO extends DurableObject {
         return fromCopy();
       },
     );
+  }
+
+  /**
+   * K-68 step 3f, `DIRECTORY_INSTALL_INDEX_READS=index`: the app's install index answers alone, and the copy is
+   * compared with it in shadow, by counts, as the other mode compares the index. It is what a read is once the
+   * copy is no longer written, so it never falls back to the copy:
+   * - without `DIRECTORY_INSTALL_INTENTS` the index can lack an install that has landed in its tenant's object and
+   *   not yet been projected, so every such read is refused;
+   * - an index that cannot be read refuses the read;
+   * - a read whose caller acts on a complete answer (`settled`) is refused while an install of the app is being
+   *   added (an open intent, counted in the same read), since that install is not yet a row here.
+   * Each refusal is `unavailable`, to be tried again. A late row errs one way only: an install moved, removed or
+   * reaped in its object is still held here until its tenant's next projection, which only refuses more.
+   */
+  private async fromInstallIndexAlone<T>(
+    what: string,
+    vertical: string,
+    ns: DurableObjectNamespace<AppInstallIndexDO>,
+    alone: { held: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<HeldRead<T>>; settled: boolean },
+    fromCopy: () => T,
+    diff: (copy: T, index: T) => InstallReadDiff,
+  ): Promise<T> {
+    if (!installIntentsOn(this.env)) {
+      throw substratError('unavailable',
+        `the installs of app '${vertical}' are read from its install index alone, which needs ${DIRECTORY_INSTALL_INTENTS_SWITCH} on; ` +
+          'it is off, so the index can lack an install and the read is refused');
+    }
+    let read: HeldRead<T>;
+    try {
+      read = await alone.held(appInstallIndexStub(ns, vertical));
+    } catch (err) {
+      console.error(`install index: ${what} of '${vertical}' could not be read, and the read was refused`, err);
+      throw substratError('unavailable', `the install index of app '${vertical}' could not be read. Try again.`);
+    }
+    if (alone.settled && read.adding > 0) {
+      throw substratError('unavailable', `app '${vertical}' has ${read.adding} install(s) being added — try again once they have settled`);
+    }
+    // The copy, while it is still written, is compared after the index answered: counts only, as the shadow mode logs them.
+    logInstallDiff(what, diff(fromCopy(), read.value), Date.now());
+    return read.value;
   }
 
   /**
@@ -6257,7 +6335,9 @@ export class ControlPlaneDO extends DurableObject {
     // major reaches. A DO from before ignores it and judges every scope, which only refuses more.
     // K-68 step 3f, part B: the app's install index, where its reads are on.
     return this.fromInstallIndex('scopeTypesHeldBy', vertical, (index) => index.scopeTypesHeldBy(vertical, servingRef) as Promise<string[]>,
-      () => scopeTypesHeldIn(this.sql, vertical, servingRef), diffScopeTypes);
+      () => scopeTypesHeldIn(this.sql, vertical, servingRef), diffScopeTypes,
+      // A promote judges its incoming types against this: an install being added may hold one, so it is settled.
+      { held: (index) => index.scopeTypesHeld(vertical, servingRef) as Promise<HeldRead<string[]>>, settled: true });
   }
 
   /**
@@ -6268,7 +6348,9 @@ export class ControlPlaneDO extends DurableObject {
     return this.fromInstallIndex('provisionedVersionsOf', vertical,
       (index) => index.provisionedVersionsOf(vertical, serving, ownerTenant) as Promise<InstallsReconciled[]>,
       () => installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()),
-      diffProvisionedVersions);
+      diffProvisionedVersions,
+      // A promote's reconcile count: an install being added is not counted yet, so it is settled.
+      { held: (index) => index.provisionedVersionsHeld(vertical, serving, ownerTenant) as Promise<HeldRead<InstallsReconciled[]>>, settled: true });
   }
 
   /**
@@ -8982,7 +9064,22 @@ export class ControlPlaneDO extends DurableObject {
    */
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
     const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    const held = this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    this.armOwedErasures(tenantId, held.nextAt);
+    return held;
+  }
+
+  /**
+   * K-69: the tenant's alarm owes its `erasures` item from a row's next try, after the ledger committed,
+   * as a copy's is armed. The item tries the tenant's due rows and re-arms at the earliest left; the pass
+   * keeps its own phase, so an arm that is lost here is the pass's to find.
+   */
+  private armOwedErasures(tenantId: string, nextAt: string): void {
+    const dueAt = Date.parse(nextAt);
+    // The item runs only where the alarm reaches what an erasure calls: the copy cleanup's rule.
+    if (Number.isFinite(dueAt) && scopeCopyOwnedByTenant(this.env as ScopeCopyOwnerEnv, tenantId)) {
+      this.armTenantDueWork(tenantId, [{ kind: 'erasures', unit: tenantId, dueAt }]);
+    }
   }
 
   /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
@@ -8992,12 +9089,21 @@ export class ControlPlaneDO extends DurableObject {
       recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
       return recorded.audit !== null;
     }, () => ({ ...audit, after: recorded.audit }));
+    if (recorded.owed) this.armOwedErasures(tenantId, recorded.owed.nextAt);
     return recorded.owed;
   }
 
-  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
-  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
-    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  /** #37: the owed subject erasures due at `now`, oldest due first: the whole fleet's, or one tenant's. */
+  dueOwedErasures(now: string, limit: number, tenantId?: string): DueOwedErasure[] {
+    const rows = tenantId === undefined
+      ? this.sql.exec(OWED_ERASURE_SQL.due, now, limit)
+      : this.sql.exec(OWED_ERASURE_SQL.dueOf, tenantId, now, limit);
+    return (rows.toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: claim a due owed erasure for one try (`claimOwedErasureIn`). */
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): boolean {
+    return claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until);
   }
 
   /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */
@@ -10504,7 +10610,7 @@ export class ControlPlaneDO extends DurableObject {
    * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
    */
   selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit.tenantId ?? undefined, 'selectConnectorReleaseAndAudit');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
         .then((r) => 'changed' in r && r.changed);
@@ -10706,7 +10812,7 @@ export class ControlPlaneDO extends DurableObject {
       }
       return this.grantConnectionGrantFirst(row, audit);
     }
-    if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
+    if (this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory') !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }
     return this.ctx.storage.transactionSync(() => this.grantConnectionHere(row, this.judgedConnection(row, readConnectionIn(this.sql, row.connectionId)), audit));
@@ -10755,7 +10861,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private grantConnectionFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
     return this.exclusive(async () => {
-      const cut = this.connectionCutOverTenant(row.connectionId);
+      const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory');
       const conn = this.judgedConnection(
         row,
         cut !== null
@@ -10872,7 +10978,7 @@ export class ControlPlaneDO extends DurableObject {
         return { changed: 'changed' in r && r.changed };
       });
     }
-    const cut = this.connectionCutOverTenant(row.connectionId);
+    const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'revokeConnectionGrantInDirectory');
     if (cut !== null && !readConnectionIn(this.sql, row.connectionId)) {
       return this.directoryCutover!.drain(cut).then(() => {
         if (!readConnectionIn(this.sql, row.connectionId)) throw new Error(`connection not found: ${row.connectionId}`);

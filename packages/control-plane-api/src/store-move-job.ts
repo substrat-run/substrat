@@ -1,6 +1,7 @@
 import { STORE_STAGE_MAX_AGE_MS, type PlatformActorId, type ScopeBackup, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { CopyReadBackOverBudget, CopyUnverified } from './backups.js';
 import type { ScopeBackupStore, ScopeBackupWritten, ScopeDumpHeader, StoredScopeBackup } from './backups.js';
 import type { PlatformScopeStores } from './platform-scope-stores.js';
 import { COPY_JOB_MAX_FAULTS, COPY_JOB_MAX_MS, COPY_JOB_STEP_MS, type CopyJobStatus } from './copy-job.js';
@@ -56,6 +57,8 @@ export interface StoreMoveJobSpec {
     scopeStage: { stageId: string; entries: number; tables: number };
     /** The scope's erasure epoch, read before the copy's first page. */
     erasureEpoch?: number;
+    /** An ordinary backup says `false`; a record without it, a retirement's or one from before this field, is read back at its commit. */
+    readBack?: false;
   };
   /** A restore's: the backup read, by the scope it was taken of and its capture time. */
   restore?: { sourceScopeId: string; capturedAt: string };
@@ -95,6 +98,8 @@ export interface StoreMoveJobRecord {
   backup?: ScopeBackup;
   error?: { status: number; message: string };
   claimedUntil?: number;
+  /** A backup's read-back, in steps of its own after the last page: how many of its entries have been read back (#4698). */
+  verified?: number;
   /** Pages written so far, for the 202. */
   pages: number;
   faults: number;
@@ -175,7 +180,15 @@ export interface StoreMoveJobDeps {
   admin?: Pick<HostAdmin, 'renewScopeScriptCopy'>;
   /** Default `Date.now`. */
   now?: () => number;
+  /** How many entries a read-back step reads; default `READ_BACK_STEP_ENTRIES`. A test passes a small one. */
+  readBackStep?: number;
 }
+
+/**
+ * A copy job's read-back step (#4698): up to this many entries, one GET each, four at a time. A step's own writes are
+ * bounded by its time; this is what it may add on top of them, well inside a Worker's subrequests.
+ */
+export const READ_BACK_STEP_ENTRIES = 200;
 
 const faultBackoffMs = (faults: number): number => Math.min(60_000, 1_000 * 2 ** faults);
 
@@ -202,7 +215,7 @@ export async function advanceStoreMoveJob(
   const stopped = opts.stopped ?? (() => false);
   if (stopped()) return job;
   const backups = deps.backups;
-  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, ...(spec.backup.erasureEpoch !== undefined ? { erasureEpoch: spec.backup.erasureEpoch } : {}), written: job.written ?? {} });
+  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, ...(spec.backup.erasureEpoch !== undefined ? { erasureEpoch: spec.backup.erasureEpoch } : {}), written: job.written ?? {}, readBack: spec.backup.readBack !== false });
   let endsOf: StorePlanEnds | undefined;
   /**
    * Where a move is given up: a backup's entries, or a stage at the restored scope's stores. A discard
@@ -264,15 +277,23 @@ export async function advanceStoreMoveJob(
     const done = { ...job, plan: undefined, moved: step.moved, pages: plan.pages, faults: 0, nextDelayMs: 0 };
     if (writer && spec.backup) {
       const { scopeStage } = spec.backup;
-      const backup = await writer.commit({
-        ...scopeStage,
-        storeEntries: step.moved.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision })),
-      });
+      const storeEntries = step.moved.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }));
+      // #4698: a retirement's copy is read back in steps of its own, so a step never spends on reading what it spent on writing.
+      const reading = spec.backup.readBack !== false && writer.readBack;
+      let verified = false;
+      if (reading) {
+        const to = await writer.readBack!({ stageId: scopeStage.stageId, entries: scopeStage.entries, storeEntries }, { from: job.verified ?? 0, limit: deps.readBackStep ?? READ_BACK_STEP_ENTRIES });
+        if (to.next < to.total) {
+          return { ...job, plan, written: writer.written(), verified: to.next, faults: 0, nextDelayMs: 0, updatedAt: now() };
+        }
+        verified = true;
+      }
+      const backup = await writer.commit({ ...scopeStage, storeEntries, ...(verified ? { verified: true as const } : {}) });
       return { ...done, status: 'done', backup, written: undefined, updatedAt: now() };
     }
     return { ...done, status: 'done', updatedAt: now() };
   } catch (e) {
-    const status = e instanceof ControlPlaneError ? e.status : 500;
+    const status = e instanceof ControlPlaneError ? e.status : e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget ? 409 : 500;
     const message = e instanceof Error ? e.message : String(e);
     const transient = status === 0 || (status >= 500 && status !== 501);
     if (!transient) return failed(plan, status, message);

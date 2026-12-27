@@ -8,6 +8,7 @@
  */
 export { ControlPlaneStaffClient } from './staff-client.js';
 export type { AssistantReadName } from './assistant.js';
+export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export type {
   AdminLogPage,
   AssistantStatus,

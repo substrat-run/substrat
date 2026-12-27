@@ -45,8 +45,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 import { foldDependencies } from '../packages/contracts/dist/index.js';
-import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
-import { syncTemplate } from './template-sync.mjs';
+import { packageJson } from '../packages/create-substrat/project-files.js';
+import { templates } from './template-sync.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -171,11 +171,11 @@ for (const group of ['demos', 'apps']) {
 // where `@substrat-run/*` resolves, and the entry is written back into the template. The header
 // names `bikeshop`, which `create-substrat` replaces with the project's name, as `substrat entry`
 // in the scaffold would write it.
-const TEMPLATE = 'packages/create-substrat/template';
-{
-  const pkg = JSON.parse(packageJson(TEMPLATE_NAME)) as Pkg;
+// Every template `npm create substrat` writes (`templates()`).
+for (const t of templates()) {
+  const pkg = JSON.parse(packageJson(t.name)) as Pkg;
   const decl = pkg.substrat?.entry;
-  if (decl) opted.push({ rel: TEMPLATE, dir: syncTemplate(), outDir: join(ROOT, TEMPLATE), name: TEMPLATE_NAME, pkg, decl });
+  if (decl) opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
 }
 
 if (opted.length === 0) {
