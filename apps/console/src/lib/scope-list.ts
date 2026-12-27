@@ -187,8 +187,10 @@ export function backupRetention(retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
   if (days === undefined) return 'Backup retention is unknown.';
   if (days === null) return 'No age limit is set for a living scope’s backups. A deleted scope’s go within 30 days.';
-  if (days === 0) return 'The next sweep can remove this backup.';
-  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.`;
+  // A reap keeps a scope's copies 30 days (K-84), so a retention reap can rest only on a copy this window leaves that long.
+  const short = days < 30 ? ' Copies are kept less than the 30 days a retention reap needs, so no archived scope is erased by the archive window until this is 30 or more, or unset.' : '';
+  if (days === 0) return `The next sweep can remove this backup.${short}`;
+  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.${short}`;
 }
 
 /** A copy's own expiry can precede the platform-wide pruning window. */
@@ -260,12 +262,13 @@ export function ownExpiryNote(scope: { kind: string; forkedFrom: string | null; 
 }
 
 /**
- * What the archive dialog says of the retention window: the real one, and that its erase takes no copy. `null` is a
- * platform that sets none; `undefined` is a read that has not answered (or failed), which says nothing of the window.
+ * What the archive dialog says of the retention window: the real one, and that its erase waits for a copy the sweep
+ * does not take. `null` is a platform that sets none; `undefined` is a read that has not answered (or failed), which
+ * says nothing of the window.
  */
 export function archiveWindowNote(days: number | null | undefined): string {
-  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, with no copy taken first.';
+  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, once a copy taken after the archive stands.';
   return days !== null
-    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
+    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep once a copy taken after the archive stands; the sweep takes none.`
     : 'This platform sets no window: an archived scope is kept until it is reaped by hand.';
 }
