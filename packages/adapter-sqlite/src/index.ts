@@ -17389,6 +17389,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (f.externalAccountRef) (where.push('external_account_ref = ?'), params.push(f.externalAccountRef));
         if (f.ownerScopeId === null) where.push('owner_scope_id IS NULL');
         else if (f.ownerScopeId) (where.push('owner_scope_id = ?'), params.push(f.ownerScopeId));
+        if (f.ownerScopeOrTenant) (where.push('(owner_scope_id = ? OR owner_scope_id IS NULL)'), params.push(f.ownerScopeOrTenant));
         if (!f.includeRevoked) where.push('revoked_at IS NULL');
         const rows = this.directory
           .prepare(

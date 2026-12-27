@@ -463,7 +463,7 @@ import { readConnectionShares, shareConnectionScope, unshareConnectionScope } fr
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
-import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
@@ -6915,7 +6915,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const row = await inspectableConnection(c);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
     const read = inspectorOf(row)?.bindings;
-    if (!read) return refuseStatus(c, 501, `no scope binding registered for provider '${row.provider}'`);
+    // A provider that holds no scope bindings (mail, e-signing) holds none for this connection: an empty
+    // list, which is what it is, rather than a 501 that reads as the platform being down.
+    if (!read) return c.json([]);
     const bindings = await read(c.var.host, row);
     return c.json(await Promise.all(bindings.map(async (binding) => {
       const scope = scopeIdSchema.parse(binding.scopeId);
@@ -6935,7 +6937,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const row = await inspectableConnection(c);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
     const bind = inspectorOf(row)?.bindScope;
-    if (!bind) return refuseStatus(c, 501, `no scope binding registered for provider '${row.provider}'`);
+    if (!bind) {
+      return refuse(c, 'conflict', `provider '${row.provider}' holds no scope bindings: there is nothing to bind`, { reason: NO_SCOPE_BINDINGS_REASON });
+    }
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const target = await c.var.admin.getScopeRecord(c.get('actor'), row.tenantId, scopeId);
     if (!target) return refuse(c, 'not_found', 'unknown scope');
