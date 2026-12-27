@@ -89,6 +89,28 @@ function tally(r: {
   return { deferred: 0, unsupported: { count: 0, scopeIds: [] }, ...r };
 }
 
+
+/**
+ * K-69 (#3540): `host` with a storage gauge that tried every scope a moment ago, so none is due for the intent
+ * drain net's daily canary and the filter leaves what it names.
+ */
+function withFreshGauge(host: ScopeHost) {
+  const admin = host.admin as unknown as Record<string, unknown> & { listScopes: (a: unknown) => Promise<{ id: string; tenantId: string }[]> };
+  return {
+    host: {
+      ...host,
+      admin: {
+        ...admin,
+        listScopeStorageAttempts: async (a: unknown) =>
+          (await admin.listScopes(a)).map((x) => ({ tenantId: x.tenantId, scopeId: x.id, attemptedAt: new Date().toISOString(), error: null })),
+        recordScopeStorage: async () => ({ recorded: 0 }),
+        pruneScopeStorage: async () => 0,
+      },
+    } as unknown as ScopeHost,
+    storageGauge: { read: async () => 0 },
+  };
+}
+
 describe('runPlatformSweep · provision reconcile (#1172)', () => {
   type FakeScope = {
     id: ReturnType<typeof sid>;
@@ -1855,7 +1877,10 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
 
     it('drains a scope left to the net once, after its schedules enqueued requests; one that enqueued none is not drained', async () => {
       const c = redrainCase();
-      const report = await runPlatformSweep(c.host, opts({ drainPlatformRequestsFn: c.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true }));
+      const g = withFreshGauge(c.host);
+      const report = await runPlatformSweep(g.host, opts({
+        drainPlatformRequestsFn: c.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: g.storageGauge,
+      }));
       expect(report.platformRequestNetLeft).toBe(2);
       // The intent phase drains neither; the schedule phase drains `sending` once, with nothing to skip.
       expect(c.timeline.filter((e) => e.startsWith('drain:'))).toEqual(['drain:sending']);
@@ -2791,8 +2816,9 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     const expiresAt = '2027-01-01T00:00:00.000Z';
     const h = eventHost(scope, () => { throw new ScopeNotHeld('the scope is not held here'); }, { forkedFrom: sid(), expiresAt });
     let asked = 0;
-    const report = await runPlatformSweep(h.host, {
-      actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never,
+    const g = withFreshGauge(h.host);
+    const report = await runPlatformSweep(g.host, {
+      actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, storageGauge: g.storageGauge,
       drainPlatformRequestsFn: async () => {
         asked += 1;
         throw new ScopeNotHeld('the scope is not held here');

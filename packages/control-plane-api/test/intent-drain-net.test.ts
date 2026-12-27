@@ -48,6 +48,9 @@ describe('INTENT_DRAIN_NET', () => {
     for (const bad of ['off', 'compare', 'all', 'compare:', 'on:', 'compare:compare', 'compare:on', 'on:off', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
       expect(intentDrainNetOf(bad), String(bad)).toMatchObject({ state: 'refused' });
     }
+    // `on` names apps: `all` would leave an app whose version may note nothing. `compare:all` stays.
+    expect(intentDrainNetOf('on:all')).toEqual({ state: 'refused', reason: expect.stringContaining('`on:all` is refused') });
+    expect(intentDrainNetOf('compare:all')).toMatchObject({ state: 'selected', mode: 'compare', apps: 'all' });
   });
 });
 

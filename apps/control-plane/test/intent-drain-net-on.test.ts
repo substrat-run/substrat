@@ -47,7 +47,22 @@ beforeAll(async () => {
       else scopes.push({ id: s, script: scopeScriptKey((await host.admin.getScopeRecord(staff, tenant, s))!) });
     }
   }
+  // Every scope measured a moment ago, so none is due for the storage gauge, which times the net's daily canary.
+  await gaugeTried([...scopes.map((x) => x.id), unselected], new Date().toISOString());
 });
+
+/** Move one scope's last gauge attempt back to `at`, in the directory itself: a record keeps only the newest. */
+async function ageGaugeAttempt(id: ScopeId, at: string) {
+  const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+  await runInDurableObject(directory, (_i, state) => {
+    state.storage.sql.exec(`UPDATE _substrat_scope_storage_attempts SET attempted_at = ? WHERE scope_id = ?`, at, id);
+  });
+}
+
+/** Record a storage-gauge attempt at `at` for each scope, as the gauge does when it reads one. */
+async function gaugeTried(ids: ScopeId[], at: string) {
+  await hostOf().admin.recordScopeStorage!(staff, ids.map((scopeId) => ({ tenantId: tenant, scopeId, bytes: 4096, readAt: at })));
+}
 afterEach(() => void vi.restoreAllMocks());
 
 /** An intent requested two hours ago, which the pass's check would rescue. */
@@ -152,7 +167,7 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     expect(on.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY })]);
     // Rows written per idle pass, per table, the same both ways: the walk's reads were already one access row a pass
     // (K-73), and an idle scope notes nothing. What `on` takes away is the call into the app's deployment per scope.
-    const rows = { directory: { _substrat_access_log: 3, _substrat_cost_day_reads: 6, _substrat_sweep_runs: 6 }, index: { tenant_due_evidence: 4 } };
+    const rows = { directory: { _substrat_access_log: 3, _substrat_cost_day_reads: 6, _substrat_sweep_runs: 6 }, index: { tenant_due_evidence: 2 } };
     expect({ directory: compare.directoryRows, index: compare.indexRows }, 'compare').toEqual(rows);
     expect({ directory: on.directoryRows, index: on.indexRows }, 'on').toEqual(rows);
   });
@@ -178,6 +193,24 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     const found = await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending);
     expect(found.asked(lost.id)).toBe(1);
     expect(found.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY - 1 })]);
+  });
+
+  it('the daily canary: a scope whose version never notes is drained at its gauge time and counted missed; the rest stay left', async () => {
+    const silent = scopes[1]!;
+    const pending = (s: string) => (s === silent.id ? [oldIntent()] : []);
+    // Not due for the gauge: left, however old its intent, since nothing noted it.
+    expect((await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending)).asked(silent.id)).toBe(0);
+    // Its last measurement a day and more ago: due, so this pass drains it as the walk would, and finds the miss.
+    await ageGaugeAttempt(silent.id, new Date(Date.now() - 2 * 24 * HOUR).toISOString());
+    const day = new Date().toISOString().slice(0, 10);
+    const found = await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending);
+    expect(found.mine).toBe(1);
+    expect(found.asked(silent.id)).toBe(1);
+    expect(found.line).toEqual([
+      expect.objectContaining({ mode: 'on', leftToNet: MANY - 1, canary: 1, missed: 1, missedScopes: [silent.id], missedWhy: { unwoken: 1, woke: 0, unchecked: 0 } }),
+    ]);
+    expect((await index().evidence({ since: day })).totals['intent-drain-net']).toMatchObject({ missedUnwoken: expect.any(Number) });
+    await gaugeTried([silent.id], new Date().toISOString());
   });
 
   it("walks every scope when the index cannot be read, and with on but no drain objects, as compare does", async () => {

@@ -417,8 +417,15 @@ export interface PlatformSweepOptions {
    * K-69 (#3540), the intent drain's net: a scope the platform-intent phase leaves to the net, decided
    * from the listed scope before anything is read or called for it. True: the phase does not drain it
    * this pass, and counts it in `platformRequestNetLeft`. Unset (the default): every active scope is
-   * drained, as before. A scope left to the net stays a candidate of the storage gauge, which then
-   * reads it when it is due (at most once a `maxAgeMs`) instead of riding a drain: nothing else would.
+   * drained, as before.
+   *
+   * The daily canary: a scope the filter would leave that is due for the storage gauge (never tried, or
+   * last tried `maxAgeMs` ago) is drained as before instead, at most the gauge's `batch` of them a pass,
+   * stalest first, so the gauge reads it as a reached scope and the drain finds what the net missed in it.
+   * That is one drain per left scope per `maxAgeMs`, riding the wake the gauge makes anyway. It reads the
+   * gauge's attempts once, before this phase, and the gauge reuses that read. Where it cannot (no gauge,
+   * a `batch` of 0, or the read failed), the filter is not applied this pass: every scope is drained, and
+   * the reason is `platformRequestNetFellBack`.
    */
   platformRequestsLeftToNet?: (scope: Scope) => boolean;
   /**
@@ -866,6 +873,13 @@ export interface PlatformSweepReport {
    * the schedule phase therefore drained once itself. Absent when none.
    */
   platformRequestNetDrainedAfterSchedules?: number;
+  /** K-69 (#3540): scopes the filter would have left, drained this pass as the daily canary. Absent when no filter applied. */
+  platformRequestNetCanary?: number;
+  /**
+   * K-69 (#3540): why the filter was not applied this pass, so every scope was drained: `no-canary`, no gauge
+   * to time the canary (none configured, or a `batch` of 0); `attempts-unread`, the gauge's attempts read failed.
+   */
+  platformRequestNetFellBack?: 'no-canary' | 'attempts-unread';
   /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
@@ -990,7 +1004,7 @@ export interface PlatformSweepReport {
 /**
  * How the storage-gauge phase samples (#1524). Every number here is a bound on DO requests.
  *
- * It samples every scope that holds a store (`STORED_SCOPE_STATUSES`), from three sources:
+ * It samples every scope that holds a store (`STORED_SCOPE_STATUSES`), from two sources:
  * - an ACTIVE scope only when an earlier phase of the same pass already reached it: the
  *   platform-intent drain when `drainPlatformRequestsFn` is set (on the hosted plane it is the
  *   phase that wakes the vertical's DO), the executor drain otherwise. An active scope nothing
@@ -999,8 +1013,6 @@ export interface PlatformSweepReport {
  * - a NON-SERVING scope (suspended, archiving, archived) always. Nothing else wakes it, and it
  *   still holds its storage until reap, so it belongs on the bill. This is the one wake the
  *   gauge adds: at most once a day per such scope, inside the same batch.
- * - an active scope the platform-intent phase left to the intent drain's net
- *   (`platformRequestsLeftToNet`), the same way: no drain woke it, and no other phase would read it.
  * A provisioning scope has no store yet and is never read, and neither is one archived
  * straight from provisioning (`holdsStore`).
  */
@@ -1133,11 +1145,6 @@ export interface StorageGaugeSweepReport {
   reached: number;
   /** Non-serving scopes that hold a store (suspended, archiving, archived): read without a drain. */
   resting: number;
-  /**
-   * Active scopes the platform-intent phase left to the net (`platformRequestsLeftToNet`): read without a
-   * drain, as a resting scope is. Absent where no scope was left.
-   */
-  leftToNet?: number;
   /** Reached scopes never tried, or last tried at least `maxAgeMs` ago. */
   due: number;
   /** Due scopes left for a later pass because the batch was full. */
@@ -2225,10 +2232,23 @@ async function runPlatformSweepPass(
   // second drain of a scope whose schedules enqueued requests.
   const drainedThisPass = new Map<string, PlatformRequestDrain>();
   const drain = options.drainPlatformRequestsFn;
+  let gaugeTried: ReadonlyMap<string, string> | undefined;
   if (drain) {
     const scopes = await listScopes({ status: 'active' });
-    const leftToNet = options.platformRequestsLeftToNet;
-    if (leftToNet) report.platformRequestNetLeft = 0;
+    let leftToNet = options.platformRequestsLeftToNet;
+    if (leftToNet) {
+      const canary = await netCanaryOf(host.admin, options, scopes.filter((s) => !failedThisPass.has(s.id) && leftToNet!(s)));
+      if ('fellBack' in canary) {
+        report.platformRequestNetFellBack = canary.fellBack;
+        leftToNet = undefined;
+      } else {
+        gaugeTried = canary.tried;
+        report.platformRequestNetLeft = 0;
+        report.platformRequestNetCanary = canary.due.size;
+        const filter = leftToNet;
+        leftToNet = (s) => filter(s) && !canary.due.has(s.id);
+      }
+    }
     await mapBounded(scopes, concurrency, async (s) => {
       if (failedThisPass.has(s.id)) {
         report.platformRequestTotals.skipped += 1;
@@ -2264,7 +2284,7 @@ async function runPlatformSweepPass(
     typeof host.admin.recordScopeStorage === 'function' &&
     typeof host.admin.listScopeStorageAttempts === 'function'
   ) {
-    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, leftThisPass);
+    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried);
   }
 
   // -- provision reconcile (#1172, #1653) -------------------------------------
@@ -3948,6 +3968,48 @@ const cmp = (x: string, y: string): number => (x < y ? -1 : x > y ? 1 : 0);
  * scope keeps its last sample and waits a day like any other.
  */
 
+/** When the storage gauge last tried each scope: the one read a pass makes of its attempts. */
+async function storageAttemptsOf(admin: HostAdmin, actor: PlatformActorId): Promise<ReadonlyMap<string, string>> {
+  return new Map((await admin.listScopeStorageAttempts!(actor)).map((a) => [a.scopeId as string, a.attemptedAt]));
+}
+
+/** The gauge's due scopes among `candidates`: never tried first (by id), then the longest since their last attempt. */
+function gaugeDue(candidates: readonly Scope[], tried: ReadonlyMap<string, string>, staleBefore: string): Scope[] {
+  return candidates
+    .filter((s) => {
+      const at = tried.get(s.id);
+      return at === undefined || at <= staleBefore;
+    })
+    .sort((a, b) => cmp(tried.get(a.id) ?? '', tried.get(b.id) ?? '') || cmp(a.id, b.id));
+}
+
+/**
+ * K-69 (#3540): the intent drain net's daily canary (`platformRequestsLeftToNet`). Of the scopes the filter
+ * would leave, those due for the storage gauge, at most its `batch`, stalest first, as the gauge orders them;
+ * and the attempts read it judged them by, for the gauge to reuse. A reason instead where it cannot judge.
+ */
+async function netCanaryOf(
+  admin: HostAdmin,
+  options: PlatformSweepOptions,
+  left: readonly Scope[],
+): Promise<{ due: ReadonlySet<string>; tried: ReadonlyMap<string, string> } | { fellBack: 'no-canary' | 'attempts-unread' }> {
+  const gauge = options.storageGauge;
+  const batch = gauge?.batch ?? STORAGE_SAMPLE_BATCH;
+  if (!gauge || typeof admin.listScopeStorageAttempts !== 'function' || typeof admin.recordScopeStorage !== 'function' ||
+    !Number.isInteger(batch) || batch <= 0) {
+    return { fellBack: 'no-canary' };
+  }
+  let tried: ReadonlyMap<string, string>;
+  try {
+    tried = await storageAttemptsOf(admin, options.actor);
+  } catch {
+    return { fellBack: 'attempts-unread' };
+  }
+  const nowAt = Date.parse((gauge.now ?? (() => new Date().toISOString()))());
+  const staleBefore = new Date(nowAt - (gauge.maxAgeMs ?? STORAGE_SAMPLE_MAX_AGE_MS)).toISOString();
+  return { due: new Set(gaugeDue(left, tried, staleBefore).slice(0, batch).map((s) => s.id as string)), tried };
+}
+
 async function sweepStorageGauge(
   admin: HostAdmin,
   options: PlatformSweepOptions,
@@ -3955,13 +4017,12 @@ async function sweepStorageGauge(
   reachedThisPass: ReadonlyMap<string, Scope>,
   report: PlatformSweepReport,
   listScopes: ScopeReader,
-  /** Active scopes left to the intent drain's net this pass, read when due as a resting scope is. */
-  leftThisPass: ReadonlyMap<string, Scope> = new Map(),
+  /** The attempts the intent drain's canary already read this pass (`netCanaryOf`), so they are read once. */
+  triedRead?: ReadonlyMap<string, string>,
 ): Promise<StorageGaugeSweepReport> {
   const out: StorageGaugeSweepReport = {
     reached: reachedThisPass.size,
     resting: 0,
-    ...(leftThisPass.size > 0 ? { leftToNet: leftThisPass.size } : {}),
     due: 0,
     deferred: 0,
     read: 0,
@@ -3982,22 +4043,9 @@ async function sweepStorageGauge(
         await listScopes({ status: STORED_SCOPE_STATUSES.filter((s) => s !== 'active') })
       ).filter(holdsStore);
       out.resting = resting.length;
-      const candidates = [
-        ...reachedThisPass.values(),
-        ...[...leftThisPass.values()].filter((s) => !reachedThisPass.has(s.id)),
-        ...resting.filter((s) => !reachedThisPass.has(s.id) && !leftThisPass.has(s.id)),
-      ];
-      const tried = new Map(
-        (await admin.listScopeStorageAttempts!(options.actor)).map((a) => [a.scopeId as string, a.attemptedAt]),
-      );
-      const staleBefore = new Date(Date.parse(now()) - maxAgeMs).toISOString();
-      // Never-tried scopes first (by id), then the longest since their last attempt.
-      const due = candidates
-        .filter((s) => {
-          const at = tried.get(s.id);
-          return at === undefined || at <= staleBefore;
-        })
-        .sort((a, b) => cmp(tried.get(a.id) ?? '', tried.get(b.id) ?? '') || cmp(a.id, b.id));
+      const candidates = [...reachedThisPass.values(), ...resting.filter((s) => !reachedThisPass.has(s.id))];
+      const tried = triedRead ?? (await storageAttemptsOf(admin, options.actor));
+      const due = gaugeDue(candidates, tried, new Date(Date.parse(now()) - maxAgeMs).toISOString());
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;

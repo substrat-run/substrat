@@ -33,7 +33,7 @@ export type IntentDrainNet =
 /** `compare:` followed by `all` or exact registry app IDs. Unset or blank selects none; anything else is refused and selects none. */
 export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'none' };
-  const refused = { state: 'refused', reason: 'expected `compare:` or `on:` followed by `all` or exact registry app IDs, such as compare:acme/todo' } as const;
+  const refused = { state: 'refused', reason: 'expected `compare:` followed by `all` or exact registry app IDs, or `on:` followed by exact registry app IDs, such as compare:acme/todo' } as const;
   if (typeof setting !== 'string') return refused;
   const colon = setting.indexOf(':');
   if (colon < 0) return refused;
@@ -47,6 +47,11 @@ export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   // The switch's own value written where the apps go would read as an app of that name: refused, as
   // `VERTICAL_SWEEP_NET` refuses its own (#5402).
   if (apps.state !== 'selected' || (apps.apps !== 'all' && [...apps.apps].some((app) => INTENT_DRAIN_NET_VALUES.has(app)))) return refused;
+  // `on` leaves an app's scopes to the notes its version writes, so it names the apps it has seen do that: `all`
+  // would leave any app, an older one or one pushed tomorrow, whose version may note nothing. `compare:all` stays.
+  if (mode === 'on' && apps.apps === 'all') {
+    return { state: 'refused', reason: '`on:all` is refused: `on` takes exact registry app IDs only, such as on:acme/todo (compare:all is accepted)' };
+  }
   return { state: 'selected', mode, apps: apps.apps };
 }
 

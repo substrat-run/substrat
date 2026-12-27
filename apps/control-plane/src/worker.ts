@@ -2110,8 +2110,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * (`intent-drain-net`). The walk is unchanged: who is visited does not depend on it. Unset (the default)
    * notes, reads and logs nothing. `on:` then the same apps: they note as under `compare`, and the pass's
    * intent phase asks only the scopes of theirs the index lists overdue past the hour, so the walk neither
-   * reads nor calls the rest for their intents (`leftToNet` on the line). The issuer's scopes are never left.
-   * A read that failed or stopped at its cap walks every scope that pass and logs `fellBack`. Undo: `compare:`
+   * reads nor calls the rest for their intents (`leftToNet` on the line). Exact app IDs only: `on:all` is
+   * refused. A left scope due for the storage gauge is drained that pass (`canary`), once a day per scope. The
+   * issuer's scopes are never left. A read that failed or stopped at its cap, or a canary the pass could not time,
+   * walks every scope that pass and logs `fellBack`. Undo: `compare:`
    * or unset, and the next pass walks every scope again.
    */
   INTENT_DRAIN_NET?: string;
@@ -5586,6 +5588,8 @@ function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
 }
 
 let intentDrainNetRefusalLogged = false;
+/** Once per isolate: `on` without the drain objects that write the notes, taken as `compare`. */
+let intentDrainNetNoKickLogged = false;
 
 /**
  * K-69 (#3540): what `INTENT_DRAIN_NET` selects here. None where the tenant due index is not bound, since
@@ -5597,8 +5601,8 @@ export function intentDrainNetFor(env: Pick<Env, 'INTENT_DRAIN_NET' | 'TENANT_DU
   // `on` leaves a scope's intents to the notes its drain object writes. Without drain objects nothing notes, so
   // nothing would ever be listed: it is taken as `compare`, which walks every scope.
   if (net.state === 'selected' && net.mode === 'on' && !env.PLATFORM_DRAIN_KICK) {
-    if (!intentDrainNetRefusalLogged) {
-      intentDrainNetRefusalLogged = true;
+    if (!intentDrainNetNoKickLogged) {
+      intentDrainNetNoKickLogged = true;
       console.error('INTENT_DRAIN_NET on needs the drain objects (PLATFORM_DRAIN_KICK), which write the notes; taken as compare');
     }
     return { ...net, mode: 'compare' };
@@ -5642,8 +5646,13 @@ async function compareIntentDrainNet(
   holdFromMs: number,
   /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
   leftToNet?: number,
-  /** `on` that walked every scope this pass, because the read stopped at its cap. */
-  fellBack?: 'capped',
+  /**
+   * `on` that walked every scope this pass: the read stopped at its cap, or the pass could not time the daily
+   * canary (`platformRequestNetFellBack`: no gauge, or its attempts read failed).
+   */
+  fellBack?: 'capped' | 'no-canary' | 'attempts-unread',
+  /** `on`: scopes it would have left, drained this pass as the daily canary (`platformRequestNetCanary`). */
+  canary?: number,
 ): Promise<void> {
   const mode = net.state === 'selected' ? net.mode : 'compare';
   const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
@@ -5671,7 +5680,7 @@ async function compareIntentDrainNet(
   }
   console.log(JSON.stringify({
     substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
-    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, ...(fellBack ? { fellBack } : {}) } : {}),
+    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
   // overdue that the index did not list. Recorded only when there is one, so a pass that missed nothing
@@ -5692,7 +5701,6 @@ async function compareIntentDrainNet(
 
 /** The tenant due evidence source the intent drain net's comparison records its misses under. */
 const INTENT_DRAIN_NET_EVIDENCE = 'intent-drain-net';
-
 
 /**
  * #3540: with the setting off (unset, or refused, as `on` is), the rows a setting left behind, cleared a few
@@ -8560,8 +8568,13 @@ export default {
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
+      // `on` whose daily canary could not be timed walked every scope: said as the other fallbacks are, on every such pass.
+      if (report.platformRequestNetFellBack) {
+        console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: report.platformRequestNetFellBack, walked: 'every scope' }));
+      }
       if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft, intentNetFellBack === 'capped' ? 'capped' : undefined)
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
+          intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())
