@@ -1864,11 +1864,12 @@ export const MAX_PENDING_SWEEP_RUNS = 8;
 /**
  * How long a scope may hold back a schedule's idle ok runs (`idle` on a sweep-runs entry) after the
  * last row it filed for that schedule: at most one row per this window per schedule while nothing
- * changes. Under the dashboard's readers, which take a schedule's last run and the sweeper's liveness
- * from these rows: overdue is judged at the last row plus the cadence plus `SWEEP_WINDOW_MINUTES`, and
- * silence at 32 minutes, so a row at least this often, plus a pass, keeps both true.
+ * changes. The dashboard's schedule panel takes a schedule's last run from these rows and judges it
+ * overdue past the last row plus the cadence plus a grace (`overdueGraceMinutes`), which follows this
+ * window for a schedule that runs more often than it. The sweeper's liveness is not carried by these
+ * rows but by the pulse, so silence does not depend on this window.
  */
-export const SWEEP_IDLE_HOLD_MS = 10 * 60_000;
+export const SWEEP_IDLE_HOLD_MS = 60 * 60_000;
 
 /**
  * How long a freshness verdict may go unrecorded before the evaluator writes a

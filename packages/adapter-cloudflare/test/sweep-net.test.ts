@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid } from '@substrat-run/kernel';
+import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid, type ScheduleRunReport } from '@substrat-run/kernel';
 import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
 import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, sweepNetOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { sweepReportCarriesPulses } from '../src/host.js';
@@ -138,6 +138,51 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     await reportOf(sweeper);
     expect(sweepNetTest().pulseReports).toEqual([]);
     for (const s of idle) expect(sweepNetTest().reported?.[s]).toMatchObject([{ kind: 'schedule', outcome: 'skipped' }]);
+  });
+
+  describe('a scope whose pass ran schedules that all went ok and did nothing', () => {
+    const run = (outcome: 'ok' | 'failed', operation = 'net/x') => ({ operation, outcome }) as NonNullable<ScheduleRunReport['runs']>[number];
+    const report = (runs: NonNullable<ScheduleRunReport['runs']>, idleRuns: number[]): ScheduleRunReport => ({
+      fired: runs.filter((r) => r.outcome === 'ok').length,
+      skipped: 0,
+      failed: runs.filter((r) => r.outcome === 'failed').length,
+      errors: runs.filter((r) => r.outcome === 'failed').map((r) => ({ operation: r.operation, error: 'down' })),
+      runs,
+      idleRuns,
+    });
+    const named = () => sweepNetTest().pulseReports!.flatMap((r) => r.pulses.map((p) => p.scopeId));
+
+    it('is named in the script’s pulse, since the scope holds those runs back and they say nothing of its liveness', async () => {
+      sweepNetTest().mode = undefined;
+      const sweeper = sweeperOf();
+      const s = await noted(sweeper, { schedules: report([run('ok')], [0]) });
+      await reportOf(sweeper);
+      expect(named()).toEqual([s]);
+      expect(sweepNetTest().pulseReports![0]!.pulses).toEqual([{ scopeId: s, operation: 'net/x' }]);
+    });
+
+    it.each([
+      ['a run that did something', report([run('ok')], [])],
+      ['a failed run', report([run('failed')], [])],
+      ['an idle run beside one that did something', report([run('ok', 'net/x'), run('ok', 'net/y')], [0])],
+      ['an idle run beside a failed one', report([run('ok', 'net/x'), run('failed', 'net/y')], [0])],
+    ])('is not pulsed for %s: that row is filed at once and carries the liveness', async (_why, answer) => {
+      sweepNetTest().mode = undefined;
+      const sweeper = sweeperOf();
+      const s = await noted(sweeper, { schedules: answer });
+      await reportOf(sweeper);
+      expect(named()).toEqual([]);
+      expect(sweepNetTest().reported?.[s]?.length).toBeGreaterThan(0);
+    });
+
+    it('is not named where the pass is outside the pulse window', async () => {
+      sweepNetTest().mode = undefined;
+      sweepNetTest().pulse = false;
+      const sweeper = sweeperOf();
+      await noted(sweeper, { schedules: report([run('ok')], [0]) });
+      await reportOf(sweeper);
+      expect(named()).toEqual([]);
+    });
   });
 
   it('off by default: every pass visits every scope, and nothing is marked', async () => {

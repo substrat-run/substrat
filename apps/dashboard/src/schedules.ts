@@ -1,4 +1,4 @@
-import type { DeployManifest, SweepRunEntry } from '@substrat-run/contracts';
+import { SWEEP_IDLE_HOLD_MS, type DeployManifest, type SweepRunEntry } from '@substrat-run/contracts';
 
 /**
  * The schedule-health derivation (#1232) — the pure join between what a version
@@ -19,6 +19,17 @@ export const SWEEP_WINDOW_MINUTES = 15;
 
 /** The gap between a sweeper pass's end and the next (the supplied sweeper's interval). */
 export const SWEEP_PASS_MINUTES = 2;
+
+/**
+ * How far past `lastRun.at + everyMinutes` a schedule may be before it reads overdue. One sweep window,
+ * and for a schedule that runs more often than a scope files its idle ok runs (`SWEEP_IDLE_HOLD_MS`) that
+ * window plus a pass and a margin: while it runs, its newest row can be that old without anything wrong.
+ * A schedule that runs less often files every run, so the one window holds for it.
+ */
+export function overdueGraceMinutes(everyMinutes: number): number {
+  const hold = SWEEP_IDLE_HOLD_MS / 60_000;
+  return everyMinutes < hold ? Math.max(SWEEP_WINDOW_MINUTES, hold + SWEEP_PASS_MINUTES + 1) : SWEEP_WINDOW_MINUTES;
+}
 
 /**
  * How long the scope may go without ANY sweep row — skips included — before the
@@ -163,7 +174,7 @@ export function deriveScheduleHealth(
       ? 'sweeper-silent'
       : lastRun === null
         ? 'never-run'
-        : now > nextDueMs! + SWEEP_WINDOW_MINUTES * 60_000
+        : now > nextDueMs! + overdueGraceMinutes(spec.cadence.everyMinutes) * 60_000
           ? 'overdue'
           : 'healthy';
     return {

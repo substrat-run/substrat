@@ -769,7 +769,14 @@ export function defineScopeSweeperDO<Env>(
             }
           }
           if (touched) report.schedules.scopes += 1;
-          if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
+          // A pass whose only schedule entries are runs that went ok and did nothing (`idle`): the scope holds
+          // them back (`holdIdleRuns`), so they say nothing of the scope's liveness for up to the hold, and the
+          // pulse says it, as for a scope with nothing due. A failed run, a run that did something and a skip
+          // with a reason are filed at once and need no pulse.
+          const schedules = passRuns.filter((x) => x.kind === 'schedule');
+          const onlyIdle = schedules.length > 0 && schedules.every((x) => x.outcome === 'ok' && x.idle === true);
+          if (pulseOp === null && onlyIdle) pulseOp = schedules[0]!.operation ?? null;
+          if (pulseOp !== null && (schedules.length === 0 || onlyIdle) && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
             if (config.scriptPulse?.(this.env) === true && host.carriesSweepPulses === true) idleScopes.push({ scopeId, tenantId, operation: pulseOp });
             else passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
           }
