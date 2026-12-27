@@ -69,6 +69,11 @@ snapshot. It uses the time the build **started** to order snapshots, so a slow
 build cannot overwrite a newer one. If 45 minutes pass from that start time
 without a replacement, the router stops serving those routes.
 
+An app running in a region starts with only what the region binds for it. The region does not offer
+models (`ai`), files, mail or telemetry, and it binds none of them: the bindings are absent, not stood
+in for, so code that asks whether a binding is there degrades as it does anywhere the binding is not
+set. One plain value in the app's environment names these four, for code that wants to say so.
+
 ## Why the deployments don't merge
 
 The obvious follow-up: if the platform is shared anyway, why not run every app's modules
@@ -118,8 +123,10 @@ transition is validated (an illegal one fails closed) and audited:
   hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
   reaps each of its scopes. Those reaps, and the retention sweep's, release every hostname the scope
   still holds first. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
-  hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it. Without a
-  window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A
+  hosted control plane, `SCOPE_RETENTION_DAYS`, a whole number of days from 1) and a scope has been archived longer than it.
+  Without a window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A setting of `0`, or
+  one that is not a whole number of days, is no window: the sweep takes no copy, so a window of 0 would erase a scope on the
+  pass after it is archived, with nothing to restore. A
   deleted tenant has a window of its own (`TENANT_RETENTION_DAYS`), which takes its scopes with it.
   The reap wipes the scope's database, and the directory row stays as a tombstone, with the
   audit trail and the burned slug. The event history already shipped to the history tier is
@@ -167,7 +174,9 @@ const id = ctx.requestPlatform({
   payload is opaque, like an event's. A kind is a name: one over 256 UTF-8 bytes
   (`MAX_PLATFORM_REQUEST_KIND_BYTES`) is refused.
 - A scope may hold at most `MAX_PENDING_PLATFORM_REQUESTS` (32) pending intents; past that
-  `requestPlatform` throws. A stuck or runaway app cannot flood the drain. The platform can lift
+  `requestPlatform` throws. A stuck or runaway app cannot flood the drain, and an intent that has waited past the longest
+  wait its kind has (and a day) is filed once, per scope and kind, as a staff ops failure naming the
+  kind, the age and how many wait. Nothing is settled, retried or dropped by it. The platform can lift
   the cap, app by app, for scopes the delivery broker serves live in production. Such a scope is
   refused at no count, because the broker paces delivery itself. Two things must hold: the app's
   script was uploaded with the platform's broker, and it was uploaded after the platform named the
@@ -182,9 +191,9 @@ scope the intent went into. The router then asks the control plane to drain in t
 background. The control plane always drains the scope the router resolved, and drains the
 named one too when both are live installs (active, not a preview or a fork) of the same
 tenant and app. It re-derives both from the directory, so the flag carries no
-authority. This usually reduces the wait to seconds without holding up the response. If
-that notification fails, the durable intent stays queued for the control plane's periodic
-sweep.
+authority. This usually reduces the wait to seconds without holding up the response. A
+router with no binding to send it, or whose notification fails, sends nothing more: the
+durable intent stays queued for the control plane's periodic sweep.
 
 **And the outcome comes back.** `ctx.platformRequests(filter)` reads this scope's own intent
 journal — newest first, filterable by `kind` and `status` — returning the same record the
