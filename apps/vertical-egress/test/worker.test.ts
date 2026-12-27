@@ -532,6 +532,7 @@ describe("the bytes a connection's answer carried", () => {
 
   it('writes nothing for an answer with no body, or for one never read', async () => {
     expect(await answered(() => new Response(null, { status: 204 }), (r) => r.text())).toEqual([]);
+    expect(await answered(chunked([]), (r) => r.text())).toEqual([]);
     expect(await answered(chunked(['abc']), async () => {})).toEqual([]);
   });
 });
