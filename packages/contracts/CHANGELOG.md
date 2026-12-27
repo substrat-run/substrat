@@ -1,5 +1,19 @@
 # @substrat-run/contracts
 
+## 0.292.0
+
+### Minor Changes
+
+- 761b652: The daily directory copy counts each table's rows and stored bytes while it writes its pages, keeps them in its manifest, and `GET /directory/backups/reference` shows the newest copy's sizes, each marked as read from the snapshot or by reference.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- a3cf95f: A credential request may name the options the app will bind its folder with (`bindOptions`); the platform's form then asks about uploads before the folder is connected, and the space's first bind within 10 minutes opens it only when the options it stores are exactly the ones shown.
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+
 ## 0.291.0
 
 ### Minor Changes
