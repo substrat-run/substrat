@@ -2786,17 +2786,17 @@ const reapScopeBody = z
   })
   .strict();
 
+/** A retirement refused because its plan moved: the sentence, what moved in words, and the plan as it is now. */
+function planChanged(c: Context, judged: { changes: string[]; current: RetirePlan }): Response {
+  return refuse(c, 'conflict', `${PLAN_CHANGED}: ${judged.changes.join('; ')}`, { reason: 'plan_changed', changes: judged.changes, plan: judged.current });
+}
+
 /**
  * One scope's reap (not a tenant's): the reap's body, and the confirmed plan (#4696). `plan` is checked
  * before anything and again after every copy is whole, before a name is released or a byte wiped.
  * `releaseNames` lets the reap release the plan's names itself, after that second check, so a name is
  * never released before the copy is whole; it needs `plan` and a copy.
  */
-/** A retirement refused because its plan moved: the sentence, what moved in words, and the plan as it is now. */
-function planChanged(c: Context, judged: { changes: string[]; current: RetirePlan }): Response {
-  return refuse(c, 'conflict', `${PLAN_CHANGED}: ${judged.changes.join('; ')}`, { reason: 'plan_changed', changes: judged.changes, plan: judged.current });
-}
-
 const scopeReapBody = z
   .object({
     backup: z.boolean().optional(),
@@ -14531,7 +14531,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // second check is refused there and stays bound, and nothing is wiped.
       try {
         for (const member of family) {
-          const confirmed = new Set(confirmedPlan!.hostnames.filter((h) => h.scopeId === member.id).map((h) => h.hostname));
+          const confirmed = new Set(confirmedPlan!.hostnames.filter((h) => h.scopeId === member.id).map((h) => h.hostname.toLowerCase()));
           await unrouteScope(c.var.admin, actor, member, options.provisionHostname, confirmed);
         }
       } catch (e) {
@@ -14581,6 +14581,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
     } catch (e) {
       // #4696: past the release the names are gone. Say so, and that the same request finishes it.
+      if (releaseNames && e instanceof ManagedSignInIncomplete) {
+        const [words, carried] = notReapedForSignIn(e);
+        return refuseStatus(c, 502, `${words}. The app is archived, its names are released and its copy is kept; the same request finishes it`, { ...carried, cause: 'sign_in_not_removed' });
+      }
       if (releaseNames) {
         return refuseStatus(
           c,
