@@ -8168,8 +8168,12 @@ function scopeClass(
     /** K-69: the wake's half of the alarm. Never throws: a thrown alarm is retried by the runtime. */
     private async runScopeWake(): Promise<void> {
       const kick = this.wakeKick();
+      // Where a failure happened and what the wake held, for the line that names them.
+      let step = 'read';
+      let held: ScopeWakeState | null = null;
       try {
         const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        held = state;
         if (!state) return;
         if (!kick) {
           // The binding went away (a re-upload without it): nothing can be asked, so nothing is kept.
@@ -8181,6 +8185,7 @@ function scopeClass(
         let answeredLake = false;
         let answeredRelay = false;
         let answeredPeer = false;
+        step = 'kick';
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
@@ -8191,30 +8196,44 @@ function scopeClass(
           answeredPeer = answer?.brokerPeer === true;
           return answer;
         });
+        // The next look is stored and armed BEFORE anything the answer asks of this scope, so a step
+        // that throws below leaves the wake asking on its back-off instead of a look due in the past
+        // with no alarm, which no commit would ever replace. The object took other calls while the kick
+        // was out: keep what a commit stored meanwhile.
+        step = 'store';
+        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
+        if (next) {
+          await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
+          const at = wakeDueAt(next);
+          if (at !== null) await this.armAlarmBy(at);
+        } else {
+          await this.ctx.storage.delete(SCOPE_WAKE_KEY);
+        }
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
         // that broker's, and (K-74) whether its events go to the relay as well, and (D-90) whether its
         // queued peer calls are the broker's own to deliver.
         if (answered) {
+          step = 'delivery-mode';
           const wentLive = await this.applyDeliveryMode(
             state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay, answeredPeer,
           );
-          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
+          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed above.
           if (wentLive && this.wakeWork().pendingIntents) {
+            step = 'live-ask';
             await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
           }
         }
-        // The object took other calls while the kick was out: keep what a commit stored meanwhile.
-        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
-        if (!next) {
-          await this.ctx.storage.delete(SCOPE_WAKE_KEY);
-          return;
-        }
-        await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
-        const at = wakeDueAt(next);
-        if (at !== null) await this.armAlarmBy(at);
       } catch (err) {
-        console.error('substrat: scope wake failed; the pass is the backstop', err);
+        // Named by tenant and scope, what the wake held and the step, so the failure can be found: the
+        // line used to carry the error alone, and a scope failing every hour was one of many.
+        console.error('substrat: scope wake failed; the pass is the backstop', {
+          tenantId: held?.tenantId,
+          scopeId: held?.scopeId,
+          due: held?.due,
+          step,
+          err,
+        });
       }
     }
 

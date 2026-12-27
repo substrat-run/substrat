@@ -7843,7 +7843,7 @@ export default {
             deadline: Date.now() + PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
           }),
         });
-        intentCheck?.add(r);
+        intentCheck?.add(r, s);
         retiredCheck?.add(r);
         if (intentNetWalk && r.script !== undefined && intentDrainNetSelects(intentNet, r.vertical)) {
           intentNetWalk.set(s, { tenantId: t, script: r.script, ...(r.oldestListedAt ? { oldestListedAt: r.oldestListedAt } : {}), due: scopeDueOf(r) });

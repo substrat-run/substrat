@@ -266,6 +266,78 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(kicksOf(s).map((k) => k.broker)).toEqual([undefined]);
   });
 
+  it('K-69: a wake whose step after the kick throws still stores its next look and arms it', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    answer = { platformRequests: 'scope', events: 'scope', broker: 'live' };
+    // The step that applies the delivery mode the answer carries throws, as it does for a scope that cannot load.
+    await runInDurableObject(stubOf(s), (instance) => {
+      (instance as unknown as { applyDeliveryMode: () => Promise<boolean> }).applyDeliveryMode = async () => {
+        throw new Error('the delivery mode could not be applied');
+      };
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = Date.now();
+    await fireWake(s, ['intents']);
+    const failure = errors.mock.calls.find((c) => String(c[0]).includes('scope wake failed'));
+    errors.mockRestore();
+    const after = await wakeOf(s);
+    // The look after the failed one is stored on the back-off and armed: the work is not left to the pass.
+    expect(after.wake!.retries).toEqual({ intents: 1 });
+    expect(after.wake!.due.intents).toBeGreaterThanOrEqual(before + SCOPE_WAKE_BACKOFF_MS[0]!);
+    expect(after.alarm).not.toBeNull();
+    // The line names the scope, what was due and the step that failed.
+    expect(failure?.[1]).toMatchObject({ tenantId: t, scopeId: s, step: 'delivery-mode' });
+    expect(failure?.[1]).toHaveProperty('due');
+  });
+
+  it.each(['intents', 'events'] as const)('K-69: a %s look stored in the past with no alarm behind it is asked again by the next commit', async (phase) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    // What a failed wake left: the look due an hour ago, and the alarm that was to run it gone.
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      await state.storage.put(SCOPE_WAKE_KEY, { tenantId: t, scopeId: s, due: { [phase]: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState);
+      await state.storage.deleteAlarm();
+    });
+    // A commit that leaves only this phase's work.
+    if (phase === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    else await stub.invoke('test/emit-event', { subject: ulid() });
+    const armed = await wakeOf(s);
+    expect(armed.wake!.due[phase]).toBeGreaterThan(Date.now());
+    expect(armed.alarm).not.toBeNull();
+  });
+
+  it('K-69: a healthy wake writes what it wrote before: the wake key once and nothing else', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      const w = (await state.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY))!;
+      await state.storage.put(SCOPE_WAKE_KEY, { ...w, due: { ...w.due, intents: Date.now() - 1 } });
+    });
+    const writes: string[] = [];
+    await runInDurableObject(stubOf(s), async (instance, state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) {
+        const real = storage[name]!.bind(storage);
+        storage[name] = (...a: unknown[]) => {
+          writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+          return real(...a);
+        };
+      }
+      try {
+        await (instance as unknown as { alarm(): Promise<void> }).alarm();
+      } finally {
+        for (const name of ['put', 'delete', 'setAlarm', 'deleteAlarm']) delete storage[name];
+      }
+    });
+    // MEASURED on origin/main before the change, and the same after: one put of the wake key; the alarm was
+    // already armed at or before the next look, so no setAlarm.
+    expect(writes).toEqual(['put scope-wake']);
+  });
+
   it('a control plane whose pass owns both phases gets the one kick and no retries', async () => {
     answer = { platformRequests: 'pass', events: 'pass' };
     const s = scopeId.parse(ulid());

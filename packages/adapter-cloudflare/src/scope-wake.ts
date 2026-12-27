@@ -147,6 +147,13 @@ const blank = (ids: { tenantId: TenantId; scopeId: ScopeId }): ScopeWakeState =>
 });
 
 /**
+ * Whether a stored look is still ahead of us. A look stored in the past was asked for and never ran (the
+ * alarm that carried it is spent, and a failed wake left it unstored or unarmed), so it is no ask a
+ * commit may lean on: the commit arms its own, and the scope heals at its next commit.
+ */
+const armedAhead = (due: number | undefined, now: number): boolean => due !== undefined && due > now;
+
+/**
  * After a commit: what to arm. Returns the new state, or `null` when nothing changes (the common
  * case on a busy scope: its wake is already armed, or it has nothing pending).
  *
@@ -163,9 +170,9 @@ export function wakeAfterCommit(
   const freshIntent =
     work.newestIntent !== null && (prior?.intentsMark === undefined || work.newestIntent > prior.intentsMark);
   const intentsAt = now + SCOPE_WAKE_INTENTS_DELAY_MS;
-  const wantsIntents = freshIntent && !(prior?.due.intents !== undefined && prior.due.intents <= intentsAt);
+  const wantsIntents = freshIntent && !(armedAhead(prior?.due.intents, now) && prior!.due.intents! <= intentsAt);
   const held = prior?.eventsHeldUntil !== undefined && prior.eventsHeldUntil > now;
-  const wantsEvents = work.undrainedEvents && prior?.due.events === undefined && !held;
+  const wantsEvents = work.undrainedEvents && !armedAhead(prior?.due.events, now) && !held;
   if (!wantsIntents && !wantsEvents) return null;
   const next: ScopeWakeState = prior
     ? { ...prior, due: { ...prior.due }, retries: { ...prior.retries } }
