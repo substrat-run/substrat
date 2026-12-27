@@ -52,15 +52,16 @@ describe('withholdLinks', () => {
 
   it('takes time linear in the text, whatever it repeats', () => {
     // Shapes a backtracking pattern, or a scan that is thrown away, stalls on. Four times the text must
-    // take about four times as long: a quadratic scan takes sixteen. Wall time on a loaded runner is
-    // noisy, so each length is timed five times and the fastest run kept, the estimate a slow sample
-    // does not move, and the bound sits between the two growths, not at a number of milliseconds.
+    // take about four times as long: a quadratic scan takes sixteen. Each length is timed in the CPU time
+    // the process spent, which a descheduled stretch on a loaded runner does not add to, five times with
+    // the fastest run kept, and the bound sits between the two growths, not at a number of milliseconds.
     const fastest = (text: string): number => {
       let best = Infinity;
       for (let run = 0; run < 5; run += 1) {
-        const started = performance.now();
+        const started = process.cpuUsage();
         withholdLinks(text);
-        best = Math.min(best, performance.now() - started);
+        const spent = process.cpuUsage(started);
+        best = Math.min(best, (spent.user + spent.system) / 1000);
       }
       return best;
     };
