@@ -11,6 +11,7 @@ import {
   pushTokenBuilderAuth, mintPushToken, pushActorFor,
 } from '../src/index.js';
 import type { ConnectionInspector } from '../src/index.js';
+import { NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
 
 // Real directory and scope tuples: the route must check the delivered grant, not just
 // accept a request or find a grant on a different scope. No provider credentials are read.
@@ -182,6 +183,27 @@ describe('poll connector binding door', () => {
         detail: expect.stringMatching(/^the microsoft365 connector could not bind scope \w+ \(reference [^)]+\): Graph answered 403 accessDenied$/),
       });
     } finally { log.mockRestore(); }
+  });
+  // A provider that holds no scope bindings (here one with no inspector, as mail and e-signing are); one live connection of it.
+  let scrive: ConnectionId | undefined;
+  const unbindable = async () => {
+    if (scrive) return scrive;
+    scrive = connectionId.parse(ulid());
+    await host.admin.createConnection(actor, { id: scrive, scopes: [], tenantId: tenant, vertical: 'acme-crm', provider: 'scrive', label: 'Scrive', secret: { apiToken: 'never-return-this-at-all' }, createdBy });
+    return scrive;
+  };
+  it('reads no bindings, as 200 and an empty list, for a provider that holds none', async () => {
+    const response = await app.request(`/tenants/${tenant}/connections/${await unbindable()}/bindings`, { headers });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+  });
+  it('refuses a binding for a provider that holds none as a conflict with its own reason, before any write or audit', async () => {
+    const id = await unbindable();
+    const response = await write(input, path(id));
+    expect(response.status).toBe(409);
+    expect(response.headers.get('content-type')).toContain('application/problem+json');
+    expect(await response.json()).toMatchObject({ reason: NO_SCOPE_BINDINGS_REASON, detail: expect.stringContaining("'scrive'") });
+    expect((await host.admin.auditLog(actor, { tenantId: tenant })).filter((r) => r.action === 'bindConnectionScope' && r.after?.connectionId === id)).toEqual([]);
   });
   it('preserves unavailable targets alongside held and missing permission results', async () => {
     const held = { ...input, tenantId: tenant, scopeId: scope, vertical: 'acme-crm', boundAt: '2026-10-15T12:00:00.000Z' };
