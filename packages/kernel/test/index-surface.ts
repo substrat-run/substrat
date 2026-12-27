@@ -174,8 +174,12 @@ export const INDEX_VALUE_EXPORTS = [
   'DEPENDENT_ERASURE_DUE_SQL',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'DEPENDENT_ERASURE_HOLD_SQL',
+  // #37: the dependents a tenant is owed, read for staff beside its own owed erasures.
+  'DEPENDENT_ERASURE_LIST_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_OWE_SQL',
+  // #37: the scheduled pass's batch, shared by both owed-erasure retries.
+  'DEPENDENT_ERASURE_PASS_MAX',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_RETRY_MS',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -366,6 +370,24 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: an outside connector release's own record, which the control plane reads its state from.
   'OUTSIDE_CONNECTOR_RELEASES_DDL',
   'OUTSIDE_CONNECTOR_RELEASE_READ_MAX',
+  // #37: a subject erasure the platform owes; both adapters keep the ledger.
+  'OWED_ERASURES_DDL',
+  // #37: how long an erasure may be owed before staff are told.
+  'OWED_ERASURE_ALERT_MS',
+  // A restore's owed erasures: one fixed refusal, a gap between tries and a capped back-off, the cause as a class only (both adapters).
+  'OWED_ERASURE_BACKOFF_FIRST_MS',
+  'OWED_ERASURE_BACKOFF_MAX_MS',
+  // #37: what a tenant is owed, read by both adapters.
+  'OWED_ERASURE_LIST_SQL',
+  // A restore's owed erasures again: the one sentence a refused caller is told, and the gap between tries.
+  'OWED_ERASURE_REFUSAL',
+  'OWED_ERASURE_RETRY_GAP_MS',
+  // #37: the ledger's statements, the dependents' with the ledger as a parameter.
+  'OWED_ERASURE_SQL',
+  // A restore owes the subjects erased before it in pages of this size; both adapters and the control plane page by it.
+  'OWED_ERASURE_STAGE_MAX',
+  // A load owes erasures for an owed subject as for a tombstone: the page `listShreddedSubjects` adds with `owed` (both adapters).
+  'OWED_ERASURE_SUBJECTS_SQL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -996,6 +1018,8 @@ export const INDEX_VALUE_EXPORTS = [
   'driverDeclarationsOf',
   // #3540: which of a manifest's schedules are due by event; both adapters register them.
   'dueByEventSchedulesOf',
+  // #37: a ledger row as the retry takes it, one mapping for both adapters.
+  'dueOwedErasureOf',
   'dumpMetaValue',
   // #2555: why a staff restore or import on a host the control plane runs may not load a dump.
   'dumpRoleRefusal',
@@ -1063,6 +1087,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
+  // A restore's owed erasures: why a re-run failed, as a code or class and never a message (both adapters).
+  'erasureFailureClass',
   // A6 (#3472): one event's lake stamp, the read both adapters' scopes answer the lake receiver with.
   'eventLakeStateOf',
   'eventLakeStateQuery',
@@ -1128,6 +1154,8 @@ export const INDEX_VALUE_EXPORTS = [
   'heldPurgePass',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
+  // #37: an erasure held before anything is erased, one rule for both adapters.
+  'holdOwedErasureIn',
   'holdStoreDriverIn',
   'holdTermsOf',
   'holdingRunOf',
@@ -1345,6 +1373,8 @@ export const INDEX_VALUE_EXPORTS = [
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'nextDependentErasureAt',
+  // #37: the owed-erasure ladder, the dependents'.
+  'nextOwedErasureAt',
   'noSealingKeyMessage',
   'noopConnectorCallRecorder',
   'normalizeUploadMediaType',
@@ -1396,6 +1426,10 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideConnectorStartsPendingIn',
   'outsideGate',
   'outsideReleaseHoldersIn',
+  // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
+  'owedErasureBackoffMs',
+  // #37: a ledger row as staff read it, one mapping for both adapters.
+  'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1606,6 +1640,8 @@ export const INDEX_VALUE_EXPORTS = [
   'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
+  // #37: one try at an owed erasure, one rule for both adapters.
+  'recordOwedErasureIn',
   'recordOwnershipSteps',
   // K-68 step 3e: one tenant's row of the pass's meter snapshot, taken in its own directory object.
   'recordPassMeterDayRow',
@@ -1875,6 +1911,8 @@ export const INDEX_VALUE_EXPORTS = [
   'shapeTopUpBatch',
   // #4361 row 7: the reads a host may run once for everyone their declared check admits.
   'sharedReadChecksOf',
+  // The subjects a load owes, read off the directory; the Cloudflare host reads them once per restore.
+  'shreddedSubjectsOf',
   'snapshotReapDueAt',
   'socketStateOf',
   'sourceReadRefused',
@@ -1915,6 +1953,8 @@ export const INDEX_VALUE_EXPORTS = [
   'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
+  // What an erasure changed, summed; both adapters count a re-run by it.
+  'subjectRedactionRows',
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
@@ -2008,6 +2048,8 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
   'withCallRoles',
+  // A restore's receipt with the scope's own re-run beside its stores'; both adapters answer it.
+  'withErasureReapply',
   // D-89 (row 14 step 3-3): which bound contracts a caller's running use takes personal data for.
   'withPersonalUses',
   'withPersonalUsesOfTargets',

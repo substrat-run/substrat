@@ -537,6 +537,12 @@ export const scopeBackup = z.object({
   tables: z.number().int().nonnegative(),
   /** When the platform deletes this copy: a promote's safety copy (K-79) and every copy of a deleted scope (K-84) have one. */
   expiresAt: z.string().min(1).optional(),
+  /**
+   * The scope's erasure epoch (`HostAdmin.scopeErasureEpoch`) read BEFORE the copy's first page. An erasure moves it after
+   * the rows it changes, so a copy whose epoch equals the scope's now holds nobody erased since. Absent on a copy written
+   * before the field, which therefore never counts as one.
+   */
+  erasureEpoch: z.number().int().nonnegative().optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 

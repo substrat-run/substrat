@@ -522,8 +522,10 @@ describe('peerInvokeHandler (#1706)', () => {
       } as unknown as VerticalClient;
       return { c, invokes, reads };
     };
-    const following = (c: VerticalClient, now?: Date) =>
-      decided(peerInvokeHandler({ host, actor: staff, resolveVerticalForScope: async () => c, ...(now ? { now: () => now } : {}) }));
+    /** Minutes after the run began, never the real clock: the follow limit is days from `startedAt`, so a test that read today's date went red the day it passed. */
+    const soon = new Date(Date.parse(running.startedAt) + 10 * 60_000);
+    const following = (c: VerticalClient, now: Date = soon) =>
+      decided(peerInvokeHandler({ host, actor: staff, resolveVerticalForScope: async () => c, now: () => now }));
     const payload = { vertical: 'acme/crm', operation: 'doc/rename' };
 
     it('holds the intent pending with the run journaled, and a later pass follows the run instead of calling again', async () => {

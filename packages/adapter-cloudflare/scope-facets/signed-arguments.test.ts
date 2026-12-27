@@ -179,6 +179,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/export-page': () => none.exportScopePageLocal(s, null),
       '/internal/export-changes': () => none.exportScopeChangesLocal(s, 'c1', 1),
       '/internal/stage': () => none.stageScopePageLocal(s, 'stage-1', 0, []),
+      '/internal/owe-erasures': () => none.stageOwedErasuresLocal(s, '01JG0000000000000000000000', ['person-a']),
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),

@@ -214,6 +214,19 @@ import {
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_LIST_SQL,
+  OWED_ERASURES_DDL,
+  OWED_ERASURE_LIST_SQL,
+  OWED_ERASURE_SQL,
+  OWED_ERASURE_SUBJECTS_SQL,
+  dueOwedErasureOf,
+  holdOwedErasureIn,
+  owedErasureOf,
+  recordOwedErasureIn,
+  type DueOwedErasure,
+  type OwedErasureAttempt,
+  type OwedErasureRow,
+  type OwedErasureSql,
   scopeOwesSwitch,
   switchesOwedOf,
   SWITCH_KINDS,
@@ -634,6 +647,7 @@ import {
   childScopeIdsIn,
   claimScopeReapIn,
   claimSubjectErasureIn,
+  bumpErasureEpochIn,
   clearScopeReceiptIn,
   deleteScopeIn,
   fenceScopeStoresIn,
@@ -2025,6 +2039,8 @@ const DIRECTORY_DDL = `
   ${SWITCH_OWED_DDL}
   -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
   ${DEPENDENT_ERASURES_DDL}
+  -- #37: subject erasures the platform owes, kept until every copy has answered.
+  ${OWED_ERASURES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_admin_log (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
@@ -8938,6 +8954,49 @@ export class ControlPlaneDO extends DurableObject {
     }));
   }
 
+  /**
+   * #37: hold a subject erasure as owed before anything is erased, and answer the row as it stands.
+   * Written here, in the directory, for every tenant: the ledger moves to the tenant's object with the
+   * admin log's writer, as its admin rows are written with it.
+   */
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+  }
+
+  /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
+  recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntryInput): DueOwedErasure | null {
+    let recorded: ReturnType<typeof recordOwedErasureIn> = { owed: null, audit: null };
+    this.writeAndAudit(() => {
+      recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
+      return recorded.audit !== null;
+    }, () => ({ ...audit, after: recorded.audit }));
+    return recorded.owed;
+  }
+
+  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
+  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
+    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */
+  owedErasures(tenantId: string): { erasures: ReturnType<typeof owedErasureOf>[]; dependents: Record<string, unknown>[] } {
+    return {
+      erasures: (this.sql.exec(OWED_ERASURE_LIST_SQL, tenantId).toArray() as unknown as OwedErasureRow[]).map(owedErasureOf),
+      dependents: this.sql.exec(DEPENDENT_ERASURE_LIST_SQL, tenantId).toArray().map((r) => ({
+        tenantId: r.tenant_id, subjectId: r.subject_id, vertical: r.vertical, scopeId: r.scope_id,
+        attempts: Number(r.attempts), firstAt: r.first_at, nextAt: r.next_at, reason: r.last_error,
+      })),
+    };
+  }
+
+  private owedErasureSql(): OwedErasureSql {
+    return {
+      one: (q, ...params) => this.sql.exec(q, ...params).toArray()[0] as unknown as OwedErasureRow | undefined,
+      run: (q, ...params) => void this.sql.exec(q, ...params),
+    };
+  }
+
   scopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
     // NULL on every row from before the column (#1722): the same 0 every CAS compares against.
     const epochOf = (row: { erasure_epoch: number | null } | null | undefined): number => {
@@ -8948,6 +9007,16 @@ export class ControlPlaneDO extends DurableObject {
     if (this.scopesCutOver(tenantId)) return this.scopeRead<{ erasure_epoch: number | null } | null>(tenantId, { kind: 'scope', scopeId }).then(epochOf);
     return epochOf(this.sql.exec('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { erasure_epoch: number | null } | undefined);
+  }
+
+  /** `HostAdmin.bumpScopeErasureEpoch`: the epoch moved by one, for a cut-over tenant in its object first (as the claim is), the epoch now. */
+  bumpScopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
+    const now = (epoch: number | null): number => {
+      if (epoch === null) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      return epoch;
+    };
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<number | null>(tenantId, { kind: 'bumpErasure', scopeId })).then(now);
+    return now(bumpErasureEpochIn(this.scopeStore(), tenantId, scopeId));
   }
 
   /**
@@ -11404,9 +11473,21 @@ export class ControlPlaneDO extends DurableObject {
     return readSubjectKeysIn(this.sql, scopeId, subjectIds);
   }
 
-  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null): string[] | Promise<string[]> {
-    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor });
-    return listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor);
+  /**
+   * The scope's tombstoned subjects, a page (and one more) after `cursor` in subject order; with `owed`,
+   * merged with those owed an erasure there (`_substrat_owed_erasures`). An owed erasure may have
+   * redacted the scope before its key was shredded, so it has no tombstone, and a load must erase it
+   * again all the same. The ledger stays here after the keys' cut-over (it moves with the admin log),
+   * so the two pages are read apart and merged.
+   */
+  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null, owed = false): string[] | Promise<string[]> {
+    const owing = owed
+      ? (this.sql.exec(OWED_ERASURE_SUBJECTS_SQL, scopeId, tenantId, cursor ?? '').toArray() as unknown as { subject_id: string }[]).map((row) => row.subject_id)
+      : [];
+    const merge = (shredded: readonly string[]): string[] =>
+      owing.length === 0 ? [...shredded] : [...new Set([...shredded, ...owing])].sort().slice(0, 101);
+    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor }).then(merge);
+    return merge(listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor));
   }
 
   /** Mint a subject's key, once (`insertSubjectKeyIn`). */

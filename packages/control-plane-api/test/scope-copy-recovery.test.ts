@@ -23,6 +23,7 @@ import {
   type VerticalClient,
 } from '../src/index.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+import { expectOwed } from './helpers/owed.js';
 
 /**
  * Crash recovery for the copy ledger (#1722), on the pure adapter. A carry records both ends of
@@ -44,7 +45,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
 
   type Store = { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null };
   type Hook = (ref: string, sid: string) => Promise<void>;
-  const hooks: { restore?: Hook; marker?: Hook; read?: Hook; kept?: Hook; slugResolved?: Hook } = {};
+  const hooks: { restore?: Hook; marker?: Hook; read?: Hook; kept?: Hook; slugResolved?: Hook; exported?: Hook } = {};
   let failRestoreInto: string | null = null;
   /** Scripts built before `/internal/delete-scope`: their delete answers 501. */
   const noDeleteVerb = new Set<string>();
@@ -65,7 +66,11 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   const deployment = (ref: string): VerticalClient =>
     ({
       exportScope: async (sid: string) => storeOf(ref, sid).tables,
-      exportScopeStamped: async (sid: string) => storeOf(ref, sid),
+      exportScopeStamped: async (sid: string) => {
+        const read = storeOf(ref, sid);
+        await hooks.exported?.(ref, sid);
+        return read;
+      },
       loadMarker: async (sid: string): Promise<LoadMarker> => {
         await hooks.marker?.(ref, sid);
         const { loadStamp, revision } = storeOf(ref, sid);
@@ -79,6 +84,10 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
         // As the scope DO does, first in the load: the move's lease, against the store's clock.
         if (opts?.fence && copyRestoreFenceLapsed(opts.fence, Date.now())) {
           throw new ControlPlaneError(412, COPY_RESTORE_FENCE_LAPSED);
+        }
+        // And the erasure state it was issued under: an erasure since the fence was cut refuses the load.
+        if (opts?.fence && opts.fence.erasureEpoch !== (await host.admin.scopeErasureEpoch(staff, t, sid as ScopeId))) {
+          throw new ControlPlaneError(412, 'an erasure landed since the copy move was issued; nothing was loaded');
         }
         const now = storeOf(ref, sid);
         if (opts?.expect && (opts.expect.loadStamp !== now.loadStamp || opts.expect.revision !== now.revision)) {
@@ -227,6 +236,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     delete hooks.restore;
     delete hooks.marker;
     delete hooks.read;
+    delete hooks.exported;
     delete hooks.kept;
     delete hooks.slugResolved;
   });
@@ -234,6 +244,14 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a carry of a scope that has had an erasure lands: its load moves no epoch the flip expects', async () => {
+    const sid = await fresh('shred-then-carry');
+    expect((await shred(sid, ulid())).status).toBe(200);
+    const res = await push('shred-then-carry', 'v2');
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect((await host.admin.getScopeRecord(staff, t, sid))!.verticalVersionId).toBe(versions.v2);
   });
 
   it('crash after the move is recorded and before the restore: retry-later, swept, then erasure and reap land', async () => {
@@ -245,7 +263,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     await crash.at;
     expect(await ledgerOf(sid)).toEqual({ v1: 'pending', v2: 'pending' });
 
-    expect((await shred(sid, subject)).status).toBe(412);
+    await expectOwed(await shred(sid, subject), 412);
     expect(await host.admin.openSubjectPayloads(staff, t, sid, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
     expect((await reap('crash-before-restore')).status).toBe(412);
     expect(await host.admin.getScopeRecord(staff, t, sid)).toBeDefined();
@@ -282,7 +300,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect(storeOf(refOf.get(versions.v2)!, sid).tables).toEqual(notes('kept'));
     expect(await ledgerOf(sid)).toEqual({ v1: 'pending', v2: 'pending' });
 
-    expect((await shred(sid, subject)).status).toBe(412);
+    await expectOwed(await shred(sid, subject), 412);
     expect((await reap('crash-before-bind')).status).toBe(412);
 
     const swept = await settleExpiredScopeScriptCopies(cleanup(), { now: afterLease() });
@@ -418,6 +436,14 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       redacted.length = 0;
       expect((await shred(sid, ulid())).status).toBe(200);
       expect(redacted).toEqual([`${to} ${sid}`]);
+    });
+
+    it(`a ${move} of a scope that has had an erasure lands: its load moves no epoch the flip expects`, async () => {
+      await servingOnce();
+      const sid = await install();
+      expect((await shred(sid, ulid())).status).toBe(200);
+      const res = await call(sid);
+      expect(res.status, await res.clone().text()).toBe(200);
     });
 
     it(`a ${move} whose old copy took a write after the export keeps it for staff`, async () => {
@@ -578,6 +604,30 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     expect((await moving).status).toBe(200);
     expect(await ledgerOf(sid)).toEqual({ v1: 'done', v2: 'done' });
     expect(wiped(from, sid)).toBe(true);
+  });
+
+  it('a re-carry reads the erasure epoch before its dump: an erasure inside the dump refuses its restore', async () => {
+    const sid = await fresh('recarry-order');
+    const to = refOf.get(versions.v2)!;
+    const from = refOf.get(versions.v1)!;
+    let overtaken = false;
+    // The carry's destination is wiped under it (a rollback overtook it) at the tail's check: a re-carry follows.
+    hooks.read = async (ref, s) => {
+      if (ref !== to || s !== sid || overtaken) return;
+      overtaken = true;
+      storesOf(to).set(sid, { tables: carriedAwayDump({ to: from, at: new Date().toISOString() }), loadStamp: ulid(), revision: null });
+      // An erasure lands while the re-carry's dump is being read.
+      hooks.exported = async (ref2, s2) => {
+        if (ref2 !== from || s2 !== sid) return;
+        delete hooks.exported;
+        await host.admin.bumpScopeErasureEpoch(staff, t, sid);
+      };
+    };
+    const before = await host.admin.scopeErasureEpoch(staff, t, sid);
+    await push('recarry-order', 'v2');
+    expect(await host.admin.scopeErasureEpoch(staff, t, sid)).toBe(before + 1);
+    // The restore was issued under the epoch from before the dump, so it was refused and landed nothing.
+    expect(storeOf(to, sid).tables).not.toEqual(notes('kept'));
   });
 
   it('a source built before the fence is never wiped: the carry and the sweep both leave it retained (#3230)', async () => {
@@ -973,6 +1023,18 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       const reaped = await reapScope(sid, true);
       expect(reaped.status, await reaped.clone().text()).toBe(200);
       expect(await backupsOf(sid)).toHaveLength(1);
+    });
+
+    it('restoring the kept copy forward moves the erasure epoch once, as a load of older data does', async () => {
+      const { sid } = await keptElsewhere(false);
+      expect((await shred(sid, ulid())).status).toBe(200);
+      const before = await host.admin.scopeErasureEpoch(staff, t, sid);
+      const from = refOf.get(versions.v1)!;
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' } }),
+      });
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect(await host.admin.scopeErasureEpoch(staff, t, sid)).toBeGreaterThan(before);
     });
 
     it('an archive asking for its copy refuses a kept copy in its own words, and the app still serves', async () => {

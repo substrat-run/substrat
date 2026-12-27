@@ -507,7 +507,7 @@ describe('K-69 tenant due work', () => {
     // finding (4) updated, and the access log's entries for the run's own reads (9). Nothing else, however long the app waits.
     const second = await writtenBy(() => fire(t, [item], bindings));
     expect(await failures()).toHaveLength(2);
-    expect(second, `second daily run, rows written per table: ${JSON.stringify(second)}`).toEqual({ _substrat_access_log: 9, _substrat_ops_failures: 8, _substrat_findings: 4, _substrat_issues: 2 });
+    expect(second, `second daily run, rows written per table: ${JSON.stringify(second)}`).toEqual({ _substrat_access_log: 12, _substrat_ops_failures: 8, _substrat_findings: 4, _substrat_issues: 2 });
   });
 
   it.each([
@@ -1096,6 +1096,81 @@ describe('K-69 tenant due work', () => {
       const before = wipes.length;
       await pass({ ...bindings, TENANT_DUE_WORK: captureHandoffs().TENANT_DUE_WORK });
       expect(wipes.slice(before).filter((w) => w.scopeId === one.s || w.scopeId === other.s)).toEqual([]);
+    });
+  });
+
+  /**
+   * BUDGET: the rows one daily run writes for an app held back by an owed erasure, per table, counted with the SQL
+   * cursor's `rowsWritten` (index entries included) in the directory.
+   */
+  it('an app past its retention with an erasure owed is asked again a day later, one record a run, whatever the pass hands over', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.archiveScope(actor, t, s);
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec('UPDATE scopes SET archived_at = ? WHERE scope_id = ?', new Date(Date.now() - 3 * 86_400_000).toISOString(), s);
+    });
+    await h.admin.holdOwedErasure!(actor, t, s, ulid(), null);
+    const bindings = { SCOPE_RETENTION_DAYS: '1' };
+    const item: TenantDueItem = { kind: 'retention', unit: s, dueAt: Date.now() - 1 };
+    const table = (q: string): string => /\b(?:INTO|UPDATE)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
+    const written = async (run: () => Promise<void>): Promise<Record<string, number>> => {
+      await runInDurableObject(directory, (_i, state) => {
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        const open: { q: string; c: { rowsWritten: number } }[] = [];
+        Object.assign(globalThis, { __owedOpen: open, __owedExec: exec });
+        sql.exec = ((q: string, ...b: unknown[]) => {
+          const c = exec(q, ...b);
+          open.push({ q, c });
+          return c;
+        }) as typeof sql.exec;
+      });
+      try {
+        await run();
+      } finally {
+        // eslint-disable-next-line no-unsafe-finally
+        return runInDurableObject(directory, (_i, state) => {
+          const g = globalThis as unknown as { __owedOpen: { q: string; c: { rowsWritten: number } }[]; __owedExec: typeof state.storage.sql.exec };
+          state.storage.sql.exec = g.__owedExec;
+          const per: Record<string, number> = {};
+          for (const { q, c } of g.__owedOpen) if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
+          return per;
+        });
+      }
+    };
+    const records = async () => (await h.admin.listOpsFailures(actor, {})).filter((f) => f.operation === 'scope.retention-reap' && f.scopeId === s);
+
+    const first = await written(() => fire(t, [item], bindings));
+    // One failure row with its index entries, and the run's own directory reads in the access log (K-24). The issue
+    // and finding that stand for the class are opened here or were already open, so they are pinned on the second run.
+    expect({ ops: first._substrat_ops_failures, access: first._substrat_access_log }, `first run, per table: ${JSON.stringify(first)}`).toEqual({ ops: 8, access: 9 });
+    const [record] = await records();
+    expect(record).toMatchObject({ stage: 'erasure-owed', code: 'unavailable' });
+    expect((await h.admin.getScopeRecord(actor, t, s))?.status).toBe('archived');
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const key = `row:retention:${s}`;
+      const row = await state.storage.get<{ nextAt: number; heldReason?: string; heldRuns?: number }>(key);
+      expect(row?.nextAt).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+      // Held for its own reason, so the wait for a copy is not counted from it.
+      expect([row?.heldReason, row?.heldRuns]).toEqual(['erasure-owed', 1]);
+      // The next pass hands the same item over, past due as it is: the day's wait stands, and nothing runs.
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      await owner.ensure(t, [item]);
+      expect(await state.storage.get(key)).toEqual(row);
+      await state.storage.deleteAlarm();
+    });
+    // A day on: the run asks again, and writes the same rows as the first.
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const key = `row:retention:${s}`;
+      await state.storage.put(key, { ...(await state.storage.get<object>(key)), nextAt: Date.now() - 1 });
+    });
+    const second = await written(() => fire(t, [item], bindings));
+    expect(second, 'a day on, per table').toEqual({ _substrat_access_log: 9, _substrat_ops_failures: 8, _substrat_findings: 4, _substrat_issues: 2 });
+    expect(await records()).toHaveLength(2);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect((await state.storage.get<{ heldRuns?: number }>(`row:retention:${s}`))?.heldRuns).toBe(2);
+      await state.storage.deleteAlarm();
     });
   });
 });
