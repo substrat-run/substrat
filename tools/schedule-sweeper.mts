@@ -96,7 +96,7 @@ import {
   type ScheduleRef,
   type SweeperWiring,
 } from '../packages/cli/dist/schedule-sweeper.js';
-import { syncTemplate } from './template-sync.mjs';
+import { templates } from './template-sync.mjs';
 import { packageJson } from '../packages/create-substrat/project-files.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
 
@@ -121,7 +121,6 @@ interface VerticalModule {
 
 /** Where verticals live. The template is not a workspace member, so it is named directly. */
 const ROOTS = ['demos', 'engines', 'apps'];
-const TEMPLATE = 'packages/create-substrat/template';
 /**
  * The template has no committed package.json: `npm create substrat` writes one from
  * `packageJson(name)` in `packages/create-substrat/project-files.js`, so its declared
@@ -134,14 +133,12 @@ const TEMPLATE = 'packages/create-substrat/template';
  * which owns those links (#878) — the same call every `pnpm -r typecheck`/`test` reach on
  * this file makes first. This tool makes the identical call before importing.
  */
-const TEMPLATE_SUBSTRAT = (
-  JSON.parse(packageJson('template')) as {
-    substrat: { permissions: string; runtimeNeeds: { entry?: string; stores: { binding?: string; class?: string }[] } };
-  }
-).substrat;
-const TEMPLATE_PERMISSIONS_ENTRY = TEMPLATE_SUBSTRAT.permissions;
-const TEMPLATE_ENTRY = deployedEntryOf(TEMPLATE, TEMPLATE_SUBSTRAT);
-const TEMPLATE_STORES = TEMPLATE_SUBSTRAT.runtimeNeeds.stores;
+const TEMPLATE_SUBSTRAT = () =>
+  (
+    JSON.parse(packageJson('template')) as {
+      substrat: { permissions: string; runtimeNeeds: { entry?: string; stores: { binding?: string; class?: string }[] } };
+    }
+  ).substrat;
 
 /** Exit 2: the tool cannot do its job. Always names the remedy. */
 function cannot(message: string): never {
@@ -258,12 +255,15 @@ export function deployables(): Deployable[] {
       found.push({ dir, permissionsEntry, entry, stores: pkg.substrat.runtimeNeeds?.stores ?? [] });
     }
   }
-  if (existsSync(join(TEMPLATE, TEMPLATE_ENTRY))) {
-    // Materialized here, not deferred to the loop below, so a template with no `src`
-    // (syncTemplate's own failure mode) is exit 2 before any offense is collected —
-    // the same "cannot do its job" distinction every other early exit in this file draws.
-    const checkDir = syncTemplate();
-    found.push({ dir: checkDir, permissionsEntry: TEMPLATE_PERMISSIONS_ENTRY, entry: TEMPLATE_ENTRY, stores: TEMPLATE_STORES });
+  // Every template `npm create substrat` writes (`templates()`). They are
+  // materialized here, not deferred to the loop below, so a template with no `src`
+  // (syncTemplate's own failure mode) is exit 2 before any offense is collected —
+  // the same "cannot do its job" distinction every other early exit in this file draws.
+  for (const t of templates()) {
+    const substrat = TEMPLATE_SUBSTRAT();
+    const entry = deployedEntryOf(t.rel, substrat);
+    if (!existsSync(join(t.rel, entry))) continue;
+    found.push({ dir: t.dir, permissionsEntry: substrat.permissions, entry, stores: substrat.runtimeNeeds.stores });
   }
   return found;
 }

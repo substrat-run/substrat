@@ -5,8 +5,9 @@
  * live, and a build started then met a container that could not take its source.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, tenantId as tenantIdSchema } from '@substrat-run/contracts';
 import { BuilderAgent } from '../src/agent.js';
+import { studioAgentName } from '../src/scope-workspace.js';
 import { ACCEPTED_ATTEMPTS, ACCEPTED_DELIVERIES, ACCEPTED_HEARTBEAT_MS, ACCEPTED_PREFIX, ACCEPTED_RETRY_MS, PLACE_KEPT_MS } from '../src/accepted-builds.js';
 import { KEPT_RELEASE_PREFIX } from '../src/kept-release.js';
 import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
@@ -95,9 +96,9 @@ function world(project?: object) {
 		namesLogin: () => [...kept.values()].some((v) => (v instanceof Uint8Array ? new TextDecoder().decode(v) : JSON.stringify(v) ?? '').includes(LOGIN.sub)),
 		record: (n: number) => kept.get(`${RECORD_PREFIX}${id(n)}`) as BuildRecord,
 		stored: () => [...kept.keys()].filter((k) => k.startsWith(ACCEPTED_PREFIX)).length,
-		accept: async (n: number, slug = 'todo', login?: typeof LOGIN) => {
+		accept: async (n: number, slug = 'todo', login?: typeof LOGIN, tenant = TENANT) => {
 			const answer = await agent.fetch(new Request('https://builder/internal/builds', {
-				method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-tenant': TENANT, 'x-substrat-build-id': id(n) },
+				method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-tenant': tenant, 'x-substrat-build-id': id(n) },
 				body: JSON.stringify({ slug, login, request: { version: '1.0.0', snapshot: { directory: '.', files: [{ path: 'package.json', base64: btoa('{}') }] } } }),
 			}));
 			expect(answer.status).toBe(202);
@@ -146,6 +147,22 @@ describe('an accepted build whose container fails under it', () => {
 		expect(w.record(1)).toMatchObject({ outcome: 'built', published: { versionId: `version-of-${id(1)}` } });
 		expect(w.record(1).steps.map((s) => s.step)).toContain(`start again after the build stopped (attempt 2 of ${ACCEPTED_ATTEMPTS})`);
 		expect(w.published).toEqual([id(1)]);
+		expect(w.stored()).toBe(0);
+	});
+
+	// D-66: the control plane accepts a push of an app no tenant owns under the platform's own name. The agent is
+	// named by the tenant header alone (`studioAgentName`), so this is its own object; the name is no tenant id
+	// (those are ULIDs, and a scope's object starts `scope:`), so no tenant's object can be the same one.
+	it('keeps, builds and hands over a build accepted under the platform name, as the object of that name', async () => {
+		expect(tenantIdSchema.safeParse('platform').success).toBe(false);
+		expect([studioAgentName('platform'), studioAgentName(TENANT), studioAgentName(TENANT, SCOPE)]).toEqual(['platform', TENANT, `scope:${TENANT}:${SCOPE}`]);
+		const w = world();
+		await w.accept(1, 'todo', undefined, 'platform');
+		await w.pass(ALL_WAITS);
+		expect(w.record(1)).toMatchObject({ outcome: 'built', published: { versionId: `version-of-${id(1)}` } });
+		expect(w.published).toEqual([id(1)]);
+		expect(w.handed).toHaveLength(1);
+		expect(w.handed[0]).toMatch(/name="tenant"\r?\n\r?\nplatform\r?\n/);
 		expect(w.stored()).toBe(0);
 	});
 
