@@ -964,6 +964,20 @@ export function connectorScriptCallBody(request: unknown): string {
   return JSON.stringify(connectorScriptCallRequest.parse(request));
 }
 
+/**
+ * The roles a connector script's signed door covers (docs/rfc/connector-scripts.md §3.5, D-73): the
+ * router signs a call to a script with its K-58 key only for these, behind its `CONNECTOR_SCRIPT_WIRE`
+ * switch, and a script whose wire state is `signed-only` refuses every other role before it runs
+ * anything, signed or not. A script keeps no nonce memory, so a role is listed only when a replay inside
+ * the envelope's window acts on nothing outside: the probes mint a token and make one authenticated read.
+ * A role that acts at the provider joins only once something stops a second act, and one that carries
+ * bytes beside the call only once its declarations carry their digests.
+ */
+export const CONNECTOR_SCRIPT_SIGNED_ROLES = Object.freeze(['probe-candidate', 'probe'] as const);
+
+/** The header a connector script answers its wire state in (`legacy-only`, `dual` or `signed-only`), for the router's log line. */
+export const CONNECTOR_SCRIPT_WIRE_STATE_HEADER = 'x-substrat-wire-state';
+
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
 
 /**

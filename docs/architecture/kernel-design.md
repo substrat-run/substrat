@@ -1812,10 +1812,11 @@ throws with no receipt. FTS5 indexes over those tables run under `secure-delete`
 erasure, so an erased word leaves the stored segments as well as the results. The receipt
 counts the rows per entity and per hook, and names every erasable entity nothing reaches.
 
-**Twelve limits, stated so nobody has to discover them** (the sixth added once the lake existed,
+**Fifteen limits, stated so nobody has to discover them** (the sixth added once the lake existed,
 the seventh once the spine's second copy was reached — #1600 — the eighth once the job-run
-tables were, the ninth once the free-text columns were — both #1632 — and the tenth to
-twelfth once a module's own tables were, #2068):
+tables were, the ninth once the free-text columns were — both #1632 — the tenth to
+twelfth once a module's own tables were, #2068, and the thirteenth to fifteenth with restores,
+the platform's audit records and the scope's own records):
 
 1. **One subject per event.** The spine keys erasure on a single `subjectId`; a transcript
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
@@ -1944,8 +1945,22 @@ twelfth once a module's own tables were, #2068):
     or run `VACUUM`, so nothing here forces it. The spine's own redaction has always had the
     same residue. A copy of the file taken in that window holds it; limit 4 is the bound on
     the live one.
-11. **Attachment text is not reached.** An attachment carries no subject, so neither its bytes
-    nor its extracted-text index (#1575) is in an erasure.
+11. **Attachment text is not reached, nor the events about a file.** An attachment carries no
+    subject, so neither its bytes nor its extracted-text index (#1575) is in an erasure. The events
+    the kernel writes about a file (`attachment.added` and `attachment.removed`, an upload link
+    minted, redeemed or revoked, and a download link minted or revoked) are classified `none`, so the
+    redaction leaves them as written. One about a file keeps its name, size, content hash and uploader
+    and the record it is on; one about a link keeps the record and the link's minter or revoker, and an
+    upload link the file name it was minted for, if one was given. The receipt counts them
+    (`remaining.attachmentEvents`): those on a record the erasure reached and those naming the person
+    as uploader, minter or revoker, over the events the scope still holds, so neither an event the
+    scope no longer keeps nor a copy of one outside it is in the count, nor one that does not name the
+    person on a `custom` or `unreached` record type, which has no subject match to read. The events
+    stay, so a later erasure, or one of a restored copy, counts them again, less those about a record
+    an earlier erasure deleted that do not name the person, since nothing left ties that record to
+    them. The count is made by the app's own
+    runtime, so an app pushed before it existed answers without one: its receipt says so, and so
+    does the `note` the erasure's status read puts beside `done` and `done-here` (limit 15).
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a
@@ -2031,6 +2046,35 @@ twelfth once a module's own tables were, #2068):
     and outside identifiers included, until the lake table is recreated and re-backfilled, which
     is the owner's decision. The basis and the retention for keeping the whole rows are the
     owner's to state too (#3481).
+15. **The platform's own records in a scope keep what they record, and the receipt does not count
+    them.** They keep the person's id where it records who acted, minted or
+    was granted access, and some of them can keep an address or text about the person that the
+    erasure does not search, such as a message to be sent, an error message or a label. An erasure
+    reaches these records only where they are linked to the person as limits 7 to 9 describe, and
+    those limits describe the rows they name: they are not a full list. The rows below keep an id or
+    a file's or a link's details, and an erasure rewrites none of these columns:
+    - `_substrat_attachments`: the file's name, content type, size, content hash and uploader
+      (`created_by`), until the file is removed, also when the record it was on was deleted.
+    - `_substrat_upload_links`: the minter, the revoker, the record and the file name the link was
+      minted for, if one was given; `_substrat_download_links`: the minter, the revoker, the record
+      and the file. Both are kept as tombstones and never deleted.
+    - `_substrat_source_uploads` and `_substrat_source_reads`: the minter, a hash of the target or
+      item (never its name), its size and type and the record, for at least 90 days;
+      `_substrat_source_upload_proofs` and `_substrat_store_proofs`: the minter, at least until they
+      expire. Both are removed at a later mint in the scope, so a scope that stops minting keeps them.
+    - `_substrat_capabilities`: the minter, the principal and the revoker, kept as tombstones.
+    - Permission tuples, the scope's membership log and fences, `_substrat_denials` and
+      `_substrat_refusals`: the principal acted on and the acting principal, until deleted; an
+      identity link's provider subject id, as the directory projects it.
+    - Every event's envelope: `actor`, `authorization`, `impersonation` and `delegation` (limit 6
+      for the lake).
+    The rows a copy or a move holds while it runs are these rows as they were; limit 13 covers the
+    copy once it is loaded. The receipt says all this in one fixed sentence, made by the platform so
+    a receipt from an app of any version carries it, and says beside it that the directory keeps
+    records of its own, which the receipt does not cover (limit 14). The erasure's status read says
+    beside `done` and `done-here` that done covers what the app declares for erasure and the
+    platform's classified events in that scope, and that some records are kept, an address or text
+    among them.
 
 
 ## 14. Design log

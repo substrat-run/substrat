@@ -136,7 +136,17 @@ dispatches a connector call into a vertical.
   reads wrongly for a connector script; the refusal itself is right.
 - **The script authenticates nobody.** It is reachable only through the router's dispatch, which only
   the control plane's binding drives, and it holds nothing. A connector that holds a secret binding
-  (§4) needs the router's signed envelope (K-58) first.
+  (§4) needs the router's signed envelope (K-58) first. *Since then:* that envelope is built behind
+  a switch that is off, the router's `CONNECTOR_SCRIPT_WIRE`, for `probe-candidate` and `probe` only
+  (contracts' `CONNECTOR_SCRIPT_SIGNED_ROLES`), and Bolagsverket's script verifies it
+  (`connectors/bolagsverket/src/wire-door.ts`). The script reads the router's public keys and its state
+  (`SUBSTRAT_WIRE_ROUTER_KEYS`, `SUBSTRAT_WIRE_STATE`) from its own configuration, committed per
+  environment; without them it is `legacy-only`. In `signed-only` it refuses an
+  unsigned or wrongly signed probe (401) and every role the door does not cover (403) before anything
+  runs: it keeps no nonce memory, so a role that acts at the provider or carries bytes beside the call
+  joins only with a replay guard and its attachments' digests. Every answer names its state in
+  `x-substrat-wire-state`, which the router logs (`connector-script-wire`). No secret binding is added
+  and no connector moves.
 
 ### 3.6 Measurement
 

@@ -13,7 +13,7 @@
  * - **A release is pushed with their own credential**, the one that came with the app's answer, so the
  *   control plane holds D-94's bounds over it: only a plugin, only the contracts the scope's app
  *   offers, no other app named. The studio's own credential would carry none of them. Such a build is
- *   waited for, never accepted and followed.
+ *   accepted and followed with that credential too (`GET /api/release/:buildId`), read for their scope's own workspace.
  * - **An install is the control plane's** (`studioInstallFor`), which asks the app again and answers a
  *   review first. The plugin is the open project's, never one the browser names.
  * - **Nothing else of the plane's is reachable**: no preview, no copy of production data, no list of the
@@ -26,7 +26,7 @@ import { ControlPlaneError, type StudioBuilderResponse, type StudioInstallRespon
 import { z } from 'zod';
 import { paymentRefusal } from './billing-standing.js';
 import { refuse } from './problem.js';
-import { releaseRevision, type ControlPlaneCall, type StudioProject } from './studio-preview.js';
+import { followRelease, releaseRevision, type ControlPlaneCall, type StudioProject } from './studio-preview.js';
 import { verifiedEmailOf, type TenantPerson } from './tenant-sign-in.js';
 
 /** What a person builds for: the tenant, the app serving the scope and the contracts it offers. */
@@ -112,6 +112,12 @@ export async function scopeStudio(
 		const paused = await paymentRefusal(deps.plane(), person.tenantId);
 		if (paused) return paused;
 	}
+	// Following the build the plane accepted: read in the scope's own workspace, whatever the browser names.
+	const following = request.method === 'GET' ? /^\/api\/release\/([^/]+)$/.exec(url.pathname) : null;
+	if (following) {
+		const followed = await followRelease(deps.plane(pushToken), person.tenantId, url.searchParams.get('slug'), following[1]!);
+		return followed.status === 401 ? refuse(503, 'your right to build was being asked again; follow the build again') : followed;
+	}
 	switch (route) {
 		case 'POST /api/turn': {
 			const body = (await request.json().catch(() => ({}))) as { message?: unknown };
@@ -133,7 +139,7 @@ export async function scopeStudio(
 			if (!project.baseRevision) return refuse(409, `nothing is on ${base} yet; merge a chat into ${base} first`);
 			const body = (await request.json().catch(() => ({}))) as { version?: unknown };
 			const released: StudioProject & { revision: string } = { slug: project.slug, revision: project.baseRevision };
-			const pushed = await releaseRevision(deps.plane(pushToken), released, person.tenantId, typeof body.version === 'string' ? body.version : undefined);
+			const pushed = await releaseRevision(deps.plane(pushToken), released, person.tenantId, typeof body.version === 'string' ? body.version : undefined, { async: true });
 			// The credential lives as long as the app's answer. One that ended on the way is asked for
 			// again by the next request, and is no sign-out, which is what a 401 says to the browser.
 			return pushed.status === 401 ? refuse(503, 'your right to build was being asked again; build the release again') : pushed;

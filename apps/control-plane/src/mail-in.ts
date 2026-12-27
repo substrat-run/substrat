@@ -197,16 +197,20 @@ export async function handleInboundEmail(
   // A held message (Gmail's forwarding confirmation, #3563) is kept on the address and has nothing to deliver.
   if (outcome.duplicate || outcome.held) return;
   const { connectionId, messageId } = outcome;
+  // An accepted message was resolved through `addressOf` once, so its address is found: its door names the
+  // connection's tenant (K-68), and no door that names none is opened here.
+  const address = found.address;
+  if (!address) throw new Error(`mail-in: accepted message ${messageId} has no address`);
   // D-88: a tenant whose background work is paused at its allowance gets its mail all the same: the
   // message is already durable and the sender was told so. Only the delivery into its app waits. It
   // is not tried now, and the connector sweep, which skips the tenant's connections while the pause
   // lasts, delivers it on its first pass after the pause ends. Untried, it spends none of its
   // delivery attempts, so the wait never dead-letters it. Refusing at SMTP time instead would hand a
   // month-long pause to the sender's retry schedule, which gives up after days.
-  const tenantId = found.address?.tenantId;
+  const tenantId = address.tenantId;
   if (tenantId && (await backgroundPauseReader(host.admin, MAIL_IN_ACTOR, 'mail-in')(tenantId))) return;
   ctx.waitUntil(
-    deliverInboundMail(found.address ?? mintedConnectionDoor(host, connectionId), deps, messageId).then(
+    deliverInboundMail(address, deps, messageId).then(
       (d) => {
         if (d.status === 'dead-lettered') console.error('mail-in: dead-lettered', { connectionId, messageId, error: d.error });
         else console.log(`mail-in: ${d.status}`, { connectionId, messageId });

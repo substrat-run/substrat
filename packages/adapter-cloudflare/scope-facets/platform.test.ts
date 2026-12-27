@@ -158,6 +158,8 @@ async function kickWith(
   await invoke(scope.t, scope.s, 'facets/touch', { noteId: ulid() }, on);
   expect(await stubIn(ns, scope.s).wakeNow()).toBe(true);
   await runDurableObjectAlarm(stubIn(ns, scope.s) as DurableObjectStub);
+  // The pre-armed alarm may have fired by itself first, leaving nothing for the call above to run while its kick is still on its way.
+  await until(async () => kicks.filter((k) => k.body.scopeId === scope.s).length, (n) => n > before, 5_000);
   expect(kicks.filter((k) => k.body.scopeId === scope.s).length).toBeGreaterThan(before);
 }
 
@@ -377,6 +379,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'noteObjectCopy',
       'facetRollbackCopy',
       'wipeObjectCopy',
+      'noteKeptCopy',
       'isCopy',
       'isCleanRoomCopy',
       'keptCopy',
