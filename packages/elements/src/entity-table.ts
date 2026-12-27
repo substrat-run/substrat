@@ -506,7 +506,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   /** A menu of the row's actions at a right-click, a long press or the context-menu key. */
   declare contextMenu: boolean;
   /** The row menu that is open. */
-  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[] } | null;
+  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[]; index: number; selection: string | null } | null;
   declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
@@ -719,12 +719,14 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.#syncMounts();
     this.#watchEnd();
     this.#restoreFocus();
+    this.#landMenuFocus();
     this.#drawnIds = this.#focusable.map((e) => e.id);
   }
 
   /** Report a selection the screen did not set itself. */
   #stateChanged(state: TableState<T, S>) {
     this.view = state;
+    this.#guardMenu();
     const before = this.#lastSelected;
     if (state.selected === before) return;
     if (state.selected.size === before.size && [...state.selected].every((k) => before.has(k))) return;
@@ -941,7 +943,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         enabled: true,
         onLinkOrControl: this.#onOwnControl(e) || this.#editable(e),
         selectedTextInRow: this.#textSelected(),
-        shift: e.shiftKey,
+        // Shift+F10 is the keyboard's own way to ask for the menu, and arrives with the shift key set.
+        shift: e.shiftKey && !keyboard,
         offered: entries.length,
       })
     )
@@ -955,15 +958,19 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return e.composedPath().some((n) => n instanceof HTMLElement && n.isContentEditable);
   }
 
-  /** Text selected in the table: the browser's menu has "Copy" for it, which a row menu would take away. */
+  /** Text selected in this table: the browser's menu has "Copy" for it, which a row menu would take away. */
   #textSelected(): boolean {
-    const sel = document.getSelection();
-    return !!sel && !sel.isCollapsed && sel.toString().trim() !== '';
+    const root = this.renderRoot as ShadowRoot;
+    // Chromium reads a selection inside a shadow root off the root itself; elsewhere the document's names the host.
+    const sel = (root as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.() ?? document.getSelection();
+    if (!sel || sel.isCollapsed || sel.toString().trim() === '') return false;
+    const inside = (n: Node | null) => !!n && (this.contains(n) || root.contains(n));
+    return inside(sel.anchorNode) || inside(sel.focusNode);
   }
 
   /** Where a keyboard-opened menu goes: the row's leading edge, mid-height. */
   #rowCorner(entry: RowEntry<T>): { x: number; y: number } {
-    const tr = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`);
+    const tr = this.#trOf(entry);
     const box = tr?.getBoundingClientRect();
     return box ? { x: box.left + 24, y: box.top + box.height / 2 } : { x: 24, y: 24 };
   }
@@ -976,17 +983,66 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   async #openMenu(entry: RowEntry<T>, entries: MenuEntry<T>[], x: number, y: number) {
     await import('./row-menu.js');
     const name = this.columns[0] ? cellText(this.columns[0], entry.row, new Date(), this.#l, this.#w).text : entry.key;
-    this.menu = { x, y, key: entry.key, row: entry.row, name, entries };
+    this.menu = { x, y, key: entry.key, row: entry.row, name, entries, index: this.#rowIndex(entry.key), selection: entries.some((n) => n.bulk) ? this.#selectionKey() : null };
+  }
+
+  /** A row's `<tr>`. Only a table that takes the keyboard marks its rows with their id; without one a row is found by its place. */
+  #trOf(entry: RowEntry<T>): HTMLElement | null {
+    const root = this.renderRoot as ShadowRoot;
+    const marked = root.querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`);
+    if (marked || this.#navigable) return marked;
+    return root.querySelectorAll<HTMLElement>('tbody tr:not(.level-line)')[this.#rowIndex(entry.key)] ?? null;
+  }
+
+  #rowIndex(key: string): number {
+    return (this.#model?.entries ?? []).filter((x) => x.kind === 'row').findIndex((x) => x.kind === 'row' && x.key === key);
+  }
+
+  #selectionKey(): string {
+    return [...(this.#model?.state.selected ?? [])].sort().join('\0');
+  }
+
+  /** Closes the menu when what it was opened on is gone: its row left the list, or the selection a bulk menu is about moved. */
+  #guardMenu() {
+    const m = this.menu;
+    // While a read is in flight the rows are not on the list; judge it once it has answered.
+    if (!m || this.#model?.state.phase === 'loading') return;
+    const rowGone = m.key !== '' && this.#rowIndex(m.key) < 0;
+    const selectionMoved = m.selection !== null && m.selection !== this.#selectionKey();
+    if (rowGone || selectionMoved) this.#closeMenu();
   }
 
   #closeMenu(refocus = true) {
-    const key = this.menu?.key;
+    const m = this.menu;
     this.menu = null;
-    if (!refocus || key === undefined) return;
-    void this.updateComplete.then(() => {
-      const entry = this.#model?.entries.find((x) => x.kind === 'row' && x.key === key);
-      if (entry) (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`)?.focus();
-    });
+    if (!refocus || !m) return;
+    this.#landFocus = { key: m.key, index: m.index };
+    this.requestUpdate();
+  }
+
+  /** Where the focus goes once the render after a menu closed has drawn the rows. */
+  #landFocus: { key: string; index: number } | null = null;
+
+  #landMenuFocus() {
+    const m = this.#landFocus;
+    if (!m || this.#model?.state.phase === 'loading') return;
+    this.#landFocus = null;
+    const rows = (this.#model?.entries ?? []).filter((x): x is RowEntry<T> => x.kind === 'row');
+    // The row it was opened on; if that is gone, the row now at its place; with no rows, the table.
+    const entry = rows.find((x) => x.key === m.key) ?? rows[Math.min(Math.max(m.index, 0), rows.length - 1)];
+    const root = this.renderRoot as ShadowRoot;
+    const row = entry && this.#trOf(entry);
+    if (row) {
+      // A table that takes no keyboard has no tab stop on its rows; the focus still has somewhere to land.
+      if (!row.hasAttribute('tabindex')) row.tabIndex = -1;
+      return row.focus();
+    }
+    // With no rows there is no `<table>` either: the frame around the empty note is the table's place.
+    const frame = root.querySelector<HTMLElement>('table') ?? root.querySelector<HTMLElement>('[part=frame]');
+    if (frame) {
+      if (!frame.hasAttribute('tabindex')) frame.tabIndex = -1;
+      frame.focus();
+    }
   }
 
   async #pickFromMenu(id: string) {

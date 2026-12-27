@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RowAction } from '../src/entity-table-model.js';
-import { ALLOWED_BUDGET_MS, LONG_PRESS_SLOP, LongPress, isOffered, keepsNativeMenu, menuEntries, placeMenu } from '../src/row-menu-model.js';
+import { LONG_PRESS_SLOP, LongPress, isOffered, keepsNativeMenu, menuEntries, placeMenu } from '../src/row-menu-model.js';
 
 interface Row {
   id: string;
@@ -26,16 +26,18 @@ describe('which actions a row’s menu offers', () => {
     expect(menuEntries(actions, null, a, [], false).map((e) => e.action.id)).toEqual(['ok']);
   });
 
-  it('stops calling allowed() once its time budget is spent, and the rest are not offered', () => {
-    const slow = (): boolean => {
-      const end = performance.now() + ALLOWED_BUDGET_MS + 10;
-      while (performance.now() < end);
-      return true;
-    };
-    let later = 0;
-    const entries = menuEntries([act('slow', { allowed: slow }), act('late', { allowed: () => (later++, true) }), act('plain')], null, a, [], false);
-    expect(entries.map((e) => e.action.id)).toEqual(['slow', 'plain']);
-    expect(later).toBe(0);
+  it('leaves out an allowed() that answers a rejected promise, and the rejection lands nowhere', async () => {
+    const seen: unknown[] = [];
+    const listener = (reason: unknown) => seen.push(reason);
+    process.on('unhandledRejection', listener);
+    try {
+      const entries = menuEntries([act('rejects', { allowed: (() => Promise.reject(new Error('x'))) as unknown as (r: Row) => boolean }), act('plain')], null, a, [], false);
+      expect(entries.map((e) => e.action.id)).toEqual(['plain']);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(seen).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
   });
 
   it('leaves out an action the row refused since the last read', () => {

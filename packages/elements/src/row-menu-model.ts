@@ -8,14 +8,11 @@
  *
  * **A refused action is not shown as possible.** An action's optional `allowed(row)` is a courtesy
  * (hiding is not a lock: the server decides, and a 403 after a run is remembered for that row until the
- * next read). It is synchronous only. An `allowed` that throws, that answers a promise, or that arrives
- * after the menu's time budget has run out makes the action "not offered"; it never stops the menu
- * opening.
+ * next read). It is synchronous only, and runs on every render for every row, so it is cheap and does
+ * no I/O. An `allowed` that throws or answers anything but `true` (a promise included) makes the action
+ * "not offered"; it never stops the menu opening.
  */
 import { actionsIn, type RowAction } from './entity-table-model.js';
-
-/** What `allowed` calls may spend, together, before the rest count as not offered. */
-export const ALLOWED_BUDGET_MS = 50;
 
 export interface MenuEntry<T> {
   action: RowAction<T>;
@@ -24,17 +21,19 @@ export interface MenuEntry<T> {
 }
 
 /** Whether `action` is offered for `rows`: allowed for each, and not refused. Never throws, never waits. */
-export function isOffered<T>(action: RowAction<T>, rows: readonly T[], refused: (action: RowAction<T>, row: T) => boolean = () => false, spent: { over: boolean; start: number } = { over: false, start: performance.now() }): boolean {
+export function isOffered<T>(action: RowAction<T>, rows: readonly T[], refused: (action: RowAction<T>, row: T) => boolean = () => false): boolean {
   for (const row of rows) {
     if (refused(action, row)) return false;
     if (!action.allowed) continue;
-    if (spent.over || performance.now() - spent.start > ALLOWED_BUDGET_MS) {
-      spent.over = true;
-      return false;
-    }
     try {
-      // `=== true`: a promise, `undefined` or a truthy non-boolean is "not offered", not "offered".
-      if ((action.allowed(row) as unknown) !== true) return false;
+      const answer = action.allowed(row) as unknown;
+      // A promise is "not offered", and its rejection is handled here so it never lands on the page.
+      if (answer !== null && typeof answer === 'object' && typeof (answer as PromiseLike<unknown>).then === 'function') {
+        (answer as PromiseLike<unknown>).then(undefined, () => {});
+        return false;
+      }
+      // `=== true`: `undefined` or a truthy non-boolean is "not offered", not "offered".
+      if (answer !== true) return false;
     } catch {
       return false;
     }
@@ -55,14 +54,13 @@ export function menuEntries<T>(
   rowIsSelected: boolean,
   refused: (action: RowAction<T>, row: T) => boolean = () => false,
 ): MenuEntry<T>[] {
-  const spent = { over: false, start: performance.now() };
   if (rowIsSelected && selected.length > 1) {
     return actionsIn(actions, view, true)
-      .filter((a) => isOffered(a, selected, refused, spent))
+      .filter((a) => isOffered(a, selected, refused))
       .map((action) => ({ action, bulk: true }));
   }
   return actionsIn(actions, view)
-    .filter((a) => isOffered(a, [row], refused, spent))
+    .filter((a) => isOffered(a, [row], refused))
     .map((action) => ({ action, bulk: false }));
 }
 

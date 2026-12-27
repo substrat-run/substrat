@@ -239,6 +239,8 @@ describe('EntityTableModel', () => {
     const done = await model.runBulk(archive);
 
     expect(done).toEqual([{ id: 'a' }]);
+    // The row that refused is not offered the action again, though the read cleared what was remembered.
+    expect([model.isRefused(archive, { id: 'a' }), model.isRefused(archive, { id: 'b' }), model.isRefused(archive, { id: 'c' })]).toEqual([false, true, false]);
     expect(read).toHaveBeenCalledTimes(2);
     expect(model.state.selected.size).toBe(0);
     expect(model.state.problem).toEqual({

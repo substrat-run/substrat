@@ -363,15 +363,16 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   runs first and `preventDefault()` keeps the menu for the screen. The browser's own menu stays on a link,
   an input or an editable field, over selected text, with Shift held, and when the row has no action to
   offer. Every action is also reachable without the gesture, by the row's buttons and "More". Arrows, Home
-  and End move, Enter or Space picks, Escape closes and the focus returns to the row.
+  and End move, Enter or Space picks, Escape closes and the focus returns to the row. The menu closes by itself when a read drops its row or, for a menu of bulk actions, when the selection changes; the focus then goes to the row now at that place, or to the table.
   An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused. The row's own buttons and "More" do not ask, so
   an app that already asks inside its `run()` asks twice when the action is picked from the menu.
   `RowAction.allowed(row)` narrows what is offered per row. It is **synchronous only** and has to return
-  exactly `true`: a throw, a promise, anything else, or a call over 50 ms leaves the action out, and the
-  menu opens regardless. An action the host refused with a 403 is left out until the next read. The
+  exactly `true`: a throw, a promise, or anything else leaves the action out, and the menu opens regardless.
+  It runs on every render for every row, so keep it cheap and free of I/O; the buttons and the menu use the same
+  answer. An action the host refused with a 403 is left out until the next read. The
   menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
-  table's own part of it, in the root, is 5.6 KiB minified (2.4 KiB gzipped), so the root is now
-  598.7 KiB minified (146.9 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
+  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped), so the root is now
+  600.0 KiB minified (147.2 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
   Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
