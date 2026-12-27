@@ -292,15 +292,16 @@ export class FakeCloud {
     this.firewalls.set(serverId, rules);
   }
 
+  /** As the client answers it (the provider's 409 on a second stop is the client's to read): stopped, already or now; gone is nothing to stop. */
   private stop(id: string): void {
     const server = this.resources.find((r) => r.kind === 'server' && r.id === id);
-    if (!server) throw new ProviderError('http-404');
+    if (!server) return;
     server.state = 'stopped';
   }
 
   private remove(kind: ResourceKind, id: string): void {
     const target = this.resources.find((r) => r.kind === kind && r.id === id);
-    if (!target) throw new ProviderError('http-404');
+    if (!target) return; // already gone: done, as the client answers a 404 on its own delete
     if (kind === 'server' && target.state !== 'stopped') throw new ProviderError('http-409');
     if (kind === 'network' && this.resources.some((r) => r.kind === 'server' && r.parent === id)) throw new ProviderError('http-409');
     if (kind === 'disk' && target.parent) throw new ProviderError('http-409');

@@ -47,7 +47,7 @@ type Json = Record<string, unknown>;
 export const TEMPLATE_UUID = '01000000-0000-4000-8000-000030240200';
 type Label = { key: string; value: string };
 
-interface Server { uuid: string; hostname: string; title: string; plan: string; zone: string; state: 'started' | 'stopped'; labels: Label[]; network: string; privateAddress: string; disks: string[]; userData?: string; firewall: unknown[] }
+interface Server { uuid: string; hostname: string; title: string; plan: string; zone: string; state: 'started' | 'maintenance' | 'stopped'; stoppingReads?: number; labels: Label[]; network: string; privateAddress: string; disks: string[]; userData?: string; firewall: unknown[] }
 interface Disk { uuid: string; title: string; size: number; labels: Label[]; server?: string; backups?: string[]; type?: 'normal' | 'backup' | 'template'; encrypted?: boolean; untyped?: true }
 interface Network { uuid: string; name: string; zone: string; labels: Label[] }
 interface Service { uuid: string; name: string; region: string; labels: Label[]; buckets: { name: string; deleted: boolean; objects?: number; listed?: boolean; uploads?: boolean; versioning?: 'Enabled' | 'Suspended' }[]; users: { username: string; keys: string[]; policies: string[] }[]; policies: { name: string; document: string }[] }
@@ -63,6 +63,8 @@ const PRICE_ZONE = {
 
 export class UpcloudWire {
   readonly servers: Server[] = [];
+  /** How many reads of a server a stop stays in maintenance before it reads stopped: a stop still under way. */
+  stopReads = 0;
   readonly disks: Disk[] = [];
   readonly networks: Network[] = [];
   /** Devices a server create's answer lists besides the clone (the clone's source, say). */
@@ -278,6 +280,8 @@ export class UpcloudWire {
       const server = this.servers.find((s) => s.uuid === id);
       if (!server) return notFound('SERVER_NOT_FOUND');
       if (method === 'GET' && !sub) {
+        // A stop still under way reads maintenance, and stopped once its reads are spent.
+        if (server.state === 'maintenance' && server.stoppingReads !== undefined && server.stoppingReads-- <= 0) (server.state = 'stopped', delete server.stoppingReads);
         const devices = server.disks.map((d) => this.disks.find((x) => x.uuid === d)!).map((d) => ({ storage: d.uuid, storage_title: d.title, storage_size: d.size, type: 'disk', labels: d.labels }));
         // As the documented details: every server also has a utility interface, which the create cannot leave out.
         const networking = { interfaces: { interface: [
@@ -290,7 +294,8 @@ export class UpcloudWire {
       }
       if (method === 'POST' && sub === 'stop') {
         if (server.state !== 'started') return this.error(409, 'SERVER_STATE_ILLEGAL', 'The server is not started.', token);
-        server.state = 'stopped';
+        if (this.stopReads > 0) (server.state = 'maintenance', (server.stoppingReads = this.stopReads));
+        else server.state = 'stopped';
         return this.ok(200, { server: { uuid: server.uuid, state: 'started' } });
       }
       if (method === 'PUT' && sub === 'firewall_rule') {
