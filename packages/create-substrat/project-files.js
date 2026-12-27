@@ -51,18 +51,40 @@ const CLI = '^0.112.2';
 export const TEMPLATE_NAME = 'bikeshop';
 
 /**
+ * The templates `npm create substrat` writes (#4590): the default sample app, and `--template blank`,
+ * an app with no sample and no engine. Each names the directory its own files are in, under this
+ * package, and the name its files are written for, which the scaffold replaces with the project's.
+ * The blank one is an overlay: everything in `template/` it does not replace (the instruction layer,
+ * the editor configs, `BLANK_SHARED`) is the sample's, so there is one copy of each. Every tool that
+ * reads the template reads this list and loops over it, so a check cannot cover one and forget the other.
+ */
+export const TEMPLATES = {
+  sample: { dir: 'template', name: TEMPLATE_NAME },
+  blank: { dir: 'template-blank', name: 'blankapp' },
+};
+
+/** What the blank template keeps of the sample's `src`-adjacent files: the wiring of the 50-byte pattern limit. */
+export const BLANK_SHARED = ['test/setup.ts', 'test/sql-limits.test.ts'];
+
+/**
+ * What the blank template takes out of the sample's, besides `src` and `test`: the sample's emitted
+ * model and permission snapshot (the blank has its own) and its concept, which describes the shop.
+ */
+export const BLANK_REPLACES = ['src', 'test', 'spec', 'model.json', 'PERMISSIONS.md'];
+
+/**
  * The template's PERMISSIONS.md for a project called `name`. `renderPermissionsMd` (D-76) puts the
  * package name in the heading and nowhere else, and decides the regenerate line by whether the name
  * is `@substrat-run/`'s, which neither name is, so swapping the heading gives the bytes the
  * project's own `substrat surface` renders. Refuses a snapshot without the heading rather than
  * shipping one the project's first push is refused on.
  */
-export function permissionsMdFor(templateMd, name) {
+export function permissionsMdFor(templateMd, name, templateName = TEMPLATE_NAME) {
   // The line, whatever ends it: a Windows checkout of this repository holds the template with CRLF,
   // which the file keeps (`substrat surface --check` reads CRLF as LF).
-  const heading = new RegExp(`^# Permission snapshot — ${TEMPLATE_NAME}(?=\\r?$)`, 'gm');
+  const heading = new RegExp(`^# Permission snapshot — ${templateName}(?=\\r?$)`, 'gm');
   if ((templateMd.match(heading) ?? []).length !== 1) {
-    throw new Error(`the template's PERMISSIONS.md has no single "# Permission snapshot — ${TEMPLATE_NAME}" heading`);
+    throw new Error(`the template's PERMISSIONS.md has no single "# Permission snapshot — ${templateName}" heading`);
   }
   return templateMd.replace(heading, () => `# Permission snapshot — ${name}`);
 }
@@ -120,8 +142,12 @@ export const TEST_RUNNER = { vitest: '^5.0.0', '@vitest/ui': '^5.0.0' };
  */
 export const PACKAGE_MANAGER = 'pnpm@10.10.0';
 
-/** The package.json of a new project. */
-export function packageJson(name) {
+/**
+ * The package.json of a new project. `template` is `sample` (the default) or `blank`: the blank
+ * one declares its one operation bag and its owner role, and depends on no engine.
+ */
+export function packageJson(name, template = 'sample') {
+  const blank = template === 'blank';
   return `${JSON.stringify(
     {
       name,
@@ -144,10 +170,10 @@ export function packageJson(name) {
         entry: {
           out: 'src/worker.generated.ts',
           model: 'src/operations.ts',
-          operations: ['bikeShopOperations', 'bikeShopEngineRoutes', 'bikeShopInvoicingRoutes'],
-          ownerRole: 'workshop-admin',
+          operations: blank ? ['blankAppOperations'] : ['bikeShopOperations', 'bikeShopEngineRoutes', 'bikeShopInvoicingRoutes'],
+          ownerRole: blank ? 'owner' : 'workshop-admin',
           world: 'src/world.ts',
-          attachments: true,
+          ...(blank ? {} : { attachments: true }),
           routes: 'src/entry-routes.ts',
           // `/api/me` tells signed out from signed in without access (src/door.ts).
           door: 'src/door.ts',
@@ -191,9 +217,15 @@ export function packageJson(name) {
         '@substrat-run/adapter-sqlite': SUBSTRAT,
         '@substrat-run/adapter-cloudflare': SUBSTRAT,
         '@substrat-run/vertical-host': SUBSTRAT,
+        // The generated entry imports the extractors whatever the app declares (model-emit writes it
+        // unconditionally), so the blank depends on them too; it composes no engine.
         '@substrat-run/attachment-extractors': ATTACHMENT_EXTRACTORS,
-        '@substrat-run/engine-workorder': ENGINE_WORKORDER,
-        '@substrat-run/engine-invoicing': ENGINE_INVOICING,
+        ...(blank
+          ? {}
+          : {
+              '@substrat-run/engine-workorder': ENGINE_WORKORDER,
+              '@substrat-run/engine-invoicing': ENGINE_INVOICING,
+            }),
         hono: '^4.6.0',
         'better-sqlite3': '^13.0.3',
       },

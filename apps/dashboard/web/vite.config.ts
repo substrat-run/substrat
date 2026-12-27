@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { appearanceBoot } from '@substrat-run/ui/appearance-vite';
 
 // Dev ports sit in the private 527x/887x block the demos + console use, clear of
 // the Vite and Wrangler defaults. API_PORT matches the dashboard worker's dev
@@ -39,7 +40,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(STAMP.version),
     __APP_SHA__: JSON.stringify(STAMP.sha),
   },
-  plugins: [react()],
+  plugins: [appearanceBoot(), react()],
   server: {
     port: WEB_PORT,
     proxy: {
