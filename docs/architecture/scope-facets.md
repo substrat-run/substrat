@@ -776,10 +776,12 @@ a registered move that cannot run here (its switch off, or no tenant) arms no wa
 timed too, and its paused copy's capture and stage end first, under the claim, as an erasure's do.
 A wipe that cannot run is tried again after the move's growing backoff, each try a line in the log
 (`kept-copy-wipe-later`), and after `KEPT_COPY_MAX_TRIES` it stops and says so (`kept-copy-wipe-stopped`), and the
-copy waits for a move, a rollback, an erasure or a deletion. A copy marked with no timer gets one at the scope's
+copy waits for a move, a rollback, an erasure or a deletion. A mark the wipe answers is not a copy it may wipe (no
+facet class bound, or a facet sealed toward a load here that is not whole) keeps its timer, stopped, said once
+(`kept-copy-not-wiped`), so no later wake starts it again; a new copy, the route moved or a wipe clears it. A copy marked with no timer gets one at the scope's
 own next wake; a scope that sleeps waits until it wakes, and no pass over scopes looks for one. A scope with no
-copy marked pays no alarm and no write for any of this: both marks are read in the one read its wake makes for a
-registered move while this object serves, and the rollback copy's mark in the read the sealed rollback's route
+copy marked pays no alarm and no write for any of this: both marks, and a rollback request (deleted only when
+there), are read in the one read its wake makes for a registered move while this object serves, and the rollback copy's mark in the read the sealed rollback's route
 already made while the facet serves. A rollback copy's mark found while this object serves (the route back clears
 it) is said once in the log (`kept-copy-mark-on-serving-side`) and only the mark goes: this object's rows are the
 scope's. Shown in

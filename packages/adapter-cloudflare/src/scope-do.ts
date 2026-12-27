@@ -18127,9 +18127,18 @@ function scopeClass(
       try {
         const wipe = side === 'facet' ? await this.wipeFacetCopy({ timed: true }) : await this.wipeObjectCopy({ preempt: false, timed: true });
         if (wipe.wiped || wipe.reason === 'none' || wipe.reason === 'serving') {
-          // Wiped, or no longer a copy left unserved: the side that serves, or a copy the facet was sealed toward, now the scope's.
-          if (kv.get<KeptCopyTimer>(KEPT_COPY_KEY)?.since === timer.since) kv.delete(KEPT_COPY_KEY);
-          if (wipe.wiped) console.log('substrat: kept-copy-wiped', { scopeId: scope, side, leftMs: Date.now() - timer.since });
+          const mine = kv.get<KeptCopyTimer>(KEPT_COPY_KEY)?.since === timer.since;
+          if (wipe.wiped || !kv.get<string>(side === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY)) {
+            // Wiped, or the mark went with the route (a copy the facet was sealed toward is the scope's now).
+            if (mine) kv.delete(KEPT_COPY_KEY);
+            if (wipe.wiped) console.log('substrat: kept-copy-wiped', { scopeId: scope, side, leftMs: Date.now() - timer.since });
+            return;
+          }
+          // Still marked, and not a copy this object may wipe: no facet class bound (none), the side that serves, or a facet
+          // sealed toward a load here that is not whole (serving). Kept stopped, said once, so a later wake neither starts
+          // nor arms it again; a new copy, a route moved or a wipe clears it.
+          if (mine) kv.put(KEPT_COPY_KEY, { ...timer, stopped: true } satisfies KeptCopyTimer);
+          console.warn('substrat: kept-copy-not-wiped', { scopeId: scope, side, why: wipe.reason });
           return;
         }
         why = wipe.reason;
@@ -18506,11 +18515,11 @@ function scopeClass(
         if (objectCopy !== null) await this.keptCopyOnWake('object');
         return true;
       }
+      // One read for the registered move, both copy marks and a rollback request: no storage call beyond the one the move's wake made.
+      const read = await this.ctx.storage.get<FacetMoveRegistration | FacetRollbackRequest | string>([FACET_MOVE_KEY, FACET_COPY_KEY, OBJECT_COPY_KEY, FACET_ROLLBACK_REQUEST_KEY]);
       // A rollback by wakes found while this object serves the scope again is done, whoever moved the
-      // route back (an older adapter's route-back does not know the record).
-      this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
-      // One read for the registered move and both copy marks: no storage call beyond the one the move's wake made.
-      const read = await this.ctx.storage.get<FacetMoveRegistration | string>([FACET_MOVE_KEY, FACET_COPY_KEY, OBJECT_COPY_KEY]);
+      // route back (an older adapter's route-back does not know the record). Deleted only when there, so an idle wake writes nothing.
+      if (read.has(FACET_ROLLBACK_REQUEST_KEY)) this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
       const registration = read.get(FACET_MOVE_KEY) as FacetMoveRegistration | undefined;
       // A copy in the facet that no move will continue (none registered, it stopped, or it cannot run here: the
       // switch off, no tenant) has a time limit.

@@ -17,6 +17,7 @@ import {
   FACET_MOVE_BACKOFF_MS,
   FACET_MOVE_KEY,
   FACET_MOVE_STALL_MS,
+  FACET_ROLLBACK_REQUEST_KEY,
   FacetMovePaused,
   copyAndSeal,
   type FacetMoveRegistration,
@@ -180,8 +181,8 @@ describe('a copy left unserved has a time limit', () => {
       });
       expect(await objectForm(s).scopeClassHere()).toBe(side === 'facet' ? 'supervised' : 'object');
       expect(await count(t, s)).toBe(2);
-      // Not a copy left unserved: the timer is done with it.
-      expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
+      // Still marked and not a copy this object may wipe: its timer is kept, stopped, so no later wake starts it again.
+      expect(await kvOf(s, KEPT_COPY_KEY)).toMatchObject({ side, stopped: true });
     }
   });
 
@@ -198,12 +199,15 @@ describe('a copy left unserved has a time limit', () => {
       state.storage.kv.put(KEPT_COPY_KEY, { side: 'facet', since: 0, tries: 0 } satisfies KeptCopyTimer);
       await (instance as unknown as { keptCopyOnWake(side: string): Promise<void> }).keptCopyOnWake('facet');
     });
-    expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
+    // Serving, still marked until the route is recorded: the timer is kept, stopped.
+    expect(await kvOf(s, KEPT_COPY_KEY)).toMatchObject({ side: 'facet', stopped: true });
     expect(await objectForm(s).scopeClassHere()).toBe('supervised');
     expect(await count(t, s)).toBe(2);
     await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now()));
     await runDurableObjectAlarm(stubOf(s));
+    // The wake records the move: the mark and its timer go with it.
     expect(await kvOf(s, FACET_COPY_KEY)).toBeNull();
+    expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
     expect(await count(t, s)).toBe(2);
   });
 
@@ -265,6 +269,47 @@ describe('a copy left unserved has a time limit', () => {
     expect(await count(t, s)).toBe(2);
   });
 
+  it('keeps a timer stopped on a mark it may not wipe, so later wakes neither write nor arm anything for it', async () => {
+    const { t, s } = await movedScope();
+    const warned = vi.spyOn(console, 'warn');
+    // A rollback copy's mark whose wipe answers that it serves (a facet sealed toward a load here that is not whole),
+    // with a timer past its end.
+    await runInDurableObject(stubOf(s), async (instance, state) => {
+      (instance as unknown as { wipeObjectCopy(): Promise<unknown> }).wipeObjectCopy = async () => ({ wiped: false, reason: 'serving' });
+      state.storage.kv.put(OBJECT_COPY_KEY, s);
+      state.storage.kv.put(KEPT_COPY_KEY, { side: 'object', since: 0, tries: 0 } satisfies KeptCopyTimer);
+      await state.storage.setAlarm(Date.now());
+    });
+    await runDurableObjectAlarm(stubOf(s));
+    const timer = await kvOf<KeptCopyTimer>(s, KEPT_COPY_KEY);
+    expect(timer).toMatchObject({ side: 'object', stopped: true });
+    expect(warned.mock.calls.filter(([line]) => line === 'substrat: kept-copy-not-wiped')).toEqual([
+      ['substrat: kept-copy-not-wiped', { scopeId: s, side: 'object', why: 'serving' }],
+    ]);
+    // Two later wakes for anything else: nothing written for the copy, nothing armed.
+    const seen = { writes: [] as string[], alarms: 0 };
+    await runInDurableObject(stubOf(s), (_i, state) => {
+      const kv = state.storage.kv as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      for (const [target, label] of [[kv, 'kv'], [storage, 'storage']] as const) {
+        for (const method of ['put', 'delete']) {
+          const real = target[method]!.bind(target);
+          target[method] = (key: unknown, ...a: unknown[]) => (seen.writes.push(`${label}.${method} ${String(key)}`), real(key, ...a));
+        }
+      }
+      const setAlarm = storage['setAlarm']!.bind(storage);
+      storage['setAlarm'] = (...a: unknown[]) => (seen.alarms += 1, setAlarm(...a));
+    });
+    for (let wake = 0; wake < 2; wake += 1) {
+      await runInDurableObject(stubOf(s), (instance) => (instance as unknown as { facetMoveOnWake(): Promise<boolean> }).facetMoveOnWake());
+    }
+    expect(seen.writes).toEqual([]);
+    expect(seen.alarms).toBe(0);
+    expect(await kvOf(s, KEPT_COPY_KEY)).toEqual(timer);
+    expect(warned.mock.calls.filter(([line]) => line === 'substrat: kept-copy-not-wiped')).toHaveLength(1);
+    expect(await count(t, s)).toBe(2);
+  });
+
   it('waits for a run holding the claim, a rollback by wakes included, with a growing wait and a bound, and a rollback after it works', async () => {
     const { t, s } = await keptRollbackCopy();
     // A rollback by wakes holds the claim: a failing rollback's own wipe takes such a claim over, the timer never does.
@@ -308,7 +353,7 @@ describe('a copy left unserved has a time limit', () => {
     expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
   });
 
-  it("a move's copy left with no timer (as before the limit) gets one at the scope's next own wake, and is wiped at its end", async () => {
+  it("a move's copy marked with no timer gets one at the scope's next own wake, and is wiped at its end", async () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
@@ -354,41 +399,53 @@ describe('a copy left unserved has a time limit', () => {
             const real = Reflect.get(target, name) as unknown;
             if (typeof real !== 'function') return real;
             if (name === 'get') return (key: string, ...a: unknown[]) => (tally.kvKeys.push(key), (real as (...x: unknown[]) => unknown).call(target, key, ...a));
-            if (name === 'put' || name === 'delete') return (key: string, ...a: unknown[]) => (tally.writes.push(key), (real as (...x: unknown[]) => unknown).call(target, key, ...a));
+            if (name === 'put' || name === 'delete') return (key: string, ...a: unknown[]) => (tally.writes.push(`kv.${name} ${key}`), (real as (...x: unknown[]) => unknown).call(target, key, ...a));
             return (real as (...x: unknown[]) => unknown).bind(target);
           },
         });
         const storage = state.storage as unknown as Record<string, unknown>;
-        const original = { get: state.storage.get.bind(state.storage), setAlarm: state.storage.setAlarm.bind(state.storage) };
+        const original = {
+          get: state.storage.get.bind(state.storage),
+          setAlarm: state.storage.setAlarm.bind(state.storage),
+          put: state.storage.put.bind(state.storage),
+          delete: state.storage.delete.bind(state.storage),
+        };
         Object.defineProperty(storage, 'kv', { value: watched, configurable: true });
         storage['get'] = (keys: string | string[], ...a: unknown[]) => (tally.getKeys.push([keys].flat()), (original.get as (...x: unknown[]) => unknown)(keys, ...a));
         storage['setAlarm'] = (...a: unknown[]) => (tally.alarms += 1, (original.setAlarm as (...x: unknown[]) => unknown)(...a));
+        for (const method of ['put', 'delete'] as const) {
+          storage[method] = (key: unknown, ...a: unknown[]) => {
+            const keys = typeof key === 'string' ? [key] : Array.isArray(key) ? key : Object.keys(key as object);
+            tally.writes.push(...keys.map((k) => `storage.${method} ${k}`));
+            return (original[method] as (...x: unknown[]) => unknown)(key, ...a);
+          };
+        }
         try {
           await (instance as unknown as { facetMoveOnWake(): Promise<boolean> }).facetMoveOnWake();
         } finally {
           delete storage['kv'];
           delete storage['get'];
           delete storage['setAlarm'];
+          delete storage['put'];
+          delete storage['delete'];
         }
         return tally;
       });
-      // The timer is never read or written, and nothing is armed for it.
+      // An idle wake writes nothing at all (each write named by its key), reads no timer, and arms nothing.
+      expect(seen.writes).toEqual([]);
       expect(seen.kvKeys).not.toContain(KEPT_COPY_KEY);
-      expect(seen.writes).not.toContain(KEPT_COPY_KEY);
       expect(seen.alarms).toBe(0);
       if (s === moved.s) {
-        // The rollback copy's mark, read once for both the sealed rollback's route and the timer, as before.
+        // The rollback copy's mark, read once, in the read the sealed rollback's route makes, which the timer shares.
         expect(seen.kvKeys.filter((k) => k === OBJECT_COPY_KEY)).toHaveLength(1);
         expect(seen.getKeys.flat()).not.toContain(FACET_COPY_KEY);
       } else {
-        // The move's registration and the facet copy's mark, in the one read the wake made for the registration.
-        expect(seen.getKeys.filter((keys) => keys.some((k) => k === FACET_MOVE_KEY || k === FACET_COPY_KEY || k === OBJECT_COPY_KEY))).toEqual([
-          [FACET_MOVE_KEY, FACET_COPY_KEY, OBJECT_COPY_KEY],
-        ]);
+        // The move's registration, both copy marks and a rollback request, in the one read the wake makes for the registration.
+        const ours = [FACET_MOVE_KEY, FACET_COPY_KEY, OBJECT_COPY_KEY, FACET_ROLLBACK_REQUEST_KEY];
+        expect(seen.getKeys.filter((keys) => keys.some((k) => ours.includes(k)))).toEqual([ours]);
         expect(seen.kvKeys).not.toContain(FACET_COPY_KEY);
         expect(seen.kvKeys).not.toContain(OBJECT_COPY_KEY);
       }
-      expect(seen.writes.filter((k) => k === OBJECT_COPY_KEY || k === FACET_COPY_KEY)).toEqual([]);
     }
   });
 });
