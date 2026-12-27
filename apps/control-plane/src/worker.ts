@@ -620,7 +620,7 @@ import {
   type ScheduledPassClaims,
   type ScheduledPassState,
 } from './scheduled-pass.js';
-import { lakePayloadSealOf } from './lake-seal.js';
+import { lakePayloadSealOf, lakeSealStateOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
@@ -10264,6 +10264,7 @@ export default {
     // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
     // the service token: the answer names the apps still owed a push, and one row per tenant and app says
     // where it stands, what holds it and the next step (`pairs`). The tail line carries counts only.
+    // `lakeSeal` says whether this control plane seals lake payloads and holds the key to (`lake-seal.ts`).
     // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
     app.get('/api/delivery-broker/retirement-census', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
@@ -10280,8 +10281,10 @@ export default {
         shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
       });
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
-      console.log('delivery-broker-census', JSON.stringify(counts));
-      return c.json(census);
+      // What this control plane does with lake payloads, as booleans: the setting cannot be read back.
+      const lakeSeal = lakeSealStateOf(c.env);
+      console.log('delivery-broker-census', JSON.stringify({ ...counts, lakeSeal }));
+      return c.json({ ...census, lakeSeal });
     });
 
     // Which platform packages each running app version was built with (`build-packages-list.ts`): the

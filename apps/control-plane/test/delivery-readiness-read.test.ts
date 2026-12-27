@@ -2,10 +2,12 @@
  * #3473 (K-74): the staff read of one tenant's app, configured paths apart from #3810's journal
  * evidence, bounded, with coverage. The directory and the journal are fakes that count their reads.
  */
-import { SELF } from 'cloudflare:test';
+import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { isUndecodablePlatformRequest, platformActorId, type PlatformRequestEntry, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER } from '@substrat-run/control-plane-api';
+import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, mintTenantToken } from '@substrat-run/control-plane-api';
+import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
+import worker from '../src/worker.js';
 import { ulid } from '@substrat-run/kernel';
 import {
   NOT_AN_INSTALL_EVIDENCE,
@@ -469,5 +471,40 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const staff = { [DEV_ACTOR_HEADER]: ulid() };
     expect((await SELF.fetch(`https://cp.test/api/delivery-broker/retirement-readiness?app=${CRM}`, { headers: staff })).status).toBe(400);
     expect((await SELF.fetch(url, { headers: staff })).status).toBe(404);
+  });
+});
+
+describe('the census says whether this control plane seals lake payloads, to staff alone', () => {
+  const url = 'https://cp.test/api/delivery-broker/retirement-census';
+  const staff = { [DEV_ACTOR_HEADER]: ulid() };
+
+  it('answers the effective state as booleans, never the setting or the key', async () => {
+    // The suite's environment holds a wrapping key and leaves the setting unset: sealed.
+    const res = await SELF.fetch(url, { headers: staff });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: true, wrappingKey: true, valueKnown: true });
+    // A value it does not know reads as sealed, and is said to be unknown without being repeated.
+    const typo = await worker.fetch(new Request(url, { headers: staff }), { ...env, LAKE_PAYLOAD_SEAL: 'seal-typo-value' } as never);
+    const body = await typo.text();
+    expect((JSON.parse(body) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: true, wrappingKey: true, valueKnown: false });
+    expect(body).not.toContain('seal-typo-value');
+    expect(body).not.toContain(env.SECRET_BOX_KEY as string);
+    const off = await worker.fetch(new Request(url, { headers: staff }), { ...env, LAKE_PAYLOAD_SEAL: 'off', SECRET_BOX_KEY: undefined } as never);
+    expect(((await off.json()) as { lakeSeal: unknown }).lakeSeal).toEqual({ sealing: false, wrappingKey: false, valueKnown: true });
+  });
+
+  it("is refused to a tenant's token, a builder's session, the service token and no credential", async () => {
+    // Staff auth reads the roster; the table must exist for it to fail closed on a non-staff caller.
+    await env.AUTH_DB.exec(
+      'CREATE TABLE IF NOT EXISTS staff_actor (email TEXT PRIMARY KEY, actor TEXT NOT NULL, name TEXT, added_at TEXT NOT NULL, added_by TEXT, revoked_at TEXT)',
+    );
+    // A tenant token the environment would accept elsewhere, since it holds the secret it is signed with.
+    const tenantEnv = { ...env, TENANT_TOKEN_SECRET: 'test-tenant-secret' } as never;
+    const tenant = await mintTenantToken('test-tenant-secret', { tenantId: a });
+    expect((await worker.fetch(new Request(url, { headers: { authorization: `Bearer ${tenant}` } }), tenantEnv)).status).toBe(401);
+    const session = await mintSession({ SESSION_SECRET: env.SESSION_SECRET } as unknown as OidcEnv, { id: ulid(), email: 'builder@acme.example', name: 'Builder' });
+    expect((await SELF.fetch(url, { headers: { authorization: `Bearer ${session}` } })).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { [SERVICE_TOKEN_HEADER]: 'test-service-token' } })).status).toBe(403);
+    expect((await SELF.fetch(url)).status).toBe(401);
   });
 });
