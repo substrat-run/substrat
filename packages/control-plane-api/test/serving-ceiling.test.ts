@@ -290,7 +290,7 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
    */
   const walk = async (
     fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId, unbilled: TenantId[] = [],
-    rowsWritten: Partial<Record<TenantId, string>> = {},
+    rowsWritten: Partial<Record<TenantId, string>> = {}, extra: Partial<HostAdmin> = {},
   ): Promise<TenantId[]> => {
     const visited: TenantId[] = [];
     let ms = FIRST_DAY + n * 86_400_000;
@@ -303,6 +303,7 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
             ...unbilled.flatMap((t) => [{ tenantId: t, attribution: 'object' }, { tenantId: t, attribution: 'installation' }]),
           ],
         }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
+      ...extra,
     };
     const hook = servingCeilingCheck({
       ceilingUsd: '10',
@@ -377,6 +378,19 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     // 10 ms a visit against a 5 ms budget: one visit a day.
     for (let day = 0; day < 3; day += 1) days.push(await walk(fleet, day, { budgetMs: 5 }, 10, undefined, [], spenders));
     expect(days).toEqual([[fleet[0]], [fleet[1]], [fleet[2]]]);
+  });
+
+  it('walks the day in the old order, not skipping it, when the directory cannot answer who pays', async () => {
+    const fleet = [await create(), await create(), await create()];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // A directory still on code without the method, mid-deploy: the call rejects.
+      const older = { servingPayersDueOf: async () => { throw new Error('no such method'); } };
+      expect(await walk(fleet, 0, { payers: 2 }, 0, undefined, [], { [fleet[2]!]: '9000000' }, older)).toEqual([fleet[0], fleet[1]]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('serving-ceiling.walk-order-failed'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("weighs a payer by every tenant it pays for, and asks the directory who pays", async () => {

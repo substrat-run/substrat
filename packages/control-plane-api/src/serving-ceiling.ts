@@ -82,7 +82,8 @@ export const SERVING_WALK_OLDEST_EVERY = 5;
  * unchecked). So the payers spending fastest, the ones a day's lag lets go furthest past their ceiling, come
  * before the walk's bounds cut it short, and a payer that spends little is not left out for ever.
  *
- * The longest a payer can wait: the walk makes at least one visit whenever it has a payer, and that visit is
+ * The longest a payer can wait: the walk makes at least one visit whenever it has a payer and a time budget
+ * above zero (a visit, once begun, is finished), and that visit is
  * the payer checked longest ago, which the check then moves to the back. So a payer with cost on a recorded
  * day is reached within as many recorded days as there are due payers ahead of it in the oldest-first order,
  * and within ⌈ahead ÷ (visits ÷ n)⌉ days when the bounds allow `visits` a day (100 visits, n = 5: 20 of the
@@ -281,6 +282,27 @@ export interface ServingCeilingCheck {
   afterCostDay(admin: HostAdmin, actor: PlatformActorId, day: string): Promise<void>;
 }
 
+/**
+ * The day's payers in `servingWalkOrder`: the day's cost decides the order, so the payers spending fastest are
+ * not the ones the bounds leave out. Should that order fail (a cost row it cannot price, or a directory still on
+ * code without `servingPayersDueOf` while a deploy rolls out), the walk runs in `servingPayersDue`'s order, as it
+ * did before, rather than skipping the day.
+ */
+async function walkOrderOf(
+  admin: HostAdmin, actor: PlatformActorId, tenants: TenantId[], notBefore: string,
+  totals: readonly { tenantId: string | null; attribution: string; dimension: string; quantity: string }[], day: string,
+): Promise<TenantId[]> {
+  if (admin.servingPayersDueOf) {
+    try {
+      const costs = dayCostByTenant(totals, day);
+      return servingWalkOrder(await admin.servingPayersDueOf(actor, tenants, notBefore), (t) => costs.get(t) ?? '0');
+    } catch (e) {
+      console.warn(JSON.stringify({ event: 'serving-ceiling.walk-order-failed', day, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+  return admin.servingPayersDue!(actor, tenants, notBefore);
+}
+
 export function servingCeilingCheck(options: ServingCeilingOptions, clock: () => Date = () => new Date()): ServingCeilingCheck {
   const afterUsage = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId): Promise<void> => {
     try {
@@ -302,13 +324,7 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
         // no month the check reads, and would take the walk's places from payers that are.
         const tenants = [...new Set(totals.flatMap((t) => (t.tenantId && !UNBILLED_ATTRIBUTIONS.has(t.attribution) ? [t.tenantId as TenantId] : [])))];
         const notBefore = new Date(clock().getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
-        if (admin.servingPayersDueOf) {
-          // The day's cost decides the order, so the payers spending fastest are not the ones the bounds leave out.
-          const costs = dayCostByTenant(totals, day);
-          payers = servingWalkOrder(await admin.servingPayersDueOf(actor, tenants, notBefore), (t) => costs.get(t) ?? '0');
-        } else {
-          payers = await admin.servingPayersDue(actor, tenants, notBefore);
-        }
+        payers = await walkOrderOf(admin, actor, tenants, notBefore, totals, day);
       } catch (e) {
         console.warn(JSON.stringify({ event: 'serving-ceiling.day-read-failed', day, error: e instanceof Error ? e.message : String(e) }));
         return;
