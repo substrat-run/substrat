@@ -121,8 +121,11 @@ const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 const EGRESS_GATE_CEILING_BYTES = 8_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
-/** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */
-const SWEEPER_CEILING_BYTES = 32_000;
+/**
+ * Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. 29 242 bytes before the
+ * sweeper slept to its earliest net mark (K-69, `sleepToNet`), 32 196 with it; kept about 800 above that.
+ */
+const SWEEPER_CEILING_BYTES = 33_000;
 /**
  * The entry's: the invocation-log stamp, the routed-node check and the wire-signing verifier
  * with its nonce store, 58 491 bytes once it verified both envelope versions (K-66, #3372) beside
@@ -240,6 +243,8 @@ const sweeper = await bundle(
     `  intervalMs: ${SWEEPER_INTERVAL_MS},`,
     // This sweeper ships inside the platform, whose drain reads the pulse list: the deploy order holds by construction.
     `  scriptPulse: () => true,`,
+    // K-69: under the net's `on`, a pass that would skip every scope is left out, not run every interval.
+    `  sleepToNet: true,`,
     `  versionId: (env) => env.SUBSTRAT_VERSION_ID ?? null,`,
     `  host(env) {`,
     `    const hostFor = registeredScopeSweepHost();`,

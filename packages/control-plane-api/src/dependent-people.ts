@@ -80,7 +80,7 @@ export async function dependentsOf(
  * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so.
  */
 export function erasePersonAtScope(deps: {
-  admin: Pick<HostAdmin, 'getScopeRecord'>;
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch'>;
   actor: PlatformActorId;
   deploymentOf: (scope: Scope) => Promise<Pick<VerticalClient, 'erasePerson'> | undefined>;
 }): (owed: Pick<OwedDependentErasure, 'tenantId' | 'scopeId'>, principal: string) => Promise<unknown> {
@@ -89,6 +89,11 @@ export function erasePersonAtScope(deps: {
     if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
-    return deployment.erasePerson({ tenantId, scopeId, principal });
+    const outcome = await deployment.erasePerson({ tenantId, scopeId, principal });
+    // The person's rows in the dependent scope changed, so its erasure epoch moves — after the
+    // rows, and before the caller counts the erasure done. A failure here leaves the erasure owed,
+    // and the retry bumps again.
+    await deps.admin.bumpScopeErasureEpoch(deps.actor, tenantId as TenantId, scopeId as ScopeId);
+    return outcome;
   };
 }

@@ -150,6 +150,11 @@ export interface ScopeDueOverdue {
   script: string;
   /** Epoch ms the oldest pending intent was requested. */
   oldestAt: number;
+  /**
+   * The stamp of the note this row holds. A clear decided from this read carries it, with `oldestAt`, so a
+   * note written after the read (a newer stamp, or the same stamp with another oldest) is not removed with it.
+   */
+  stamp: number;
 }
 
 export interface ScopeDueOverduePage {
@@ -202,7 +207,7 @@ export interface TenantDueIndexDo {
    * #3540: a scope's drain object noting when the oldest intent its drain left pending was requested, or
    * `null` once none is, which removes the row. The newer stamp wins.
    */
-  noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'>;
+  noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
   /** #3540: the scopes whose oldest pending intent was requested more than the overdue bound ago, oldest first, at most `limit`. */
   overdueScopes(query: { now: number; overdueAfterMs?: number; limit?: number }): Promise<ScopeDueOverduePage>;
 }
@@ -231,14 +236,20 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       for (const ddl of SCOPE_DUE_DDL) ctx.storage.sql.exec(ddl);
     }
 
-    async noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'> {
+    async noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'> {
       const { tenantId, scopeId, script } = ref ?? ({} as ScopeDueNoteRef);
       if (![tenantId, scopeId].every(isRefPart) || typeof script !== 'string' || script.length > 400 ||
-        !Number.isSafeInteger(stamp) || (oldestAt !== null && !Number.isSafeInteger(oldestAt))) {
-        throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt })}`.slice(0, 500));
+        !Number.isSafeInteger(stamp) || (oldestAt !== null && !Number.isSafeInteger(oldestAt)) ||
+        (readOldestAt !== undefined && (oldestAt !== null || !Number.isSafeInteger(readOldestAt)))) {
+        throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt, readOldestAt })}`.slice(0, 500));
       }
       if (oldestAt === null) {
-        this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp);
+        // A clear decided from a read (`readOldestAt`, the row's `oldest_at` as read; `script`, the row's
+        // script as read) removes a row of the same stamp only if it still holds what was read: a newer note
+        // in the same millisecond, which a note writes over the row at an equal stamp, stays. A clear without
+        // it removes any row up to its stamp.
+        if (readOldestAt === undefined) this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp);
+        else this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND (stamp < ? OR (stamp = ? AND oldest_at = ? AND script = ?))`, scopeId, stamp, stamp, readOldestAt, script);
         // No row left is cleared, whether this removed it or an earlier clear did; a row left is a later note's.
         const left = this.ctx.storage.sql.exec(`SELECT 1 FROM scope_due WHERE scope_id = ?`, scopeId).toArray().length;
         return left === 0 ? 'cleared' : 'stale';
@@ -257,12 +268,12 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       const cutoff = query.now - (query.overdueAfterMs ?? TENANT_DUE_INDEX_OVERDUE_MS);
       const limit = Math.max(1, Math.min(query.limit ?? SCOPE_DUE_READ_CAP, SCOPE_DUE_READ_CAP));
       // The index range, oldest first; one more than the cap says whether the read stopped at it.
-      const rows = this.ctx.storage.sql.exec<{ scope_id: string; tenant_id: string; script: string; oldest_at: number }>(
-        `SELECT scope_id, tenant_id, script, oldest_at FROM scope_due WHERE oldest_at <= ? ORDER BY oldest_at, scope_id LIMIT ?`,
+      const rows = this.ctx.storage.sql.exec<{ scope_id: string; tenant_id: string; script: string; oldest_at: number; stamp: number }>(
+        `SELECT scope_id, tenant_id, script, oldest_at, stamp FROM scope_due WHERE oldest_at <= ? ORDER BY oldest_at, scope_id LIMIT ?`,
         cutoff, limit + 1,
       ).toArray();
       return {
-        scopes: rows.slice(0, limit).map((r) => ({ scopeId: r.scope_id, tenantId: r.tenant_id, script: r.script, oldestAt: r.oldest_at })),
+        scopes: rows.slice(0, limit).map((r) => ({ scopeId: r.scope_id, tenantId: r.tenant_id, script: r.script, oldestAt: r.oldest_at, stamp: r.stamp })),
         capped: rows.length > limit,
       };
     }

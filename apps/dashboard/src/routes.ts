@@ -134,6 +134,16 @@ const integrationConnection = z.object({
     since: z.string(), attempts: z.number(), lastSuccessAt: z.string().nullable(), reason: z.string().nullable(),
   }).nullable().optional(),
 });
+/**
+ * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
+ * is true for the person who connected it alone, and only then are `candidates` (the team's apps that could be
+ * added) filled: nobody else is offered an add, and nobody is told who the holder is.
+ */
+const connectionShareView = z.object({
+  shares: z.array(z.object({ scopeId: z.string(), name: z.string(), sharedAt: z.string() })),
+  candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+  canShare: z.boolean(),
+});
 /** A consent-round connect link as the panel shows it; the signed URL only ever rides the mint answer. */
 const appConnectLink = z.object({
   id: z.string(),
@@ -163,6 +173,30 @@ const integrationProviderForm = z.object({
   connectFlow: z.literal('redirect').nullable(), multiAccount: z.boolean(), sendsMail: z.boolean(),
   // #3221: the provider takes payments, so each app pays through one connection the team chooses.
   takesPayments: z.boolean(),
+});
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, as its Integrations tab lists
+ * them: read only, with no action on any of them. `details` says whether the caller may manage
+ * integrations; only then does a row carry its account and folder.
+ */
+const integrationPerSpace = z.object({
+  /** The connector declares `connect: 'app-scope'`, so the list stands in for the card's Connect; else it comes under the card. */
+  declared: z.boolean(),
+  details: z.boolean(),
+  rows: z.array(z.object({
+    scopeId: z.string(),
+    scopeName: z.string(),
+    // The plane's folder mode, so it stays a string; null where none was read.
+    // These and the rest only with `details`: a caller who may not manage integrations gets the name alone.
+    mode: z.string().nullable().optional(),
+    state: z.enum(['usable', 'reconnect-to-upload', 'not-usable']).optional(),
+    account: z.string().nullable().optional(),
+    folder: z.string().nullable().optional(),
+  })),
+  /** Rows past the ones listed, which the tab counts and does not name. */
+  more: z.number().int().min(0),
+  /** Scopes holding one that are no longer active: counted, never named. */
+  archived: z.number().int().min(0).optional(),
 });
 // The plane owns a sweep's outcome, so it stays a string.
 const integrationSweepRun = z.object({
@@ -1982,6 +2016,8 @@ export const dashboardRoutes = defineRoutes({
       // #3221: for a payment provider, the connection this app's checkouts go through; null when none
       // is, or several are and a choice is owed. Absent when the plane could not say.
       paysThrough: z.object({ chosen: z.string().nullable(), bound: z.array(z.string()) }).optional(),
+      // #4315: present for a provider the app connects from inside, per scope.
+      perSpace: integrationPerSpace.optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/integrations' },
   },
@@ -2025,6 +2061,24 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ connectionId: z.string().min(1) }),
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/integrations/connections/{connectionId}' },
+  },
+  'dashboard/connection-shares': {
+    summary: "The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with",
+    input: z.object({ connectionId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
+  },
+  'dashboard/share-connection': {
+    summary: "Let one more app use the team's connection; only the person who connected it may",
+    input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'PUT', path: '/integrations/connections/{connectionId}/shares/{scopeId}' },
+  },
+  'dashboard/unshare-connection': {
+    summary: "End one app's use of the team's connection at once; what it already landed stays",
+    input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'DELETE', path: '/integrations/connections/{connectionId}/shares/{scopeId}' },
   },
   'dashboard/connect-app-integration': {
     summary: 'Connect or rotate one provider credential for an app',
@@ -2577,6 +2631,8 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // The retired installs some of whose stored data could not be deleted (recorded by the plane).
+      dataLeft: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
       needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),

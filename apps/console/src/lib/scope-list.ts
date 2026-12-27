@@ -187,8 +187,10 @@ export function backupRetention(retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
   if (days === undefined) return 'Backup retention is unknown.';
   if (days === null) return 'No age limit is set for a living scope’s backups. A deleted scope’s go within 30 days.';
-  if (days === 0) return 'The next sweep can remove this backup.';
-  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.`;
+  // A reap keeps a scope's copies 30 days (K-84), so a retention reap can rest only on a copy this window leaves that long.
+  const short = days < 30 ? ' Copies are kept less than the 30 days a retention reap needs, so no archived scope is erased by the archive window until this is 30 or more, or unset.' : '';
+  if (days === 0) return `The next sweep can remove this backup.${short}`;
+  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.${short}`;
 }
 
 /** A copy's own expiry can precede the platform-wide pruning window. */
@@ -248,12 +250,25 @@ export async function readLastUse(api: Pick<Api, 'readRequestRollup'>, now: Date
 }
 
 /**
- * What the archive dialog says of the retention window: the real one, and that its erase takes no copy. `null` is a
- * platform that sets none; `undefined` is a read that has not answered (or failed), which says nothing of the window.
+ * The sentence for a scope's own expiry (a preview, or a fork, that has one): the sweep erases it at that moment
+ * whatever the archive window says, and takes no copy first. Empty for any other scope.
+ */
+export function ownExpiryNote(scope: { kind: string; forkedFrom: string | null; expiresAt: string | null }): string {
+  if (scope.expiresAt === null || (scope.forkedFrom === null && scope.kind !== 'preview')) return '';
+  const when = sayMoment(scope.expiresAt);
+  return Date.parse(scope.expiresAt) <= Date.now()
+    ? `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}, which has passed: the sweep erases it whatever the archive window says, with no copy taken first; the copies it already has are given an end 30 days on.`
+    : `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}: it is erased then, even if the archive window is longer or unset, with no copy taken first; the copies it already has are given an end 30 days on.`;
+}
+
+/**
+ * What the archive dialog says of the retention window: the real one, and that its erase waits for a copy the sweep
+ * does not take. `null` is a platform that sets none; `undefined` is a read that has not answered (or failed), which
+ * says nothing of the window.
  */
 export function archiveWindowNote(days: number | null | undefined): string {
-  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, with no copy taken first.';
+  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, once a copy taken after the archive stands.';
   return days !== null
-    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
+    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep once a copy taken after the archive stands; the sweep takes none.`
     : 'This platform sets no window: an archived scope is kept until it is reaped by hand.';
 }

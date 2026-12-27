@@ -87,6 +87,17 @@ writeFileSync(
         { name: 'PIN_SCOPE', class_name: 'PinScopeDO' },
         { name: 'PIN_OBJECT_SCOPE', class_name: 'PinObjectScopeDO' },
         { name: 'PIN_SWEEPER', class_name: 'PinSweeperDO' },
+        // K-69 `first-due.test.ts`: a facet's first attempts on its supervisor's alarm, the object form it moves
+        // out of and back into, and the sweeper both ask, whose passes run the net.
+        { name: 'FIRST_DUE_FACET_SCOPE', class_name: 'FirstDueFacetScopeDO' },
+        { name: 'FIRST_DUE_OBJECT_SCOPE', class_name: 'FirstDueObjectScopeDO' },
+        { name: 'FIRST_DUE_FACET_SWEEPER', class_name: 'FirstDueFacetSweeperDO' },
+        // `alarm-writes.test.ts`: a supervised scope whose alarm runs are noted, under a short pre-arm.
+        { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
+        // `move-rounds.test.ts`: the object form whose wake holds the scope's calls for 50 ms at most.
+        { name: 'OBJECT_SCOPE_SHORT_HOLD', class_name: 'ObjectScopeShortHoldDO' },
+        // `kept-copy.test.ts`: the object form whose wake wipes a copy left unserved after 200 ms.
+        { name: 'OBJECT_SCOPE_KEPT_COPY', class_name: 'ObjectScopeKeptCopyDO' },
       ],
     },
     migrations: [
@@ -110,6 +121,10 @@ writeFileSync(
       { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
       { tag: 'v19', new_sqlite_classes: ['ObjectScopeQuickRouteBackDO'] },
       { tag: 'v20', new_sqlite_classes: ['PinScopeDO', 'PinObjectScopeDO', 'PinSweeperDO'] },
+      { tag: 'v21', new_sqlite_classes: ['AlarmLogScopeDO'] },
+      { tag: 'v22', new_sqlite_classes: ['FirstDueFacetScopeDO', 'FirstDueObjectScopeDO', 'FirstDueFacetSweeperDO'] },
+      { tag: 'v23', new_sqlite_classes: ['ObjectScopeShortHoldDO'] },
+      { tag: 'v24', new_sqlite_classes: ['ObjectScopeKeptCopyDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
@@ -127,6 +142,7 @@ writeFileSync(
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
       OLDER_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'older-facet.ts'), { nodeCompat: true })),
       PIN_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'pin-facet.ts'), { nodeCompat: true })),
+      FIRST_DUE_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'first-due-facet.ts'), { nodeCompat: true })),
       TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
       // 25d A: an app's routes facet, loaded as text by the fixture's main module.
       ROUTES_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'routes-facet.ts'), { nodeCompat: true })),

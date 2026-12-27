@@ -26,6 +26,7 @@ const NOT_THE_PLANES: Record<string, string> = {
   'dashboard/list-team-integrations providers[].connectFlow': 'the worker advertises only the redirect flow it can serve on this deployment',
   'dashboard/get-app-integrations providers[].fields[].input': 'a field kind the dashboard’s own door declares (`integrations.ts`, #3281)',
   'dashboard/list-team-integrations providers[].fields[].input': 'a field kind the dashboard’s own door declares (`integrations.ts`, #3281)',
+  'dashboard/get-app-integrations providers[].perSpace.rows[].state': 'the worker derives each per-scope verdict itself (`perSpaceLists`) from the reads it made',
   'dashboard/fleet-health rows[].state': 'the worker derives each verdict itself (`fleet-health.ts`) from the reads it made',
   'dashboard/fleet-health rows[].setup.setting': 'the worker names the unmet setting it judged itself (`signInSetupsFor`, #3462)',
   'dashboard/github-repo-link pushBuildsFrom.reason': 'the worker derives it from the project it read (`pushBuildsFrom`), or from failing to read it',

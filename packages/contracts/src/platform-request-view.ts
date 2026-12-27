@@ -55,7 +55,7 @@ function shownOf(kind: unknown): Shown {
   switch (kind) {
     // `subjectId` with `piiClass` is how an erasure finds the row, in a restored export too.
     case SEND_EMAIL_KIND:
-      return shows(['to', 'from', 'subjectId', 'piiClass', 'clearOnSettle'], ['sent', 'sender', 'own', 'messageId', 'waitsFor']);
+      return shows(['to', 'from', 'subjectId', 'piiClass', 'clearOnSettle', 'expiresAt'], ['sent', 'sender', 'own', 'messageId', 'waitsFor']);
     case CONNECT_LINK_SEND_KIND:
       return shows(['provider', 'to', 'subjectId', 'piiClass', 'ttlSeconds'], ['linkId', 'expiresAt', 'messageId']);
     case DELIVER_LOGOUT_KIND:

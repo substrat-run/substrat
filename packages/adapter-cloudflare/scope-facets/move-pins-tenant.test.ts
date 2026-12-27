@@ -202,8 +202,8 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect((await done(s)).fires).toBe(0);
     // The sweeper's pass names the tenant its roster holds; the facet's receipt agrees, so it pins.
     // The budget: the pin is one row of `_substrat_supervisor` (2 with its index entry), written by the first
-    // pass and never again. The rest is the supervisor's two alarm writes for each call it forwards, which
-    // the pin does not change: the same on both passes: nine calls on this pass, ten seen on a loaded machine.
+    // pass and never again. Nothing else: a pass forwards only reads (`SUPERVISED_READS`), which reach the warm
+    // facet unarmed, so neither pass writes the alarm.
     await tallied(s);
     const outcome = await sweeper().sweepNow();
     const first = tallyOf();
@@ -212,13 +212,7 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     await tallied(s);
     await sweeper().sweepNow();
     const second = tallyOf();
-    expect({ first: { ...first, alarm: undefined }, second: { ...second, alarm: undefined } }).toEqual({
-      first: { '_substrat_supervisor (tenant)': 2, alarm: undefined },
-      second: { alarm: undefined },
-    });
-    expect(second.alarm).toBe(first.alarm);
-    expect(first.alarm).toBeGreaterThanOrEqual(18);
-    expect(first.alarm).toBeLessThanOrEqual(20);
+    expect({ first, second }).toEqual({ first: { '_substrat_supervisor (tenant)': 2 }, second: {} });
     // The refused run left the alarm to ask again after the cadence (an hour): that hour passes, as the
     // clock would, and the alarm now reaches the sweeper.
     const probe = supervisor(s) as unknown as { fixtureGet(k: string): Promise<unknown>; fixturePut(k: string, v: unknown): Promise<void> };

@@ -13,8 +13,9 @@ type Stub = DurableObjectStub & CopyJobDo<TestCopyJob>;
 const stubOf = (ns: DurableObjectNamespace, name: string) => ns.get(ns.idFromName(name)) as unknown as Stub;
 const job = (over: Partial<TestCopyJob> = {}): TestCopyJob =>
   ({ status: 'copying', nextDelayMs: 0, updatedAt: Date.now(), steps: 0, target: 3, ...over });
-const poll = async <T>(read: () => Promise<T>, ok: (v: T) => boolean): Promise<T> => {
-  for (let i = 0; i < 200; i++) {
+const poll = async <T>(read: () => Promise<T>, ok: (v: T) => boolean, withinMs = 4_000): Promise<T> => {
+  const deadline = Date.now() + withinMs;
+  while (Date.now() < deadline) {
     const v = await read();
     if (ok(v)) return v;
     await new Promise((r) => setTimeout(r, 10));
@@ -23,7 +24,7 @@ const poll = async <T>(read: () => Promise<T>, ok: (v: T) => boolean): Promise<T
   if (ok(v)) return v;
   throw new Error(`never came to pass; last read ${JSON.stringify(v)}`);
 };
-const until = (stub: Stub, ok: (j: TestCopyJob | null) => boolean) => poll(() => stub.get(), ok);
+const until = (stub: Stub, ok: (j: TestCopyJob | null) => boolean, withinMs?: number) => poll(() => stub.get(), ok, withinMs);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /**
  * How long until the alarm, once one is set in the future: the retry a step that threw scheduled. A
@@ -47,11 +48,13 @@ describe('defineCopyJobDO (#2450 step 2)', () => {
     const started = await stub.start(job());
     expect(await stub.start(job({ target: 99 }))).toMatchObject({ target: 3 });
     expect(started.status).toBe('copying');
-    expect(await until(stub, (j) => j?.status === 'done')).toMatchObject({ status: 'done', steps: 3 });
+    // Three alarms in a row, each a turn of a loaded runner: up to 10 s for them, and the wait ends
+    // the moment the job stops copying, so a job that failed is red at once rather than at the bound.
+    expect(await until(stub, (j) => j?.status !== 'copying', 10_000)).toMatchObject({ status: 'done', steps: 3 });
     await sleep(30);
     // Kept for its 60 s retention: still there to read.
     expect(await stub.get()).toMatchObject({ status: 'done', steps: 3 });
-  });
+  }, 20_000); // twice the wait above, so the wait's own message is what a slow run reports
 
   it('a step that throws is retried later, and the job is not lost', async () => {
     const stub = stubOf(env.COPY_JOB_TEST, `throw-${crypto.randomUUID()}`);

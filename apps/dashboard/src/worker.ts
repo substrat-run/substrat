@@ -28,11 +28,11 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
-import { globalFetch, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, isPrimaryScope, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, SESSION_COOKIE, type EmailIdentityEnv, type SessionUser } from '@substrat-run/oidc-rp';
@@ -3832,7 +3832,8 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
   const { appRow } = await appIntegrationTarget(ctx, appScopeId);
   const declared =
     (await providerSpecsBySlug(host, c.env, node.tenantId, [appRow.vertical_slug])).get(appRow.vertical_slug) ?? [];
-  const rows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId);
+  const verticalRows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug);
+  const rows = verticalRows.filter((r) => servesApp(r, appScopeId));
   // Declared providers first, then any live connection whose provider the vertical no
   // longer declares (still real — it can be disconnected here). A vertical-defined one has no
   // declaration left to render a form from, so it is listed formless, for withdrawing only.
@@ -3854,15 +3855,17 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
         if (choice) paysThrough.set(spec.provider, { chosen: choice.chosen, bound: choice.bound });
       }),
   );
-  const sync = await syncStanding(cp);
+  const [sync, perSpace] = await Promise.all([syncStanding(cp), perSpaceLists(ctx, appRow, specs, verticalRows, cp)]);
   return {
     ...(sync.unchecked ? { syncCheckFailed: true } : {}),
     providers: specs.map((spec) => {
       const p = spec.provider;
       const live = liveConnectionFor(rows, p);
       const pays = paysThrough.get(p);
+      const spaces = perSpace.get(p);
       return {
         ...(pays ? { paysThrough: pays } : {}),
+        ...(spaces ? { perSpace: spaces } : {}),
         ...providerForm(spec, c.env),
         required: declared.includes(spec),
         // The single-connection answer, kept for clients that predate the fleet.
@@ -3872,6 +3875,98 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
       };
     }),
   };
+}
+
+/** Rows the per-space lists name across all providers together; the rest are counted. Each may cost one read of its folder's mode. */
+const PER_SPACE_ROWS_MAX = 50;
+
+type PerSpaceRow = {
+  scopeId: string;
+  scopeName: string;
+  mode?: string | null;
+  state?: 'usable' | 'reconnect-to-upload' | 'not-usable';
+  account?: string | null;
+  folder?: string | null;
+};
+type PerSpaceList = { declared: boolean; details: boolean; rows: PerSpaceRow[]; more: number; archived?: number };
+
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, for its Integrations tab. A
+ * provider is listed so when its connector declares `connect: 'app-scope'` (`declared`: the list replaces
+ * the card's Connect), or when a live connection of it is owned by another of this app's scopes (the card
+ * stays as it is and the list comes under it), so an app deployed before the field existed reads right
+ * without a push and keeps any Connect it still needs.
+ *
+ * The app's scopes are its vertical's primary scopes (no preview, no copy) less its default scope and less
+ * another app's default scope: a sibling app's own connections stay its own (#3201). A scope that is not
+ * active is counted and not named, since the Data tab's switcher names only active ones to the same people.
+ *
+ * Read only: nothing here offers an action. A caller who may manage integrations (asked without refusing)
+ * is told each row's folder mode, whether it can be used, its account and folder, and how many scopes no
+ * longer active hold one; anyone else, the active scopes' names alone, and nothing is read for them.
+ * Text from the plane is shown as one line, any invisible or reordering character made visible.
+ */
+async function perSpaceLists(
+  ctx: TeamContext,
+  appRow: { app_scope_id: string; vertical_slug: string },
+  specs: ProviderSpec[],
+  verticalRows: Connection[],
+  cp: ReturnType<typeof controlPlaneFor>,
+): Promise<Map<string, PerSpaceList>> {
+  const lists = new Map<string, PerSpaceList>();
+  const elsewhere = verticalRows.filter((r) => r.status !== 'revoked' && (r.ownerScopeId ?? null) !== null && r.ownerScopeId !== appRow.app_scope_id);
+  // Nothing declared and nothing owned by another scope: the tab is as it was, at no extra read.
+  if (!specs.some((s) => s.connect === 'app-scope') && elsewhere.length === 0) return lists;
+  const dash = await ctx.host.getScope(ctx.node.principal, ctx.node.tenantId, ctx.node.scopeId);
+  // Best effort, as the tab's other reads beside the connections are: a plane that cannot list the
+  // scopes leaves the cards as they were rather than failing the tab.
+  const read = await Promise.all([cp.listScopes(appRow.vertical_slug), allApps(dash)]).catch(() => null);
+  if (!read) return lists;
+  const [scopes, apps] = read;
+  const siblings = new Set(apps.filter((a) => a.vertical_slug === appRow.vertical_slug && a.app_scope_id !== appRow.app_scope_id).map((a) => a.app_scope_id));
+  const appScopes = new Map(
+    (scopes ?? []).filter((s) => s.id !== appRow.app_scope_id && !siblings.has(s.id) && isPrimaryScope(s)).map((s) => [s.id, s]),
+  );
+  const owned = elsewhere.filter((r) => appScopes.has(r.ownerScopeId!));
+  const listed = specs.filter((s) => s.connect === 'app-scope' || owned.some((r) => r.provider === s.provider));
+  if (listed.length === 0) return lists;
+  const details = await dash.invoke<boolean>('dashboard/may-manage-integrations', {});
+  let budget = PER_SPACE_ROWS_MAX;
+  for (const spec of listed) {
+    const mine = owned.filter((r) => r.provider === spec.provider).map((r) => ({ r, scope: appScopes.get(r.ownerScopeId!)! }));
+    const active = mine
+      .filter(({ scope }) => scope.status === 'active' || scope.status === 'provisioning')
+      .sort((a, b) => a.scope.name.localeCompare(b.scope.name) || (a.r.id < b.r.id ? -1 : 1));
+    const archived = new Set(mine.filter(({ scope }) => scope.status !== 'active' && scope.status !== 'provisioning').map(({ scope }) => scope.id)).size;
+    const shown = active.slice(0, budget);
+    budget -= shown.length;
+    const rows = await Promise.all(
+      shown.map(async ({ r, scope }): Promise<PerSpaceRow> => {
+        // A caller who may not manage integrations is told the active spaces' names and nothing more, so
+        // nothing is read for them: no mode, no state, no account, no folder.
+        if (!details) return { scopeId: scope.id, scopeName: reviewLine(scope.name) };
+        let state: PerSpaceRow['state'] = r.status === 'expired' ? 'not-usable' : 'usable';
+        let mode: string | null = null;
+        let folder: string | null = null;
+        if (state === 'usable' && spec.uploads) {
+          try {
+            const view = await cp.connectionBindingMode(r.id, scopeId.parse(scope.id), ctx.node.principal);
+            mode = view.mode;
+            folder = view.folder;
+          } catch (e) {
+            // A plane with uploads off, or a folder not bound, says nothing about the row: it stays as read.
+            const reason = e instanceof ControlPlaneError ? problemReasonOf(e.body) : undefined;
+            if (reason === 'source_presign_unsupported') state = 'reconnect-to-upload';
+            else if (reason === 'source_disconnected') state = 'not-usable';
+          }
+        }
+        const account = r.externalAccountRef ?? r.label;
+        return { scopeId: scope.id, scopeName: reviewLine(scope.name), mode, state, account: reviewLine(account), folder: folder === null ? null : reviewLine(folder) };
+      }),
+    );
+    lists.set(spec.provider, { declared: spec.connect === 'app-scope', details, rows, more: active.length - shown.length, ...(details ? { archived } : {}) });
+  }
+  return lists;
 }
 
 /**
@@ -4074,6 +4169,60 @@ async function disconnectTeamConnectionIn(ctx: TeamContext, wantedId: string) {
   await dash.invoke('dashboard/begin-connection', { provider: row.provider });
   await controlPlaneFor(c.env, node.tenantId, node.principal).revokeConnection(row.id);
   return { disconnected: row.id };
+}
+
+/**
+ * D-99: the share list of one of the team's own connections, as the Integrations page shows it. Gated on the
+ * in-scope `dashboard:manage-integrations` check, which names the person: that name is compared with who
+ * connected it, and only the holder is told they may add. Anyone else who may manage integrations sees the
+ * list and may take an app off it, as the plane allows; nobody is told who the holder is.
+ */
+async function connectionShareTargetIn(ctx: TeamContext, wantedId: string) {
+  const { c, node } = ctx;
+  const dash = await teamScope(ctx);
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) =>
+      r.id === wantedId &&
+      r.status !== 'revoked' &&
+      r.ownerScopeId === null &&
+      (Object.hasOwn(PROVIDERS, r.provider) || isVerticalConnectorProvider(r.provider)),
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
+  return { dash, row, principal, cp: controlPlaneFor(c.env, node.tenantId, node.principal), holder: principal === row.createdBy };
+}
+
+async function connectionShareViewIn(target: Awaited<ReturnType<typeof connectionShareTargetIn>>) {
+  const { dash, row, cp, holder } = target;
+  const [list, apps] = await Promise.all([cp.listConnectionShares(row.id), allApps(dash)]);
+  const names = new Map(apps.map((a) => [a.app_scope_id, a.name]));
+  const on = new Set(list.scopes.map((s) => s.scopeId as string));
+  return {
+    shares: list.scopes.map((s) => ({ scopeId: s.scopeId as string, name: names.get(s.scopeId) ?? s.scopeId, sharedAt: s.sharedAt })),
+    canShare: holder,
+    candidates: holder
+      ? apps
+          .filter((a) => a.vertical_slug === row.vertical && a.status === 'active' && !on.has(a.app_scope_id))
+          .map((a) => ({ scopeId: a.app_scope_id, name: a.name }))
+      : [],
+  };
+}
+
+async function connectionSharesIn(ctx: TeamContext, connectionId: string) {
+  return connectionShareViewIn(await connectionShareTargetIn(ctx, connectionId));
+}
+
+async function shareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  if (!target.holder) throw new HTTPException(403, { message: 'only the person who connected it may share it with another app' });
+  await target.cp.shareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
+}
+
+async function unshareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  await target.cp.unshareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
 }
 
 async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
@@ -7792,6 +7941,9 @@ const routeHandlers = {
   'dashboard/set-app-mail-in': async (ctx, { scopeId: app, action, allowlist }) => actOnAppMailInIn(ctx, app, { action, allowlist }),
   'dashboard/list-team-integrations': async (ctx) => teamIntegrationsIn(ctx),
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
+  'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
+  'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
+  'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),
   'dashboard/connect-app-integration': async (ctx, { scopeId: app, provider, secret, label }) =>
     connectAppIntegrationIn(ctx, app, provider, { secret, label }),
   'dashboard/disconnect-app-integration': async (ctx, { scopeId: app, provider }) =>

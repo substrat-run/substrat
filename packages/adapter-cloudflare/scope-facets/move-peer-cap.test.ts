@@ -91,7 +91,7 @@ describe("a named environment's peer cap moves with the scope (D-83, Track B)", 
     let copy: FacetMoveCopyProgress | undefined;
     const evicting: FacetMoveSide = {
       ...Object.fromEntries(
-        (['exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
+        (['exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges', 'applyLoadedChanges',
           'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy', 'loadMarker', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'scopeWorkState',
           'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply', 'noteFacetCopy'] as const).map((n) => [
           n,

@@ -50,6 +50,8 @@ describe('cf observability publicReads (D-86)', () => {
     expect(sql).toContain('FROM eg');
     expect(sql).toContain(`blob3 = '01TENANT'`);
     expect(sql).toContain(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    // The byte point of a connection's answer (#4315) is not a read: its verdict is on no list here.
+    expect(sql).not.toContain('connection');
     expect(sql).toContain("sum(double1 * if((blob2 = 'public-read' OR blob2 = 'capped'), _sample_interval, 0)) AS bytes");
     expect(sql).toContain(`INTERVAL '6' HOUR`);
     // Ranked as the combined view ranks, before the limit: a budget-only pair (no reads) is never cut

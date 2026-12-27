@@ -1434,8 +1434,11 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
     // change the old one stays live and unbound beside the new. Another scope's own is never listed.
     const boundOn = async (c: Connection) =>
       (await deps.host.admin.getConnectorState(c.id, verticalConnectorBindingKey(ctx.scopeId), { tenantId: c.tenantId })) != null;
-    const own = (await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: ctx.scopeId }))
-      .filter((c) => c.ownerScopeId === ctx.scopeId);
+    // One read for the scope's own and the tenant's, split here: the owner is checked on every row, so a
+    // directory that predates `ownerScopeOrTenant` and lists more still hands on only these two.
+    const usable = await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeOrTenant: ctx.scopeId });
+    const own = usable.filter((c) => c.ownerScopeId === ctx.scopeId);
+    const tenantOwned = usable.filter((c) => c.ownerScopeId === null);
     const boundOwn: Connection[] = [];
     for (const c of own) if (await boundOn(c)) boundOwn.push(c);
     // #3530 step 6: a scope that is not an install (the drain admits only an environment given
@@ -1449,8 +1452,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
       // refused in the same words, so the answer tells nothing about a connection the scope cannot use.
       let chosen = boundOwn.find((c) => c.id === named);
       if (!chosen && !ownOnly) {
-        const tenants = (await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null }))
-          .find((c) => c.id === named && c.ownerScopeId === null);
+        const tenants = tenantOwned.find((c) => c.id === named);
         if (tenants && (await boundOn(tenants))) chosen = tenants;
       }
       if (!chosen) {
@@ -1479,7 +1481,7 @@ export function verticalConnectorDispatchHandler(deps: VerticalConnectorDeps): P
           error: `no connection of this environment's own is bound to scope ${ctx.scopeId} for '${provider}', and an environment never uses the tenant's`,
         };
       }
-      const rows = await deps.host.admin.listConnections(deps.actor, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null });
+      const rows = tenantOwned;
       if (rows.length !== 1) {
         throw new Error(
           rows.length === 0

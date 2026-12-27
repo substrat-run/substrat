@@ -1,10 +1,17 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
+import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
+import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
+
+// CONTRACT_RUNTIME=workerd runs the same suite against `workerd serve` (one instance, no bucket) over the
+// config tools/local-env/capnp.mjs writes; the default is celld dev.
+const RUNTIME = process.env.CONTRACT_RUNTIME === 'workerd' ? 'workerd' : 'celld';
 
 // celld dev requires a nonzero port. Pick a free one for this test process.
 async function freePort() {
@@ -22,7 +29,10 @@ export default async function setup(project) {
   const token = crypto.randomUUID();
   const dir = mkdtempSync(join(tmpdir(), 'celld-contract-'));
   let child;
+  // If the run is cancelled before cleanup runs, the node's whole process group goes with it.
+  const unhook = killOnExit(() => { if (child?.pid && child.exitCode === null) process.kill(-child.pid, 'SIGKILL'); });
   const cleanup = async () => {
+    unhook();
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       // celld dev launches a node of its own. Stop both before removing their state.
       process.kill(-child.pid, 'SIGTERM');
@@ -53,11 +63,28 @@ export default async function setup(project) {
         },
       }],
     });
-    copyFileSync('celld/wrangler.json', join(dir, 'wrangler.json'));
-    writeFileSync(join(dir, '.dev.vars'), `TOKEN=${token}\n`);
-    child = spawn('celld', ['dev', dir, '--no-watch', '--port', String(port)], { detached: true });
+    if (RUNTIME === 'workerd') {
+      const wrangler = JSON.parse(readFileSync('celld/wrangler.json', 'utf8'));
+      const config = await writeCapnp(
+        {
+          compatibility_date: wrangler.compatibility_date,
+          vars: { ...wrangler.vars, TOKEN: token },
+          durable_objects: wrangler.durable_objects,
+          migrations: [{ new_sqlite_classes: wrangler.durable_objects.bindings.map((b) => b.class_name) }],
+        },
+        join(dir, 'config'),
+        { workerJs: readFileSync(join(dir, 'worker.js')) },
+      );
+      mkdirSync(join(dir, 'do-storage'));
+      // The listener is the config's `http` socket, moved to this process's free port.
+      child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do-storage')}`, '-s', `http=127.0.0.1:${port}`, config, 'config'], { detached: true });
+    } else {
+      copyFileSync('celld/wrangler.json', join(dir, 'wrangler.json'));
+      writeFileSync(join(dir, '.dev.vars'), `TOKEN=${token}\n`);
+      child = spawn('celld', ['dev', dir, '--no-watch', '--port', String(port)], { detached: true });
+    }
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('celld did not start within 30s')), 30_000);
+      const timer = setTimeout(() => reject(new Error(`${RUNTIME} did not start within 30s`)), 30_000);
       const fail = (error) => {
         clearTimeout(timer);
         reject(error);
@@ -76,12 +103,16 @@ export default async function setup(project) {
         });
       }
       child.once('error', fail);
-      child.once('exit', (code) => fail(new Error(`celld exited with code ${code}`)));
+      child.once('exit', (code) => fail(new Error(`${RUNTIME} exited with code ${code}`)));
     });
     project.provide('celld', { url, token });
     return cleanup;
   } catch (error) {
     await cleanup();
-    throw error;
+    // Vitest's stack-mapping fails on an error thrown from here and prints "code.charCodeAt is not a function"
+    // in its place; a message with no stack is printed as written.
+    const failure = new Error(error instanceof Error ? error.message : String(error));
+    failure.stack = failure.message;
+    throw failure;
   }
 }

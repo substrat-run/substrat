@@ -43,28 +43,100 @@ export const DEPENDENT_ERASURES_DDL = `
   CREATE INDEX IF NOT EXISTS _substrat_dependent_erasures_due ON _substrat_dependent_erasures (next_at);
 `;
 
+/**
+ * A ledger of owed erasures: a table of rows keyed by `key`, each carrying `carried` beside the
+ * columns every ledger has (`attempts`, `next_at`, `last_error`, `first_at`), with an index on
+ * `next_at`. The dependents' ledger is one; the subject erasures the platform owes
+ * (`owed-erasure.ts`) are the other. Both are written, retried and settled by the same statements.
+ */
+export interface OwedLedger {
+  table: string;
+  key: readonly string[];
+  carried: readonly string[];
+}
+
+/** The statements of one ledger, each taking its parameters in the order the comment names. */
+export interface OwedLedgerSql {
+  /** Keep (or move on) an owed erasure: key, carried, attempts, next_at, last_error, first_at. */
+  owe: string;
+  /**
+   * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
+   * happens after: key, carried, next_at, first_at. Zero attempts. A row already owed keeps its
+   * attempts and its next try.
+   */
+  hold: string;
+  /** Settle an owed erasure that answered: key. */
+  settle: string;
+  /** The owed erasures due at `now`, oldest due first: now, limit. */
+  due: string;
+  /**
+   * One tenant's owed erasures due at `now`, oldest due first: tenant, now, limit. Read on the key's
+   * tenant prefix, so it needs no index of its own. With a `now` far ahead it answers the earliest.
+   */
+  dueOf: string;
+  /** One owed erasure: key. */
+  row: string;
+  /**
+   * Claim a due row for one try: count the try (`attempts + 1`) and move its `next_at` to that try's
+   * rung, only while it still holds the `next_at` the starter read. Answers the row when claimed,
+   * nothing when another starter (or a request's own try) moved it first: until, key, next_at read.
+   * The try's own record must know it was claimed, or it counts the try twice.
+   */
+  claim: string;
+}
+
+/** The statements of `ledger`. */
+export function owedLedgerSql(ledger: OwedLedger): OwedLedgerSql {
+  const columns = [...ledger.key, ...ledger.carried, 'attempts', 'next_at', 'last_error', 'first_at'];
+  const keyList = ledger.key.join(', ');
+  const marks = (n: number) => Array.from({ length: n }, () => '?').join(', ');
+  const fields = ledger.key.length + ledger.carried.length;
+  const keyed = ledger.key.map((k) => `${k} = ?`).join(' AND ');
+  return {
+    owe: `INSERT INTO ${ledger.table}
+  (${columns.join(', ')}) VALUES (${marks(columns.length)})
+  ON CONFLICT (${keyList}) DO UPDATE SET
+    ${[...ledger.carried, 'attempts', 'next_at', 'last_error'].map((c) => `${c} = excluded.${c}`).join(', ')}`,
+    hold: `INSERT INTO ${ledger.table}
+  (${columns.join(', ')}) VALUES (${marks(fields)}, 0, ?, 'not asked yet', ?)
+  ON CONFLICT (${keyList}) DO NOTHING`,
+    settle: `DELETE FROM ${ledger.table} WHERE ${keyed}`,
+    due: `SELECT ${columns.join(', ')}
+  FROM ${ledger.table} WHERE next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
+    dueOf: `SELECT ${columns.join(', ')}
+  FROM ${ledger.table} WHERE tenant_id = ? AND next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
+    row: `SELECT ${columns.join(', ')} FROM ${ledger.table} WHERE ${keyed}`,
+    claim: `UPDATE ${ledger.table} SET next_at = ?, attempts = attempts + 1 WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
+  };
+}
+
+/** The dependents' ledger: tenant, erased subject, dependent scope; the dependent's app beside it. */
+export const DEPENDENT_ERASURES_LEDGER: OwedLedger = {
+  table: DEPENDENT_ERASURES_TABLE,
+  key: ['tenant_id', 'subject_id', 'scope_id'],
+  carried: ['vertical'],
+};
+const DEPENDENT_SQL = owedLedgerSql(DEPENDENT_ERASURES_LEDGER);
+
 /** Keep (or move on) an owed erasure: tenant, subject, scope, vertical, attempts, next_at, last_error, first_at. */
-export const DEPENDENT_ERASURE_OWE_SQL = `INSERT INTO _substrat_dependent_erasures
-  (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT (tenant_id, subject_id, scope_id) DO UPDATE SET
-    vertical = excluded.vertical, attempts = excluded.attempts, next_at = excluded.next_at, last_error = excluded.last_error`;
+export const DEPENDENT_ERASURE_OWE_SQL = DEPENDENT_SQL.owe;
 
 /**
  * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
  * happens after: tenant, subject, scope, vertical, next_at (now), first_at (now). Zero attempts. A
  * row already owed keeps its attempts and its next try.
  */
-export const DEPENDENT_ERASURE_HOLD_SQL = `INSERT INTO _substrat_dependent_erasures
-  (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at) VALUES (?, ?, ?, ?, 0, ?, 'not asked yet', ?)
-  ON CONFLICT (tenant_id, subject_id, scope_id) DO NOTHING`;
+export const DEPENDENT_ERASURE_HOLD_SQL = DEPENDENT_SQL.hold;
 
 /** Settle an owed erasure the door answered: tenant, subject, scope. */
-export const DEPENDENT_ERASURE_SETTLE_SQL =
-  'DELETE FROM _substrat_dependent_erasures WHERE tenant_id = ? AND subject_id = ? AND scope_id = ?';
+export const DEPENDENT_ERASURE_SETTLE_SQL = DEPENDENT_SQL.settle;
 
 /** The owed erasures due at `now`, oldest due first: now, limit. */
-export const DEPENDENT_ERASURE_DUE_SQL = `SELECT tenant_id, subject_id, scope_id, vertical, attempts
-  FROM _substrat_dependent_erasures WHERE next_at <= ? ORDER BY next_at, tenant_id, subject_id, scope_id LIMIT ?`;
+export const DEPENDENT_ERASURE_DUE_SQL = DEPENDENT_SQL.due;
+
+/** The dependents a tenant is owed, oldest first: tenant. */
+export const DEPENDENT_ERASURE_LIST_SQL = `SELECT tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at
+  FROM ${DEPENDENT_ERASURES_TABLE} WHERE tenant_id = ? ORDER BY first_at, subject_id, scope_id`;
 
 /** The first retry, and how the wait grows: doubled per attempt, from the scheduled pass's own period. */
 export const DEPENDENT_ERASURE_RETRY_MS = 15 * 60_000;
@@ -73,7 +145,8 @@ export const DEPENDENT_ERASURE_RETRY_MAX_MS = 24 * 60 * 60_000;
 /** How many owed erasures one scheduled pass asks about, at most. */
 export const DEPENDENT_ERASURE_PASS_MAX = 50;
 /** An error's reason is kept to this many characters on a receipt and in the ledger. */
-const ERROR_MAX = 300;
+export const OWED_ERASURE_ERROR_MAX = 300;
+const ERROR_MAX = OWED_ERASURE_ERROR_MAX;
 
 /** When an erasure owed after `attempts` tries is next asked about. */
 export function nextDependentErasureAt(now: string, attempts: number): string {

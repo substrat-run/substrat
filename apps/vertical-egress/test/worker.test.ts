@@ -476,6 +476,67 @@ describe("the address a connection's customer typed in (#4846)", () => {
   });
 });
 
+describe("the bytes a connection's answer carried", () => {
+  const HOST = 'storage.example.com';
+  const policy: OutboundPolicy = { slug: 'acme', tenant: 't1', hosts: ['api.example.com'], scope: 's1', calls: [], primary: true, connectionHost: HOST };
+  const answered = async (upstream: () => Response, read: (res: Response) => Promise<unknown>) => {
+    vi.stubGlobal('fetch', vi.fn(async () => upstream()));
+    const points: { blobs: string[]; doubles?: number[] }[] = [];
+    const env = envWith({ SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net', OUTBOUND_POLICY: policy, ANALYTICS: meterInto(points) });
+    const res = await worker.fetch(new Request(`https://${HOST}/k`), env);
+    await read(res);
+    return points.filter((p) => p.blobs[1] === 'connection-bytes').map((p) => p.doubles);
+  };
+  const chunked = (parts: string[], then?: 'fail') => () => {
+    const rest = [...parts];
+    return new Response(new ReadableStream<Uint8Array>({
+      pull(c) {
+        const next = rest.shift();
+        if (next !== undefined) c.enqueue(new TextEncoder().encode(next));
+        else if (then === 'fail') c.error(new Error('reset'));
+        else c.close();
+      },
+    }, { highWaterMark: 0 }));
+  };
+
+  it('is counted once, when the body has been read to its end, and the body is unchanged', async () => {
+    let text = '';
+    expect(await answered(chunked(['abc', 'defg']), async (r) => { text = await r.text(); })).toEqual([[7]]);
+    expect(text).toBe('abcdefg');
+  });
+
+  it('counts what went through when the read breaks, and when the app stops reading', async () => {
+    expect(await answered(chunked(['abc', 'de'], 'fail'), (r) => r.text().catch(() => null))).toEqual([[5]]);
+    expect(await answered(chunked(['abcd', 'efgh']), async (r) => { const rd = r.body!.getReader(); await rd.read(); await rd.cancel('enough'); })).toEqual([[4]]);
+  });
+
+  it('holds nothing ahead of a slow app, and an app that stops reading cancels the host', async () => {
+    let pulled = 0;
+    const cancelled: unknown[] = [];
+    const upstream = () => new Response(new ReadableStream<Uint8Array>({
+      pull(c) { pulled += 1; c.enqueue(new Uint8Array(1024)); },
+      cancel(reason) { cancelled.push(reason); },
+    }, { highWaterMark: 0 }));
+    const counted = await answered(upstream, async (r) => {
+      const rd = r.body!.getReader();
+      await rd.read();
+      // The app is slow: nothing reads for a while, and the host is not read ahead of it.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pulled).toBeLessThanOrEqual(3);
+      await rd.cancel('enough');
+    });
+    expect(cancelled).toEqual(['enough']);
+    expect(counted.length).toBe(1);
+    expect(counted[0]![0]).toBeLessThanOrEqual(3 * 1024);
+  });
+
+  it('writes nothing for an answer with no body, or for one never read', async () => {
+    expect(await answered(() => new Response(null, { status: 204 }), (r) => r.text())).toEqual([]);
+    expect(await answered(chunked([]), (r) => r.text())).toEqual([]);
+    expect(await answered(chunked(['abc']), async () => {})).toEqual([]);
+  });
+});
+
 describe('a non-primary scope reaches no third party (#2005)', () => {
   const policy = (primary: boolean | undefined, hosts: string[] | null = ['api.scrive.com']): OutboundPolicy => ({
     slug: 'acme-crm',

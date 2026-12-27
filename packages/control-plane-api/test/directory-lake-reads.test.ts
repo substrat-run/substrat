@@ -201,23 +201,23 @@ describe('the reads switch (K-70)', () => {
 describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
     const projection = 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)';
-    expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
-      allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'],
+    expect(prunableDirectoryDatasets(['admin_log', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
+      allowed: ['model_usage', 'cost_days', 'access_log'],
       refused: [{ dataset: 'admin_log', reason: projection }],
     });
     // The access log has no history reader to wait for, so reads off do not hold its window (#3481).
-    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'off')).toEqual({
+    expect(prunableDirectoryDatasets(['model_usage', 'access_log'], 'off')).toEqual({
       allowed: ['access_log'],
-      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off for it, not on' }],
+      refused: [{ dataset: 'model_usage', reason: 'DIRECTORY_LAKE_READS is off for it, not on' }],
     });
     // Read data set by data set, each is judged by its own mode.
-    expect(prunableDirectoryDatasets(['ops_failures', 'model_usage'], parseDirectoryLakeReads('ops_failures:on, model_usage:compare'))).toEqual({
-      allowed: ['ops_failures'],
+    expect(prunableDirectoryDatasets(['request_days', 'model_usage'], parseDirectoryLakeReads('request_days:on, model_usage:compare'))).toEqual({
+      allowed: ['request_days'],
       refused: [{ dataset: 'model_usage', reason: 'DIRECTORY_LAKE_READS is compare for it, not on' }],
     });
     // `all` does not name the access log, so a switch set to it before this PR prunes no access row.
-    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'on', true)).toEqual({
-      allowed: ['sweep_runs'],
+    expect(prunableDirectoryDatasets(['cost_days', 'access_log'], 'on', true)).toEqual({
+      allowed: ['cost_days'],
       refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
     });
   });
@@ -234,7 +234,19 @@ describe('which data sets the prune may take (K-70)', () => {
     // empty), so it is allowed, and the kernel's archive check is what still stands before the prune.
     expect(ADMIN_LOG_RECORD_READERS).toEqual([]);
     expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toBe('allowed');
-    expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['admin_log', 'sweep_runs']);
+    expect(prunableDirectoryDatasets(['admin_log', 'cost_days'], 'on', false, ready).allowed).toEqual(['admin_log', 'cost_days']);
+  });
+
+  it('refuses the ops failures and the sweep runs whoever names them, saying why, since their lake rows leave out the text (#3481)', () => {
+    // A switch that already names one, with everything else set as for a data set the prune takes.
+    for (const all of [false, true]) {
+      const { allowed, refused } = prunableDirectoryDatasets(['ops_failures', 'sweep_runs', 'cost_days'], 'on', all);
+      expect(allowed).toEqual(['cost_days']);
+      expect(refused).toEqual([
+        { dataset: 'ops_failures', reason: expect.stringMatching(/^its message and reference never reach the lake, .*access log.*2026-12-08.*keeps every ops_failures row/) },
+        { dataset: 'sweep_runs', reason: expect.stringMatching(/^its error never reaches the lake, .*keeps every sweep_runs row/) },
+      ]);
+    }
   });
 
   it('reads the admin window as off unless it is a whole number of days no shorter than the default window', () => {
@@ -260,12 +272,12 @@ describe('the lake retention a prune requires (K-70)', () => {
 
   it('refuses every prune unless the declared retention is none or outlasts the window by 30 days', () => {
     const ready = { archive: true, windowDays: 397 };
-    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures') =>
+    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures' | 'model_usage') =>
       prunableUnguarded([dataset], 'on', false, ready, parseDirectoryLakeRetention(retention)).refused[0]?.reason ?? 'allowed';
     expect(judge(undefined, 'ops_failures')).toMatch(/retention is not declared/);
     expect(judge('banana', 'ops_failures')).toMatch(/not read as none/);
     expect(judge('34', 'ops_failures')).toMatch(/declared to keep 34 days, less than this window \(35\) plus 30/);
-    expect(judge('65', 'ops_failures')).toBe('allowed');
+    expect(judge('65', 'model_usage')).toBe('allowed');
     // The admin log is held to its own, longer window.
     expect(judge('426', 'admin_log')).toMatch(/less than this window \(397\) plus 30/);
     expect(judge('427', 'admin_log')).toBe('allowed');

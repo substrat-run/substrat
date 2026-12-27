@@ -4,8 +4,9 @@ export {
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
   servingCeilingOf,
+  wholeCopySinceArchive,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export type { ControlPlaneApi, ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
 export {
   SERVING_CEILING_USD_DEFAULT,
   SERVING_CEILING_WARN_SHARE,
@@ -65,6 +66,7 @@ export {
   CONNECT_STATE_KEY_MIN_LENGTH,
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
+export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -252,15 +254,21 @@ export {
   INTENT_DRAIN_NET_SETTING,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   SCOPE_DUE_NOTE_TIMEOUT_MS,
+  SCOPE_DUE_UNSETTLEABLE_AT,
+  scopeDueLate,
   scopeDueOf,
   scopeScriptKey,
   unreachedRowFate,
+  walkedWakeOf,
   type IntentDrainNet,
   type IntentDrainNetComparison,
+  type IntentDrainNetMissed,
+  type IntentDrainNetMissedWhy,
   type ScopeDue,
   type ScopeDueIndex,
   type ScopeDueRef,

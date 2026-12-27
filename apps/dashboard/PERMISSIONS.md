@@ -106,6 +106,7 @@ shapes.
 | `dashboard/list-members` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/mark-app-active` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/mark-app-failed` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
+| `dashboard/may-manage-integrations` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/mint-connect-link` | `dashboard:manage-integrations` | the scope | `@substrat-run/dashboard` |
 | `dashboard/my-role` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/pending-install` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |

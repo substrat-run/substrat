@@ -102,12 +102,13 @@ export function noteScheduleDue(
  * what moves a schedule onto the form (NULL → `'none'`), which is why it is a run that does it and
  * never a write: only a run has looked at all of the work.
  *
- * Every run clears it, whoever invoked the operation: whatever ran it ran over the work.
+ * Every run clears it, whoever invoked the operation: whatever ran it ran over the work. A row that
+ * already holds nothing due is left alone, so a run that finds nothing writes nothing here.
  */
 export function consumeScheduleDue(sql: ScopedSql, operation: string): void {
   sql.exec(
     `INSERT INTO _substrat_schedule_state (kind, schedule_op, due_at) VALUES ('schedule', ?, ?)
-     ON CONFLICT(kind, schedule_op) DO UPDATE SET due_at = excluded.due_at`,
+     ON CONFLICT(kind, schedule_op) DO UPDATE SET due_at = excluded.due_at WHERE due_at IS NOT excluded.due_at`,
     [operation, SCHEDULE_DUE_NONE],
   );
 }

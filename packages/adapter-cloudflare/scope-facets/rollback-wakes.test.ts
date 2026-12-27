@@ -243,8 +243,8 @@ it('lets an erasure take the scope from a paused wake and wipe its copy, and the
 it('pauses a wake whose budget ended after its hold began only once the hold has ended, and ends the hold as it pauses', async () => {
   const { t, s } = await movedScope(routed, e.OBJECT_SCOPE);
   let { fence, progress } = await pausedWake(t, s);
-  // Wakes until every page is staged: the next boundary is the first change batch.
-  while (progress.cursor !== null) {
+  // Wakes until the load's rows are in: the next round catches up, and holds the calls from there.
+  while (!progress.rowsIn) {
     progress = await copyAndSeal({
       scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence, maxBytes: 512, resume: progress, keepCopying: () => false,
     }).then(() => expect.unreachable('sealed'), (err: unknown) => (err instanceof FacetMovePaused ? err.progress : Promise.reject(err)));
@@ -256,7 +256,7 @@ it('pauses a wake whose budget ended after its hold began only once the hold has
     holdCalls: async (id, ms) => (calls.push('hold'), from.holdCalls!(id, ms)),
     releaseCalls: async (id) => (calls.push('release'), from.releaseCalls!(id)),
   };
-  // A try that copied again holds the calls from the last page; the hold's bound is a moment here.
+  // A try that copied again holds the calls from the first round that catches up; the hold's bound is a moment here.
   const paused = await copyAndSeal({
     scopeId: s, tenantId: t, from: watched, to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence, maxBytes: 512,
     resume: { ...progress, restarts: 1 }, keepCopying: () => false, holdCallsMs: 1,

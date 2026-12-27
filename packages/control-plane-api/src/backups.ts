@@ -91,6 +91,25 @@ export interface StoredScopeBackup {
   storePage(store: Pick<ScopeBackupStoreEntries, 'stageId'>, seq: number): Promise<ScopeDumpPageTable[]>;
 }
 
+/**
+ * A copy that was written and did not read back as it was written (#4698): an entry missing, changed or
+ * unreadable, or a manifest unlike the one filed. Thrown by a store's `commit`; the copy is not kept.
+ */
+export class CopyUnverified extends Error {
+  constructor(readonly what: string) {
+    super(`the copy did not read back as it was written: ${what}`);
+    this.name = 'CopyUnverified';
+  }
+}
+
+/** A copy a retirement relies on that is too large to read back inside one commit: it was not checked, so it is not relied on. */
+export class CopyReadBackOverBudget extends Error {
+  constructor(readonly entries: number, readonly max: number) {
+    super(`the copy holds ${entries} entries, more than the ${max} that can be read back in one step, so it was not checked`);
+    this.name = 'CopyReadBackOverBudget';
+  }
+}
+
 /** Per stage id: the entries written in order from 0, and their bytes. */
 export type ScopeBackupWritten = Record<string, { entries: number; bytes: number }>;
 
@@ -114,7 +133,12 @@ export interface ScopeBackupWriter {
    * return its metadata. Durable before it returns: the reap's whole guarantee is that this resolved
    * before any byte was wiped.
    */
-  commit(input: { stageId: string; entries: number; tables: number; storeEntries: readonly ScopeBackupStoreEntries[] }): Promise<ScopeBackup>;
+  commit(input: { stageId: string; entries: number; tables: number; storeEntries: readonly ScopeBackupStoreEntries[]; verified?: true }): Promise<ScopeBackup>;
+  /**
+   * Read `limit` of the entries a commit would name, from `from`, as the commit reads them back, and answer where it got
+   * to: a copy job reads a large copy in steps of its own, then commits with `verified`. Rejects as `verify` does.
+   */
+  readBack?(input: { stageId: string; entries: number; storeEntries: readonly ScopeBackupStoreEntries[] }, window: { from: number; limit: number }): Promise<{ next: number; total: number }>;
 }
 
 export interface ScopeBackupStore {
@@ -123,8 +147,17 @@ export interface ScopeBackupStore {
    * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).
    * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
    * even a copy that never finished goes then. Without it the copy is kept while its scope lives.
+   * `erasureEpoch`: the scope's erasure epoch, read before the copy's first page and kept in its manifest.
+   * `readBack` (#4698): the copy is one a retirement relies on, so its `commit` reads every entry and the manifest back
+   * and refuses one that does not match what was written. An ordinary backup does not, and makes no read.
    */
-  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string }): ScopeBackupWriter;
+  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number; readBack?: boolean }): ScopeBackupWriter;
+  /**
+   * Read one held copy back as `begin({ readBack: true })` does at its commit: every entry against the digest stored with
+   * it. Rejects with `CopyUnverified` (or `CopyReadBackOverBudget`) when it does not match, and for a copy with no digests.
+   * Absent on a store that cannot: a copy of it is never stood in for a retirement's own.
+   */
+  verify?(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<void>;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */

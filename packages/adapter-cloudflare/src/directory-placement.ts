@@ -211,6 +211,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not in the rfc (K-63, #3624, after it)',
     ambiguous: 'An erasure owed to a dependent scope of the erased person’s tenant: both scopes are that tenant’s, so D.',
   },
+  _substrat_owed_erasures: {
+    to: 'tenant',
+    rfc: 'not covered (#37, after the RFC)',
+    ambiguous:
+      'A subject erasure the platform owes at one of the tenant’s scopes, until every copy has answered: D, beside the dependents’ ' +
+      'ledger. Never mirrored and in no cut-over family yet: each try is written with its admin row in one unit, so it moves to the ' +
+      'tenant’s object with the admin log’s writer (step 3f, B5), never before. It holds only what is owed, so it does not grow with time.',
+  },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
   _substrat_membership_copies: {
     to: 'tenant',

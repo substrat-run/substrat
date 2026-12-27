@@ -76,14 +76,18 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(redact).redactSubjectLocal(s, 'person-b')).rejects.toThrow(FINALLY);
     await host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a');
     // A rewind to another bookmark, or forced; the signed one gets past the supervisor, to the facet's
-    // own refusal of a bookmark it never recorded before a migration.
+    // own refusal: of a rewind across the erasure just made (#37), which it judges before the bookmark.
     const rewind = await signed(t, s, post('/internal/rewind', { scopeId: s, bookmark: 'bm-1', force: false, tenantId: t }));
     // Each a definite refusal (`REWIND_REFUSED`), so the host drops the switch-hold claim it wrote for it.
     const definite = (refusal: RegExp) => new RegExp(`^rewind refused: .*${refusal.source}`);
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(definite(FINALLY));
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(definite(FINALLY));
     await expect(host.withPlatformProof(null).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(definite(FOR_NOW));
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/^rewind refused: a subject erasure reached this scope/);
+    // On a scope with no erasure, the same signed rewind meets the facet's refusal of a bookmark it never recorded.
+    const clean = await freshScope();
+    const cleanRewind = await signed(clean.t, clean.s, post('/internal/rewind', { scopeId: clean.s, bookmark: 'bm-1', force: false, tenantId: clean.t }));
+    await expect(host.withPlatformProof(cleanRewind).rewindScopeLocal(clean.s, 'bm-1', { tenantId: clean.t })).rejects.toThrow(/rewind refused: unknown bookmark/);
     // A restore's dump travels once, in the signed body: a call that carries a dump of its own (the
     // app's code asking the supervisor itself) is refused; the host's, which leaves it out, loads the signed one.
     const tables = await host.withPlatformProof(await signed(t, s, exportCall(s))).exportScopeLocal(s);
@@ -184,7 +188,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(null).exportAttachmentTextPageLocal(s, null)).rejects.toThrow(FOR_NOW);
     const proof = await signed(t, s, read(null));
     await expect(host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, 'other')).rejects.toThrow(FINALLY);
-    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null });
+    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null, followed: true });
     // The take is held to its signed rows and fence: other rows, or another `last`, are refused before the nonce is spent.
     const take = await signed(t, s, post('/internal/attachment-text', { scopeId: s, rows: [], first: true, last: true }));
     await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: false })).rejects.toThrow(FINALLY);

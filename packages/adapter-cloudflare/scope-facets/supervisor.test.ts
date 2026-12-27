@@ -154,8 +154,10 @@ describe('a scope served by its supervisor (Track B)', () => {
     const side = await supervisorSide(s);
     expect(side.tables).toEqual([SUPERVISOR_MARKER_TABLE]);
     expect(side.record.tenant).toBe(t);
-    // Nothing wanted a wake, and no call is in flight: the pre-arm was released.
-    expect(side.alarm).toBeNull();
+    // Nothing wanted a wake: the pre-arm stays until the wake it set has run, which clears it.
+    expect(side.alarm).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+    expect(await runDurableObjectAlarm(stub(s) as DurableObjectStub)).toBe(true);
+    expect((await supervisorSide(s)).alarm).toBeNull();
     expect((await stub(s).probe()).tables).toEqual(expect.arrayContaining(['fixture_notes', '_substrat_outbox']));
   });
 
@@ -180,6 +182,9 @@ describe('a scope served by its supervisor (Track B)', () => {
     expect((await supervisorSide(s)).alarm).not.toBeNull();
     await stub(s).release();
     await holding;
+    // Settling never takes the alarm back: the wake it set runs, and clears it.
+    expect((await supervisorSide(s)).alarm).not.toBeNull();
+    expect(await runDurableObjectAlarm(stub(s) as DurableObjectStub)).toBe(true);
     expect((await supervisorSide(s)).alarm).toBeNull();
   });
 

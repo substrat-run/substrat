@@ -12,7 +12,7 @@ description: "Scoped, synchronous presigned reads and uploads for file-source it
 > [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). What is
 > decided and what is built is there, and only there.
 
-**Status: accepted on 2026-12-24, and building: the read half is built behind a switch that is off.** The owner
+**Status: accepted on 2026-12-24, and built in small PRs, each half off unless its switch (`SOURCE_ITEM_PRESIGN`, `SOURCE_ITEM_UPLOAD`) is on: reads, uploads signed by the platform, the tenant's read or read-write choice per folder, the abort of open uploads, the caps, the folder check and the question before a folder is connected (§13 to §24). What is still missing is §25.** The owner
 answered §11's five questions as recommended, with three changes written into the text below:
 multipart parts are **16 MiB**, not 64 (§5.2); the platform **never deletes an object it cannot prove
 it wrote** (§5.8, §5.11); and §4.17 says how files that are already connected become searchable. §13
@@ -1285,7 +1285,7 @@ first.**
    - Names the versions of `@substrat-run/contracts` and `@substrat-run/vertical-host` an app needs for
      reads.
 
-**Uploads** (built behind a switch; turned on for a customer only as §11 Q2 is answered)
+**Uploads** (steps 8 to 14, built in §16 to §22)
 
 8. **Contracts for uploads**, `[CHECKPOINT]` for the binding's stored mode. Upload schemas,
    `ProviderUploadLimits`, `upload` and `conditionalCreate`, the mode, and the upload reasons.
@@ -1315,7 +1315,7 @@ first.**
 14. **Upload documentation.** The CORS rule for uploads (the exposed `ETag` recommended, not required),
     the lifecycle rule, and the versions an app needs for uploads.
 
-## 13. What the first build PR made (reads, behind a switch that is off)
+## 13. What the first build PR made (reads)
 
 Part of #4315. **Built**, off unless `SOURCE_ITEM_PRESIGN=on`: off, the
 control plane's `/internal/connections/presign` answers 404:
@@ -1342,12 +1342,12 @@ control plane's `/internal/connections/presign` answers 404:
   mismatch is;
 - `x-id=GetObject` is admitted on a read and every SDK checksum parameter is refused (§4.6).
 
-**Not built, and what holds meanwhile:**
-- **Header verification** (§4.9): built by the second PR (§14).
+**Built since this PR:**
+- **Header verification** (§4.9): by the second PR (§14).
 - **`process`** (§4.11), **per-install caps** (§4.14), **the MCP-surface mark** on a mint and the
-  **documentation** (§12 step 7): built by the third PR (§15). The presign relay no longer answers a
+  **documentation** (§12 step 7): by the third PR (§15). The presign relay no longer answers a
   `process` audience: it refuses one;
-- **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
+- **uploads**, all of §5: by §16 to §22, the contract shaped to take them beside reads.
 
 ## 14. What the second build PR made (the header check)
 
@@ -1429,10 +1429,10 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
   before any is counted, so the install's hour can pass its line by as many calls as are in flight at
   once, each counted against its person's share.
 
-**Not built, and what holds meanwhile:**
-- **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
-  requests are counted as a sweep's are, and its bytes are not;
-- **uploads**, all of §5, built by another worker.
+**Not built:** the **bytes on the egress worker's `connection` verdict** for metering `process` calls
+(§4.14): a call's requests are counted as a sweep's are, and its bytes are not (§25).
+
+**Built since this PR:** **uploads**, all of §5, by §16 to §22.
 
 **Before the switch goes on** (the docs page lists the same): every app that mints declares the minting
 operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
@@ -1479,11 +1479,11 @@ platform signs.
 - **An unknown session id** is refused `source_upload_refused`, and an ended or expired one
   `source_upload_expired`.
 
-**Not built, and what holds meanwhile:** the upload roles on `ConnectorDefinition` and the call
-contract, the relay paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, the next
-PR); the tenant's door to choose `read-write` (until it exists, every folder is `read`); the abort on
-revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
-MCP mark; and platform signing, which §11 Q2 requires before uploads reach any customer.
+**Built since this PR:** the upload roles on `ConnectorDefinition` and the call contract, the relay
+paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, §17); platform signing, which
+§11 Q2 requires (§18); the tenant's door to choose `read-write` (§19); the abort on revoke, unbind and
+the switch to `read` (step 13, §20); the documentation (step 14), the per-install caps and the MCP mark
+for uploads (§21).
 
 ## 17. What the fifth build PR made (the upload roles, the relay, landing and clean-up, §12 steps 10 to 12)
 
@@ -1559,12 +1559,12 @@ exists, because every folder reads as `read`.
   platform's own signer builds the canonical request (step 1 of the proposal below): it signs `PUT` for
   a part or a single upload, and nothing else.
 
-**Not built, and what holds meanwhile:** the tenant's door to choose `read-write`, with the window a
-server without conditional writes leaves stated on the connection's page (§11 Q3, Q4); the abort on
-revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
-MCP mark; and platform signing, proposed below.
+**Built since this PR:** the tenant's door to choose `read-write`, with the window a server without
+conditional writes leaves stated on the connection's page (§11 Q3, Q4; §19); the abort on revoke,
+unbind and the switch to `read` (step 13; §20); the documentation (step 14), the per-install caps and
+the MCP mark for uploads (§21); and platform signing, as proposed below (§18).
 
-**What platform signing needs (a proposal, not built; §11 Q2).** Signing alone is not enough: SigV4
+**What platform signing needs (the proposal below was built by §18; §11 Q2).** Signing alone is not enough: SigV4
 signs every request with the secret, so the five calls an upload makes besides its part links (`HEAD`,
 CreateMultipartUpload, ListParts, CompleteMultipartUpload, AbortMultipartUpload) need the secret too,
 and the platform's credential injection, which sets a header, cannot compute a signature. So the platform
@@ -1654,7 +1654,7 @@ or sent. No new binding, entrypoint or deploy step.
   and finds the secret in no log line, problem, use, settle event, landed row, state, link or request,
   except as HMAC input.
 
-**Not built, and what holds meanwhile:** reads stay with the connector. A connector whose uploads the
+**Not built:** reads stay with the connector (§25). A connector whose uploads the
 platform signs still holds a second key in its own code: it signs its read links with it, and its
 sweep, `presign-sample` and `process` list and read the bucket with it. **Moving the read links** to the
 platform's signer needs no change to the signer (it takes a `GET`, and a read link adds only its
@@ -1727,8 +1727,8 @@ the share list and the connection's `createdBy` are what D-99 already keeps. A t
 not on a share list (an `every-install` landing) and a scope's own connection keep the scope's key as
 the rule. (§20 changes that for the landing: only a scope's own connection keeps it.)
 
-**Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
-documentation (step 14), and platform signing (§11 Q2).
+**Built since this PR:** the abort itself (step 13, §20), the caps and the MCP mark on uploads and the
+upload documentation (step 14, §21), and platform signing (§11 Q2, §18).
 
 ## 20. What the abort-on-revoke PR made (§12 step 13)
 
@@ -1884,8 +1884,8 @@ the app itself. **Built:**
   before the rollback and never replaced counts again after a later roll forward, though a key may have
   changed in between.
 
-**Not built here:** the dashboard's list of every scope's folders; the question at a connection's first bind;
-a choice inside a consent round. The door and the relay still build keys under `fileSourceRoot`, as before.
+**Not built here:** the dashboard's list of every scope's folders and a choice inside a consent round (§25);
+the question at a connection's first bind was built by §24. The door and the relay still build keys under `fileSourceRoot`, as before.
 
 ## 23. What the folder check at completion made (§5.3)
 
@@ -1937,3 +1937,15 @@ app that sends `bindOptions`. **Built:**
 - **Release order:** the control plane first, then the kernel release that sends the field.
 - **Turning it back:** the switch off asks nothing and adopts nothing; the code before this release never reads
   `vc:mode-pending:*`, so a waiting choice is never adopted.
+
+## 25. What is missing
+
+Of #4315, once §13 to §24 are built. Each is its own piece of work and none is needed for an app to read from or
+upload to a customer's storage.
+
+- **The dashboard's list of every scope's folders** (§22), for a person who holds several. Medium.
+- **A choice inside a consent round** (§22): a connector connected by its consent round keeps a token half and a typed
+  half, and its typed form offers no upload. Large, and only for providers that have a round.
+- **Bytes on a `process` call** (§4.14, §15): the call's requests are counted, its bytes are not. Small.
+- **Moving the read links to the platform's signer** (§18): removes the read-link signing from the connector's code
+  and leaves the connector's key in place for the sweep, the sample and `process`. Small, and the owner decides (§18).

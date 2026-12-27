@@ -34,6 +34,7 @@ import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStr
 import { relativeTime, untilTime } from '../lib/format';
 import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
+import { ConnectionShares } from './ConnectionShares';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
 /**
@@ -1504,6 +1505,76 @@ function FleetRows({
   );
 }
 
+const PER_SPACE_STATE: Record<NonNullable<NonNullable<AppIntegration["perSpace"]>["rows"][number]["state"]>, { kind: PillKind; label: string }> = {
+  usable: { kind: 'success', label: 'Usable' },
+  'reconnect-to-upload': { kind: 'warning', label: 'Must be connected again to upload' },
+  'not-usable': { kind: 'neutral', label: 'Not usable' },
+};
+
+/**
+ * #4315: the connections other spaces of the app made from inside it, read only: no action on any of them.
+ * Account and folder appear only when the viewer may manage integrations; a space no longer active is
+ * counted and not named.
+ */
+function PerSpaceRows({ perSpace }: { perSpace: NonNullable<AppIntegration['perSpace']> }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>Connected and managed inside the app, per space.</div>
+      {perSpace.rows.map((r, i) => {
+        const st = r.state ? PER_SPACE_STATE[r.state] : null;
+        return (
+          <div key={`${r.scopeId}:${i}`} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{r.scopeName}</span>
+            {r.mode && <span style={{ color: 'var(--text-secondary)' }}>{r.mode === 'read-write' ? 'Read and upload' : 'Read only'}</span>}
+            {st && <Pill kind={st.kind}>{st.label}</Pill>}
+            {perSpace.details && r.account && <span style={{ color: 'var(--text-tertiary)' }}>{r.account}</span>}
+            {perSpace.details && r.folder && <MonoTag>{r.folder}</MonoTag>}
+          </div>
+        );
+      })}
+      {perSpace.more > 0 && <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{`and ${perSpace.more} more`}</div>}
+      {(perSpace.archived ?? 0) > 0 && (
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+          {`${perSpace.archived} archived ${perSpace.archived === 1 ? 'space' : 'spaces'} not shown`}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * #4315: a provider whose connector says the app connects it from inside itself, one connection per space.
+ * The spaces' rows stand in for Connect and "not connected". A connection of the team's or of this app's
+ * own default space keeps its Details and Disconnect, as on any other card.
+ */
+function PerSpaceCard({
+  provider: p,
+  perSpace,
+  onDetail,
+  onDisconnect,
+}: {
+  provider: AppIntegration;
+  perSpace: NonNullable<AppIntegration['perSpace']>;
+  onDetail: (c: ConnectionView) => void;
+  onDisconnect: (c: ConnectionView) => void;
+}) {
+  const n = perSpace.rows.length + perSpace.more;
+  return (
+    <div style={{ ...card, padding: 16, display: 'flex', gap: 12, alignItems: 'flex-start', gridColumn: '1 / -1' }}>
+      <Monogram text={p.monogram} />
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{p.name}</span>
+          {n > 0 && <Pill kind="neutral">{`${n} ${n === 1 ? 'space' : 'spaces'}`}</Pill>}
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{p.description}</div>
+        <PerSpaceRows perSpace={perSpace} />
+        {p.connections.length > 0 && <FleetRows provider={p} onDetail={onDetail} onDisconnect={onDisconnect} />}
+      </div>
+    </div>
+  );
+}
+
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppIntegration[] | null>(null);
@@ -1592,6 +1663,8 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
       )}
       <div className="m-stack" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
         {view.map((p) => {
+          // Only a declared per-space connector replaces the card; an inferred list comes under it (below).
+          if (p.perSpace?.declared) return <PerSpaceCard key={p.provider} provider={p} perSpace={p.perSpace} onDetail={(c) => setDetail({ provider: p, connection: c })} onDisconnect={(c) => setDisconnect({ provider: p, connection: c, addressed: true })} />;
           if (p.multiAccount) {
             const n = p.connections.length;
             const unit = fleetUnit(p);
@@ -1630,6 +1703,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
                     onDisconnect={(c) => setDisconnect({ provider: p, connection: c, addressed: true })}
                     {...(p.takesPayments ? { onChoose: (c: ConnectionView) => void choose(p, c) } : {})}
                   />
+                  {p.perSpace && <PerSpaceRows perSpace={p.perSpace} />}
                 </div>
                 <Button variant="secondary" size="sm" onClick={() => setDialog({ provider: p, rotate: false })}>
                   {n === 0 ? `Connect ${unit.one === 'company' ? 'a company' : 'an account'}` : `Connect another ${unit.one}`}
@@ -1653,9 +1727,10 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
                   <HealthLine conn={p.connection} />
                 ) : p.required ? (
                   <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>
-                    Required by this app — signing requests wait until it’s connected, then deliver.
+                    Required by this app — work that needs it waits until it’s connected, then delivers.
                   </div>
                 ) : null}
+                {p.perSpace && <PerSpaceRows perSpace={p.perSpace} />}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
                 <Button
@@ -1872,6 +1947,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                         </Button>
                       </div>
                       <HealthLine conn={c} />
+                      {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>
                   ))}
