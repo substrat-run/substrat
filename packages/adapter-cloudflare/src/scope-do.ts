@@ -86,6 +86,7 @@ import {
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
+  dumpObjectsPlan,
   isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
@@ -541,6 +542,7 @@ import {
   facetMoveTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
+  type FacetMoveDroppedObject,
   type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
@@ -16095,7 +16097,7 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(opts: { counts?: boolean; textCensus?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { counts?: boolean; textCensus?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
         // `counts: false` (a move's window, S4): the facts alone, no table counted; the counts were compared before.
@@ -16123,6 +16125,7 @@ function scopeClass(
           ...(opts.textCensus === false ? {} : { attachmentText: attachmentTextCensus(doSpineSql(this.sql)) }),
           // Track B: whether a move can follow this store round by round, by the rule its load applies when it opens.
           ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
+          ...(opts.objects ? { dropsObjects: this.objectsALoadDrops(defs) } : {}),
         };
       });
     }
@@ -16157,6 +16160,25 @@ function scopeClass(
         defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
         { base: (name) => dumpRowFilter(name) },
       ).tables.map(({ name, rows }) => ({ name, rows }));
+    }
+
+    /**
+     * The module's own indexes and triggers a load of this store's dump would leave out (#2836, `dumpObjectsPlan`:
+     * a load keeps a trigger only when it is a guard), each with its table. A move or a rollback refuses a store
+     * that has any before it copies, since the copy would serve without them. A schema a load would refuse whole
+     * is not judged here: the load says so in its own words.
+     */
+    private objectsALoadDrops(defs: { name: string; sql: string }[]): FacetMoveDroppedObject[] {
+      const objects = this.dumpObjects();
+      const tables = defs.map(({ name, sql }) => ({ name, ddl: sql, ...objects(name) }));
+      let skipped: readonly string[];
+      try {
+        skipped = dumpObjectsPlan(tables).skipped;
+      } catch {
+        return [];
+      }
+      const named = new Map(tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, { type: o.type, name: o.name, table: t.name }] as const)));
+      return skipped.map((name) => named.get(name) ?? { type: 'trigger', name, table: '' });
     }
 
     /**
