@@ -173,6 +173,8 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['copy_unverified', 'The backup made before the delete could not be checked against what was stored, so the app was not deleted. Try again. If it fails twice, contact Substrat support, or keep the app.'],
+  ['copy_too_large_to_check', 'The backup made before the delete is too large to be checked in one go, so the app was not deleted. Contact Substrat support, or keep the app.'],
   ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
 
