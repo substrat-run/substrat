@@ -47,8 +47,8 @@ export interface PlatformObjectWork {
 }
 
 /** A dataset binding, or undefined when the environment has none (or something that is not one). */
-function datasetOf(env: unknown): AnalyticsEngineDatasetLike | undefined {
-  const dataset = env === null || typeof env !== 'object' ? undefined : (Reflect.get(env, PLATFORM_OBJECT_WORK_BINDING) as unknown);
+function datasetOf(env: unknown, binding: string): AnalyticsEngineDatasetLike | undefined {
+  const dataset = env === null || typeof env !== 'object' ? undefined : (Reflect.get(env, binding) as unknown);
   return dataset !== null && typeof dataset === 'object' && typeof (dataset as { writeDataPoint?: unknown }).writeDataPoint === 'function'
     ? (dataset as AnalyticsEngineDatasetLike)
     : undefined;
@@ -59,14 +59,23 @@ function datasetOf(env: unknown): AnalyticsEngineDatasetLike | undefined {
  * constructor, so the work every wake runs is counted under `wake`; use `.sql` where the object takes
  * `ctx.storage.sql`, and the key-value methods of `ctx.storage` are counted from here on.
  */
-export function platformObjectWork(ctx: DurableObjectState, env: unknown, className: string): PlatformObjectWork | undefined {
-  const dataset = datasetOf(env);
+export function platformObjectWork(
+  ctx: DurableObjectState,
+  env: unknown,
+  className: string,
+  /**
+   * An object that lives in an app's script reads the dataset the app's scopes already write to
+   * (`binding`), and names its tenant and app, so its points join theirs. Omitted: the control plane's own.
+   */
+  as: { binding: string; tenant: string | null; vertical: string | null } = { binding: PLATFORM_OBJECT_WORK_BINDING, tenant: null, vertical: className },
+): PlatformObjectWork | undefined {
+  const dataset = datasetOf(env, as.binding);
   if (!dataset) return undefined;
   try {
     const objectId = ctx.id.toString();
     const meter = new ScopeWorkMeter(dataset, {
-      tenant: () => null,
-      vertical: className,
+      tenant: () => as.tenant,
+      vertical: as.vertical,
       scopeId: null,
       objectId,
       versionId: null,
@@ -81,7 +90,7 @@ export function platformObjectWork(ctx: DurableObjectState, env: unknown, classN
     try {
       dataset.writeDataPoint(scopeWorkDataPoint(scopeWorkRecordOf(
         { origin: 'wake', entry: 'cold-start', trigger: null, rowsWritten: 0, rowsRead: 0, statements: 0 },
-        { tenant: null, vertical: className, scopeId: null, objectId, versionId: null, kind: PLATFORM_OBJECT_KIND },
+        { tenant: as.tenant, vertical: as.vertical, scopeId: null, objectId, versionId: null, kind: PLATFORM_OBJECT_KIND },
       )));
     } catch {
       // A dataset that refuses is not a reason for an object not to start.

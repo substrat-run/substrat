@@ -2626,7 +2626,7 @@ interface ScopeStubRpc {
   /** #2314: the receipt's tenant (or null) and whether any attachment row is held; read without migrating. */
   sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }>;
   /** Track B (`scope-facet-move.ts`): what a move checks on each side. */
-  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  moveCheck(opts?: { objects?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
