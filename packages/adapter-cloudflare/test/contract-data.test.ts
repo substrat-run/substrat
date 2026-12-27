@@ -66,6 +66,7 @@ import {
   fileEventSubjectContractSuite,
   subjectFileAccessContractSuite,
   subjectRunAccessContractSuite,
+  subjectRequestAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -474,6 +475,14 @@ downloadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
 // A kernel-written file event's subject: the record's person, else the person who acted.
 fileEventSubjectContractSuite('adapter-cloudflare', attachmentHostFixture);
 subjectFileAccessContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectRequestAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
 subjectRunAccessContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,

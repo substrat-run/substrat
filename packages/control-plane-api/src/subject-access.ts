@@ -34,6 +34,7 @@ import {
   type SubjectReadPage,
   type SubjectRecords,
   type SubjectRun,
+  type SubjectStoredRequest,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { FILE_EVENT_TYPES } from '@substrat-run/kernel';
@@ -50,6 +51,8 @@ export const SUBJECT_ACCESS_LIMITS = [
   // A run started with no declared subject is found by nobody's read; one the person started is
   // found by its end event, which is keyed to its starter.
   'runs-without-subject',
+  // A stored request (a mail, a connect link) whose payload names no subjectId names nobody.
+  'requests-without-subject',
   'request-logs',
 ] as const;
 
@@ -125,6 +128,8 @@ export interface SubjectAccessPackage {
   records: PackageRecords[];
   fileEvents: PackageFileEvent[];
   runs: PackageRun[];
+  /** The stored requests about the person, as the read decided them: nothing that signs in or acts for anyone. */
+  requests: SubjectStoredRequest[];
   bindings: never[];
   stores: never[];
   categories: { entities: { entityType: string; fields: string[] }[]; events: string[] };
@@ -165,11 +170,13 @@ function fold(pages: readonly SubjectReadPage[]) {
   const events: SubjectEvent[] = [];
   const fileEvents: SubjectFileEvent[] = [];
   const runs: SubjectRun[] = [];
+  const requests: SubjectStoredRequest[] = [];
   const records = new Map<string, SubjectRecords>();
   for (const page of pages) {
     events.push(...page.events);
     fileEvents.push(...(page.fileEvents ?? []));
     runs.push(...(page.runs ?? []));
+    requests.push(...(page.requests ?? []));
     for (const r of page.records) {
       const key = JSON.stringify([r.module, r.entityType]);
       const held = records.get(key);
@@ -182,6 +189,7 @@ function fold(pages: readonly SubjectReadPage[]) {
     events,
     fileEvents,
     runs,
+    requests,
     records: [...records.values()],
     unreachedEntities: first?.unreachedEntities ?? [],
     hookEntities: first?.hookEntities ?? [],
@@ -212,6 +220,7 @@ export function notSearchedOf(page: SubjectReadPage): SubjectNotSearched[] {
     { source: 'record-files' },
     { source: 'named-files', reached: FILE_EVENT_TYPES[0]! },
     { source: 'runs' },
+    { source: 'requests' },
   ];
   const open = scans.find((s) => !s.done);
   if (open) {
@@ -234,6 +243,11 @@ function unkeyedOf(pages: readonly SubjectReadPage[]): SubjectNotSearched[] {
 function notSearchedText(n: SubjectNotSearched): string {
   if (n.unkeyed) {
     return `File events on your records of type ${n.reached} were not read: that type has no single-column key to match them by.`;
+  }
+  if (n.source === 'requests') {
+    return n.reachedAt
+      ? `Stored requests (mail and connect links) made after ${n.reachedAt} were not searched for requests about you.`
+      : 'Stored requests (mail and connect links) were not searched for requests about you.';
   }
   if (n.source === 'runs') {
     return n.reachedAt
@@ -373,6 +387,7 @@ export async function assembleSubjectAccess(
     records,
     fileEvents,
     runs,
+    requests: folded.requests,
     bindings: [],
     stores: [],
     categories,
@@ -392,6 +407,7 @@ export async function assembleSubjectAccess(
     erasedEvents: events.filter((e) => e.erased).length,
     fileEvents: fileEvents.length,
     runs: runs.length,
+    requests: folded.requests.length,
     records: records.map((r) => ({ module: r.module, entityType: r.entityType, rows: r.rows.length })),
     stores: [],
     unreachedEntities: folded.unreachedEntities,
@@ -447,6 +463,22 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
         `<td>${r.erased ? '<em>erased</em>' : cell(r.result ?? r.lastError)}</td></tr>`,
     )
     .join('');
+  const requestWords: Record<SubjectStoredRequest['content'], string> = {
+    shown: '',
+    withheld: 'The message is withheld: its sender marked it as carrying a link or code that signs in or acts for someone.',
+    cleared: 'The message was cleared when the request settled.',
+    erased: 'Erased.',
+    'html-only': 'An HTML message is held and not shown here.',
+    unreadable: 'Held, not readable here.',
+  };
+  const requestRows = pkg.requests
+    .map((r) => {
+      const said = r.content === 'shown'
+        ? `${cell(r.subject)}<br>${cell(r.text)}${r.linkNotStored ? '<br><em>The link this mail carried is not stored and is not in this copy.</em>' : ''}`
+        : `<em>${escapeHtml(requestWords[r.content])}</em>`;
+      return `<tr><td>${cell(r.kind)}</td><td>${cell(r.status)}</td><td>${cell(r.requestedAt)}</td><td>${cell(r.to)}</td><td>${said}</td><td>${cell(r.lastError)}</td></tr>`;
+    })
+    .join('');
   const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
@@ -474,6 +506,11 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
     pkg.runs.length
       ? `<table><thead><tr><th>What</th><th>Instance</th><th>Status</th><th>Started</th><th>Ended</th><th>Result or error</th></tr></thead><tbody>${runRows}</tbody></table>`
       : '<p>No runs.</p>'
+  }
+<h2>Stored requests about you</h2>${
+    pkg.requests.length
+      ? `<table><thead><tr><th>What</th><th>Status</th><th>Requested</th><th>To</th><th>Message</th><th>Error</th></tr></thead><tbody>${requestRows}</tbody></table>`
+      : '<p>No stored requests.</p>'
   }
 <h2>Categories of data</h2><p>${escapeHtml(pkg.categories.entities.map((c) => `${c.entityType}: ${c.fields.join(', ')}`).join('; ') || 'No records.')}</p>
 <p>Events: ${escapeHtml(pkg.categories.events.join(', ') || 'none')}.</p>

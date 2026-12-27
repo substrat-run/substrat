@@ -132,6 +132,53 @@ export const subjectRun = z.object({
 export type SubjectRun = z.infer<typeof subjectRun>;
 
 /**
+ * A stored request about the subject (`_substrat_platform_requests`): a `send-email` or
+ * `connect-link-send` intent whose payload's `subjectId` is theirs. A stored request with no
+ * `subjectId` names nobody and cannot be found.
+ *
+ * The package never carries anything that signs someone in or acts for them, and what is decided is
+ * read off what the row STORES, never its state:
+ *
+ * - `shown`: the message as stored, with every web address replaced by `[link withheld]`.
+ * - `withheld`: the sender marked the mail as carrying a link or code that signs in or acts for
+ *   someone (`clearOnSettle` or `expiresAt`) and the row still holds it, pending, settled or failed.
+ * - `cleared`: the message was cleared when the request settled; the row keeps the envelope.
+ * - `erased`: an erasure of the subject replaced the request with its tombstone.
+ * - `html-only`: the row holds an HTML message and no text, which is not shown here.
+ * - `unreadable`: held, but not in a shape this read can open; nothing of it is shown.
+ */
+export const subjectStoredRequest = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['send-email', 'connect-link-send']),
+  status: z.string().min(1),
+  attempts: z.number().int().nonnegative(),
+  requestedAt: z.string().min(1),
+  settledAt: z.string().min(1).nullable(),
+  content: z.enum(['shown', 'withheld', 'cleared', 'erased', 'html-only', 'unreadable']),
+  /**
+   * The address the mail was for. `subjectId` says who the mail is about, not that the address is
+   * theirs, so the entry's `review` covers it as it covers the message.
+   */
+  to: z.string().optional(),
+  from: z.string().optional(),
+  /** The sender's display name, its web addresses withheld. */
+  fromName: z.string().optional(),
+  /** The subject line and the message, their web addresses withheld; only when `content` is `shown`. */
+  subject: z.string().optional(),
+  text: z.string().optional(),
+  /** Why the last attempt failed, as stored, its web addresses withheld. */
+  lastError: z.string().nullable(),
+  /** `connect-link-send`: the link the mail carried is never stored, so it is not in the package. */
+  linkNotStored: z.literal(true).optional(),
+  /**
+   * `message`: the address and the message are the app's own text and can name or reach another
+   * person, or carry a code no address marks. The controller judges the whole entry first.
+   */
+  review: z.literal('message').optional(),
+});
+export type SubjectStoredRequest = z.infer<typeof subjectStoredRequest>;
+
+/**
  * How far one of the read's bounded walks got on this page. Each walk reads at most a host's number of
  * rows a page (`SUBJECT_SCAN_ROWS_DEFAULT`), whatever they hold, so a page with few or no entries is
  * not the end: only `done` is. The limit is per walk: a page on which one walk ends and the next
@@ -149,9 +196,12 @@ export type SubjectRun = z.infer<typeof subjectRun>;
  *   `reached` is the event type, and `reachedAt` the time of the last event read.
  * - `runs`: every job and process run in the scope, in the order they were written, matched against
  *   the subject's id as their declared subject. `reachedAt` is the start time of the last run read.
+ * - `requests`: every stored request in the scope, by id, of which the mail kinds are matched against
+ *   the subject's id. Every row read counts, whatever its kind. `reachedAt` is the request time of the
+ *   last row read.
  */
 export const subjectScan = z.object({
-  source: z.enum(['record-files', 'named-files', 'runs']),
+  source: z.enum(['record-files', 'named-files', 'runs', 'requests']),
   rowsRead: z.number().int().nonnegative(),
   done: z.boolean(),
   reached: z.string().min(1).optional(),
@@ -170,7 +220,7 @@ export const SUBJECT_SCAN_ROWS_DEFAULT = 2000;
 /**
  * One page of `readSubject`. Each source is walked in turn, the events first, then each declared
  * entity, then the file events on the person's records and the file events naming them, then the
- * runs whose declared subject they are, until the
+ * runs whose declared subject they are, then the stored requests about them, until the
  * page's budget is spent; `nextCursor` resumes where it stopped and is null once every source is
  * exhausted. Opaque to the caller, and a cursor an earlier version issued still resumes.
  *
@@ -192,19 +242,22 @@ export const subjectReadPage = z.object({
   fileEvents: z.array(subjectFileEvent).optional(),
   /** The runs whose declared subject is the subject. Read after the file events. Absent from a page an older kernel produced. */
   runs: z.array(subjectRun).optional(),
+  /** The stored requests about the subject. Read after the runs. Absent from a page an older kernel produced. */
+  requests: z.array(subjectStoredRequest).optional(),
   /** How far each bounded walk this page touched got. Absent when it touched none. */
   scans: z.array(subjectScan).optional(),
   nextCursor: z.string().min(1).nullable(),
 });
 export type SubjectReadPage = z.infer<typeof subjectReadPage>;
 
-/** What a page carries to the package: its events, its rows, its file events and its runs. The access log counts these. */
+/** What a page carries to the package: its events, rows, file events, runs and stored requests. The access log counts these. */
 export function subjectReadPageCount(page: SubjectReadPage): number {
   return (
     page.events.length +
     page.records.reduce((n, r) => n + r.rows.length, 0) +
     (page.fileEvents?.length ?? 0) +
-    (page.runs?.length ?? 0)
+    (page.runs?.length ?? 0) +
+    (page.requests?.length ?? 0)
   );
 }
 
@@ -271,6 +324,8 @@ export const subjectAccessReceipt = z.object({
   fileEvents: z.number().int().nonnegative().optional(),
   /** The runs the package carries whose declared subject is the subject. Absent from a receipt written before they were read. */
   runs: z.number().int().nonnegative().optional(),
+  /** The stored requests about the subject the package carries. Absent from a receipt written before they were read. */
+  requests: z.number().int().nonnegative().optional(),
   records: z.array(accessedEntityCount),
   /** The scope stores read. Empty: a scope with a store is refused until a driver can answer. */
   stores: z.array(z.object({ binding: z.string().min(1), rows: z.number().int().nonnegative() })),

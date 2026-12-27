@@ -274,6 +274,38 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(html).toContain('<h2>Runs about you</h2>');
     expect(html).toContain('@app/billing / send-invoices');
   });
+
+  it('carries the stored requests as the read decided them, counted, each said in words on the page', async () => {
+    const base = { kind: 'send-email', status: 'done', attempts: 1, requestedAt: at, settledAt: at, lastError: null } as const;
+    const requests = [
+      { ...base, id: 'r1', content: 'shown', to: 'eve@example.test', subject: 'Your order', text: 'See [link withheld]', review: 'message' },
+      { ...base, id: 'r2', content: 'withheld', to: 'eve@example.test', review: 'message' },
+      { ...base, id: 'r3', content: 'cleared', to: 'eve@example.test', review: 'message' },
+      { ...base, id: 'r4', content: 'erased' },
+      { ...base, id: 'r5', content: 'html-only', to: 'eve@example.test', review: 'message' },
+      { ...base, id: 'r6', content: 'unreadable' },
+      { ...base, id: 'r7', kind: 'connect-link-send', content: 'shown', to: 'eve@example.test', subject: 'Connect', text: 'Approve.', linkNotStored: true, review: 'message' },
+    ];
+    const { package: pkg, receipt } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-4', salt: 'salt', pages: [page({ requests: requests as never })],
+    });
+    expect(pkg.requests).toEqual(requests);
+    expect(receipt.requests).toBe(7);
+    expect(pkg.unreached.limits).toContain('requests-without-subject');
+    const html = renderSubjectAccessHtml(pkg);
+    for (const words of [
+      'See [link withheld]',
+      'The message is withheld: its sender marked it as carrying a link or code',
+      'The message was cleared when the request settled.',
+      'Erased.',
+      'An HTML message is held and not shown here.',
+      'Held, not readable here.',
+      'The link this mail carried is not stored and is not in this copy.',
+    ]) {
+      expect(html).toContain(words);
+    }
+  });
 });
 
 describe('the subject access package when the walks reach their limit (D-74)', () => {
@@ -353,12 +385,14 @@ describe('the subject access package when the walks reach their limit (D-74)', (
           source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z',
           text: expect.stringContaining('attachment.added events recorded after 2026-12-01T00:00:03.000Z'),
         },
-        // The walk after it, not begun.
+        // The walks after it, not begun.
         { source: 'runs', text: expect.stringContaining('were not searched for runs about you') },
+        { source: 'requests', text: expect.stringContaining('were not searched for requests about you') },
       ]);
       expect(answer.receipt.notSearched).toEqual([
         { source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z' },
         { source: 'runs' },
+        { source: 'requests' },
       ]);
       expect(answer.html).toContain(answer.package.notSearched![0]!.text);
     } finally {
@@ -409,7 +443,7 @@ describe('the subject access package when the walks reach their limit (D-74)', (
       events: [], records: [], unreachedEntities: [], hookEntities: [], fileEvents: [],
       scans: [{ source: 'record-files', rowsRead: 3, done: true }], nextCursor: 'b:0',
     } as unknown as SubjectReadPage;
-    expect(notSearchedOf(page)).toEqual([{ source: 'named-files', reached: 'attachment.added' }, { source: 'runs' }]);
+    expect(notSearchedOf(page)).toEqual([{ source: 'named-files', reached: 'attachment.added' }, { source: 'runs' }, { source: 'requests' }]);
   });
 
   it('says where the walk over the runs stopped', async () => {
@@ -418,7 +452,7 @@ describe('the subject access package when the walks reach their limit (D-74)', (
       scans: [{ source: 'runs', rowsRead: 2, done: false, reachedAt: '2026-12-01T00:00:05.000Z' }], nextCursor: 'c:9',
     } as unknown as SubjectReadPage;
     const notSearched = notSearchedOf(page);
-    expect(notSearched).toEqual([{ source: 'runs', reachedAt: '2026-12-01T00:00:05.000Z' }]);
+    expect(notSearched).toEqual([{ source: 'runs', reachedAt: '2026-12-01T00:00:05.000Z' }, { source: 'requests' }]);
     const { package: pkg } = await assembleSubjectAccess({
       tenantId: 't', scopeId: 's', subjectId: 'who', jurisdiction: 'global', vertical: { slug: null, versionId: null },
       generatedAt: '2026-12-01T00:00:00.000Z', reference: 'DSAR-3', salt: 'salt', pages: [page], notSearched,

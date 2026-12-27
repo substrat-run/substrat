@@ -45,6 +45,7 @@ import { jobStartMod } from './job-start-module.js';
 import { platformContractMod } from './platform-contract-module.js';
 import { processMod } from './process-module.js';
 import { containerPassMod } from './container-pass-module.js';
+import { sreqMod } from './subject-request-module.js';
 import { erasureMod, erasureOtherMod } from './erasure-module.js';
 import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
@@ -3293,6 +3294,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // D-85 (#3752): a job placed in a container, for `containerPassContractSuite`. Inert for every other
   // suite — nothing else invokes a `cp/*` operation, starts its job or grants its entitlement.
   containerPassMod,
+  // Subject access, source (d): writes stored requests about a person. Inert for every other suite —
+  // nothing else invokes a `sreq/*` operation or grants its entitlement.
+  sreqMod,
   atomicMod,
   searchMod,
   listMod,

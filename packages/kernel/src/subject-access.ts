@@ -43,12 +43,14 @@ import {
   type SubjectReadRequest,
   type SubjectRecords,
   type SubjectRun,
+  type SubjectStoredRequest,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { base64UrlToBytes, bytesToBase64Url } from '@substrat-run/contracts/scope-store-envelope';
 import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
 import type { ScopedSql } from './scope-host.js';
 import { isRedactedPayloadText } from './subject-redaction.js';
+import { readRequests, requestsCursor, REQUESTS_CURSOR } from './subject-requests.js';
 import { readSubjectEvents, SUBJECT_EVENT_COLUMNS, subjectEventOfRow, type SubjectEventRow } from './timeline.js';
 
 /** Where an entity's rows resume: after a primary key, or after `offset` rows in scan order. */
@@ -66,7 +68,8 @@ type SubjectCursor =
   | { source: 'records'; entity: number; at?: RowPosition }
   | { source: 'record-files'; entity: number; key?: KeyValue[]; after?: string }
   | { source: 'named-files'; type: number; at?: [string, number] }
-  | { source: 'runs'; after: number };
+  | { source: 'runs'; after: number }
+  | { source: 'requests'; after: string };
 
 /** The `after` of a record whose file events are not read yet: below every outbox id. */
 const RECORD_START = '0';
@@ -135,6 +138,8 @@ function parseCursor(cursor: string | undefined): SubjectCursor {
     if (!Number.isSafeInteger(after)) throw notACursor();
     return { source: 'runs', after };
   }
+  const requests = REQUESTS_CURSOR.exec(cursor);
+  if (requests) return { source: 'requests', after: requests[1] ?? '' };
   throw notACursor();
 }
 
@@ -637,6 +642,18 @@ export function readSubjectPage(input: {
       const read = readRuns(sql, subjectId, cursor, budget, scanRows);
       runs.push(...read.entries);
       scans.push(read.scan);
+      budget -= read.entries.length;
+      if (read.next !== null) nextCursor = read.next;
+      else cursor = { source: 'requests', after: '' };
+    }
+  }
+  const requests: SubjectStoredRequest[] = [];
+  if (cursor.source === 'requests' && nextCursor === null) {
+    if (budget === 0) nextCursor = requestsCursor(cursor.after);
+    else {
+      const read = readRequests(sql, subjectId, cursor.after, budget, scanRows);
+      requests.push(...read.entries);
+      scans.push(read.scan);
       if (read.next !== null) nextCursor = read.next;
     }
   }
@@ -647,6 +664,7 @@ export function readSubjectPage(input: {
     ...unreachedOf(plans),
     ...(fileEvents.length > 0 || scans.length > 0 ? { fileEvents } : {}),
     ...(scans.some((x) => x.source === 'runs') ? { runs } : {}),
+    ...(scans.some((x) => x.source === 'requests') ? { requests } : {}),
     ...(scans.length > 0 ? { scans } : {}),
     nextCursor,
   };

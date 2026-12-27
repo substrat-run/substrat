@@ -67,17 +67,22 @@ describe("the subject access read's bounded walks on a Durable Object", () => {
     expect(plans[1]).toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
   });
 
-  it("walks the scope's runs on the rowid and reads a run's end on the entity index", async () => {
+  it("walks the scope's runs on the rowid, reads a run's end on the entity index, and walks the stored requests by id", async () => {
     const plans = await runInDurableObject(stub(), (_i, state) => {
       const plan = (q: string, ...p: (string | number)[]) =>
         state.storage.sql.exec(`EXPLAIN QUERY PLAN ${q}`, ...p).toArray().map((r) => String(r['detail'])).join(' | ');
       return [
         plan('SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000),
         plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`, 'job-run', 'x', '0', 'job.run-ended'),
+        plan(`SELECT id, kind, status, attempts, last_error, requested_at, settled_at, CASE WHEN kind IN (?, ?) THEN payload END AS payload
+            FROM _substrat_platform_requests WHERE id > ? ORDER BY id LIMIT ?`, 'send-email', 'connect-link-send', '', 2000),
       ];
     });
     expect(plans[0]).toContain('USING INTEGER PRIMARY KEY (rowid>?)');
     expect(plans[0]).not.toContain('TEMP B-TREE');
     expect(plans[1]).toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
+    // The stored requests, on their primary key: no index has the kind first, so every row the window passes is read.
+    expect(plans[2]).toContain('USING INDEX sqlite_autoindex__substrat_platform_requests_1 (id>?)');
+    expect(plans[2]).not.toContain('TEMP B-TREE');
   });
 });

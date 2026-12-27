@@ -111,7 +111,7 @@ export function subjectFileAccessContractSuite(adapterName: string, makeFixture:
           review: 'file-name',
         }),
       ]);
-      expect(read.scans.map((x) => [x.source, x.done])).toEqual([['record-files', true], ['named-files', true], ['runs', true]]);
+      expect(read.scans.map((x) => [x.source, x.done])).toEqual([['record-files', true], ['named-files', true], ['runs', true], ['requests', true]]);
     });
 
     it("lists the person's acts on other people's records as the act, the file and the record's type only", async () => {
