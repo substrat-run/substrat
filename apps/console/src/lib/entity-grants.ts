@@ -257,3 +257,15 @@ export function takeBackSays(t: TakeBack, listRead = true): { ok: boolean; unkno
     ? { ok: true, unknown: false, line: `Taken back.${row}` }
     : { ok: false, unknown: false, line: `Nothing changed: no live grant of it was held.${row}` };
 }
+
+/** What the card shows of a take-back: the sentence, naming the grant it was about, and the record it was on. */
+export interface TakeBackResult { ok: boolean; line: string; entity: EntityRef }
+
+/** The sentence, with the grant named, so it never stands under a list without saying what it was about. */
+export function namedResult(request: { principalId: string; permission: string; entity: EntityRef }, says: { ok: boolean; line: string }): TakeBackResult {
+  return { ok: says.ok, entity: request.entity, line: `${request.permission} for ${request.principalId} on ${request.entity.entityType}:${request.entity.entityId}: ${says.line}` };
+}
+
+/** The result belongs under the list of the record it was about, and nowhere else: not under another record's, and not while a list is loading. */
+export const visibleResult = (result: TakeBackResult | null, shown: { kind: string; entity?: EntityRef }): TakeBackResult | null =>
+  result && shown.kind === 'ready' && shown.entity?.entityType === result.entity.entityType && shown.entity.entityId === result.entity.entityId ? result : null;

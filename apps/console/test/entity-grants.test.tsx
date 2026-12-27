@@ -6,6 +6,8 @@ import {
   confirmLines,
   entityOfInput,
   holdersCutNotice,
+  namedResult,
+  visibleResult,
   holdersOf,
   holdersSql,
   HOLDERS_LIMIT,
@@ -178,6 +180,16 @@ describe('the console door on one record’s grants (#4586)', () => {
       expect(unread).toContain('The current grants could not be checked');
       expect(unread).not.toContain('read just now');
     });
+  });
+
+  it('names the grant in the take-back line and shows it only under the record it was about, not under another look-up', () => {
+    const named = namedResult({ principalId: person, permission: 'todo:read', entity }, { ok: true, line: 'Taken back.' });
+    expect(named.line).toBe(`todo:read for ${person} on ${entity.entityType}:${entity.entityId}: Taken back.`);
+    expect(visibleResult(named, { kind: 'ready', entity })).toBe(named);
+    expect(visibleResult(named, { kind: 'ready', entity: { entityType: entity.entityType, entityId: 'another' } })).toBeNull();
+    expect(visibleResult(named, { kind: 'loading' })).toBeNull();
+    expect(visibleResult(named, { kind: 'error' })).toBeNull();
+    expect(visibleResult(null, { kind: 'ready', entity })).toBeNull();
   });
 
   it('shows a refused read of the holders as a refusal, never as nobody holding anything', async () => {

@@ -12,6 +12,9 @@ import {
   takeBack,
   takeBackSays,
   holdersCutNotice,
+  namedResult,
+  visibleResult,
+  type TakeBackResult,
   type Holder,
 } from '../lib/entity-grants';
 
@@ -48,7 +51,7 @@ export function EntityGrantsCard({
   const [shown, setShown] = useState<Shown>({ kind: 'idle' });
   const [confirming, setConfirming] = useState<Holder | null>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; line: string } | null>(null);
+  const [result, setResult] = useState<TakeBackResult | null>(null);
   // A double click is dropped by a guard that holds across renders, which a `useState` flag cannot.
   const once = useRef(singleFlight());
 
@@ -67,6 +70,7 @@ export function EntityGrantsCard({
     if (!request) return;
     await once.current(async () => {
     setBusy(true);
+    setResult(null); // a new take-back starts with nothing said; the reload that follows it does not clear its answer
     const name = `${request.permission} · ${request.principalId} · ${request.entity.entityType}:${request.entity.entityId}`;
     try {
       // The result as recorded: the admin log's outcome row, read after the call, whatever the call answered.
@@ -74,7 +78,7 @@ export function EntityGrantsCard({
       setConfirming(null);
       const listRead = await load(shown.entity);
       const says = takeBackSays(done, listRead);
-      setResult({ ok: says.ok, line: says.line });
+      setResult(namedResult(request, says));
       if (done.failure !== null) {
         const message = done.failure instanceof Error ? done.failure.message : String(done.failure);
         onToast(says.unknown ? 'Not confirmed — the grant may or may not be taken back' : 'Refused', says.unknown ? `${name} · ${message}` : message, 'danger');
@@ -87,6 +91,7 @@ export function EntityGrantsCard({
     });
   }
 
+  const shownResult = visibleResult(result, shown);
   const now = new Date().toISOString();
   const lines = confirming && shown.kind === 'ready' ? confirmLines(confirming, shown.entity, scope.slug) : null;
 
@@ -99,7 +104,7 @@ export function EntityGrantsCard({
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <Input label="Entity type" mono placeholder="list" value={entityType} onChange={(e) => setEntityType(e.target.value)} />
         <Input label="Entity id" mono placeholder="01J…" value={entityId} onChange={(e) => setEntityId(e.target.value)} />
-        <Button disabled={!('entity' in named) || shown.kind === 'loading'} onClick={() => 'entity' in named && void load(named.entity)}>
+        <Button disabled={!('entity' in named) || shown.kind === 'loading'} onClick={() => { if ('entity' in named) { setResult(null); void load(named.entity); } }}>
           Show who holds access
         </Button>
       </div>
@@ -144,9 +149,9 @@ export function EntityGrantsCard({
           </p>
         </div>
       )}
-      {result && (
-        <p style={{ margin: '12px 0 0', fontSize: 13, color: result.ok ? 'var(--text-secondary)' : 'var(--status-danger-fg)' }} role="status">
-          {result.line}
+      {shownResult && (
+        <p style={{ margin: '12px 0 0', fontSize: 13, color: shownResult.ok ? 'var(--text-secondary)' : 'var(--status-danger-fg)' }} role="status">
+          {shownResult.line}
         </p>
       )}
       <Dialog
