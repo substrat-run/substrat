@@ -474,8 +474,12 @@ platform reads to find a plugin, so a hosted plugin must declare it.
 has answered, the platform runs the same erasure in the plugin's scope that it ran in the other
 app's: each field your model marks `erasable` on a row whose `erasure.subjects` names the person is
 blanked (or the row deleted, for `mode: 'delete'`), each `onSubjectErased` hook runs, the payload of
-every event about them is removed, your stores are asked to erase them, and the scope's key for them
-is destroyed, so no backup or copy of those payloads can be read or brought back. The receipt says,
+each event about them is removed, your stores are asked to erase them, and the scope's key for them
+is destroyed, so no backup or copy of those payloads can be read or brought back. Some events are
+kept as they are: one whose `piiClass` is `'none'` keeps its payload even when it names the person,
+and the file events (a file added or removed, an upload or download link minted, redeemed or revoked)
+keep the file's name and the person who uploaded it or minted the link. The plugin's own erasure
+status (the same status read, at its scope) says in `remainingNotes` what its erasure kept. The receipt says,
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
 `owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
@@ -485,9 +489,10 @@ wires none). Such a plugin cannot let the person in again, since its people come
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
 the erasure is still let in until its kept answer runs out (the people TTL, 300 seconds at most),
 so the data is erased once more on the next try, which comes after that window, and once more when
-a version with the door first answers. That last round runs at the next scheduled try after the
-door answers, which may be up to a day later; by then the data has been erased twice, the second
-time after the window closed. Until then the door stays owed, the line stays `owed`, and
+a version with the door first answers. That last round runs at a scheduled try after the door
+answers. The wait between tries grows to at most a day, which is not a deadline: a try that does not
+land stays owed for a later one, and a busy pass leaves some rows to the next. By then the data has
+been erased twice, the second time after the window closed. Until then the door stays owed, the line stays `owed`, and
 staff are told after a few tries. Every 404 or 501 from the door is a missing door: a door that
 holds no one under the id answers 200 with zero counts, which counts as answered. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
