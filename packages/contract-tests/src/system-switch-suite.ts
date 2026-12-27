@@ -103,8 +103,8 @@ export function systemSwitchContractSuite(
       errors: [],
       switchedOff: true,
       runs: [
-        { operation: 'sched/tick', outcome: 'skipped' },
-        { operation: 'freshness:sched.ticked', outcome: 'skipped' },
+        { operation: 'sched/tick', outcome: 'skipped', reason: 'switched-off' },
+        { operation: 'freshness:sched.ticked', outcome: 'skipped', reason: 'switched-off' },
       ],
     };
 
