@@ -3,7 +3,9 @@
  * calls once when a team installs the app, and `/internal/configure`, through which the dashboard's Env tab delivers the
  * five settings. Both answer only a call carrying the platform's secret (`assertPlatformCall`, as every vertical's do).
  * The app has no scope data, no owner and no seat, so provision keeps nothing and answers the ids it was given;
- * configure keeps the settings, per scope. No value is ever written to a log or an answer: the answer counts entries.
+ * configure keeps the settings, per scope; delete-scope, which uninstalling reaches, removes them. Bodies are read in the
+ * shape the platform sends and any extra field is let through, so a later one breaks nothing. No value is ever written to a
+ * log or an answer: the answer counts entries.
  */
 import { assertPlatformCall, PlatformCallError, ROUTED_ID } from '@substrat-run/vertical-host';
 import { Hono } from 'hono';
@@ -13,6 +15,8 @@ export interface InternalDeps<Env extends object> {
   platformSecret(env: Env): string | undefined;
   /** Applies delivered entries for a scope (the trial's one object). */
   configure(env: Env, scope: string, entries: { key: string; value: string }[]): Promise<number>;
+  /** Removes what was kept for a scope. */
+  forget(env: Env, scope: string): Promise<void>;
 }
 
 const isId = (v: unknown): v is string => typeof v === 'string' && ROUTED_ID.test(v);
@@ -60,8 +64,16 @@ export function mountInternal<Env extends object>(app: Hono<{ Bindings: Env }>, 
     const body = await jsonOf(c.req.raw);
     if (!isId(body.tenantId) || !isId(body.scopeId)) throw new HTTPException(400, { message: 'tenantId and scopeId are expected' });
     const entries = entriesOf(body.entries);
-    if (entries.length === 0) throw new HTTPException(400, { message: 'at least one entry is expected' });
+    // An empty list is a call that asks what the instance enforces: it changes nothing, and is answered.
     await deps.configure(c.env, body.scopeId, entries);
     return c.json({ scopeId: body.scopeId, entries: entries.length });
+  });
+
+  // What uninstalling the app reaches (`vertical.deleteScope`): the install's settings go with it.
+  app.post('/internal/delete-scope', async (c) => {
+    const body = await jsonOf(c.req.raw);
+    if (!isId(body.scopeId)) throw new HTTPException(400, { message: 'scopeId is expected' });
+    await deps.forget(c.env, body.scopeId);
+    return c.json({ deleted: body.scopeId });
   });
 }

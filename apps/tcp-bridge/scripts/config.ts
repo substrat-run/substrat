@@ -223,7 +223,8 @@ export function writeBackend(dir: string, f: BackendFiles): string {
     writeFileSync(join(dir, 'front.js'), `export default { fetch(req, env) {
   const h = new Headers(req.headers);
   for (const k of [...h.keys()]) if (k.startsWith('x-substrat-') && k !== 'x-substrat-platform') h.delete(k); // the platform's own calls reach the app directly, not through a router
-  h.set('x-substrat-tenant', ${quote(front.tenantId)}); h.set('x-substrat-scope', ${quote(front.scopeId)});
+  const other = h.get('x-test-scope'); h.delete('x-test-scope'); // tests only: an install the router would have named
+  h.set('x-substrat-tenant', ${quote(front.tenantId)}); h.set('x-substrat-scope', other || ${quote(front.scopeId)});
   h.set('x-substrat-surface', 'app'); h.set('x-substrat-vertical', 'imap-trial'); h.set('x-substrat-router', ${quote(front.routerSecret)});
   return env.APP.fetch(new Request(req.url, { method: req.method, headers: h, body: req.body, redirect: 'manual' }));
 } };\n`);

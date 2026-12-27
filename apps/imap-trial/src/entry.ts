@@ -21,7 +21,7 @@ import { importVerifyKey, verifyClaim } from '../../tcp-bridge/src/wire.js';
 import { trialDeps } from './deps.js';
 import { SqlSessions, migrateSessions } from './sessions.js';
 import { SqlAttemptStore, migrateAttempts } from './sql-attempts.js';
-import { SqlDelivered, migrateDelivered } from './delivered.js';
+import { Delivered } from './delivered.js';
 import { mountInternal } from './internal.js';
 import { readSettings, type Settings } from './settings.js';
 
@@ -92,6 +92,7 @@ app.use(
 mountInternal(app, {
   platformSecret: (env) => env.PLATFORM_SECRET as string | undefined,
   configure: (env, scope, entries) => trialOf(env).configure(scope, entries),
+  forget: (env, scope) => trialOf(env).forget(scope),
 });
 
 // Whatever the settings say, the one route is decided in `route`, so a change of setting needs no new route table.
@@ -165,21 +166,25 @@ export class ImapSession extends DurableObject<Env> {
 export class TrialState extends DurableObject<Env> {
   private readonly attemptStore: SqlAttemptStore;
   private readonly sessions: SqlSessions;
-  private readonly delivered: SqlDelivered;
+  private readonly delivered: Delivered;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrateAttempts(ctx.storage.sql);
     migrateSessions(ctx.storage.sql);
-    migrateDelivered(ctx.storage.sql);
     this.attemptStore = new SqlAttemptStore(ctx.storage.sql);
     this.sessions = new SqlSessions(ctx.storage.sql);
-    this.delivered = new SqlDelivered(ctx.storage.sql);
+    this.delivered = new Delivered(ctx.storage);
   }
 
-  /** What the platform delivered for one install (the Env tab); an empty value takes a setting away. */
+  /** What the platform delivered for one install (the Env tab); an empty value leaves a setting as it is. */
   async configure(scope: string, entries: { key: string; value: string }[]): Promise<number> {
     return this.delivered.apply(scope, entries);
+  }
+
+  /** The install is uninstalled: what was delivered for it goes. */
+  async forget(scope: string): Promise<void> {
+    await this.delivered.forget(scope);
   }
 
   /** The five settings of one install, as delivered. Read by the route and by each session's checks. */

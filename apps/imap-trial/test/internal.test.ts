@@ -9,7 +9,7 @@ import { ImapHandler } from '@substrat-run/imap-server';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
 import { raw, serve, type TestHost } from './host.js';
 import { memorySql } from './sql.js';
-import { SqlDelivered, migrateDelivered } from '../src/delivered.js';
+import { Delivered, type Kv } from '../src/delivered.js';
 import { trialDeps, type TrialApi } from '../src/deps.js';
 import { mountInternal } from '../src/internal.js';
 import { readSettings, SETTING } from '../src/settings.js';
@@ -30,14 +30,27 @@ const ALL = (hash = sha(PASSWORD)) => [
   { key: SETTING.hash, value: hash },
 ];
 
-let delivered: SqlDelivered;
+/** A Durable Object's key-value storage, in memory: the part `Delivered` uses. */
+function memoryKv(): Kv {
+  const m = new Map<string, unknown>();
+  return {
+    get: async (k) => m.get(k) as never,
+    put: async (k, v) => void m.set(k, v),
+    delete: async (keys) => void [keys].flat().forEach((k) => m.delete(k)),
+    list: async ({ prefix }) => new Map([...m].filter(([k]) => k.startsWith(prefix))) as never,
+  };
+}
+
+let delivered: Delivered;
 let app: Hono<{ Bindings: { PLATFORM_SECRET?: string } }>;
 beforeEach(() => {
-  const sql = memorySql();
-  migrateDelivered(sql);
-  delivered = new SqlDelivered(sql);
+  delivered = new Delivered(memoryKv());
   app = new Hono();
-  mountInternal(app, { platformSecret: (env) => env.PLATFORM_SECRET, configure: async (_env, scope, entries) => delivered.apply(scope, entries) });
+  mountInternal(app, {
+    platformSecret: (env) => env.PLATFORM_SECRET,
+    configure: async (_env, scope, entries) => delivered.apply(scope, entries),
+    forget: async (_env, scope) => delivered.forget(scope),
+  });
 });
 
 const call = (path: string, body: unknown, headers: Record<string, string> = { [PLATFORM_SECRET_HEADER]: SECRET }, env: { PLATFORM_SECRET?: string } = { PLATFORM_SECRET: SECRET }) =>
@@ -51,7 +64,7 @@ describe('who may call', () => {
   ])('refuses %s on both routes, and keeps nothing', async (_n, headers, env) => {
     expect((await call('/internal/provision', { tenantId: TENANT, scopeId: SCOPE, owner: 'p' }, headers, env)).status).toBe(403);
     expect((await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: ALL() }, headers, env)).status).toBe(403);
-    expect(delivered.of(SCOPE)).toEqual({});
+    expect(await delivered.of(SCOPE)).toEqual({});
   });
 });
 
@@ -60,12 +73,12 @@ describe('provision', () => {
     const r = await call('/internal/provision', { tenantId: TENANT, scopeId: SCOPE, owner: 'p1' });
     expect(r.status).toBe(201);
     expect(await r.json()).toEqual({ tenantId: TENANT, scopeId: SCOPE, owner: 'p1' });
-    expect(delivered.of(SCOPE)).toEqual({});
+    expect(await delivered.of(SCOPE)).toEqual({});
   });
 
   it('keeps the install form\'s settings, which ride with it', async () => {
     await call('/internal/provision', { tenantId: TENANT, scopeId: SCOPE, owner: 'p1', config: Object.fromEntries(ALL().map((e) => [e.key, e.value])) });
-    expect(readSettings(delivered.of(SCOPE))).not.toBeNull();
+    expect(readSettings(await delivered.of(SCOPE))).not.toBeNull();
   });
 
   it.each([
@@ -84,17 +97,37 @@ describe('configure', () => {
     const text = await r.text();
     expect(JSON.parse(text)).toEqual({ scopeId: SCOPE, entries: 5 });
     expect(text).not.toContain(sha(PASSWORD));
-    expect(readSettings(delivered.of(SCOPE))).toMatchObject({ user: 'trial@example.test' });
-    expect(delivered.of(OTHER)).toEqual({}); // another install of the same script has none of it
+    expect(readSettings(await delivered.of(SCOPE))).toMatchObject({ user: 'trial@example.test' });
   });
 
-  it('takes a setting away with an empty value, keeps no key the app does not declare, and refuses an empty list', async () => {
+  it('leaves a setting as it is for an empty value (the Env tab sends a blank secret field so), ignores the platform\'s own entries and extra fields, and answers an empty list', async () => {
     await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: ALL() });
-    await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: [{ key: SETTING.hash, value: '' }, { key: 'SOMETHING_ELSE', value: 'x' }] });
-    expect(delivered.of(SCOPE)[SETTING.hash]).toBeUndefined();
-    expect(delivered.of(SCOPE)).not.toHaveProperty('SOMETHING_ELSE');
-    expect(readSettings(delivered.of(SCOPE))).toBeNull(); // off again: the route answers 404
-    expect((await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: [] })).status).toBe(400);
+    const r = await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, later: 'field', entries: [{ key: SETTING.hash, value: '', extra: 1 }, { key: 'substrat:auth', value: '{"x":1}' }, { key: 'SOMETHING_ELSE', value: 'x' }] });
+    expect(r.status).toBe(200);
+    expect((await delivered.of(SCOPE))[SETTING.hash]).toBe(sha(PASSWORD));
+    expect(Object.keys(await delivered.of(SCOPE)).sort()).toEqual(Object.values(SETTING).sort());
+    expect((await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: [] })).status).toBe(200);
+  });
+
+  it('turns the trial off by a value that does not hold, and a second install is not touched by the first', async () => {
+    await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: ALL() });
+    await call('/internal/configure', { tenantId: TENANT, scopeId: OTHER, entries: ALL(sha('the-other-password')) });
+    await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: [{ key: SETTING.switch, value: 'off' }] });
+    expect(readSettings(await delivered.of(SCOPE))).toBeNull(); // 404 for this install
+    expect(readSettings(await delivered.of(OTHER))).toMatchObject({ hash: sha('the-other-password') });
+    expect(await delivered.of('01J0000000000000000000000Z')).toEqual({}); // an install never configured reads nothing
+  });
+});
+
+describe('uninstalling', () => {
+  it('removes every key of that scope and no other', async () => {
+    await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: ALL() });
+    await call('/internal/configure', { tenantId: TENANT, scopeId: OTHER, entries: ALL() });
+    const r = await call('/internal/delete-scope', { tenantId: TENANT, scopeId: SCOPE });
+    expect(await r.json()).toEqual({ deleted: SCOPE });
+    expect(await delivered.of(SCOPE)).toEqual({});
+    expect(readSettings(await delivered.of(OTHER))).not.toBeNull();
+    expect((await call('/internal/delete-scope', { scopeId: SCOPE }, {})).status).toBe(403);
   });
 });
 
@@ -114,7 +147,7 @@ describe('a change reaches a session that is open', () => {
       release: async (connection) => sessions.release(connection),
     };
     // The settings are read from what was delivered, at every check, as the object's own are in the deployed app.
-    host = await serve(() => new ImapHandler(trialDeps(() => readSettings(delivered.of(SCOPE)), trial, { watchMs: 50 })), { sleep: true });
+    host = await serve(() => new ImapHandler(trialDeps(async () => readSettings(await delivered.of(SCOPE)), trial, { watchMs: 50 })), { sleep: true });
   });
   afterAll(() => host.stop());
 
@@ -128,8 +161,8 @@ describe('a change reaches a session that is open', () => {
 
   it.each([
     ['a changed password hash', () => [{ key: SETTING.hash, value: sha('another-password') }]],
-    ['a setting taken away', () => [{ key: SETTING.user, value: '' }]],
-    ['the switch taken away', () => [{ key: SETTING.switch, value: '' }]],
+    ['another user name', () => [{ key: SETTING.user, value: 'someone-else@example.test' }]],
+    ['the switch set to off', () => [{ key: SETTING.switch, value: 'off' }]],
   ])('%s ends it within a check, with a goodbye', async (_n, entries) => {
     await call('/internal/configure', { tenantId: TENANT, scopeId: SCOPE, entries: ALL() });
     const s = await idling();

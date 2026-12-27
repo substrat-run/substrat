@@ -53,6 +53,12 @@ describe('the install', () => {
     await expect(client(off).connect()).rejects.toThrow(); // still off: the refused call delivered nothing
   });
 
+  it('keeps one install\'s settings from another: the same app answers 426 for the install that has them and 404 for one that has none', async () => {
+    expect(await get(on)).toBe(426);
+    expect(await get(on, undefined, { 'x-test-scope': '01J0000000000000000000000X' })).toBe(404);
+    expect(await get(on, undefined, { 'x-test-scope': '01J0000000000000000000000X', upgrade: 'websocket', connection: 'Upgrade' })).toBe(404);
+  });
+
   it('is off until the missing setting is delivered, and on from the next call', async () => {
     await expect(client(off).connect()).rejects.toThrow();
     expect(await off.configure([{ key: 'IMAP_PASSWORD_SHA256', value: createHash('sha256').update(off.password).digest('hex') }])).toBe(200);
@@ -62,12 +68,12 @@ describe('the install', () => {
   });
 
   // Over the README's check interval (4 s) and the bridge's close: a real wait, said here, so the timeout is set to match.
-  it('ends an open session within a check when the hash is taken away, and refuses the next client', async () => {
+  it('ends an open session within a check when the switch is set to off, and refuses the next client', async () => {
     const c = client(changing);
     await c.connect();
     await c.mailboxOpen('INBOX');
     const closed = new Promise<void>((resolve) => c.once('close', () => resolve()));
-    expect(await changing.configure([{ key: 'IMAP_PASSWORD_SHA256', value: '' }])).toBe(200);
+    expect(await changing.configure([{ key: 'IMAP_TRIAL', value: 'off' }])).toBe(200);
     await closed;
     await expect(client(changing).connect()).rejects.toThrow();
   }, 20_000);
