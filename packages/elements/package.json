@@ -137,6 +137,30 @@
       "types": "./dist/controls.d.ts",
       "default": "./dist/controls.js"
     },
+    "./controls/accordion": {
+      "types": "./dist/controls/accordion.d.ts",
+      "default": "./dist/controls/accordion.js"
+    },
+    "./controls/drawer": {
+      "types": "./dist/controls/drawer.d.ts",
+      "default": "./dist/controls/drawer.js"
+    },
+    "./controls/toast": {
+      "types": "./dist/controls/toast.d.ts",
+      "default": "./dist/controls/toast.js"
+    },
+    "./controls/tooltip": {
+      "types": "./dist/controls/tooltip.d.ts",
+      "default": "./dist/controls/tooltip.js"
+    },
+    "./controls/pagination": {
+      "types": "./dist/controls/pagination.d.ts",
+      "default": "./dist/controls/pagination.js"
+    },
+    "./controls/number-input": {
+      "types": "./dist/controls/number-input.d.ts",
+      "default": "./dist/controls/number-input.js"
+    },
     "./jsx": {
       "types": "./dist/jsx.d.ts",
       "default": "./dist/jsx.js"

@@ -42,6 +42,12 @@ const CARRIES: Record<string, string[]> = {
   './reference-picker-model': [],
   './session': [],
   './controls': [],
+  './controls/accordion': [],
+  './controls/drawer': [],
+  './controls/toast': [],
+  './controls/tooltip': [],
+  './controls/pagination': [],
+  './controls/number-input': [],
 };
 
 /** `./jsx` is types and `./themes/*` is CSS, so neither has a module graph to hold. */
