@@ -1,5 +1,73 @@
 # @substrat-run/vertical-auth
 
+## 0.56.7
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
+## 0.56.6
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
+## 0.56.5
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.56.4
+
+### Patch Changes
+
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+
+## 0.56.3
+
+### Patch Changes
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+
 ## 0.56.2
 
 ### Patch Changes

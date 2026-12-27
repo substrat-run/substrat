@@ -1,5 +1,6 @@
 import {
   EMAIL_DEAD_LETTERED,
+  EMAIL_VALIDITY_MAX_MS,
   EMAIL_REFUSED,
   EMAIL_SENT,
   MAX_PENDING_PLATFORM_REQUESTS,
@@ -42,8 +43,9 @@ import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error
  *
  * - mail past the scope's first `EMAIL_QUOTA_WAIT_ROOM`. A waiting mail holds one of the places the
  *   scope has for pending intents of every kind, and the app's other requests need those;
- * - mail marked `clearOnSettle`, which carries a link or a code. The request does not say how long that
- *   works, and one sent a day late may no longer.
+ * - mail marked `clearOnSettle`, which carries a link or a code, unless it says how long that works (`expiresAt`,
+ *   #5488): then it waits as any mail does, for as long as it is valid. Whatever its kind, a mail with an `expiresAt`
+ *   that has passed is not sent: it is refused, so a link or code is never sent late.
  *
  * **At least once.** Two drains can hold the same pending row, so the control plane runs this handler
  * under a claim (`oncePerIntent`), which also remembers a send whose settle was lost. What is left is a
@@ -60,7 +62,7 @@ export const EMAIL_RETRY_BASE_MS = 30_000;
 export const EMAIL_RETRY_MAX_MS = 30 * 60_000;
 
 /** How long a mail waits for the platform's daily quota, from its request: two quota days, so one more refused day is survived. */
-export const EMAIL_QUOTA_WAIT_MS = 48 * 60 * 60_000;
+export const EMAIL_QUOTA_WAIT_MS = EMAIL_VALIDITY_MAX_MS;
 /**
  * How many of one scope's mails wait for it. A quarter of the cap, which is half of what makes a scope
  * crowded (`PLATFORM_REQUEST_HOLD_CEILING`), so waiting mail alone neither refuses nor hurries anything.
@@ -168,13 +170,24 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
     }
     const sendAsAddress = reach === 'own' ? deps.sendAsOwn! : deps.sendAsTenant;
 
+    // #5488: a mail that says how long it is valid is given up once that has passed, whatever kept it waiting. Asked
+    // when the row is picked up and again right before the send, since the checks between them are awaited.
+    const lapsed = () =>
+      mail.expiresAt === undefined || now().getTime() < Date.parse(mail.expiresAt)
+        ? null
+        : over(request, EMAIL_REFUSED, about, sender, attempts, {
+            error: `not sent: it was only valid until ${mail.expiresAt}, which has passed`,
+            failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+          });
+    const expiredAtPickup = lapsed();
+    if (expiredAtPickup) return expiredAtPickup;
     const waitUntil = retryAtOf(request);
     if (waitUntil !== null && waitUntil > now().getTime()) return { status: 'deferred' };
     const key = mail.from === undefined ? 'platform' : `tenant:${mail.from.toLowerCase()}`;
     if ((throttledUntil.get(key) ?? 0) > now().getTime()) return { status: 'deferred' };
     const quotaWaited = now().getTime() - Date.parse(request.requestedAt) >= EMAIL_QUOTA_WAIT_MS;
     const waitsForQuota = () =>
-      mail.from === undefined && mail.clearOnSettle !== true && !quotaWaited && waitingForQuota < EMAIL_QUOTA_WAIT_ROOM && ++waitingForQuota > 0;
+      mail.from === undefined && (mail.clearOnSettle !== true || mail.expiresAt !== undefined) && !quotaWaited && waitingForQuota < EMAIL_QUOTA_WAIT_ROOM && ++waitingForQuota > 0;
     if (quotaSpent && waitsForQuota()) return { status: 'deferred' };
 
     if (!(await deps.mayEmail(ctx.vertical))) {
@@ -185,6 +198,9 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
         failure: { origin: 'platform', code: 'permission_denied', permission: null },
       });
     }
+
+    const expiredAtSend = lapsed();
+    if (expiredAtSend) return expiredAtSend;
 
     let sent: EmailSent;
     try {

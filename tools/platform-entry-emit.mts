@@ -71,9 +71,11 @@ const {
  * written, 14 120 once it watched its container start, #3995, 16 639 once it followed a public read's
  * redirects itself, D-86, 18 262 once it counted each hop against its (tenant, app)'s budget through
  * the egress worker, owner decision 2026-12-09, 19 633 once a failed read named its host alone and a
- * HEAD was no longer capped by the length it announces, #4880); this refuses one that grew a dependency.
+ * HEAD was no longer capped by the length it announces, #4880, 21 097 once a read's bytes were written once
+ * per body instead of per chunk, flushed before the pass closes, at the time limit and every 8 MiB, 21 917); this refuses one
+ * that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 20_000;
+const PASS_BOX_CEILING_BYTES = 23_000;
 /**
  * 25d A (scope-facets.md §9): the platform's routes module, put in front of the app's entry for a
  * release carrying a routes facet, and the names it takes from contracts.
@@ -119,8 +121,11 @@ const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 const EGRESS_GATE_CEILING_BYTES = 8_000;
 /** It imports nothing but `cloudflare:workers`; this refuses one that grew a dependency (1 916 bytes when written). */
 const BROKER_CEILING_BYTES = 4_000;
-/** Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. */
-const SWEEPER_CEILING_BYTES = 32_000;
+/**
+ * Refuse a bundle past its ceiling: it would mean a runtime dependency crept in. 29 242 bytes before the
+ * sweeper slept to its earliest net mark (K-69, `sleepToNet`), 32 196 with it; kept about 800 above that.
+ */
+const SWEEPER_CEILING_BYTES = 33_000;
 /**
  * The entry's: the invocation-log stamp, the routed-node check and the wire-signing verifier
  * with its nonce store, 58 491 bytes once it verified both envelope versions (K-66, #3372) beside
@@ -236,6 +241,10 @@ const sweeper = await bundle(
     `import { registeredScopeSweepHost } from './${SWEEP_HOST_SOURCE}';`,
     `export const ${SWEEPER_CLASS} = defineScopeSweeperDO({`,
     `  intervalMs: ${SWEEPER_INTERVAL_MS},`,
+    // This sweeper ships inside the platform, whose drain reads the pulse list: the deploy order holds by construction.
+    `  scriptPulse: () => true,`,
+    // K-69: under the net's `on`, a pass that would skip every scope is left out, not run every interval.
+    `  sleepToNet: true,`,
     `  versionId: (env) => env.SUBSTRAT_VERSION_ID ?? null,`,
     `  host(env) {`,
     `    const hostFor = registeredScopeSweepHost();`,

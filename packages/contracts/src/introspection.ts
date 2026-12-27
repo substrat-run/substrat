@@ -36,8 +36,26 @@ export const scopeTable = z.object({
    * live role count there.
    */
   liveRowCount: z.number().int().nonnegative().optional(),
+  /**
+   * Set on a text index that reads its rows from another table (`content='<table>'`) and cannot
+   * read them, most often because that table is gone: what SQLite answered. Its `rowCount` is then
+   * the documents it indexed, or 0 when it keeps no count. Absent for every readable table.
+   */
+  unreadable: z.string().min(1).optional(),
 });
 export type ScopeTable = z.infer<typeof scopeTable>;
+
+/**
+ * A text index a dump, a dump page or a copy's estimate left out because it could not be read:
+ * an index whose rows live in `contentTable`, which is the data, so leaving it out loses no row.
+ * A table that holds rows of its own is never left out this way: it fails the read instead.
+ */
+export const unreadableIndex = z.object({
+  name: z.string().min(1),
+  contentTable: z.string().min(1),
+  error: z.string(),
+});
+export type UnreadableIndexRecord = z.infer<typeof unreadableIndex>;
 
 /**
  * A bounded page of rows from one table. `columns` is the column order; each row in
@@ -400,6 +418,8 @@ export const scopeDumpPage = z.object({
    * host that predates samples, leaves it out, and a reader that asked for one refuses such a page.
    */
   sample: scopeDumpSample.optional(),
+  /** The text indexes this page's tables leave out, unreadable (absent when none, and from an older host). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 
 /**
@@ -411,6 +431,8 @@ export const scopeCopyEstimate = z.object({
   rows: z.number().int().nonnegative(),
   tables: z.array(z.object({ name: z.string().min(1), rows: z.number().int().nonnegative(), estimated: z.literal(true).optional() })),
   sample: scopeDumpSample.optional(),
+  /** The text indexes the copy would leave out, unreadable (absent when none). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 export type ScopeCopyEstimate = z.infer<typeof scopeCopyEstimate>;
 export type ScopeDumpPage = z.infer<typeof scopeDumpPage>;
@@ -456,6 +478,7 @@ export const CAPTURE_REFUSALS = {
   gone: 'the copy\'s capture of this scope is gone (it ended, expired or a load replaced the store); start the copy again',
   schemaMoved: 'the scope\'s schema changed while it was copied (a migration ran, or a table was rebuilt); start the copy again',
   expressionIndex: 'a table with a unique index on an expression cannot be copied while it takes writes; copy it at a quiet moment',
+  followBound: 'the copy\'s capture logged more rows than a copy following it may hold, so it ended; copy the scope frozen',
 } as const;
 
 export const scopeDumpChange =scopeDumpPageTable.extend({ deleted: z.array(z.number().int()) });
@@ -471,6 +494,53 @@ export const scopeDumpChanges = z.object({
   tables: z.array(scopeDumpChange),
   final: z.boolean(),
   revision: z.string().min(1).nullable(),
+  /**
+   * The batch was asked with `follow` and the capture follows: it stays open after a `final` batch and is never cut.
+   * Absent on a batch asked with `follow`: the source predates it, so its `final` ended the capture.
+   */
+  followed: z.literal(true).optional(),
+  /**
+   * Asked with `counts`: the rows a dump of the store moves, per table, read in the same turn as `revision`, so they
+   * are the store's at that revision (a scope class move compares them with its load's before it holds the calls).
+   */
+  counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
+  /**
+   * Asked with `counts`, beside them: the scope's attachment text rows per status and the bytes indexed, at the same
+   * revision. A move that follows the text compares it with its load's there, so its window reads no text. Absent
+   * from a source built before it.
+   */
+  attachmentTextCensus: z
+    .object({ byStatus: z.record(z.string(), z.number().int().nonnegative()), bodyBytes: z.number().int().nonnegative() })
+    .optional(),
+  /**
+   * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
+   * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
+   */
+  sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
+  /**
+   * On a followed batch: the scope's attachment text rows its capture logged as changed (scope-facets.md §6), apart
+   * from `tables`, since no dump carries them. `rows` are the rows held now, each with its rowid; `deleted` the rowids
+   * no longer held. A move that follows the text applies them to its load; absent from a source built before it.
+   */
+  attachmentText: z
+    .object({
+      rows: z.array(
+        z.object({
+          rid: z.number().int(),
+          attachmentId: z.string(),
+          status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+          extractor: z.string().nullable(),
+          body: z.string().nullable(),
+          bodyBytes: z.number().int().nullable(),
+          truncated: z.boolean(),
+          detail: z.string().nullable(),
+          updatedAt: z.string(),
+          sha256: z.string().nullable().optional(),
+        }),
+      ),
+      deleted: z.array(z.number().int()),
+    })
+    .optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 
@@ -501,6 +571,8 @@ export const scopeDump = z.object({
    * scope stores still loads, as a scope that had none.
    */
   stores: z.array(scopeStoreDump).default([]),
+  /** The text indexes this dump leaves out, unreadable (absent when none, and from an older host). */
+  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 /** A dump a caller reads back. `stores` is always present; the schema fills `[]`. */
 export type ScopeDump = z.output<typeof scopeDump>;
@@ -537,6 +609,17 @@ export const scopeBackup = z.object({
   tables: z.number().int().nonnegative(),
   /** When the platform deletes this copy: a promote's safety copy (K-79) and every copy of a deleted scope (K-84) have one. */
   expiresAt: z.string().min(1).optional(),
+  /**
+   * The text indexes this copy leaves out because their content table is gone (names, the first ten;
+   * the copy's own manifest names them all). Absent when it leaves none, and on a copy from before this.
+   */
+  unreadableIndexes: z.array(z.string().min(1)).max(10).optional(),
+  /**
+   * The scope's erasure epoch (`HostAdmin.scopeErasureEpoch`) read BEFORE the copy's first page. An erasure moves it after
+   * the rows it changes, so a copy whose epoch equals the scope's now holds nobody erased since. Absent on a copy written
+   * before the field, which therefore never counts as one.
+   */
+  erasureEpoch: z.number().int().nonnegative().optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 
@@ -627,8 +710,92 @@ export const directoryDumpPage = z.object({
   bookmark: z.string().min(1).nullable().optional(),
   /** #3325: on the last page of a `verify` copy, what a by-reference copy would have held instead. */
   referenceCheck: z.array(directoryCopyReferenceCheck).optional(),
+  /** #3389: on the first page of an `on` copy, each table read by reference and the rows it held at the copy's instant. */
+  referenceTables: z.array(z.object({ table: z.string().min(1), kind: z.enum(['append-only', 'log']), rows: z.number().int().nonnegative() })).optional(),
 });
 export type DirectoryDumpPage = z.infer<typeof directoryDumpPage>;
+
+/**
+ * What a copy that read tables by reference holds of them (#3389). `expected` is the rows the table held at
+ * the copy's instant (its horizon), `read` the rows the copy carries.
+ */
+export const directoryCopyReferenceTable = z.object({
+  table: z.string().min(1),
+  kind: z.enum(['append-only', 'log']),
+  expected: z.number().int().nonnegative(),
+  read: z.number().int().nonnegative(),
+});
+export type DirectoryCopyReferenceTable = z.infer<typeof directoryCopyReferenceTable>;
+
+/**
+ * The verdict a by-reference copy carries (#3389), stored with it: `whole` when every append-only table holds
+ * exactly the rows it held at the copy's instant, and a log table holds no more than it did (rows that left
+ * during the read, by drain or retention, are expected and are not a problem). A copy that is not whole is never
+ * stored as one, so `problems` is for a copy a person reads about later.
+ */
+export const directoryCopyReferenceSummary = z.object({
+  tables: z.array(directoryCopyReferenceTable),
+  whole: z.boolean(),
+  problems: z.array(z.string()),
+});
+export type DirectoryCopyReferenceSummary = z.infer<typeof directoryCopyReferenceSummary>;
+
+/**
+ * What one copy holds of one table: the rows its pages carry and the bytes they take in the stored pages (the
+ * table's own JSON, without the page's frame). Counted while the copy is written, from the pages it stores anyway,
+ * so a night's copy measures itself with no read of its own. Kept in the copy's manifest; a copy written before
+ * it, or one resumed from a pause that carried none, has no sizes.
+ */
+export const directoryCopyTableSize = z.object({
+  table: z.string().min(1),
+  rows: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type DirectoryCopyTableSize = z.infer<typeof directoryCopyTableSize>;
+
+/**
+ * What staff read to rely on the daily copy's by-reference read (#3389): whether the last copy that read by
+ * reference was whole and when, whether a restore from it finds everything it refers to, and the faults filed
+ * against it. `verdict` says it in one word; `note` says what a person does about it.
+ *
+ * - `whole`: the last copy by reference holds every row it should.
+ * - `not-whole`: it does not (`problems`).
+ * - `none`: no stored copy was taken by reference (the switch is off, or has not yet run).
+ * - `newest-not-by-reference`: the switch is on but the newest copy was taken the old way, so the last
+ *   by-reference copy is older than the newest copy.
+ */
+export const directoryCopyReferenceReadout = z.object({
+  /** The switch as this control plane reads it: `off`, `verify` or `on`. */
+  mode: directoryCopyByReference,
+  verdict: z.enum(['whole', 'not-whole', 'none', 'newest-not-by-reference']),
+  /** The newest stored copy of either kind. */
+  newestCapturedAt: z.string().min(1).nullable(),
+  lastByReference: z
+    .object({
+      capturedAt: z.string().min(1),
+      whole: z.boolean(),
+      problems: z.array(z.string()),
+      tables: z.array(directoryCopyReferenceTable),
+      /** Whether a PITR rewind to this copy's instant was recorded; rewinds are possible for 30 days. */
+      bookmark: z.boolean(),
+    })
+    .nullable(),
+  /**
+   * The newest copy's size per table, largest first, and whether each was read from the snapshot taken at the
+   * copy's first page or by reference. Null when the newest copy carries no sizes (written before they were kept).
+   */
+  newestSizes: z
+    .object({
+      capturedAt: z.string().min(1),
+      tables: z.array(directoryCopyTableSize.extend({ read: z.enum(['snapshot', 'reference']) })),
+    })
+    .nullable()
+    .optional(),
+  /** Faults filed against the by-reference read in the last seven days, newest first. */
+  faults: z.array(z.object({ at: z.string().min(1), cause: z.string().nullable(), message: z.string() })),
+  note: z.string(),
+});
+export type DirectoryCopyReferenceReadout = z.infer<typeof directoryCopyReferenceReadout>;
 
 /**
  * One stored DIRECTORY backup, as the list surface reports it (#40) — metadata about a
@@ -648,6 +815,8 @@ export const directoryBackup = z.object({
    * within Cloudflare's 30 days instead of a restore. Absent on a copy taken without PITR or before it.
    */
   bookmark: z.string().min(1).optional(),
+  /** #3389: what the copy holds of the tables it read by reference. Absent on a copy that read none. */
+  reference: directoryCopyReferenceSummary.optional(),
 });
 export type DirectoryBackup = z.infer<typeof directoryBackup>;
 

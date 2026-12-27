@@ -1,4 +1,4 @@
-import type { DeployManifest, SweepRunEntry } from '@substrat-run/contracts';
+import { SWEEP_IDLE_HOLD_MS, type DeployManifest, type SweepRunEntry } from '@substrat-run/contracts';
 
 /**
  * The schedule-health derivation (#1232) — the pure join between what a version
@@ -17,12 +17,31 @@ import type { DeployManifest, SweepRunEntry } from '@substrat-run/contracts';
  */
 export const SWEEP_WINDOW_MINUTES = 15;
 
+/** The gap between a sweeper pass's end and the next (the supplied sweeper's interval). */
+export const SWEEP_PASS_MINUTES = 2;
+
+/**
+ * How far past `lastRun.at + everyMinutes` a schedule may be before it reads overdue. One sweep window,
+ * and for a schedule that runs at least as often as a scope files its idle ok runs (`SWEEP_IDLE_HOLD_MS`)
+ * that window plus two passes and a margin: while it runs, its newest row can be that old without
+ * anything wrong (the run one window after a filing may be a pass late, and its row a drain later). A
+ * schedule that runs less often files every run, so the one window holds for it. The dashboard cannot tell
+ * an app that holds from one that does not, so a schedule that stopped while its sweeper runs is found
+ * after its cadence plus this grace, about an hour, for both.
+ */
+export function overdueGraceMinutes(everyMinutes: number): number {
+  const hold = SWEEP_IDLE_HOLD_MS / 60_000;
+  return everyMinutes <= hold ? Math.max(SWEEP_WINDOW_MINUTES, hold + 2 * SWEEP_PASS_MINUTES + 5) : SWEEP_WINDOW_MINUTES;
+}
+
 /**
  * How long the scope may go without ANY sweep row — skips included — before the
  * verdicts stop blaming schedules and start naming the sweeper. Two windows: one
- * window is an ordinary cron gap, two is a stopped loop.
+ * window is an ordinary cron gap, two is a stopped loop. Plus one pass: a scope's liveness pulse is held
+ * back while its newest row is under eight minutes old (`PULSE_ROW_REFRESH_MS`), which leaves a live
+ * scope's newest row up to about 30 minutes old when one pass misses it.
  */
-const SWEEPER_SILENT_AFTER_MS = 2 * SWEEP_WINDOW_MINUTES * 60_000;
+export const SWEEPER_SILENT_AFTER_MS = (2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES) * 60_000;
 
 // A type, not an interface: the route's output declares a sweep row loose, and only a type
 // alias is assignable to the index signature that gives it.
@@ -158,7 +177,7 @@ export function deriveScheduleHealth(
       ? 'sweeper-silent'
       : lastRun === null
         ? 'never-run'
-        : now > nextDueMs! + SWEEP_WINDOW_MINUTES * 60_000
+        : now > nextDueMs! + overdueGraceMinutes(spec.cadence.everyMinutes) * 60_000
           ? 'overdue'
           : 'healthy';
     return {

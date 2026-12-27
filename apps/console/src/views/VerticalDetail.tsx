@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { buildPackagesLabel, clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, prePromoteCopySkipsIn, prePromoteNoCopyIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry, type PromoteCopySkip, type PromoteNoCopy } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -31,18 +31,20 @@ import {
 } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
-import type { InstallReview } from '@substrat-run/control-plane-api/browser';
+import type { InstallReview, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
 import { retireScope } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
+  afterCopyRefusal,
   boundAcknowledgement,
   exportBreakAckNeeded,
   migrationReviewOf,
   promoteAckSatisfied,
   readReview,
+  type CopyGap,
   type ImpactState,
   type MigrationReview,
   type PermissionReview,
@@ -119,6 +121,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // row records what was read, and the control plane refuses it if the version's rows moved since.
   const [admit, setAdmit] = useState<AdmitState | null>(null);
   const [ack, setAck] = useState<PromotionAcknowledgement>({});
+  // K-79 (amended): what the last refusal said has no safety copy: installs that get none at all, in
+  // counts, and installs whose copy would be skipped, by id. Each has a box that acknowledges exactly it.
+  const [copyGap, setCopyGap] = useState<CopyGap | null>(null);
   // #1705 PR 3: whom the promotion in the dialog breaks, re-read whenever its target changes.
   const [impact, setImpact] = useState<ImpactState>({ kind: 'loading' });
   useEffect(() => {
@@ -154,7 +159,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // (terminal, they never block the delete). The retire dialog target + its hostnames,
   // plus a type-to-confirm guard because retiring a primary scope reaps it.
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
-  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[] } | null>(null);
+  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan } | null>(null);
   const [retireInput, setRetireInput] = useState('');
 
   // Bulk selection over the bound scopes, keyed by id so a reload never carries a stale
@@ -175,7 +180,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   } | null>(null);
   // Bulk retire: every selected scope with the hostnames each will release, armed by
   // typing the count (the Scopes-view convention for storage-wiping bulk actions).
-  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]> } | null>(null);
+  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]>; plans: Map<ScopeId, RetirePlan> } | null>(null);
   const [bulkArmed, setBulkArmed] = useState('');
 
   // What every mutation control on the page is disabled by. Both halves matter: a bulk
@@ -294,9 +299,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function openRetire(s: Scope) {
     setBusy(`open-retire:${s.id}`);
     try {
-      const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
+      // #4696: the plan this confirmation is about (the family, its states, every name), which the plane holds the retire to.
+      const plan = await api.retirePlan(s.tenantId, s.id);
       setRetireInput('');
-      setRetire({ scope: s, hostnames: hs.map((h) => h.hostname) });
+      setRetire({ scope: s, hostnames: plan.hostnames.map((h) => h.hostname), plan });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -310,7 +316,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     const s = retire.scope;
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
+      () => retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan }),
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
     ).then(() => setRetire(null));
@@ -409,12 +415,14 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBusy('open-bulk-retire');
     try {
       const hostnames = new Map<ScopeId, string[]>();
+      const plans = new Map<ScopeId, RetirePlan>();
       for (const s of selectedScopes) {
-        const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
-        hostnames.set(s.id, hs.map((h) => h.hostname));
+        const plan = await api.retirePlan(s.tenantId, s.id);
+        hostnames.set(s.id, plan.hostnames.map((h) => h.hostname));
+        plans.set(s.id, plan);
       }
       setBulkArmed('');
-      setBulkRetire({ scopes: selectedScopes, hostnames });
+      setBulkRetire({ scopes: selectedScopes, hostnames, plans });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -431,7 +439,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     let failed = 0;
     for (const s of bulkRetire.scopes) {
       try {
-        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
+        const plan = bulkRetire.plans.get(s.id);
+        // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
+        if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
+        await retireScope(api, s, { archived: s.status === 'archived', plan });
         ok++;
       } catch {
         failed++;
@@ -479,7 +490,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   const breaks = exportBreakAckNeeded(impact);
   // #1677: the diffs the digests only hint at. A changed digest needs the review binding.
   const [review, setReview] = useState<ReviewState>({ kind: 'loading' });
-  const ackSatisfied = promoteAckSatisfied({ permission: permChanged, migration: migChanged, exportBreak: breaks }, ack, review);
+  const ackSatisfied = promoteAckSatisfied({ permission: permChanged, migration: migChanged, exportBreak: breaks }, ack, review) &&
+    (!copyGap?.none || ack.noCopy !== undefined) && (!copyGap?.skips || ack.copySkipped !== undefined);
   const reviewFrom = current?.id;
   const reviewTo = target?.id;
   useEffect(() => {
@@ -555,6 +567,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     // the slack is shared by what each column holds.
     { header: 'Version', render: (v) => v.version, mono: true, width: 'auto' },
     { header: 'Pushed', render: (v) => v.createdAt.slice(0, 16).replace('T', ' '), mono: true, muted: true, width: 140 },
+    // What the version was built with, as resolved at push: a deployed app keeps these until it is pushed again. `unknown` is not a guess, and what is shown is what the build reported, not proof.
+    { header: 'Built with (reported)', render: (v) => buildPackagesLabel(v.origin?.packages), mono: true, muted: true, width: 'auto' },
     {
       header: 'Admission',
       // `effectiveAdmission`, not `v.admission`: an auto-admitted version is admitted AND
@@ -765,7 +779,16 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       // #2333: the review these boxes were ticked against is no longer what the promote would apply
       // (or an acknowledgement went without one). Reload what the channel points at, which
       // re-reads the review in this same dialog, and ask again from scratch.
-      if (promoteReviewReasonIn((e as { body?: unknown }).body) !== undefined) {
+      const body = (e as { body?: unknown }).body;
+      const none = prePromoteNoCopyIn(body);
+      const skips = prePromoteCopySkipsIn(body);
+      if (none || skips) {
+        const next = afterCopyRefusal(ack, copyGap, { none, skips });
+        setCopyGap(next.gap);
+        setAck(next.ack);
+        onToast('No safety copy', 'Read what this release takes no copy of, and acknowledge it to promote.', 'danger');
+      } else if (promoteReviewReasonIn(body) !== undefined) {
+        setCopyGap(null);
         setAck({});
         await loadDetail(vertical.slug);
         onToast('Review again', 'The channel changed while you were reviewing — this is what the promotion would apply now.', 'danger');
@@ -780,6 +803,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     toastAfter(await loadDetail(vertical.slug), `Promoted ${promote.channel}`, versionById(promote.versionId)?.version);
     setPromote(null);
     setAck({});
+    setCopyGap(null);
   }
 
   return (
@@ -1163,7 +1187,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={deleteInput !== null}
         danger
         title={`Delete ${vertical.slug}`}
-        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Deployed scripts are left for orphan cleanup."
+        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Its serving scripts are deleted with it; scripts of archived installs stay."
         confirmLabel="Delete vertical"
         confirmDisabled={deleteInput !== vertical.slug || boundScopes.length > 0}
         busy={busy === 'delete'}
@@ -1191,7 +1215,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Retire one bound scope — the reap, made visible. Names every hostname it will
           release, and arms behind a type-the-slug confirm because retiring a primary scope
-          reaps its storage (a fork is hard-deleted); there is no restore either way. */}
+          reaps its storage (a fork is hard-deleted); a fork has no copy, a primary scope gets one. */}
       <Dialog
         open={retire !== null}
         danger
@@ -1199,7 +1223,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
+            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1309,12 +1333,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Bulk retire — the single-scope retire at selection scale. Names every hostname
           that goes offline, and arms by typing the count (the storage-wiping bulk
-          convention from the fleet view): there is no restore. */}
+          convention from the fleet view). */}
       <Dialog
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped. Irreversible; there is no restore."
+        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}
@@ -1366,6 +1390,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         onCancel={() => {
           setPromote(null);
           setAck({});
+          setCopyGap(null);
         }}
       >
         {promote && (
@@ -1373,7 +1398,11 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             <Select
               label="Version"
               value={promote.versionId}
-              onChange={(e) => setPromote({ ...promote, versionId: e.target.value })}
+              onChange={(e) => {
+                setPromote({ ...promote, versionId: e.target.value });
+                setCopyGap(null);
+                setAck(({ noCopy: _n, copySkipped: _s, ...rest }) => rest);
+              }}
               options={newestFirst
                 .filter(promotable)
                 .map((v) => ({ value: v.id, label: `${v.version} — ${v.createdAt.slice(0, 16).replace('T', ' ')}` }))}
@@ -1435,6 +1464,32 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                 Could not read which installed apps this promotion affects ({impact.message}). The registry still refuses one
                 that breaks an import.
               </span>
+            )}
+            {copyGap?.skips && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  No safety copy can be taken of these installs: the copy their script serves holds none of their data.
+                </span>
+                {copyGap.skips.map((x) => (
+                  <span key={x.scopeId} style={{ fontSize: 12.5 }}>
+                    <Tag mono>{x.scopeId}</Tag> {x.reason}
+                  </span>
+                ))}
+                <Checkbox
+                  label={`Release without a copy of ${copyGap.skips.length === 1 ? 'this install' : `these ${copyGap.skips.length} installs`}`}
+                  description="Releasing it is how such an install is served from its data again. An install not listed here refuses the promote again."
+                  checked={ack.copySkipped !== undefined}
+                  onChange={(v) => setAck((a) => ({ ...a, copySkipped: v ? copyGap.skips!.map((x) => x.scopeId) : undefined }))}
+                />
+              </div>
+            )}
+            {copyGap?.none && (
+              <Checkbox
+                label={`Release without a copy of ${copyGap.none.installs} install(s) in ${copyGap.none.teams} team(s)`}
+                description="This version changes the database, and no safety copy is taken of these installs. If either count grows before the promote lands, it asks again."
+                checked={ack.noCopy !== undefined}
+                onChange={(v) => setAck((a) => ({ ...a, noCopy: v ? copyGap.none! : undefined }))}
+              />
             )}
             {!ackSatisfied && (
               <span style={{ fontSize: 12, color: 'var(--status-warning-fg, var(--text-tertiary))' }}>

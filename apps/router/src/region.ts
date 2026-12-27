@@ -1,22 +1,31 @@
 import { jwtDecrypt } from 'jose';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
-import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
+import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, withDirectoryRetry, directoryRetryBudget, type DirectoryEnv } from './region-directory.js';
+import { registerNode } from './region-build.js';
 
 export { DirectoryPublisher } from './region-directory.js';
+export { RegionBuilds } from './region-build.js';
 export { RateLimitDO } from './celld.js';
+export { RegionEgress } from './region-egress.js';
+import { egressAllowOf, regionEgressOutbound, type EgressEnv, type EgressProps } from './region-egress.js';
 
 // Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
 declare const __REGION_RELEASES__: Record<string, string>;
 
-interface RegionEnv extends DirectoryEnv {
-  RELEASES: KVNamespace;
+interface RegionEnv extends DirectoryEnv, EgressEnv {
+  /** Bound on celld. A workerd region has no KV: its directory is read from the object that owns it, its releases are embedded, its secret comes from the environment. */
+  RELEASES?: KVNamespace;
   LOADER: WorkerLoader;
   APPS: DurableObjectNamespace<AppSupervisor>;
   RATE_LIMIT_DO: Env['RATE_LIMIT_DO'];
   RATE_LIMITS: string;
+  /** `on`: an app's outbound is the region's egress policy (needs `EGRESS_NET` too); anything else, and it has none (#4648). */
+  REGION_EGRESS?: string;
+  /** The hosts this region lets an app reach, comma-separated; none by default. */
+  REGION_EGRESS_HOSTS?: string;
 }
 
 interface Installation {
@@ -29,6 +38,9 @@ interface Placement extends Installation {
   tenant: string;
   app: string;
   scope: string;
+  hosts?: string[] | null;
+  /** What is left of the worker's directory-read budget, for the supervisor's own read: the two together stay within it. */
+  retryMs?: number;
 }
 
 // The scope owns one current installation. A ref may still serve other scopes after this one moves.
@@ -43,10 +55,10 @@ function publishedInstall(entry: FleetDirectory['entries'][number] | undefined, 
   return { team: tenant, release: entry.release, deploymentRef: target.deploymentRef };
 }
 
-async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number]): Promise<Response> {
+async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number], retryMs?: number): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
-  const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES, tenant, app, scope);
+  const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES!, tenant, app, scope);
   if (typeof install?.team !== 'string' || !install.team || typeof install.release !== 'string' || !install.release) {
     return answerProblem(502, 'This application is not installed.');
   }
@@ -55,7 +67,7 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, e
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
   // stripped the caller's x-substrat-* headers. Only this hop sees placement.
-  const placement: Placement = { team, app, tenant, scope, release, deploymentRef };
+  const placement: Placement = { team, app, tenant, scope, release, deploymentRef, hosts: target.outboundHosts, ...(retryMs === undefined ? {} : { retryMs }) };
   request.headers.set('x-substrat-placement', JSON.stringify(placement));
   return supervisor.fetch(request);
 }
@@ -96,7 +108,8 @@ async function configure(request: Request, env: RegionEnv) {
   // Never take a provision payload from dashboard settings or public requests.
   let adoption;
   if (vertical === 'meridian' && entries.some(e => e.key === 'substrat:auth')) {
-    const staged = await env.ROUTES.get<{ tenantId: string; scopeId: string; issuer: string; owner: string; ownerEmail: string; entitlements: unknown[] }>(
+    // No KV on workerd: nothing is staged there yet, and an install is then adopted as one that was not staged.
+    const staged = await env.ROUTES?.get<{ tenantId: string; scopeId: string; issuer: string; owner: string; ownerEmail: string; entitlements: unknown[] }>(
       `adopt/${tenantId}/${scopeId}`, 'json');
     if (staged) {
       const auth = entries.filter(e => e.key === 'substrat:auth');
@@ -162,6 +175,17 @@ export class RegionalIssuer extends WorkerEntrypoint<RegionEnv, { tenant: string
   }
 }
 
+/**
+ * The env an app's facet starts with. Beside what the region binds for it, one plain value names what
+ * this region does not offer (`REGION_UNAVAILABLE_BINDING`). The bindings themselves stay absent, not
+ * stood in for: the demos' mail and model code, the model host's `aiBinding`, the attachment sweep and
+ * the broker telemetry all ask "is it there?" and degrade, and a stand-in that throws would turn each
+ * of those into a failure. A stand-in for telemetry would also cost a call across the isolate per point.
+ */
+export function regionFacetEnv(bound: Record<string, unknown>): Record<string, unknown> {
+  return { ...bound, [REGION_UNAVAILABLE_BINDING]: regionUnavailableValue() };
+}
+
 /** One supervisor per team and app. Keep the database identity independent of the release. */
 export class AppSupervisor extends DurableObject<RegionEnv> {
   private readonly active = new Map<string, { id: string; calls: number }>();
@@ -187,7 +211,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 
   private async forward(request: Request): Promise<Response> {
-    const { team, app, tenant, scope, release, deploymentRef } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const { team, app, tenant, scope, release, deploymentRef, hosts, retryMs } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const readEnv = retryMs === undefined ? this.env : { ...this.env, REGION_DIRECTORY_RETRY_MS: String(Math.min(retryMs, directoryRetryBudget(this.env))) };
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
@@ -199,9 +224,14 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     if (before?.id !== id) {
       // A delayed placement must not reopen an upgraded database under old code.
       // Check on cold start too. Another call may have switched or entered while KV answered.
-      const latest = this.env.REGION_ID
-        ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
-        : await installation(this.env.ROUTES, tenant, app, scope);
+      let latest;
+      try {
+        latest = this.env.REGION_ID
+          ? publishedInstall(await withDirectoryRetry(readEnv, () => directoryEntry(this.env, new URL(request.url).hostname)), tenant, app, scope)
+          : await installation(this.env.ROUTES!, tenant, app, scope);
+      } catch {
+        return unreachable();
+      }
       current = this.active.get(name);
       if (
         latest?.team !== team || latest.deploymentRef !== deploymentRef ||
@@ -210,6 +240,14 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
         return answerProblem(503, 'Application release changing. Retry shortly.');
       }
     }
+    // Bundle first, previous release kept: a release this bundle does not hold is refused BEFORE the working
+    // facet is aborted. The facet and its calls in flight are kept, but NEW requests get the 503 until the bundle
+    // holds the release: publish a release to a region only after every node has the bundle.
+    const releaseKey = JSON.stringify([app, release]);
+    const source = current?.id === id ? undefined : typeof __REGION_RELEASES__ === 'undefined'
+      ? await this.env.RELEASES?.get(releaseKey)
+      : __REGION_RELEASES__[releaseKey];
+    if (current?.id !== id && !source) return answerProblem(503, 'Application release not available in this region. Retry shortly.', { 'retry-after': '5' });
     if (current?.id !== id) {
       if (current?.calls) return answerProblem(503, 'Application release changing. Retry shortly.');
       if (current) this.ctx.facets.abort(name, new Error('Application release changed'));
@@ -221,21 +259,22 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     try {
       const facet = this.ctx.facets.get(name, () => {
         const worker = this.env.LOADER.get(id, async () => {
-          const key = JSON.stringify([app, release]);
-          const source = typeof __REGION_RELEASES__ === 'undefined'
-            ? await this.env.RELEASES.get(key)
-            : __REGION_RELEASES__[key];
-          if (!source) throw new Error('Missing region release');
+          const held = source ?? (typeof __REGION_RELEASES__ === 'undefined'
+            ? await this.env.RELEASES?.get(releaseKey)
+            : __REGION_RELEASES__[releaseKey]);
+          if (!held) throw new Error('Missing region release');
           return {
             compatibilityDate: '2026-01-01',
             mainModule: 'app.js',
-            modules: { 'app.js': source },
-            env: this.env.REGION_ID && app === 'meridian' ? {
+            modules: { 'app.js': held },
+            env: regionFacetEnv(this.env.REGION_ID && app === 'meridian' ? {
               ISSUER: (this.ctx.exports as unknown as {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
               }).RegionalIssuer({ props: { tenant } }),
-            } : {},
-            globalOutbound: null,
+            } : {}),
+            globalOutbound: regionEgressOutbound(this.env, () =>
+              (this.ctx.exports as unknown as { RegionEgress(options: { props: EgressProps }): Fetcher })
+                .RegionEgress({ props: { app, tenant, hosts: hosts ?? null, allow: egressAllowOf(this.env.REGION_EGRESS_HOSTS) } })),
           };
         });
         return { class: worker.getDurableObjectClass('AppFacet') };
@@ -257,6 +296,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 }
 
+const unreachable = () => answerProblem(503, 'Regional directory unavailable.', { 'retry-after': '1' });
+
 // No cross-script directory on celld. An unpublished hostname has no route.
 const noDirectory = {
   idFromName: (name: string) => name,
@@ -265,11 +306,13 @@ const noDirectory = {
 
 export default {
   async fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+    // A node says what it runs the first time it is asked anything, so the cluster knows it before a probe could be answered by another.
+    if (env.REGION_NODE_ID) ctx.waitUntil(registerNode(env).catch(() => undefined));
     // celld deploy has no secret binding. Provision the regional secret separately
     // in the fleet's local KV so no deployment artifact contains it.
     if (typeof __REGION_RELEASES__ !== 'undefined' && !env.REGION_PLATFORM_SECRET) {
       if (!env.REGION_ID) return answerProblem(503, 'Regional directory unavailable.');
-      env = { ...env, REGION_PLATFORM_SECRET: await env.ROUTES.get('platform-secret/' + env.REGION_ID) ?? '' };
+      env = { ...env, REGION_PLATFORM_SECRET: await env.ROUTES?.get('platform-secret/' + env.REGION_ID) ?? '' };
     }
     const url = new URL(request.url);
     if (url.pathname === FLEET_DIRECTORY_PATH) return receiveDirectory(request, env);
@@ -277,15 +320,23 @@ export default {
     if (managed && (!env.REGION_ID || !env.REGION_PLATFORM_SECRET || env.REGION_PLATFORM_SECRET.length < 32)) {
       return answerProblem(503, 'Regional directory unavailable.');
     }
-    if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env);
+    // The directory's owner not answering is a wait, not a fault: a request and the health probe get 503 with Retry-After.
+    if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env).catch(unreachable);
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
-    const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
+    const began = Date.now();
+    const remaining = () => Math.max(0, directoryRetryBudget(env) - (Date.now() - began));
+    let entry;
+    try {
+      entry = managed ? await withDirectoryRetry(env, () => directoryEntry(env, url.hostname)) : undefined;
+    } catch {
+      return unreachable();
+    }
     return router.fetch(request, {
-      ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES }),
+      ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES! }),
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
       RATE_LIMITS: env.RATE_LIMITS,
       CONTROL_PLANE: noDirectory,
-      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry),
+      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry, remaining()),
     }, ctx);
   },
 };

@@ -147,6 +147,8 @@ export interface PromoteAcknowledge {
   withoutCopy?: boolean;
   /** K-79: the installs a refused promote named as getting no safety copy; taken from a person's sign-in only. */
   copySkipped?: string[];
+  /** K-79: the counts a refused promote named of installs that get no copy at all; taken from a person's sign-in only. */
+  noCopy?: { installs: number; teams: number };
   /**
    * #2333: the review these acknowledgements answer, as the migrations read returned it beside the
    * diff that was shown (`getVersionMigrations` → `review`). The control plane refuses one that no
@@ -206,6 +208,8 @@ export interface PromoteResult {
    * migration then runs on that install without a copy.
    */
   safetyCopiesSkipped?: { scopeId: string; reason: string }[];
+  /** K-79: how many installs, in how many teams, the promote migrated with no copy at all. */
+  noCopyTaken?: { installs: number; teams: number };
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so
@@ -602,6 +606,11 @@ export interface ConnectionScopeBindingInput {
    */
   folder?: string;
 }
+/**
+ * The `reason` of the `conflict` a scope binding write answers for a connection whose provider holds no
+ * scope bindings (mail, e-signing): there is nothing to bind. Its read answers an empty list.
+ */
+export const NO_SCOPE_BINDINGS_REASON = 'no_scope_bindings';
 export interface ConnectionScopeBinding extends ConnectionScopeBindingInput {
   /** Read from the target scope's live projection; omitted when inspection fails. */
   permissionHeld?: boolean;

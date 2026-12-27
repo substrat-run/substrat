@@ -258,6 +258,12 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'subjectId', 'dependents.vertical', 'dependents.scopeId', 'dependents.outcome', 'dependents.logins', 'dependents.seats',
     'dependents.attempts',
   ),
+  // #37: which forks of an erased scope were held as owed, and how each stood then. Scope ids and outcomes
+  // only; the notes are the platform's own words and stay in the directory.
+  eraseAtForks: after('subjectId', 'forks.scopeId', 'forks.archived', 'forks.outcome'),
+  // #37: one try at a subject erasure the platform owes. The reason is a status and the platform's own
+  // phrase, and still stays in the directory, beside `eraseAtDependents`'s `error`.
+  subjectShredOwed: after('subjectId', 'outcome', 'attempts', 'nextAt'),
   shredSubject: both(
     ['erasureEpoch', 'path'],
     [
@@ -339,6 +345,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   directoryLakeCensus: FILTER,
   directoryOutbox: FILTER,
   dueDependentErasures: FILTER,
+  dueOwedErasures: FILTER,
   entityHistory: FILTER,
   eventCause: FILTER,
   eventEffects: FILTER,
@@ -380,6 +387,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listIdentityMemberships: FILTER,
   listIdentityTenants: FILTER,
   listImpersonations: FILTER,
+  owedErasures: FILTER,
   listIssues: FILTER,
   listMarkup: FILTER,
   listMembers: FILTER,

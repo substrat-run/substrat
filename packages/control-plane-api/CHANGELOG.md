@@ -1,5 +1,122 @@
 # @substrat-run/control-plane-api
 
+## 0.304.0
+
+### Minor Changes
+
+- 761b652: The daily directory copy counts each table's rows and stored bytes while it writes its pages, keeps them in its manifest, and `GET /directory/backups/reference` shows the newest copy's sizes, each marked as read from the snapshot or by reference.
+- 8ea8c82: A platform drain's context may carry `lifecycleOf`, a tenant read the drain asks only when it lists an intent; a drain that lists nothing reads no tenant (K-73).
+- b355103: A scope reap takes its copy unless the body sends `backup: false`; on a plane with no backup store it is refused with `501`. An archive refused for its copy says it was not archived.
+- 2029a68: A scope reap may ask for its copy in the copy job (`copyAs: "job"`): `202 copying` until the copy is whole and checked, then the wipe on it. An archive that asks for its copy first names an app too large for one request `backup_too_large`, and a reap with a name still bound refuses `names_bound`.
+- a3cf95f: A credential request may name the options the app will bind its folder with (`bindOptions`); the platform's form then asks about uploads before the folder is connected, and the space's first bind within 10 minutes opens it only when the options it stores are exactly the ones shown.
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- 060463a: The by-reference copy readout no longer advises turning the switch off for a copy that is not whole: it says to leave the switch as it is and report the copy.
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+- 9dfe137: A version whose deployment ref is not the name derived for its app and version is not bound, promoted or served: the refusal says so.
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
+## 0.303.0
+
+### Minor Changes
+
+- 7ad47f4: The plugin-hosts read also answers `installs`: every plugin install short of reaped, bound to a host or not, which a delete's export prompt judges by.
+
+### Patch Changes
+
+- 9f4b999: Starting a multipart upload reads the storage's answer by what it holds, not by the name of its root: status 200, XML the platform's reader takes, a root that is not an error, and exactly one `UploadId` child (printable ASCII without a space, 1 to 1024 characters), and no `Part`, `Upload` or `IsTruncated` child. An S3-compatible server that names the root `InitiateMultipartUpload` now starts an upload; an `Error` root under 200 is refused (a refused credential as such, any other code as unreachable), and anything else is still refused as not S3's.
+- 2ffdc79: A storage connection whose last use failed (status `error`) still serves read links, processing, uploads and the mode door, and its open uploads are still ended; only a withdrawn connection is refused. The next good use sets it active again, as before.
+- 2fba41e: A credential refusal the storage's error body names, at the start or the completion of a multipart upload, is recorded as a failed use of the connection with a fixed text, as a refused credential's status already was, so it no longer notes a connection in error as healthy. The answer to the caller is unchanged.
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
+## 0.302.0
+
+### Minor Changes
+
+- 565abf8: An archive may ask for the app's copy first (`{ backup: true }`): it is taken and checked while the app serves, and a copy that cannot be taken refuses the archive with the app as it was.
+- ee65afc: The tenant due index keeps one row per scope with a platform request pending (`noteScope`, `overdueScopes`, capped and oldest first), and a kick's pass is handed its object's storage. `INTENT_DRAIN_NET=compare:<apps>` notes each selected scope's oldest pending request there from its drain object and compares it with the scheduled pass's walk, which it leaves unchanged; `reportOldest` adds the oldest listed and pending request times to a drain's report.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+
+### Patch Changes
+
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- ba2d959: A version published over the API takes a deployment ref only in the form the platform derives for that app and version, and a version that names one has an id in the platform's id format (a ULID).
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.301.0
+
+### Minor Changes
+
+- 01a5799: The kernel names `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET` and their values, and the WfP uploader binds each on the apps a control-plane setting names (`VERTICAL_EXECUTOR_FIRST_DUE`, `VERTICAL_SWEEP_NET`); unset, an upload is unchanged.
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 58d3319: A platform request still pending long past the longest wait its kind is allowed is named in the drain's report (`staleAfter`, `stale`) and filed for staff once per scope and kind (`fileStaleIntents`), saying the kind, the oldest request's age and how many wait. Nothing is settled or dropped, and a drain with no such request reads and writes nothing more.
+
+### Patch Changes
+
+- 0dc54e1: A connector call resolves its target only for an active scope, as the other doors do.
+- 0b24e25: A prune of a directory data set is refused unless the lake's retention is declared (`DIRECTORY_LAKE_RETENTION_DAYS`: `none`, or days at least the window plus 30), because a pruned row then lives only in the lake.
+- 22eb489: A skipped schedule run says why it was skipped, each run by its own reason (`ScheduleRunReport.runs[].reason`), and names the full platform-request queue only for a purge deferred because it was full; a skip no reason covers writes no row. The sweeper's schedule reports have a room of their own: a scope whose module intents fill `MAX_PENDING_PLATFORM_REQUESTS` still reports how its schedules ran, and the reports no longer take places a module intent needs (`MODULE_INTENT_ROOM_SQL`, one count for both hosts). A scheduled pass's `purgeRequests` counts only the module intents its purges enqueued, not the deliveries their events route, which have a room of their own. Routed rows are told apart by more than the requester: the module count leaves out a row only when it carries the routing's requester and a `connector:` kind, and a module may not take the routing's name as its id (`assertModuleIdNotReserved`, on both hosts).
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
+## 0.300.0
+
+### Minor Changes
+
+- c8e76dd: The control plane says which of the platform's switches are on (`SCOPE_FACETS`, `ROUTES_FACETS`, `PLATFORM_HOST`) with every request to the build service, and a build service whose own part company refuses the build of an app that declares what the differing switch decides (supervised scopes, the routes facet or the platform's host), and no other build, with the operator's instruction in the log and a sentence that tells the author it is the platform's setting. Before, it refused such an app in words that told its author to remove a declaration. The entry's refusal now says that a build service not set for it is the platform's setting. A control plane or build service from before changes nothing.
+- c520326: A promote that would take no safety copy of an install, because the install's script serves a copy carried away, is refused with nothing changed until a person names those installs (K-79, amended). The refusal (`pre_promote_copy_skipped`) lists every such install and why; `acknowledge.copySkipped` (`substrat promote --copy-skipped <id,…>`) names them, needs a current review, is taken only from a person's sign-in, and is recorded with the promote's acknowledgements. An install it does not name refuses again, and `withoutCopy` does not stand in for it.
+
+### Patch Changes
+
+- efec327: The routes the control plane calls that make several scope calls, run the app's own function or reach no scope method (the delivery broker's dead letter and queue and their moves, the owner seat's claim link and hand-over, a preview's recorded service accounts, a platform contract, a connector's invoke, a snapshot, a staff read, provision, environment seat, reconcile, the attachment sweep, a person's erasure, a scope's move into a facet with its withdrawal and rollback, a member's invitation, another app's events delivered, a scope's connector grants, the outbox prune, the delivery refill and a copy's carried service accounts) ask for the platform's verified caller when the signed platform switch is on. Off, which is the default, they answer as before. With the switch on and no platform keys, the app's log says so once. With the switch on, a nonce store that fails on one of these routes is answered as the store's fault (503, which the control plane resends) rather than as a refused caller; every other route is served as before.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/control-plane-client@0.29.0
+
 ## 0.299.0
 
 ### Minor Changes

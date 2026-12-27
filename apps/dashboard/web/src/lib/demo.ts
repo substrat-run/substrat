@@ -157,6 +157,30 @@ export const MOCK_APP_INTEGRATIONS: AppIntegrationsView = {
       connections: [],
     },
     { ...FORTNOX, required: true, connection: FORTNOX_FLEET[0]!, connections: FORTNOX_FLEET },
+    {
+      // #4315: a made-up storage the app connects from inside, one connection per space.
+      provider: 'acme.filestore',
+      name: 'File store',
+      description: 'Reads and stores files in a folder of your own storage.',
+      monogram: 'Fs',
+      fields: [{ key: 'accessKey', label: 'Access key', secret: true }],
+      connectFlow: null,
+      multiAccount: false,
+      sendsMail: false,
+      required: true,
+      connection: null,
+      connections: [],
+      perSpace: {
+        declared: true,
+        details: true,
+        rows: [
+          { scopeId: 'mock-space-1', scopeName: 'North office', mode: 'read-write', state: 'usable', account: 'acct-1', folder: 'files/north' },
+          { scopeId: 'mock-space-2', scopeName: 'South office', mode: null, state: 'reconnect-to-upload', account: 'acct-2', folder: null },
+        ],
+        more: 0,
+        archived: 1,
+      },
+    },
   ],
 };
 

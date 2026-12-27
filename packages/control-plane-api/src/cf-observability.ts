@@ -2187,6 +2187,8 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     }
     const where = [`timestamp >= toDateTime(${from})`, `timestamp < toDateTime(${to})`];
     if (input.tenantId !== undefined) where.push(`index1 = ${aeLiteral(input.tenantId)}`);
+    // The control plane's own objects write to this dataset too (`platform-object-work.ts`): theirs are not a tenant's work.
+    where.push(`blob5 != 'platform'`);
     if (input.scheduledOnly) where.push(`blob6 IN (${SCOPE_WORK_SCHEDULED_ORIGINS.map(aeLiteral).join(', ')})`);
     const sql = `
       SELECT

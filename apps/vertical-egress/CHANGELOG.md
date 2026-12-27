@@ -1,5 +1,90 @@
 # @substrat-run/vertical-egress
 
+## 0.3.31
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [832af12]
+- Updated dependencies [6b91fd3]
+- Updated dependencies [32cc430]
+- Updated dependencies [1d4b896]
+- Updated dependencies [97be55e]
+- Updated dependencies [e621ae5]
+- Updated dependencies [43e99d1]
+- Updated dependencies [9f153da]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/adapter-cloudflare@0.304.0
+
+## 0.3.30
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [df8ed0d]
+  - @substrat-run/adapter-cloudflare@0.303.0
+
+## 0.3.29
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [39f265a]
+- Updated dependencies [a468dc3]
+- Updated dependencies [0d18729]
+- Updated dependencies [da86dc0]
+- Updated dependencies [ee65afc]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [2ee90bf]
+- Updated dependencies [f1d77c4]
+  - @substrat-run/adapter-cloudflare@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.3.28
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [c328ce1]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/contracts@0.290.0
+
+## 0.3.27
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [b85e9a8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [79e027d]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/adapter-cloudflare@0.300.0
+
 ## 0.3.26
 
 ### Patch Changes

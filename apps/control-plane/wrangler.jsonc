@@ -9,6 +9,10 @@
 	// `name (worker.js:1:<column>)`, which the map of a build of the same commit resolves.
 	"upload_source_maps": true,
 	"compatibility_date": "2025-01-01",
+	// `node:async_hooks` alone (its AsyncLocalStorage), no other node builtin: the meter of the rows each
+	// of this worker's objects' methods reads and writes keeps one call's rows from another's with it
+	// (`platform-object-work.ts`, `src/object-work-als.ts`). Without it every row is booked as `unattributed`.
+	"compatibility_flags": ["nodejs_als"],
 	// Ship console logs to Workers Observability (#559). Without this, the worker's own
 	// diagnostics — `deploy.upload.failed`, `control-plane.unhandled`, every unmapped 500 —
 	// existed ONLY in a live `wrangler tail`: an unwatched failure left no queryable trace
@@ -68,6 +72,9 @@
 	// `api.scrive.com` does not resolve.
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
+		// K-68 step 3c: a refill removes from a tenant's directory object the copies the directory no longer holds.
+		// It deletes, so it is off here and in TEST until the owner turns it on; anything but `on` is off.
+		"DIRECTORY_REFILL_REMOVE": "off",
 		// Platform hostnames are minted as <label>.global.<this>, the name the router answers. Required,
 		// with no default: every environment states its own (#4245).
 		"PLATFORM_HOSTNAME_DOMAIN": "substrat.run",
@@ -436,7 +443,12 @@
 	// outcome class, duration — never a credential, URL or payload; kernel
 	// `connector-calls.ts`). A dataset is created on its first write, so there is no
 	// create step. Must match CONNECTOR_ANALYTICS_DATASET above.
-	"analytics_engine_datasets": [{ "binding": "CONNECTOR_ANALYTICS", "dataset": "substrat_connector_calls" }],
+	// The rows each RPC method of the control plane's own objects reads and writes, as scope-work points
+	// (`platform-object-work.ts`). Must match SCOPE_WORK_DATASET above; without the binding nothing is counted.
+	"analytics_engine_datasets": [
+		{ "binding": "CONNECTOR_ANALYTICS", "dataset": "substrat_connector_calls" },
+		{ "binding": "PLATFORM_OBJECT_WORK", "dataset": "substrat_scope_work" }
+	],
 
 	// SERVICE_TOKEN authenticates machine callers (the Dashboard's provisioning seam)
 	// as the control plane's service actor — set it equal to the dashboard's CP_SERVICE_TOKEN:
@@ -540,6 +552,8 @@
 	// no ACM (a two-level console.test.substrat.net would need an advanced cert).
 	"env": {
 		"test": {
+			// Repeated, as the keys below are: the object-work meter needs `node:async_hooks` here too.
+			"compatibility_flags": ["nodejs_als"],
 			// Non-inheritable, exactly like the bindings below: wrangler does NOT carry the
 			// top-level `triggers` into a named env, so without this line `substrat-control-plane-test`
 			// deploys with NO cron and its scheduled pass — the platform-intent drain included —
@@ -647,6 +661,8 @@
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
+				// See the prod entry: off until the owner turns it on. Off, the comparison still shows what it would remove (extraByTable).
+				"DIRECTORY_REFILL_REMOVE": "off",
 				// K-68 step 3e/3f, TEST only: staff may flip one TEST tenant at a time onto its own object
 				// (POST /api/directory-split/cutover/:tenantId), so the copy-gone paths can be proven on TEST. It
 				// flips no tenant by itself. Production leaves it unset. Off again: remove the line, and every
@@ -766,7 +782,11 @@
 			], // differs
 				"send_email": [{ "name": "EMAIL" }], // relay binding (#303); a named env inherits no bindings
 			// #1691: TEST's own dataset — test calls stay out of prod's connector charts.
-			"analytics_engine_datasets": [{ "binding": "CONNECTOR_ANALYTICS", "dataset": "substrat_connector_calls_test" }], // differs
+			// And the control plane's own objects' rows per method, in the scope-work dataset of TEST.
+			"analytics_engine_datasets": [
+				{ "binding": "CONNECTOR_ANALYTICS", "dataset": "substrat_connector_calls_test" },
+				{ "binding": "PLATFORM_OBJECT_WORK", "dataset": "substrat_scope_work_test" }
+			], // differs
 			// Own D1 — create with `wrangler d1 create substrat-control-plane-auth-test`
 			// and paste its id below (deploy fails on the placeholder, on purpose).
 			"d1_databases": [
