@@ -952,8 +952,10 @@ export {
   platformS3UploadCalls,
   type PlatformS3Options,
   type PlatformS3Target,
+  type PlatformS3Step,
   type PlatformS3Use,
 } from './source-upload-s3.js';
+export { SOURCE_UPLOAD_LAST_FAILURE_KEY, readSourceUploadFailure, recordSourceUploadFailure, sourceUploadLastFailure, type SourceUploadLastFailure } from './source-upload-failure.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
   connectionTakesUploads,
