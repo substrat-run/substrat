@@ -603,6 +603,16 @@ export const forkErasure = z.object({
 });
 export type ForkErasure = z.infer<typeof forkErasure>;
 
+/**
+ * #5537: a copy of an erased scope that was removed while the script holding its storage could not delete it, so
+ * some of it is left. `reason` says so in words, for the receipt and the status.
+ */
+export const strandedCopy = z.object({
+  scopeId,
+  reason: z.string().min(1),
+});
+export type StrandedCopy = z.infer<typeof strandedCopy>;
+
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
   /** Outbox rows whose payload this call redacted. Zero on a re-run — the first one did it. */
@@ -692,6 +702,12 @@ export const subjectShredReceipt = z.object({
   forks: z.array(forkErasure).optional(),
   /** `forks` in words: what was not searched, and each fork still owed. Absent on a receipt minted before it. */
   forkNotes: z.array(z.string()).optional(),
+  /**
+   * #5537: copies of the scope (its `forkedFrom` chain reaches it) that were removed with some of their storage
+   * left, because the script holding it could not delete it (`strandedCopy`). The person may still be in them, and
+   * no erasure can reach them: nothing erased there. Absent when there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -790,6 +806,14 @@ export const subjectShredStillOwed = z.object({
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
   notReachedUnread: z.string().min(1).optional(),
+  /**
+   * #5537: the removed copies of the scope whose storage was left (`strandedCopy`), which the erasure did not reach
+   * and nothing retries. Judged when the status is read. The status is never `done` while one is named. Absent when
+   * there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
+  /** #5537: the stranded copies could not be read, so the status cannot tell whether one holds the person; never `done` while present. */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 

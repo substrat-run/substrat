@@ -419,7 +419,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type StrandedCopy, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -1916,6 +1916,8 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 
 /** How many of a scope's newest erasure rows the status read looks through for one subject's receipt. */
 const SHRED_STATUS_ROWS = 200;
+/** #5537: how far up a stranded copy's `forkedFrom` chain the erasure looks for the erased scope. */
+const STRANDED_CHAIN_MAX = 32;
 /** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
 const FORK_SCAN_PAGE = 500;
 /** How many of the newest directory restores the status names as gaps in the record it reads. */
@@ -13149,6 +13151,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
       ...receipt,
       ...(notReached.length > 0 ? { notReached } : {}),
+      // #5537: the removed copies whose storage was left, which the erasure did not reach. The status read says
+      // when they could not be read; the receipt names only what was found.
+      ...(((s) => (s ? { stranded: s } : {}))((await strandedCopiesOf(c, tenantId, scopeId, subjectId)).stranded)),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
         actor: c.get('actor'),
@@ -13864,6 +13869,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * #5537: the copies of this scope that were removed with some of their storage left (`stranded` ledger entries of
+   * the tenant whose scope's `forkedFrom` chain reaches this one, read as `forksOfScope` reads a gone copy's parent),
+   * and so may still hold the person where no erasure reaches. Not named: a copy made after `erasedAt` (it was taken
+   * after the person was erased), and one where the person was erased before it was removed (a `shredSubject` row
+   * there names them). Reads nothing past the ledger when the tenant has no stranded entry. A read that fails, or
+   * more entries than one page, says so in `strandedUnread`, never nothing.
+   */
+  const strandedCopiesOf = async (
+    c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string, erasedAt?: string,
+  ): Promise<Pick<SubjectShredStillOwed, 'stranded' | 'strandedUnread'>> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    try {
+      const entries = await admin.listScopeScriptCopies(actor, { tenantId, state: STRANDED_COPY_STATE, limit: STRANDED_COPIES_PAGE + 1 });
+      if (entries.length === 0) return {};
+      if (entries.length > STRANDED_COPIES_PAGE) {
+        return { strandedUnread: `the tenant has more stranded copies than one read takes (${STRANDED_COPIES_PAGE}), so whether one holds the person is not known` };
+      }
+      const stranded: StrandedCopy[] = [];
+      for (const copy of new Set(entries.map((e) => e.scopeId as string))) {
+        if (copy === scopeId) continue;
+        let createdAt: string | undefined;
+        let reaches = false;
+        let id = copy;
+        for (let depth = 0; depth < STRANDED_CHAIN_MAX; depth += 1) {
+          const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
+          if (id === copy) createdAt = rows.find((r) => r.action === 'provisionScope')?.at;
+          const parent = forkedFromOfRows(rows) ?? (await admin.getScopeRecord(actor, tenantId, id as ScopeId))?.forkedFrom ?? null;
+          if (!parent) break;
+          if (parent === scopeId) { reaches = true; break; }
+          id = parent;
+        }
+        if (!reaches || (erasedAt !== undefined && createdAt !== undefined && createdAt > erasedAt)) continue;
+        const erasedThere = (await admin.auditLog(actor, { tenantId, scopeId: copy as ScopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS }))
+          .some((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
+        if (erasedThere) continue;
+        stranded.push({
+          scopeId: copy as ScopeId,
+          reason: `scope ${copy} is a copy of this scope that was removed, but some of its storage could not be wiped and is ` +
+            'recorded as stranded; the person may still be in it, and no erasure can reach it',
+        });
+      }
+      return stranded.length > 0 ? { stranded } : {};
+    } catch (err) {
+      return { strandedUnread: `the stranded copies could not be read (${mapError(err).status}), so whether one holds the person is not known` };
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -13914,9 +13968,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
+        // #5537: nor while a removed copy may still hold the person, or the copies could not be read to tell.
+        ...(await strandedCopiesOf(c, tenantId, scopeId, subjectId, done.at)),
       };
       if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
-        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined) {
+        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined
+        || stillOwed.stranded !== undefined || stillOwed.strandedUnread !== undefined) {
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
       }
       return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
@@ -13937,6 +13994,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
+        ...(await strandedCopiesOf(c, tenantId, scopeId, subjectId)),
       };
       return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
     }

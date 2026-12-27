@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { FORK_NOT_SEARCHED_NOTE, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { FORK_NOT_SEARCHED_NOTE, STRANDED_MOVE_ID, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
@@ -129,6 +129,39 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
       state: 'done',
       receipt: { forks: [{ scopeId: fork, outcome: 'erased' }], dependents: [{ ...dependent, outcome: 'erased', logins: 1 }] },
     });
+  });
+
+  // #5537: a copy removed with storage left may still hold the person, and no erasure reaches it.
+  it('names a removed copy whose storage was left on the receipt and the status, never done; not one erased first or made after', async () => {
+    const target = await scope();
+    const strand = async (s: ScopeId) => {
+      expect(await host.admin.settleScopeScriptCopy(staff, t, s, `${slug}-old`, STRANDED_MOVE_ID, 'stranded')).toBe(true);
+    };
+    // Two levels down, both copies removed: the chain is read from what the removals recorded.
+    const middle = await scope(target);
+    const below = await scope(middle);
+    await host.deleteSnapshot(staff, t, below);
+    await host.deleteSnapshot(staff, t, middle);
+    await strand(below);
+    // A copy live when the person is erased: erased there, removed and stranded after.
+    const erasedFirst = await scope(target);
+    const subject = dataSubjectId.parse(ulid());
+    const reason = `scope ${below} is a copy of this scope that was removed, but some of its storage could not be wiped and is ` +
+      'recorded as stranded; the person may still be in it, and no erasure can reach it';
+
+    const res = await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(((await res.json()) as SubjectShredReceipt).stranded).toEqual([{ scopeId: below, reason }]);
+    await host.deleteSnapshot(staff, t, erasedFirst);
+    await strand(erasedFirst);
+    // A copy made after the erasure holds nothing of the person from before it.
+    await new Promise((r) => setTimeout(r, 5));
+    const later = await scope(target);
+    await host.deleteSnapshot(staff, t, later);
+    await strand(later);
+
+    const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: below, reason }] } });
   });
 
   it('holds the forks before the erased scope, so a hold that fails there leaves the forks owed and nothing erased', async () => {

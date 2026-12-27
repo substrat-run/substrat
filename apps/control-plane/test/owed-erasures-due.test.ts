@@ -45,11 +45,6 @@ const itemOf = (t: string) =>
     alarm: await state.storage.getAlarm(),
   }));
 
-/** Rows the directory wrote while `run` went on, per table (`rowsWritten`, index entries included). */
-async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, number>> {
-  return (await rowsBy(run)).written;
-}
-
 /** Rows the directory read and wrote while `run` went on, per table (`rowsRead`, `rowsWritten`). */
 async function rowsBy(run: () => Promise<unknown>): Promise<{ read: Record<string, number>; written: Record<string, number> }> {
   const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
@@ -174,10 +169,12 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(alarm).toBe(Date.parse(later.nextAt));
 
     // The last row settles elsewhere: the next run finds nothing, and the item is gone with its alarm. What it
-    // writes is the access row of each of its two reads, with its index entries; an idle tenant has no item, so
-    // it never runs at all.
+    // writes is the access row of each of its two reads, with its index entries; what it reads is the owed ledger
+    // and the read model's outbox, never the copy ledger (#5537: an erasure's stranded copies are read only when one
+    // lands). An idle tenant has no item, so it never runs at all.
     await h.admin.recordOwedErasure!(actor, t, notYet.scope, notYet.subject, { outcome: 'done' });
-    const written = await writtenBy(() => fire(t));
+    const { read, written } = await rowsBy(() => fire(t));
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, route_read_model_outbox: 4 });
     expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
   });

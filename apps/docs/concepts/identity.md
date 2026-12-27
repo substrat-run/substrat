@@ -524,6 +524,13 @@ holds nothing about the person: only that it holds nothing under that id. An era
 line stays `done-here` for good, even where the person truly never reached that app, so a caller
 waiting for `done` should read `unconfirmed` rather than wait.
 
+A copy of the scope that was removed while the deployment holding its storage could not delete it
+keeps that storage, and no erasure reaches it. The receipt names each such copy under `stranded`,
+with its reason, and the status read names them under `stillOwed.stranded`. The status is never
+`done` while it names one, or while it could not read them to tell (`stillOwed.strandedUnread`). A
+copy made after the erasure is not named, and neither is one the person was erased from before it
+was removed.
+
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
 `personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about
