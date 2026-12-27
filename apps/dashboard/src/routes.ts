@@ -2603,6 +2603,8 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // The retired installs some of whose stored data could not be deleted yet (recorded by the plane).
+      dataLeft: z.array(z.string()).optional(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
       needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),

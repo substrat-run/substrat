@@ -34113,6 +34113,12 @@
                         }
                       ]
                     },
+                    "dataLeft": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "needsExport": {
                       "type": "array",
                       "items": {

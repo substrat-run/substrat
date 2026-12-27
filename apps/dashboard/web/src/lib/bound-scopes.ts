@@ -144,3 +144,13 @@ export function moveBindings<R extends MoveReviewLike>(scopes: readonly R[]): Re
 export function reviewMoved(reason: string | undefined): boolean {
   return reason === 'rebind_review_stale' || reason === 'rebind_review_unbound';
 }
+
+/**
+ * What a retire says of the installs some of whose stored data could not be deleted yet (#5537), after
+ * its count. Only what holds: the plane recorded it. Empty when there are none.
+ */
+export function dataLeftWords(dataLeft: readonly string[] | undefined, scopes: readonly { id: string; slug: string }[]): string {
+  if (!dataLeft || dataLeft.length === 0) return '';
+  const names = dataLeft.map((id) => scopes.find((s) => s.id === id)?.slug ?? id).join(', ');
+  return ` Some stored data of ${names} could not be deleted yet; we have recorded it.`;
+}

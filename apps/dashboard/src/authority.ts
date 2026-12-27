@@ -901,14 +901,18 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * (D-71). Where that refusal names the copy the earlier try stored, the same wipe is finished
    * without one. Where it names none, the refusal stands.
    */
-  async reapScope(scopeId: ScopeId): Promise<void> {
-    const reap = (backup: boolean) => this.post<void>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+  async reapScope(scopeId: ScopeId): Promise<{ storageStranded: boolean }> {
+    const reap = (backup: boolean) =>
+      this.post<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+    let answer: { storageStranded?: unknown } | undefined;
     try {
-      await reap(true);
+      answer = await reap(true);
     } catch (e) {
       if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
-      await reap(false);
+      answer = await reap(false);
     }
+    // The plane answers it when some of the scope's storage could not be wiped, and records it (#5537).
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   /**
@@ -2138,9 +2142,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call<SnapshotRecord[]>(`/tenants/${this.tenantId}/scopes/${scopeId}/snapshots`);
   }
 
-  /** Reap one snapshot. The CP refuses anything that is not a fork (409). */
-  deleteSnapshot(snapshotScopeId: ScopeId): Promise<void> {
-    return this.call(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+  /** Reap one snapshot. The CP refuses anything that is not a fork (409). `storageStranded` as `reapScope`'s. */
+  async deleteSnapshot(snapshotScopeId: ScopeId): Promise<{ storageStranded: boolean }> {
+    const answer = await this.call<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   // -- per-PR previews (preview-and-snapshots.md §2/§9) -----------------------
