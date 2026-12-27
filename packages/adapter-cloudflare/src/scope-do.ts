@@ -13955,6 +13955,27 @@ function scopeClass(
     }
 
     /**
+     * End every open capture (#2450): its log and the rows a cut kept go, so its copy's next page or
+     * batch is refused as gone and the copy starts over. In the caller's transaction, and no DDL, as
+     * `expireIdleCaptures`: the caller may run under a read cursor a module left open, and a DROP under
+     * one fails. The emptied tables and the triggers go in a turn of their own (`dropIdleCaptureLater`);
+     * a trigger with no capture to log for logs nothing meanwhile.
+     */
+    private endEveryCapture(): void {
+      this.revision.untracked(() => {
+        if (!this.hasTable('_substrat_capture')) return;
+        this.sql.exec(`DELETE FROM _substrat_capture_changes`);
+        this.sql.exec(`DELETE FROM _substrat_capture`);
+        if (!this.hasTable('_substrat_capture_cut')) return;
+        const kept = this.sql
+          .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_capture_cut_*'`)
+          .toArray() as { name: string }[];
+        for (const { name } of kept) this.sql.exec(`DELETE FROM ${quoteIdent(name)}`);
+        this.sql.exec(`DELETE FROM _substrat_capture_cut`);
+      });
+    }
+
+    /**
      * With no capture left open, drop the log, the capture table and every capture trigger. With one
      * open, drop only the rows a cut kept for a capture that has ended (`forgetCapture`).
      */
@@ -17362,7 +17383,16 @@ function scopeClass(
       // one reads a failure as a reply missing its counts and refuses before the key, which is
       // the safe reading.
       try {
-        const counts = this.revision.transactionSync(() => this.redactSubjectInTransaction(subjectId, at));
+        // The copies in flight end in the same transaction (#2450), so each restarts from the scope as
+        // erased. All of them, whatever this erasure found: a cut keeps rows as they were at the cut,
+        // and a row deleted since is in no table the erasure reads.
+        const counts = this.revision.transactionSync(() => {
+          const erased = this.redactSubjectInTransaction(subjectId, at);
+          this.endEveryCapture();
+          return erased;
+        });
+        this.readCaptureClock();
+        this.dropIdleCaptureLater();
         // #3484: the broker's copies, after the spine (so a handoff that reads the outbox from here on
         // reads it redacted) and before this answers, so before the coordinator reaches the key. A
         // broker that cannot be reached answers a failure, and the erasure is refused before the key.
