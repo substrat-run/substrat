@@ -16785,6 +16785,9 @@ export class SqliteScopeHost implements ScopeHost {
           for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, now, now);
         })();
       },
+      recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
+        this.recordAdmin(actor, 'eraseAtForks', { tenantId, scopeId }, null, { subjectId, forks, forkNotes: notes }, new Date().toISOString());
+      },
       recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
         if (outcomes.length === 0) return;
         const now = new Date().toISOString();

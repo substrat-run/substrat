@@ -232,6 +232,9 @@ export const INDEX_VALUE_EXPORTS = [
   'EXTRACTION_STRIDE',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
+  // #37: an erasure reaches the copies forked from its scope; what is not searched, and where a deleted copy's lineage is read.
+  'FORKED_FROM_ACTIONS',
+  'FORK_NOT_SEARCHED_NOTE',
   'FilterNotDeclared',
   'GENERATED_COLUMNS_SQL',
   'GRANT_CHILDREN_INDEX_DDL',
@@ -1141,6 +1144,10 @@ export const INDEX_VALUE_EXPORTS = [
   'forgetVerticalScopeStores',
   // RFC wire-signing §7: the capability record's forget, run with deleteVertical.
   'forgetVerticalWireAuth',
+  // #37: the walk from an erased scope to its forks, through a deleted copy between.
+  'forkNotesOf',
+  'forkedFromOfRows',
+  'forksReaching',
   'frozenClock',
   'generateSealingKeyPair',
   'giveSupportGrant',

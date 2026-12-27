@@ -251,6 +251,9 @@ export const adminAction = z.enum([
   // person's master: one row per attempt to reach them, the outcomes as `after`. Its own row,
   // because a dependent not reached is retried long after the shred's row was written.
   'eraseAtDependents',
+  // #37 — which copies forked from the erased scope (previews, snapshots, copies of either) an
+  // erasure held as owed, and what was true of each when it was asked; its own row, as above.
+  'eraseAtForks',
   // #37 — a subject erasure the platform owes: one row per try still owed, and one when a row tried
   // before settles (done, or refused for a real no), with the outcome as `after`.
   'subjectShredOwed',
@@ -591,6 +594,15 @@ export type StoreErasure = z.infer<typeof storeErasure>;
  * disappear. The counts are what proves the erasure ran; the `subjectId` (a ULID, already
  * pseudonymous) is what ties it to the request.
  */
+/** #37: one copy forked from an erased scope, and what came of its erasure: `owed` until it lands. */
+export const forkErasure = z.object({
+  scopeId,
+  /** Archived (or archiving): it is erased when it is restored, before it serves. */
+  archived: z.boolean(),
+  outcome: z.enum(['erased', 'owed']),
+});
+export type ForkErasure = z.infer<typeof forkErasure>;
+
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
   /** Outbox rows whose payload this call redacted. Zero on a re-run — the first one did it. */
@@ -665,6 +677,16 @@ export const subjectShredReceipt = z.object({
   remaining: erasureRemainder.optional(),
   /** `remaining` in words (`erasureRemainderNotes`), the "not counted" case included. Absent on a receipt minted before it. */
   remainingNotes: z.array(z.string()).optional(),
+  /**
+   * #37: each copy forked from the scope (its `forkedFrom` chain reaches it, through a deleted copy
+   * between), held as owed in the same step as the erasure, and its outcome. Absent: not searched, as
+   * on a receipt from before forks were. Empty: searched, none found. What was not searched is in
+   * `forkNotes`. The route keeps them in their own admin row (`eraseAtForks`), and the status read
+   * answers each fork's outcome as it is now.
+   */
+  forks: z.array(forkErasure).optional(),
+  /** `forks` in words: what was not searched, and each fork still owed. Absent on a receipt minted before it. */
+  forkNotes: z.array(z.string()).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -695,6 +717,9 @@ export const subjectShredOwed = z.object({
   owed: owedErasure,
   /** The erasure's status: `GET` it for the row while it is owed, and the receipt once it is done. */
   status: z.string(),
+  /** #37: the forks found and held as owed with it, as on the receipt; absent when none were found or searched. */
+  forks: z.array(forkErasure).optional(),
+  forkNotes: z.array(z.string()).optional(),
 });
 export type SubjectShredOwed = z.infer<typeof subjectShredOwed>;
 

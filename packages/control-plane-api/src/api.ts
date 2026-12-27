@@ -287,6 +287,7 @@ import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOpti
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
+import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -416,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { owedErasure, subjectShredReceipt, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { owedErasure, subjectShredReceipt, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -1912,6 +1913,8 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 
 /** How many of a scope's newest erasure rows the status read looks through for one subject's receipt. */
 const SHRED_STATUS_ROWS = 200;
+/** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
+const FORK_SCAN_PAGE = 500;
 
 /**
  * #37: the refusals of a real-no kind. Met inside a try they are a copy's, a store's or a dependent's
@@ -13173,6 +13176,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scope: Scope,
     before: DueOwedErasure,
     actors: readonly string[] | undefined,
+    /**
+     * #37: run once the erasure has landed and before its row settles (the forks searched again after the
+     * redaction). A throw keeps the row owed, as a failed try does, so a crash between never settles an
+     * erasure whose later forks were not held. A throw after the erasure landed leaves its receipt written and
+     * the row owed: the retry writes a re-run receipt, which the status then answers, as any retry does.
+     */
+    beforeSettle?: () => Promise<void>,
   ): Promise<{ receipt: SubjectShredReceipt } | { owed: DueOwedErasure } | { refused: unknown }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
@@ -13180,6 +13190,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     let receipt: SubjectShredReceipt;
     try {
       receipt = await shredOnce(c, scope, before.subjectId, actors);
+      await beforeSettle?.();
     } catch (err) {
       const { status } = mapError(err);
       const reason = owedReasonOf(err, status);
@@ -13237,6 +13248,80 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * #37: the scopes of this scope's tenant whose `forkedFrom` chain reaches it (`forksReaching`), live
+   * ones only, read through every page of the tenant's scopes and, for a copy deleted between, the admin
+   * log. Read before anything is held or erased: a directory that cannot be read refuses the erasure
+   * rather than missing a fork.
+   */
+  const forksOfScope = async (c: ReqCtx, scope: Scope): Promise<{ scope: Scope; archived: boolean }[]> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const scopes: Scope[] = [];
+    for (let cursor: string | undefined; ; ) {
+      const page = await admin.listScopes(actor, { tenantId: scope.tenantId, limit: FORK_SCAN_PAGE, ...(cursor ? { cursor } : {}) });
+      scopes.push(...page);
+      if (page.length < FORK_SCAN_PAGE) break;
+      cursor = page.at(-1)!.id;
+    }
+    const byId = new Map(scopes.map((s) => [s.id as string, s]));
+    const forks = await forksReaching({
+      target: scope.id,
+      scopes: scopes.map((s) => ({ id: s.id, forkedFrom: s.forkedFrom ?? null, status: s.status })),
+      goneParentOf: async (id) =>
+        forkedFromOfRows(await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' })),
+    });
+    return forks.map((f) => ({ scope: byId.get(f.scopeId)!, archived: f.archived }));
+  };
+
+  /** #37: the forks of `target` found now that `known` does not name yet, each held as owed (and named in `known`). */
+  const holdNewForks = async (
+    c: ReqCtx,
+    target: Scope,
+    subjectId: string,
+    actors: readonly string[] | undefined,
+    known: Set<string>,
+  ): Promise<{ scope: Scope; archived: boolean; owed: DueOwedErasure }[]> => {
+    const held: { scope: Scope; archived: boolean; owed: DueOwedErasure }[] = [];
+    for (const f of await forksOfScope(c, target)) {
+      if (known.has(f.scope.id)) continue;
+      known.add(f.scope.id);
+      held.push({ ...f, owed: await c.var.admin.holdOwedErasure!(c.get('actor'), f.scope.tenantId, f.scope.id, subjectId, actors ?? null) });
+    }
+    return held;
+  };
+
+  /** #37: the newest `eraseAtForks` row of a subject's erasure at a scope, or undefined: that erasure searched no forks. */
+  const keptForksOf = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string) =>
+    (await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'eraseAtForks', order: 'desc', limit: SHRED_STATUS_ROWS }))
+      .find((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
+
+  /**
+   * #37: try each fork the erasure held as owed once, as the route tries its own scope, and keep what was
+   * true of each then in one `eraseAtForks` row. A fork not erased now stays owed, and the scheduled pass
+   * finishes it; an archived one is erased when it is restored. A row that cannot be written is logged:
+   * the forks are held in the ledger whatever it says.
+   */
+  const reachForks = async (
+    c: ReqCtx,
+    target: Scope,
+    subjectId: string,
+    held: readonly { scope: Scope; archived: boolean; owed: DueOwedErasure }[],
+    actors: readonly string[] | undefined,
+    /** The forks an earlier row of this erasure kept, carried into the new row as they were. */
+    previous: readonly ForkErasure[] = [],
+  ): Promise<{ forks: ForkErasure[]; forkNotes: string[] }> => {
+    const forks: ForkErasure[] = [...previous];
+    for (const f of held) {
+      const tried = await tryOwedErasure(c, f.scope, f.owed, actors);
+      forks.push({ scopeId: f.scope.id, archived: f.archived, outcome: 'receipt' in tried ? 'erased' : 'owed' });
+    }
+    const forkNotes = forkNotesOf(forks);
+    await c.var.admin.recordForkErasures!(c.get('actor'), target.tenantId, target.id, subjectId, forks, forkNotes)
+      .catch((e) => console.error('fork erasures: record failed', e));
+    return { forks, forkNotes };
+  };
+
+  /**
    * #37: the scheduled pass's half. Tries each owed erasure due now, at most `limit`, as the route
    * does, and answers how many landed, how many settled without erasing, and how many are still owed.
    * A row settles only when its erasure lands, or when the directory no longer has the scope or has
@@ -13258,7 +13343,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           tally.settled += 1;
           continue;
         }
-        const tried = await tryOwedErasure(c, scope, row, row.actors ?? undefined);
+        // #37: an owed erasure searches its scope's forks again as it lands, before and after its redaction, so a
+        // fork made while it was owed is held and erased too. It searches whether or not a forks row was kept: a
+        // row that could not be written when the erasure was asked is not "no forks". A fork's own row searches
+        // its own forks, which the erased scope's search already held (holding again changes nothing).
+        const searching = admin.recordForkErasures !== undefined;
+        const kept = searching
+          ? ((await keptForksOf(c, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId))?.after as { forks: ForkErasure[] } | undefined)
+          : undefined;
+        const known = new Set((kept?.forks ?? []).map((f) => f.scopeId as string));
+        const actors = row.actors ?? undefined;
+        const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known) : [];
+        const tried = await tryOwedErasure(c, scope, row, actors,
+          searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined);
+        if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? []);
         if ('receipt' in tried) tally.erased += 1;
         else if ('owed' in tried) tally.owed += 1;
         else tally.settled += 1;
@@ -13304,10 +13402,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #37: held as owed BEFORE anything is erased, so a try that stops half way is the scheduled
     // pass's to finish. A second request while one is owed finds the same row and tries at once; with
     // no sign-ins of its own, it asks the stores about the actors the first one named.
+    //
+    // The copies forked from this scope are found first and held BEFORE its own hold: a crash between
+    // leaves forks owed with this scope not yet, never this scope owed with its forks forgotten. A host
+    // that cannot record them searches none, and the receipt then carries no `forks`.
+    // They are searched again once its redaction has landed, before its row settles, so a fork made in
+    // between is held too; and again by the pass if this erasure is still owed when it lands.
+    const searching = admin.recordForkErasures !== undefined;
+    const known = new Set<string>();
+    const heldForks = searching ? await holdNewForks(c, scope, subjectId, actors, known) : [];
     const held = await admin.holdOwedErasure(c.get('actor'), tenantId, scopeId, subjectId, actors ?? null);
-    const tried = await tryOwedErasure(c, scope, held, actors ?? held.actors ?? undefined);
-    if ('receipt' in tried) return c.json(tried.receipt);
-    if ('owed' in tried) return c.json({ owed: owedErasure.parse(tried.owed), status: new URL(c.req.url).pathname } satisfies SubjectShredOwed, 202);
+    const tryActors = actors ?? held.actors ?? undefined;
+    const tried = await tryOwedErasure(c, scope, held, tryActors,
+      searching ? async () => void heldForks.push(...(await holdNewForks(c, scope, subjectId, tryActors, known))) : undefined);
+    const forked = searching ? await reachForks(c, scope, subjectId, heldForks, tryActors) : undefined;
+    if ('receipt' in tried) return c.json(forked ? { ...tried.receipt, ...forked } : tried.receipt);
+    if ('owed' in tried) {
+      // The forks found and waiting, when there are any (the status read answers them once it lands).
+      const waiting = forked && forked.forks.length > 0 ? forked : {};
+      return c.json({ owed: owedErasure.parse(tried.owed), status: new URL(c.req.url).pathname, ...waiting } satisfies SubjectShredOwed, 202);
+    }
     throw tried.refused;
   });
 
@@ -13319,7 +13433,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    const owed = (await c.var.admin.owedErasures(c.get('actor'), tenantId)).erasures.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
+    const owedNow = (await c.var.admin.owedErasures(c.get('actor'), tenantId)).erasures;
+    const owed = owedNow.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
     if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
     const shreds = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS });
     const done = shreds.find((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
@@ -13330,7 +13445,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const after = e.after as { subjectId?: unknown; outcome?: unknown } | null;
         return after?.subjectId === subjectId && after.outcome === 'refused';
       });
-    if (done && !(gone && gone.at > done.at)) return c.json({ state: 'done', at: done.at, receipt: subjectShredReceipt.parse(done.after) } as SubjectShredStatus);
+    if (done && !(gone && gone.at > done.at)) {
+      // #37: the forks the erasure held, from their own row (written after the receipt), each outcome as it is now.
+      // The newest row for the subject, unless it is older than the person's previous erasure here: an erasure
+      // owed first writes its forks when it is asked and its receipt when it lands, so the row may be the older.
+      const previous = shreds.filter((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId)[1];
+      const forkRow = await keptForksOf(c, tenantId, scopeId, subjectId);
+      const kept = forkRow && !(previous && forkRow.at <= previous.at) ? (forkRow.after as { forks: ForkErasure[] }) : undefined;
+      const forks = kept?.forks.map((f) => ({
+        ...f,
+        outcome: owedNow.some((o) => o.scopeId === f.scopeId && o.subjectId === subjectId) ? ('owed' as const) : ('erased' as const),
+      }));
+      const receipt = subjectShredReceipt.parse({ ...(done.after as object), ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}) });
+      return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
+    }
     return c.json({ state: 'none' } satisfies SubjectShredStatus);
   });
 

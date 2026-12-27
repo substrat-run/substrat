@@ -184,6 +184,7 @@ import type {
   DependentErasure,
   OwedDependentErasure,
   OwedErasureList,
+  ForkErasure,
   SubjectReadPage,
   SubjectReadRequest,
   SubjectAccessReceipt,
@@ -5323,6 +5324,21 @@ export interface HostAdmin {
   ): Promise<void>;
   /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
   dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
+  /**
+   * #37: record which forks of an erased scope the erasure held as owed (`forksReaching`), and what was
+   * true of each when it was asked, as one `eraseAtForks` admin row on the erased scope: the fork outcomes
+   * and their notes as `after`. Its own row, as `recordDependentErasures` writes one, because the
+   * erasure's receipt is written by the erasure before the forks are tried. Optional so a host without it
+   * still compiles; the route then answers no `forks` (not searched).
+   */
+  recordForkErasures?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjectId: string,
+    forks: readonly ForkErasure[],
+    notes: readonly string[],
+  ): Promise<void>;
   /**
    * Hold a subject erasure as owed BEFORE anything is erased (`owed-erasure.ts`), and answer the row
    * as it stands: a new one, or the one already owed for the same tenant, scope and subject, with

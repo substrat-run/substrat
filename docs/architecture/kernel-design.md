@@ -1840,7 +1840,16 @@ twelfth once a module's own tables were, #2068):
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until
    backup retention rotates it out. Both are the ordinary limit of erasure against copies
-   that have left, not a defect in this mechanism — but neither may be described as erased.
+   that have left, not a defect in this mechanism — but neither may be described as erased. A copy
+   the platform keeps is reached (#37): a preview, a snapshot, or a copy of either, found by the
+   `forkedFrom` chain from the erased scope through a copy deleted between (its lineage read from the
+   admin log), archived ones included. Each is held as owed before the erased scope's own hold, so no
+   crash forgets it, tried once in the request, and finished by the owed pass. The search runs again once
+   the scope's redaction has landed, before its owed row settles, and, for an erasure owed first, again
+   when the pass lands it, before and after its redaction: a fork made in between is held too. The receipt names each
+   (`forks`, an outcome each, kept in their own `eraseAtForks` row and read as they stand now) and says
+   what was not searched (`forkNotes`): another tenant, and a scope loaded from a copy that records no
+   `forkedFrom`.
 4. **PITR rewinds everything.** A point-in-time recovery of a scope restores its state
    before the redaction, bounded by the PITR window, and nothing in it erases again. So a
    rewind across an erasure is refused (#37), whatever `force` says: when a subject erasure
