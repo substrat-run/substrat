@@ -34,7 +34,7 @@ import { walkAll } from '../lib/api';
 import type { InstallReview, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
-import { retireScope } from '../lib/retire';
+import { bulkRetireApart, retireOutcomeWords, retireScope, type RetireOutcome } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
@@ -280,13 +280,16 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
    * `key` is what the spinner is pinned to — a per-row string (`admit:<id>`) where the
    * action repeats down a table, a plain name where it does not.
    */
-  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string) {
+  // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
+  async function run(key: string, fn: () => Promise<unknown>, title: string, detail?: string, notClean?: () => { title: string; detail: string } | null) {
     setBusy(key);
     try {
       // Read again after a refusal too: a write can fail after a step that landed (a retire's archive).
       const outcome = await afterWrite(fn, () => loadDetail(vertical.slug));
       onChanged();
-      if (outcome.ok) toastAfter(outcome.stale, title, detail);
+      const words = outcome.ok ? (notClean?.() ?? null) : null;
+      if (words) toastAfter(outcome.stale, words.title, words.detail, 'danger');
+      else if (outcome.ok) toastAfter(outcome.stale, title, detail);
       else onToast('Refused', (outcome.error as Error).message, 'danger');
     } finally {
       setBusy(null);
@@ -314,11 +317,15 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function confirmRetire() {
     if (!retire) return;
     const s = retire.scope;
+    let left: RetireOutcome = 'done';
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan }),
+      async () => {
+        left = await retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan });
+      },
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
+      () => retireOutcomeWords(left, s.slug),
     ).then(() => setRetire(null));
   }
 
@@ -437,13 +444,18 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    // #5537: shown apart from the retired count, so staff see what needs a second look.
+    let stranded = 0;
+    let unconfirmed = 0;
     for (const s of bulkRetire.scopes) {
       try {
         const plan = bulkRetire.plans.get(s.id);
         // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
         if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
-        await retireScope(api, s, { archived: s.status === 'archived', plan });
-        ok++;
+        const left = await retireScope(api, s, { archived: s.status === 'archived', plan });
+        if (left === 'stranded') stranded++;
+        else if (left === 'unconfirmed') unconfirmed++;
+        else ok++;
       } catch {
         failed++;
       }
@@ -453,12 +465,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     onChanged();
     const stale = await loadDetail(vertical.slug);
     setBulkBusy(false);
-    toastAfter(
-      stale,
-      `${ok} scope${ok === 1 ? '' : 's'} retired`,
-      failed > 0 ? `${failed} failed` : undefined,
-      failed > 0 ? 'danger' : 'success',
-    );
+    const apart = bulkRetireApart({ failed, stranded, unconfirmed });
+    toastAfter(stale, `${ok} scope${ok === 1 ? '' : 's'} retired`, apart ?? undefined, apart ? 'danger' : 'success');
   }
 
   const versionById = (id: string) => versions.find((v) => v.id === id);
