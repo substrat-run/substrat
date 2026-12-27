@@ -111,6 +111,50 @@ async function keptRollbackCopy() {
   return { t, s };
 }
 
+/**
+ * A move that stopped after staging its copy in the facet, whose failure wipe never reached this object: the copy is
+ * marked, with no timer, and the object form serves.
+ */
+async function movedCopyNoTimer() {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  for (const noteId of ['a', 'b']) await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId });
+  const host = hostOver(
+    failing(ns, /^wipeFacetCopy$/, async () => ({ wiped: false, reason: 'held' })),
+    failing(e.SCOPE, /^(loadStagedStep|commitStagedDump)/),
+  );
+  await expect(host.moveScopeIntoFacetLocal(s)).rejects.toThrow();
+  expect(await kvOf(s, FACET_COPY_KEY)).toBe(s);
+  expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
+  expect(await objectForm(s).scopeClassHere()).toBe('object');
+  return { t, s };
+}
+
+/** Writes (each named by its key) and alarm arms this object makes from here on, until `stop`. */
+async function watchWrites(s: ScopeId) {
+  const seen = { writes: [] as string[], alarms: 0 };
+  const undo: Array<() => void> = [];
+  await runInDurableObject(stubOf(s), (_i, state) => {
+    const kv = state.storage.kv as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const [target, label] of [[kv, 'kv'], [storage, 'storage']] as const) {
+      for (const method of ['put', 'delete']) {
+        const real = target[method]!;
+        target[method] = (key: unknown, ...a: unknown[]) => (seen.writes.push(`${label}.${method} ${String(key)}`), real.call(target, key, ...a));
+        undo.push(() => (target[method] = real));
+      }
+    }
+    const setAlarm = storage['setAlarm']!;
+    storage['setAlarm'] = (...a: unknown[]) => (seen.alarms += 1, setAlarm.call(storage, ...a));
+    undo.push(() => (storage['setAlarm'] = setAlarm));
+  });
+  return { seen, stop: () => runInDurableObject(stubOf(s), () => undo.forEach((u) => u())) };
+}
+
+const keptCopyOnWake = (s: ScopeId, side: 'facet' | 'object') =>
+  runInDurableObject(stubOf(s), (instance) => (instance as unknown as { keptCopyOnWake(side: string): Promise<void> }).keptCopyOnWake(side));
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('a copy left unserved has a time limit', () => {
@@ -310,6 +354,51 @@ describe('a copy left unserved has a time limit', () => {
     expect(await count(t, s)).toBe(2);
   });
 
+  it('asks again at each wake while no facet class is bound, arming nothing and counting no try, and wipes once it is', async () => {
+    const { t, s } = await movedCopyNoTimer();
+    await runInDurableObject(stubOf(s), (_i, state) => state.storage.kv.put(KEPT_COPY_KEY, { side: 'facet', since: 0, tries: 0 } satisfies KeptCopyTimer));
+    const warned = vi.spyOn(console, 'warn');
+    const binding = (on: boolean) =>
+      runInDurableObject(stubOf(s), (instance) => {
+        const env = (instance as unknown as { env: Record<string, unknown> }).env;
+        if (on) env['SCOPE_SUPERVISED'] = e.SCOPE;
+        else delete env['SCOPE_SUPERVISED'];
+      });
+    await binding(false);
+    await keptCopyOnWake(s, 'facet');
+    expect(await kvOf(s, KEPT_COPY_KEY)).toEqual({ side: 'facet', since: 0, tries: 0, unbound: true });
+    // Asked again: nothing written, nothing armed, said once.
+    const watch = await watchWrites(s);
+    await keptCopyOnWake(s, 'facet');
+    await watch.stop();
+    expect(watch.seen).toEqual({ writes: [], alarms: 0 });
+    expect(warned.mock.calls.filter(([line]) => line === 'substrat: kept-copy-not-wiped')).toEqual([
+      ['substrat: kept-copy-not-wiped', { scopeId: s, side: 'facet', why: 'none' }],
+    ]);
+    // Bound again: the copy's limit holds at the next ask.
+    await binding(true);
+    await keptCopyOnWake(s, 'facet');
+    expect(await kvOf(s, FACET_COPY_KEY)).toBeNull();
+    expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
+    expect(await count(t, s)).toBe(2);
+  });
+
+  it('starts a stopped timer over when a run leaves the copy again, and never when a wake only finds it', async () => {
+    const { s } = await keptRollbackCopy();
+    const stopped = { side: 'object', since: 1, tries: KEPT_COPY_MAX_TRIES, triedAt: 2, stopped: true } satisfies KeptCopyTimer;
+    await runInDurableObject(stubOf(s), (_i, state) => state.storage.kv.put(KEPT_COPY_KEY, stopped));
+    // A wake that finds the mark leaves the stopped timer as it is.
+    await keptCopyOnWake(s, 'object');
+    expect(await kvOf(s, KEPT_COPY_KEY)).toEqual(stopped);
+    // The run that kept its copy again (a rollback continued after its load does not mark it anew): a new timer.
+    const before = Date.now();
+    await (stubOf(s) as unknown as { noteKeptCopy(): Promise<void> }).noteKeptCopy();
+    const timer = (await kvOf<KeptCopyTimer>(s, KEPT_COPY_KEY))!;
+    expect(timer).toEqual({ side: 'object', since: expect.any(Number), tries: 0 });
+    expect(timer.since).toBeGreaterThanOrEqual(before);
+    expect(await alarmOf(s)).toBeLessThanOrEqual(timer.since + KEPT_COPY_TEST_MS);
+  });
+
   it('waits for a run holding the claim, a rollback by wakes included, with a growing wait and a bound, and a rollback after it works', async () => {
     const { t, s } = await keptRollbackCopy();
     // A rollback by wakes holds the claim: a failing rollback's own wipe takes such a claim over, the timer never does.
@@ -354,19 +443,7 @@ describe('a copy left unserved has a time limit', () => {
   });
 
   it("a move's copy marked with no timer gets one at the scope's next own wake, and is wiped at its end", async () => {
-    const t = tenantId.parse(ulid());
-    const s = scopeId.parse(ulid());
-    await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
-    for (const noteId of ['a', 'b']) await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId });
-    // The move stops after staging its copy in the facet, and its failure wipe answers as an older object form's did.
-    const host = hostOver(
-      failing(ns, /^wipeFacetCopy$/, async () => ({ wiped: false, reason: 'held' })),
-      failing(e.SCOPE, /^(loadStagedStep|commitStagedDump)/),
-    );
-    await expect(host.moveScopeIntoFacetLocal(s)).rejects.toThrow();
-    expect(await kvOf(s, FACET_COPY_KEY)).toBe(s);
-    expect(await kvOf(s, KEPT_COPY_KEY)).toBeNull();
-    expect(await objectForm(s).scopeClassHere()).toBe('object');
+    const { t, s } = await movedCopyNoTimer();
 
     // The scope's own next wake: a sleeping scope waits for it.
     await runInDurableObject(stubOf(s), (_i, state) => state.storage.setAlarm(Date.now()));

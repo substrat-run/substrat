@@ -146,8 +146,13 @@ export interface KeptCopyTimer {
   tries: number;
   /** The last of them (epoch ms): the next waits `facetMoveBackoffMs(tries)` from here. */
   triedAt?: number;
-  /** Tried `KEPT_COPY_MAX_TRIES` times: no wake tries again, and the copy waits for a move, a rollback, an erasure or a deletion. */
+  /**
+   * No wake tries again: tried `KEPT_COPY_MAX_TRIES` times, or the copy is one this object may not wipe (a facet sealed
+   * toward a load here that is not whole). A run that leaves the copy again starts the timer over; a wake never does.
+   */
   stopped?: true;
+  /** The wipe found no facet class bound (`none`), said once: the timer is kept and asked again at each wake, arming nothing. */
+  unbound?: true;
 }
 
 /** When the wake next wipes a left copy (epoch ms): its window's end, then the backoff its failed tries earned. */

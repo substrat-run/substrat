@@ -18076,11 +18076,15 @@ function scopeClass(
      * by the wake that finds a copy left with no timer (one left before the timer existed). Nothing is written
      * where no copy is marked.
      */
-    private async armKeptCopy(side: KeptCopyTimer['side']): Promise<void> {
+    private async armKeptCopy(
+      side: KeptCopyTimer['side'],
+      /** A run left the copy (`noteKeptCopy`, a run's own wipe that could not run): a stopped timer starts over. A wake never passes it. */
+      byRun = false,
+    ): Promise<void> {
       const kv = this.ctx.storage.kv;
       if (!kv.get<string>(side === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY)) return;
       let timer = kv.get<KeptCopyTimer>(KEPT_COPY_KEY);
-      if (!timer || timer.side !== side) {
+      if (!timer || timer.side !== side || (byRun && timer.stopped)) {
         timer = { side, since: Date.now(), tries: 0 };
         kv.put(KEPT_COPY_KEY, timer);
       }
@@ -18095,8 +18099,8 @@ function scopeClass(
     async noteKeptCopy(): Promise<void> {
       this.assertObjectForm('noteKeptCopy');
       const kv = this.ctx.storage.kv;
-      if (kv.get<string>(OBJECT_COPY_KEY)) await this.armKeptCopy('object');
-      else if (kv.get<string>(FACET_COPY_KEY)) await this.armKeptCopy('facet');
+      if (kv.get<string>(OBJECT_COPY_KEY)) await this.armKeptCopy('object', true);
+      else if (kv.get<string>(FACET_COPY_KEY)) await this.armKeptCopy('facet', true);
     }
 
     /**
@@ -18134,9 +18138,19 @@ function scopeClass(
             if (wipe.wiped) console.log('substrat: kept-copy-wiped', { scopeId: scope, side, leftMs: Date.now() - timer.since });
             return;
           }
-          // Still marked, and not a copy this object may wipe: no facet class bound (none), the side that serves, or a facet
-          // sealed toward a load here that is not whole (serving). Kept stopped, said once, so a later wake neither starts
-          // nor arms it again; a new copy, a route moved or a wipe clears it.
+          if (wipe.reason === 'none') {
+            // Still marked, no facet class bound: the timer is kept, no try is counted and nothing is armed. The next wake
+            // asks again (no claim is taken before the class is found missing), so the copy has its limit once it is bound.
+            // Said once: the timer notes it.
+            if (!timer.unbound) {
+              if (mine) kv.put(KEPT_COPY_KEY, { ...timer, unbound: true } satisfies KeptCopyTimer);
+              console.warn('substrat: kept-copy-not-wiped', { scopeId: scope, side, why: 'none' });
+            }
+            return;
+          }
+          // Still marked and the side that serves, or a facet sealed toward a load here that is not whole: asking again on
+          // every wake would take a claim and ask the facet each time. Kept stopped, said once; a route moved back clears
+          // the mark and the timer, and a run that leaves the copy starts it over.
           if (mine) kv.put(KEPT_COPY_KEY, { ...timer, stopped: true } satisfies KeptCopyTimer);
           console.warn('substrat: kept-copy-not-wiped', { scopeId: scope, side, why: wipe.reason });
           return;
@@ -18174,10 +18188,10 @@ function scopeClass(
       try {
         const out = await this.wipeFacetCopyNow(opts.timed === true);
         // Left unserved: its timer starts, so the copy does not outlive the window if nothing comes back for it.
-        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('facet');
+        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('facet', true);
         return out;
       } catch (err) {
-        if (!opts.timed) await this.armKeptCopy('facet').catch(() => undefined);
+        if (!opts.timed) await this.armKeptCopy('facet', true).catch(() => undefined);
         throw err;
       }
     }
@@ -18292,10 +18306,10 @@ function scopeClass(
       try {
         const out = await this.wipeObjectCopyNow(opts.preempt ?? true);
         // Left unserved: its timer starts, so the copy does not outlive the window if nothing comes back for it.
-        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('object');
+        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('object', true);
         return out;
       } catch (err) {
-        if (!opts.timed) await this.armKeptCopy('object').catch(() => undefined);
+        if (!opts.timed) await this.armKeptCopy('object', true).catch(() => undefined);
         throw err;
       }
     }
