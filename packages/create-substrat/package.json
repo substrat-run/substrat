@@ -28,7 +28,8 @@
     "project-files.js",
     "project-files.d.ts",
     "windows.js",
-    "template"
+    "template",
+    "template-blank"
   ],
   "engines": {
     "node": ">=20"
