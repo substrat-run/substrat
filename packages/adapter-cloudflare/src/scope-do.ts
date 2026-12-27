@@ -511,6 +511,7 @@ import {
   FACET_MOVE_MAX_STALLS,
   FACET_MOVE_STALL_MS,
   FacetMoveStalled,
+  FacetMoveWindowOverrun,
   facetMoveStalledFor,
   noteFacetMoveStopped,
   FACET_ROLLBACK_KEY,
@@ -542,6 +543,7 @@ import {
   FACET_MOVE_MAX_COPIED_TRIES,
   FACET_MOVE_OBJECT_LIMIT_BYTES,
   facetMoveSizeRefusal,
+  facetMoveOverrunDetail,
   facetMoveTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
@@ -570,7 +572,7 @@ import {
   type ScopeClassRecord,
   type ScopeWorkState,
 } from './scope-facet-move.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { RECONCILE_ASKED_KEY, reconcileOnWake } from './reconcile-on-wake.js';
@@ -2005,6 +2007,12 @@ type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'ma
    * filled.
    */
   keepRowids?: boolean;
+  /**
+   * S5: the source's AUTOINCREMENT counters, which no dump row carries, set by the step that closes the load (a
+   * frozen load; a load that took rounds has them from its rounds). Read off that step, as the move asks every step
+   * the same. Absent (an older mover): the counters are what the load's inserts made them.
+   */
+  sequences?: { name: string; seq: number }[];
 };
 
 /** #2555: the `_substrat_meta` keys a control-plane-full load keeps from the destination. */
@@ -2148,6 +2156,14 @@ const CAPTURE_BATCH_ROWS = 2_000;
  * up; a cut's own batches all answer the cut's revision, so however many they are, none counts.
  */
 const CAPTURE_CUT_BATCH = 10;
+/**
+ * The rows a capture a move follows (`follow`) may hold in its log, served or not, before the source ends it
+ * (`CAPTURE_REFUSALS.followBound`): its log and, when it was the last, its triggers go, and the move takes the frozen
+ * load. A log row is a table name and a rowid, logged once however often its row is written, so the log grows with
+ * the rows written since the round before, and only an app inserting faster than the rounds drain reaches this. Asked
+ * at every round; between rounds the capture's idle-out bounds how long it logs (`CAPTURE_IDLE_MS`).
+ */
+export const CAPTURE_FOLLOW_MAX_ROWS = 200_000;
 /** A cut copy's log is kept under this name, which no trigger writes to: its rows stay as they were cut. */
 const cutLogOf = (copyId: string): string => `cut:${copyId}`;
 /** The rows of the `n`th dumped table, as copy `copyId`'s cut found them. */
@@ -7212,6 +7228,10 @@ function scopeClass(
       if (info?.isRetry === true && runtime === 'object') await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       // Erasures a load left owing come first: until they are done no wake's work runs, and nothing
       // restored leaves (a drain, a delivery, a move's page). A failure tries again on a later wake.
+      // The one exception to "the alarm writes nothing while a move holds the calls" (below): an erasure is never
+      // deferred by a move, since this alarm is its only retry. A move's every entry on its source runs this pass
+      // first (`holdOwedErasureEntries`), so one is owed under a hold only if a load lands mid-move; then it moves the
+      // revision the move read and ends every capture, so the copy starts again from the scope as erased.
       if (this.owedErasures) {
         try {
           // Not held to the gap: the alarm is the retry, on its own back-off. A chain past the hold of
@@ -7229,22 +7249,32 @@ function scopeClass(
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
+      // Before the held-calls deferral below, on purpose: the move is what holds the calls, and inside `unlessHeld`
+      // it would count as a call inside, which its own `holdCalls` waits for until the bound (`call-door.ts`).
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
       try {
-        // Its own catch: a throw here used to skip the four steps below and fail the alarm, which the runtime
-        // retries a few times and then drops.
-        try {
-          await this.armLiveExpiry();
-        } catch (err) {
-          console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
-          await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
-        }
-        await this.runScopeWake();
-        await this.retryHandoff();
-        await this.runPurgeAlarm();
-        // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
-        await this.runOutboxPruneAlarm();
+        // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
+        // writes nothing (owed erasures above excepted), and comes back when the hold ends at the latest, which its bound caps
+        // (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already running when a hold begins counts as a call inside: the hold
+        // waits for it, or answers `held: false` if it outlasts the bound. A facet's alarm is deferred by its
+        // supervisor, whose door is the one a rollback holds.
+        const ran = await this.#door.unlessHeld(async () => {
+          // Its own catch: a throw here used to skip the four steps below and fail the alarm, which the runtime
+          // retries a few times and then drops.
+          try {
+            await this.armLiveExpiry();
+          } catch (err) {
+            console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
+            await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+          }
+          await this.runScopeWake();
+          await this.retryHandoff();
+          await this.runPurgeAlarm();
+          // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
+          await this.runOutboxPruneAlarm();
+        });
+        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil + HOLD_END_SLACK_MS);
       } finally {
         this.#alarmRuns--;
       }
@@ -14380,15 +14410,23 @@ function scopeClass(
      * A copy still behind at batch `CAPTURE_CUT_BATCH` is cut there (`cutCapture`): that batch and the
      * ones after it serve the rows as the cut kept them, and `revision` names the cut. So a copy ends
      * whatever the app writes meanwhile.
+     *
+     * `follow` (a scope class move's rounds of changes into its load, scope-facets.md §6): the capture follows
+     * every write until its copier ends it. A batch that leaves the log empty is still `final`, but the capture
+     * stays open, so a write after it is served by the next batch; and the copy is never cut, since the copier
+     * ends its rounds by holding the calls and by a bound of its own. Idling out and a schema change still end it.
      */
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number; counts?: boolean } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
       return replyOf(() => {
         if (opts.refuseSealed) this.refuseSealedCapture(copyId);
-        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample);
+        const follow = opts.follow === true ? (opts.followMaxRows ?? CAPTURE_FOLLOW_MAX_ROWS) : null;
+        const changes = this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
+        // In the same turn as the batch's revision, so the counts are the store's at it (S4, scope-facets.md §6).
+        return opts.counts === true ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()) } : changes;
       });
     }
 
@@ -14405,7 +14443,9 @@ function scopeClass(
       throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
     }
 
-    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample): ScopeDumpChanges {
+    /** `followMaxRows`: the capture follows (`exportDumpChanges`'s `follow`), and the rows its log may hold. */
+    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample, followMaxRows: number | null = null): ScopeDumpChanges {
+      const follow = followMaxRows !== null;
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a change batch is numbered from 0');
       const defs = this.dumpTableDefs();
       this.heldCapture(copyId, defs);
@@ -14418,7 +14458,16 @@ function scopeClass(
         const log = () => (cut ? cutLogOf(copyId) : copyId);
         this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, log(), seq);
         this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, log(), seq);
-        if (!cut && seq >= CAPTURE_CUT_BATCH) {
+        if (followMaxRows !== null) {
+          const held = this.sql
+            .exec(`SELECT count(*) AS n FROM (SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? LIMIT ?)`, log(), followMaxRows + 1)
+            .one() as { n: number };
+          if (Number(held.n) > followMaxRows) {
+            this.endCapture(copyId);
+            throw substratError('precondition_failed', CAPTURE_REFUSALS.followBound);
+          }
+        }
+        if (!cut && !follow && seq >= CAPTURE_CUT_BATCH) {
           this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
           cut = this.cutOf(copyId);
         }
@@ -14490,8 +14539,13 @@ function scopeClass(
         }
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
-        if (final) this.endCapture(copyId);
-        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY) };
+        if (final && !follow) this.endCapture(copyId);
+        return {
+          tables,
+          final,
+          revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY),
+          ...(follow ? { followed: true as const, sequences: this.dumpSequences(defs) } : {}),
+        };
       });
     }
 
@@ -15199,8 +15253,18 @@ function scopeClass(
      * table without a rowid is replaced whole each round, generated columns computed again, so it is not judged.
      */
     private roundsRefusalOf(): string | null {
-      for (const { table: t } of this.stagedTableDefs()) {
-        if (isRuntimeTable(t.name) || isSearchIndexTable(t.name.toLowerCase()) || isWireNonceTable(t.name) || !hasRowid(t)) continue;
+      return this.roundsRefusalAmong(
+        this.stagedTableDefs()
+          .map((d) => d.table)
+          .filter((t) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name) && hasRowid(t))
+          .map((t) => t.name),
+      );
+    }
+
+    /** `roundsRefusalOf` over the tables named, each one with a rowid a round names its rows by. */
+    private roundsRefusalAmong(names: readonly string[]): string | null {
+      for (const name of names) {
+        const t = { name };
         const generated = new Set(
           (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name.toLowerCase()),
         );
@@ -15756,12 +15820,18 @@ function scopeClass(
       stageId: string,
       round: LoadedRound,
       tables: ScopeDumpChange[],
-      opts: { transitionFence?: number } = {},
+      opts: { transitionFence?: number; sequences?: { name: string; seq: number }[] } = {},
     ): Promise<DoReply<{ applied: boolean }>> {
-      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence));
+      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences));
     }
 
-    private async applyRound(stageId: string, round: LoadedRound, tables: ScopeDumpChange[], transitionFence?: number): Promise<{ applied: boolean }> {
+    private async applyRound(
+      stageId: string,
+      round: LoadedRound,
+      tables: ScopeDumpChange[],
+      transitionFence?: number,
+      sequences?: { name: string; seq: number }[],
+    ): Promise<{ applied: boolean }> {
       if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       const kv = this.ctx.storage.kv;
@@ -15850,6 +15920,8 @@ function scopeClass(
               this.sql.exec(insert, rowid, ...cells);
             }
           }
+          // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
+          this.setDumpSequences(sequences, (name) => defs.has(name));
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
@@ -15907,13 +15979,14 @@ function scopeClass(
      * to the last this store serves nothing (`STAGED_LOAD_REFUSAL`). A whole load, the wipe of a copy
      * included, replaces the part done; a first step for another stage begins again over it. Foreign
      * keys are off while rows go in, as a child may come in a piece before its parent's, and a row
-     * naming a parent the dump does not hold refuses the load before it is done.
+     * naming a parent the dump does not hold refuses the load before it is done. A step after which the rows are
+     * all in answers `rowsIn`: the load takes rounds of changes from then (`applyLoadedChanges`).
      */
     async loadStagedStep(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true; roundsRefused?: string }> {
+    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; roundsRefused?: string }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
@@ -15921,15 +15994,21 @@ function scopeClass(
       });
       if (out.refused !== false) return out;
       if (done) return { ...out, done: true };
-      // A load found unable to take rounds of changes when it opened says why at every step, before its first round.
+      // Past its rows (the foreign keys being checked, or the last step next): it takes rounds of changes now, unless
+      // it was found unable to when it opened, which every step says, before its first round.
       const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
-      return state?.stageId === stageId && state.roundsRefused !== undefined ? { ...out, roundsRefused: state.roundsRefused } : out;
+      if (state?.stageId !== stageId) return out;
+      return {
+        ...out,
+        ...(state.phase !== 'rows' ? { rowsIn: true as const } : {}),
+        ...(state.roundsRefused !== undefined ? { roundsRefused: state.roundsRefused } : {}),
+      };
     }
 
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS, keepRowids }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS, keepRowids, sequences }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -16080,6 +16159,7 @@ function scopeClass(
             undefined,
             stageId,
           );
+          this.setDumpSequences(sequences, (name) => !name.startsWith('_substrat') && this.hasTable(name));
           kv.delete(STAGED_LOAD_KEY);
         } finally {
           this.revisionSuspended = false;
@@ -16485,21 +16565,20 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(opts: { objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { counts?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
-        const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
-        const counted = countDumpRows(
-          reader,
-          defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
-          { base: (name) => dumpRowFilter(name) },
-        );
+        // `counts: false` (a move's window, S4): the facts alone, no table counted; the counts were compared before.
+        const counted = opts.counts === false ? null : this.dumpCounts(defs);
         const newest = this.sql.exec(`SELECT id FROM _substrat_outbox ORDER BY id DESC LIMIT 1`).toArray()[0] as
           | { id: string }
           | undefined;
         const away = this.metaValue(CARRIED_AWAY_KEY);
         return {
-          tables: counted.tables.map(({ name, rows }) => ({ name, rows })),
+          tables: counted ?? [],
+          ...(counted === null ? { uncounted: true as const } : {}),
+          // S5: compared wherever both sides say, in a move's window and in a frozen load's check alike.
+          sequences: this.dumpSequences(defs),
           newestOutbox: newest?.id ?? null,
           carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
           ...(away && (JSON.parse(away) as CarriedAway).loaded ? { carriedAwayLoaded: (JSON.parse(away) as CarriedAway).loaded! } : {}),
@@ -16510,9 +16589,43 @@ function scopeClass(
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
           attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          // Track B: whether a move can follow this store round by round, by the rule its load applies when it opens.
+          ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
           ...(opts.objects ? this.objectsALoadDrops(defs) : {}),
         };
       });
+    }
+
+    /**
+     * S5: set this store's AUTOINCREMENT counters (`sqlite_sequence`) to a source's, for the tables `loaded` names
+     * alone, so ids the source used and deleted are never handed out again. Inside the caller's transaction.
+     */
+    private setDumpSequences(sequences: readonly { name: string; seq: number }[] | undefined, loaded: (name: string) => boolean): void {
+      if (!sequences?.length || !this.hasTable('sqlite_sequence')) return;
+      for (const { name, seq } of sequences) {
+        if (!loaded(name)) continue;
+        const set = this.sql.exec('UPDATE sqlite_sequence SET seq = ? WHERE name = ? RETURNING name', seq, name).toArray().length;
+        if (set === 0) this.sql.exec('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', name, seq);
+      }
+    }
+
+    /** S5: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`), which no dump row carries. Reads only. */
+    private dumpSequences(defs: { name: string }[]): { name: string; seq: number }[] {
+      if (!this.hasTable('sqlite_sequence')) return [];
+      const dumped = new Set(defs.map((d) => d.name));
+      return (this.sql.exec('SELECT name, seq FROM sqlite_sequence ORDER BY name').toArray() as { name: string; seq: number }[])
+        .filter((r) => dumped.has(r.name))
+        .map((r) => ({ name: r.name, seq: Number(r.seq) }));
+    }
+
+    /** The rows a dump of this store moves, per table (the count `estimateDump` gives). Reads only. */
+    private dumpCounts(defs: { name: string; sql: string }[]): { name: string; rows: number }[] {
+      const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
+      return countDumpRows(
+        reader,
+        defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
+        { base: (name) => dumpRowFilter(name) },
+      ).tables.map(({ name, rows }) => ({ name, rows }));
     }
 
     /**
@@ -18086,8 +18199,12 @@ function scopeClass(
         const lastError = err instanceof Error ? err.message : String(err);
         // A stall right after a stall stops the move: the try from the start got stuck again.
         const stalledTwice = err instanceof FacetMoveStalled && FacetMoveStalled.was(registration.lastError);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice;
-        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError, stalledTwice)) : undefined;
+        // A window its hold did not cover a second time: copying again would not make it shorter, so it stops now.
+        const overran = err instanceof FacetMoveWindowOverrun;
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice || overran;
+        const stopped = stop
+          ? await this.facetMoveStopped('tries', overran ? facetMoveOverrunDetail(lastError) : facetMoveTriesDetail(copiedTries, lastError, stalledTwice))
+          : undefined;
         const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,

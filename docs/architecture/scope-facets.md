@@ -565,8 +565,9 @@ write landed after the final batch …); the source still serves it, whole". The
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
 is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
 
-So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
-last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+So each attempt **holds the scope's calls at the source's door** through its window: a move following rounds
+(below) from its first attempt, from the round that caught up to the seal, and the frozen load from a try's first
+copy again, from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
 `FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
 every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
 never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
@@ -577,8 +578,14 @@ answers "moved" at the door before anything runs. While the hold lasts the copy 
 boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
 way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
 that reaches the source past the door (a caller addressing the object form directly) or after the bound
-still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
-again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes. The first time,
+the attempt copies again; the second time in one try, the move stops at once (`FacetMoveWindowOverrun`, its
+reason `tries`), with both numbers in its detail: how long the last steps took and the bound they outlasted. A
+window that long once will be that long again, so copying again would only hold the calls again for nothing.
+The count is kept in the copy's progress (`overruns`), so a copy paused and continued within the try keeps
+it, and a new try starts at zero. A write the hold did not cover before its bound (one past the door) copies again
+as before and counts no overrun. The source stays whole and serving as before. Shown in local workerd
+(`move-rounds.test.ts`, `move-try-bound.test.ts`, `busy-move.test.ts`). A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
 move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
 (`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
@@ -596,10 +603,13 @@ the load the seal names), or waits once for the run holding the claim to move it
 as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
 the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
 of this, so a call to a moved scope that is not mid-rollback pays nothing for it
-(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
-rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
-or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
-three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). The scope's alarm is not a call, but it writes
+nothing under a hold either (decision (a), `CallDoor.unlessHeld`), on both sides. An alarm that fires while a hold
+stands runs nothing and re-arms for the hold's end at the latest. One already running when a hold begins is waited
+for, as a call inside is, and a hold it outlasts answers that it did not hold. One exception: erasures a load left owing still run under a hold, since the alarm is their only retry. Every move entry on the source runs them first, so they can be owed under a hold only if a load lands mid-move; their writes move the revision and end every capture, so the copy starts again from the scope as erased (`busy-move.test.ts`). Under a rollback's hold the supervisor
+does not forward the facet's alarm, and keeps the facet's due wake for the hold's end. A schedule's sweep reaches the
+scope through the host, so it waits at the door like any call. The fence still refuses a write that lands past them
+(`move-rounds.test.ts`). An erasure or a deletion sent to a
 moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
 workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
 attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
@@ -662,15 +672,15 @@ with the facet refusing, evictions after the first step, after a piece and after
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
 
-**Rounds of changes into a load in pieces (built, not used by the move yet).** A load whose first step asks for
+**Rounds of changes into a load in pieces.** A load whose first step asks for
 it (`keepRowids`) inserts each row of a table with a rowid under the rowid it was staged with, which a capture's
 pages and changes name it by in the source. Once its rows are all in and before its last step, such a load takes
 rounds of the capture's later changes (`applyLoadedChanges`), so the copy can follow a source that keeps taking
 writes without staging again. A round is applied exactly, never by a conflict resolution: for each changed row,
 the row held under its rowid and every row equal to it on one of the table's unique keys are deleted (on a partial
 index's key only where the changed row is in that index too, and a key that cannot be matched so refuses the
-round), then the row is inserted under its rowid; a deleted rowid is deleted. Every removal is a delete, so the kernel's derived
-index triggers see it. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
+round), then the row is inserted under its rowid; a deleted rowid is deleted. During a load the target holds no trigger on
+the loaded tables, and the derived tables are built from the final rows when the load closes. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
 Foreign keys are off while a round goes in, as for a piece, and back on once its transaction has committed (read back, so a store left without them says so); the guards and state triggers come with the last step,
 after every round, and each round sends the foreign key check back to the first table. The rounds form a chain kept
 with the load, in its transaction: each round follows the stage's last batch or the round before it, and starts from
@@ -681,8 +691,27 @@ all in, is refused. Shown in local workerd
 included; a unique key swapped between two rows that arrive in different rounds; a row outside a partial unique index
 beside an equal row inside it; a rowid another row takes; a table without a rowid replaced whole; a parent changed
 with its cascading children kept; a child naming no parent caught after a round; seeded random writes over every kind
-of unique key; and the chain's refusals. Which move runs rounds, and when it holds the calls, is the
-next step.
+of unique key; and the chain's refusals.
+
+**The move follows rounds.** A move loads its pages into a load that keeps rowids, then follows the source's
+capture round by round (`follow`, so a round that leaves the capture's log empty keeps it open) and applies each
+round to the load as it comes. The rows are counted once, on both sides, when a round first drains the log, in
+the source's turn that serves that round: a difference at the same revision is a fault of the copy and fails the
+try; a write since is one more round. Only then does the window begin. On a drained round the calls are held,
+and a source still at the revision that round ended at has caught up: the load's last steps, the attachment
+text, the check (facts only, since the counts were compared) and the fenced seal follow, under the hold. A source
+written since is one more round under the same hold. The copy's progress carries what a continuing run needs
+(`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
+there, and a copy that starts over counts again. An AUTOINCREMENT table's counter, which no row carries, moves too:
+each round sets the load's to the source's at its revision, a frozen load's last step sets it to the source's after
+the final batch (a rollback's alike), and the check compares the counters wherever both sides say, so ids the source
+used and deleted are never handed out again. The frozen load stays, once per try, for a source that cannot
+be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
+bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
+rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a
+deployed object): the window was about half a second, the attachment text most of it. That says nothing yet
+about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
+`busy-rollback.test.ts`).
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
 the scope class's, whichever runtime): the object form records each step in its own key-value storage,

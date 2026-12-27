@@ -210,14 +210,15 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await count(routed, t, s)).toBe(3);
   });
 
-  it('refuses a capture from a source sealed between its pages and its change batches, and loads nothing', async () => {
+  it('refuses a capture from a source sealed between its pages and its rounds of changes, and finishes no load', async () => {
     const { t, s } = await existingScope();
     const from = side(e.OBJECT_SCOPE, s);
     const to = side(e.SCOPE, s);
+    const before = await to.loadMarker();
     let raced = 0;
     let batch: Awaited<ReturnType<FacetMoveSide['exportDumpChanges']>> | undefined;
-    // The move has read its first page under a capture; before its change batches, a carry seals the
-    // source on the stamp that page minted. The source refuses the capture rather than serve a tombstone.
+    // The move has read its first page under a capture and loaded its rows; before its first round, a carry
+    // seals the source on the stamp that page minted. The source refuses the capture rather than serve a tombstone.
     const racedFrom: FacetMoveSide = {
       ...bound(from),
       async exportDumpChanges(copyId, seq, opts) {
@@ -238,11 +239,10 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(raced).toBe(1);
     // The batch itself was refused: the tombstone was never served to be staged.
     expect(batch?.failure).toMatchObject({ code: 'precondition_failed', message: expect.stringContaining(SEALED_SOURCE_CAPTURE_REFUSAL) });
-    // Nothing reached the target. A move's capture asked of the sealed source afresh is refused before
-    // anything is read; a carry's (no `refuseSealed`) still reads the tombstone, which it answers by (#1722).
-    const target = await to.moveCheck();
-    expect(target.failure).toBeUndefined();
-    expect(!target.failure && target.value.tables.every((x) => x.rows === 0)).toBe(true);
+    // No load finished in the target: the rows a load in pieces put in serve nothing, and the next move's load
+    // replaces them. A move's capture asked of the sealed source afresh is refused before anything is read; a
+    // carry's (no `refuseSealed`) still reads the tombstone, which it answers by (#1722).
+    expect((await to.loadMarker()).loadStamp).toBe(before.loadStamp);
     const fresh = await from.exportDumpPage(null, { stamp: true, capture: ulid(), refuseSealed: true });
     expect(fresh.failure).toMatchObject({ code: 'precondition_failed', message: expect.stringContaining(SEALED_SOURCE_CAPTURE_REFUSAL) });
     const carryCapture = ulid();
@@ -626,16 +626,20 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
         phases.push(
-          progress.text ? 'text' : progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging',
+          progress.text ? 'text' : progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.loading ? 'loading' : progress.cursor === null ? 'paged' : 'paging',
         );
         // Until the route moves, the scope reads whole where it is served.
         expect(await count(routed, t, s)).toBe(2);
       }
     }
-    // The load's steps (its first, its rows, its check, its last) pause in between too, and so does the
-    // attachment text the move carries after the load (one page: the scope holds none).
-    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
-    expect(phases.slice(2, -2).every((p) => p === 'loading') && phases.length > 4).toBe(true);
+    // The load's steps (its first and its rows, then after the round that catches up its check and its last)
+    // pause in between too, and so does the attachment text the move carries after the load (one page: the
+    // scope holds none).
+    expect(phases[0]).toBe('paged');
+    const caught = phases.indexOf('caught up');
+    expect(caught).toBeGreaterThan(1);
+    expect(phases.slice(1, caught).every((p) => p === 'loading')).toBe(true);
+    expect(phases.slice(caught, -2).every((p) => p === 'caught up') && phases.length - caught > 3).toBe(true);
     expect(phases.slice(-2)).toEqual(['loaded', 'text']);
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     expect(await count(routed, t, s)).toBe(2);
@@ -659,7 +663,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : 'paged');
+        phases.push(progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.loading ? 'loading' : 'paged');
         expect(await count(routed, t, s)).toBe(2);
         // A load begun and not finished serves nothing: a caller addressing the facet is refused, or sent
         // on to where the scope is served, and reads it whole there; never the part the facet holds.
@@ -669,7 +673,8 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         }
       }
     }
-    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases[0]).toBe('paged');
+    expect(phases).toContain('caught up');
     expect(phases.at(-1)).toBe('loaded');
     expect(phases.filter((p) => p === 'loading').length).toBeGreaterThan(3);
     expect(partial).toBe(true);

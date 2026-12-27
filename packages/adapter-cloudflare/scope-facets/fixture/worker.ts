@@ -61,6 +61,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
   /** The same, switch on, whose call waits a moment for a rollback's route back (`ObjectScopeQuickRouteBackDO`). */
   OBJECT_SCOPE_QUICK_ROUTE_BACK: DurableObjectNamespace;
+  /** The same, switch on, whose wake holds the scope's calls for 50 ms at most (`ObjectScopeShortHoldDO`). */
+  OBJECT_SCOPE_SHORT_HOLD: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -220,6 +222,16 @@ export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permis
  * wait the production bound.
  */
 export class ObjectScopeQuickRouteBackDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { routeBackWaitMs: 60 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake holds the calls for 50 ms, not `FACET_MOVE_CALL_HOLD_MS` (`move-rounds.test.ts`), so a
+ * window longer than the hold need not outlast the production bound.
+ */
+export class ObjectScopeShortHoldDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { holdCallsMs: 50 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }

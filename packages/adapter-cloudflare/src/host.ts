@@ -2059,6 +2059,7 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
+  noteServed(tenantId: TenantId): Promise<{ noted: boolean }>;
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
   lifecycle(): Promise<StoredScopeLifecycle | null>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
@@ -6346,12 +6347,12 @@ export class CloudflareScopeHost implements ScopeHost {
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself (`ScopeDO.noteServed`), so its own alarm needs no sweeper's roster to tell (`ownPathHeld`).
    * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
-   * and reconcile. Made on the scope's object, whose alarm it gates; where a facet serves the scope,
-   * the object refuses it and its supervisor keeps asking the sweeper.
+   * and reconcile. Made where the scope is served, through the object's door: a move's hold waits it
+   * out, so it never writes into a source whose work state the move has already taken. Where a facet
+   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
    */
   async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
-    const stub = this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as { noteServed(tenantId: TenantId): Promise<{ noted: boolean }> };
-    return stub.noteServed(tenantId);
+    return this.scopeStub(scopeId).noteServed(tenantId);
   }
 
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
