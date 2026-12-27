@@ -13,16 +13,36 @@
  * drawn, says so, and the table has them all.
  */
 
-/** A decimal: an optional sign, digits, an optional fraction. Nothing else is a number here. */
-const DECIMAL = /^[-+]?\d+(\.\d+)?$/;
+/** A decimal: an optional sign, digits, an optional fraction, and an optional exponent (a number's `String` can have one). */
+const DECIMAL = /^([-+]?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/;
 
 export type Value = string | number | null | undefined;
 
-/** The value as a decimal string, or `null` when it is not one (a gap). */
+/** `1.5e-7` as the plain decimal `0.00000015`, shifting the point in the digits, never through a float. */
+function plain(sign: string, whole: string, fraction: string, exponent: number): string {
+  let digits = whole + fraction;
+  let point = whole.length + exponent;
+  if (point <= 0) {
+    digits = '0'.repeat(1 - point) + digits;
+    point = 1;
+  } else if (point > digits.length) {
+    digits += '0'.repeat(point - digits.length);
+  }
+  const int = digits.slice(0, point).replace(/^0+(?=\d)/, '');
+  const frac = digits.slice(point);
+  return `${sign === '-' ? '-' : ''}${int}${frac ? `.${frac}` : ''}`;
+}
+
+/** The value as a plain decimal string (an exponent expanded, a `+` dropped), or `null` when it is not one (a gap). */
 export function decimalOf(value: Value): string | null {
   if (value === null || value === undefined) return null;
   const text = typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '') : value.trim();
-  return DECIMAL.test(text) ? text : null;
+  const m = DECIMAL.exec(text);
+  if (!m) return null;
+  if (m[4] === undefined) return text.startsWith('+') ? text.slice(1) : text;
+  const exponent = Number(m[4]);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 400) return null;
+  return plain(m[1]!, m[2]!, m[3] ?? '', exponent);
 }
 
 const isZero = (decimal: string): boolean => /^[-+]?0+(\.0+)?$/.test(decimal);
@@ -37,12 +57,21 @@ export function signOf(value: Value): -1 | 0 | 1 | null {
 export type ChartKind = 'bar' | 'line';
 export type NumberFormat = 'number' | 'money';
 
-/** A value as a person reads it, from the string; `—` for a gap. */
+/**
+ * A value as a person reads it, from the string: every digit it has is shown (`0.0004` is `0.0004`,
+ * `1.23456` is `1.23456`, `0.30` is `0.30`), and money keeps at least its currency's digits. `—` for a gap.
+ * Intl takes the decimal string whole, so no float is in between.
+ */
 export function formatValue(value: Value, locale: string | undefined, format: NumberFormat = 'number', currency?: string): string {
-  const text = decimalOf(value);
-  if (text === null) return '—';
-  const options: Intl.NumberFormatOptions = format === 'money' && currency ? { style: 'currency', currency } : {};
-  // Intl.NumberFormat v3 takes a decimal string whole, so 0.1 + 0.2 never reaches a screen.
+  const decimal = decimalOf(value);
+  if (decimal === null) return '—';
+  const text = isZero(decimal) ? decimal.replace(/^-/, '') : decimal;
+  const own = Math.min(100, text.split('.')[1]?.length ?? 0);
+  const money = format === 'money' && currency;
+  const options: Intl.NumberFormatOptions = money ? { style: 'currency', currency } : {};
+  const floor = money ? new Intl.NumberFormat(locale, options).resolvedOptions().maximumFractionDigits ?? 2 : 0;
+  options.minimumFractionDigits = Math.max(own, floor);
+  options.maximumFractionDigits = Math.max(own, floor);
   return new Intl.NumberFormat(locale, options).format(text as unknown as number);
 }
 
@@ -59,6 +88,8 @@ export interface ChartSeries {
 
 export interface ChartData {
   series: ChartSeries[];
+  /** The order of the categories, left to right and top to bottom in the table. Absent, see `categoriesOf`. */
+  categories?: string[];
 }
 
 export interface ChartSource {
@@ -126,11 +157,21 @@ export interface ChartLimits {
 
 export type Drawable = { ok: true } | { ok: false; reason: 'empty' | 'too-many'; series: number; points: number };
 
-/** The categories, in the order the series first name them. */
+const ISO_DATE = /^\d{4}-\d{2}(-\d{2})?([T ]\d{2}:\d{2}.*)?$/;
+
+/**
+ * The categories in the order they are drawn. The source's `categories` come first, in its order, and
+ * any category its points name that it left out follow. With none given, ISO dates and times
+ * (`2026-01`, `2026-01-31`) are sorted ascending, since series that start at different times would
+ * otherwise zig-zag; anything else keeps the order the series first name it.
+ */
 export function categoriesOf(data: ChartData): string[] {
-  const seen = new Set<string>();
+  const seen = new Set<string>(data.categories ?? []);
+  const given = seen.size;
   for (const s of data.series) for (const p of s.points) seen.add(p.x);
-  return [...seen];
+  const all = [...seen];
+  if (given === 0 && all.length > 0 && all.every((x) => ISO_DATE.test(x))) return all.sort();
+  return all;
 }
 
 /** Whether the data can be drawn: it has a value somewhere, and is within the limits. */
@@ -161,6 +202,8 @@ export type Mark = (typeof MARKS)[number];
 export interface Tick {
   value: number;
   y: number;
+  /** The label, made from a decimal string of the tick and never from a float's `String`. */
+  text: string;
 }
 
 export interface Layout {
@@ -208,7 +251,12 @@ export function layoutOf(data: ChartData, kind: ChartKind, size: { width: number
   max = Math.ceil(max / step) * step;
   const y = (v: number) => plot.bottom - ((v - min) / (max - min)) * (plot.bottom - plot.top);
   const ticks: Tick[] = [];
-  for (let v = min; v <= max + step / 2; v += step) ticks.push({ value: Math.abs(v) < step / 1e6 ? 0 : v, y: y(v) });
+  // A tick is a multiple of the step, so the digits it needs are the step's: no float noise in its label.
+  const places = Math.min(20, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+  for (let v = min; v <= max + step / 2; v += step) {
+    const value = Math.abs(v) < step / 1e6 ? 0 : v;
+    ticks.push({ value, y: y(v), text: formatValue(value.toFixed(places), locale, format, currency) });
+  }
   const bandWidth = (plot.right - plot.left) / Math.max(1, categories.length);
   const xs = categories.map((_, i) => plot.left + bandWidth * (i + 0.5));
   const group = data.series.length;

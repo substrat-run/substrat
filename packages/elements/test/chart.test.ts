@@ -76,7 +76,7 @@ describe('the chart', () => {
 
   it('draws one point labelled with its value', async () => {
     const el = await chart(async () => ({ series: [series('a', [['x', '12.50']])] }));
-    expect(el.shadowRoot!.querySelector('svg.plot text.value')!.textContent).toBe('12.5');
+    expect(el.shadowRoot!.querySelector('svg.plot text.value')!.textContent).toBe('12.50');
   });
 
   it('past its limits is not drawn, says so, and the table holds every point', async () => {

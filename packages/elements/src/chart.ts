@@ -18,7 +18,7 @@
  * `kind` (`bar` or `line`), `heading`, `format` (`number` or `money`) with `currency`, `max-series` and
  * `max-points` (6 and 60) and `labels`. Method: `reload()`.
  *
- * Values are decimal strings and are printed as written. A drawing is approximate; the number shown
+ * Values are decimal strings and are printed as written, every digit. Categories are in the source's `categories` order when it gives one, else ISO dates sorted, else first named. A drawing is approximate; the number shown
  * is exact. Colours are the theme's tokens (`--sub-series-1` … `--sub-series-6` override them), and no
  * series rests on colour: each has its own dash, mark or pattern and a legend entry. A chart past its
  * limits, or with nothing to draw, is not drawn and says so; the table always has every point.
@@ -370,7 +370,7 @@ export class SubChart extends SubstratElement {
         </defs>
         ${layout.ticks.map(
           (t) => svg`<line class=${t.value === 0 ? 'zero' : 'grid'} x1=${plot.left} x2=${plot.right} y1=${t.y} y2=${t.y} stroke-dasharray=${t.value === 0 ? '' : '2 3'}></line>
-            <text x=${plot.left - 6} y=${t.y + 4} text-anchor="end">${formatValue(String(t.value), lang, this.format, this.currency)}</text>`,
+            <text x=${plot.left - 6} y=${t.y + 4} text-anchor="end">${t.text}</text>`,
         )}
         ${layout.categories.map((c, i) => (i % every === 0 ? svg`<text x=${layout.xs[i]!} y=${plot.bottom + 18} text-anchor="middle">${c}</text>` : nothing))}
         ${layout.series.map((s) => {

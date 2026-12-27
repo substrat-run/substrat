@@ -693,7 +693,9 @@ Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'dow
 - **The same numbers without seeing the chart.** The chart is an image with a text alternative, followed
   by a real table of every point; "Show as table" shows it to everyone. A tile is plain text, number first.
 - **Numbers are strings.** Values are decimal strings (money included) and are printed from the string through
-  `Intl.NumberFormat`, never from a float. `Number()` is used only to put a value at a position on the page,
+  `Intl.NumberFormat`, never from a float, with every digit the string has (`0.0004` is `0.0004`, not `0`;
+  money keeps at least its currency's digits). An exponent form (`1e-7`, or a number whose `String` has one) is
+  expanded to a plain decimal from its digits. `Number()` is used only to put a value at a position on the page,
   so a drawing is approximate and the number shown is exact. A value that is not a decimal is a gap, drawn as
   none and printed "—".
 - **Colour is never the only difference.** Series take the theme's brand and neutral tokens, so light, dark
@@ -701,6 +703,10 @@ Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'dow
   more against the surface in light and dark. Success, warning and danger are not used for series, since they
   mean something elsewhere. Each series also has its own dash (lines) or pattern (bars), its own mark, and a
   legend entry.
+- **The order of the categories.** `categories` in the data, when the source gives it, is the order, left to
+  right and top to bottom in the table; categories its points name that it left out follow. Without it, ISO dates
+  and times (`2026-01`, `2026-01-31`) are sorted ascending, so series that start at different times do not
+  zig-zag, and anything else keeps the order the series first name it.
 - **Limits.** At most `max-series` (6) series and `max-points` (60) categories are drawn. Past that the chart is
   not drawn, says how many there are, and the table has all of them; nothing is dropped silently.
 - **Edge cases.** No series, or none with a value, is "No data." and no axes. One point is a labelled bar or

@@ -12,12 +12,12 @@ class Refusal extends Error {
 
 describe('numbers are decimal strings', () => {
   it('takes a decimal string or a finite number and nothing else', () => {
-    expect(['1', '-2.50', '+3', 4.5, '0.1'].map(decimalOf)).toEqual(['1', '-2.50', '+3', '4.5', '0.1']);
-    expect(['', 'abc', '1e3', '1,5', '.5', null, undefined, NaN, Infinity].map(decimalOf)).toEqual(Array(9).fill(null));
+    expect(['1', '-2.50', '+3', 4.5, '0.1'].map(decimalOf)).toEqual(['1', '-2.50', '3', '4.5', '0.1']);
+    expect(['', 'abc', '1e', '1,5', '.5', '1e999', null, undefined, NaN, Infinity].map(decimalOf)).toEqual(Array(10).fill(null));
   });
 
   it('prints from the string: no float error, no lost digits, a gap as a dash', () => {
-    expect(formatValue('0.30', 'en')).toBe('0.3');
+    expect(formatValue('0.30', 'en')).toBe('0.30');
     expect(formatValue('12345678901234567890.12', 'en')).toBe('12,345,678,901,234,567,890.12');
     expect(formatValue('1234.50', 'en', 'money', 'USD')).toBe('$1,234.50');
     expect(formatValue(null, 'en')).toBe('—');
@@ -26,6 +26,42 @@ describe('numbers are decimal strings', () => {
 
   it('reads a sign from the string', () => {
     expect(['-0.0001', '0.00', '-0', '+7', 'x'].map(signOf)).toEqual([-1, 0, 0, 1, null]);
+  });
+});
+
+describe('every digit is shown, and exponent forms are numbers', () => {
+  it('does not round to Intl’s three fraction digits, and prints no negative zero', () => {
+    expect(['0.0004', '-0.0004', '1.23456', '-0.0', '0'].map((v) => formatValue(v, 'en'))).toEqual(['0.0004', '-0.0004', '1.23456', '0.0', '0']);
+    expect(formatValue('0.004', 'en', 'money', 'USD')).toBe('$0.004');
+    expect(formatValue('5', 'en', 'money', 'USD')).toBe('$5.00');
+    expect(trendOf('0.0004', 'up', 'en')).toEqual({ word: 'up', verdict: 'better', text: '+0.0004' });
+  });
+
+  it('expands an exponent into a plain decimal, from the digits and never through a float', () => {
+    expect([1e21, 1e-7, '1e-7', '1.5E3', '-2.5e-3', 123e-9, '12e+2'].map(decimalOf)).toEqual(['1000000000000000000000', '0.0000001', '0.0000001', '1500', '-0.0025', '0.000000123', '1200']);
+    expect(formatValue(1e-7, 'en')).toBe('0.0000001');
+  });
+
+  it('labels the axis and the points of tiny numbers from decimal strings', () => {
+    const l = layoutOf(data(['a', [['x', '0.0000001'], ['y', '0.0000003']]]), 'bar', SIZE, 'en');
+    expect(l.ticks.map((t) => t.text).every((t) => /^\d(\.\d+)?$/.test(t))).toBe(true);
+    expect(l.ticks.some((t) => t.text === '0.0000003' || t.text === '0.0000004')).toBe(true);
+    expect(l.series[0]!.values.map((v) => v!.text)).toEqual(['0.0000001', '0.0000003']);
+    expect(drawable(data(['a', [['x', 1e-7]]]))).toEqual({ ok: true });
+  });
+});
+
+describe('the order of categories', () => {
+  it('sorts ISO dates when series start at different times, so a line does not zig-zag', () => {
+    const d = data(['A', [['2026-01', '1'], ['2026-03', '3']]], ['B', [['2026-02', '2']]]);
+    expect(categoriesOf(d)).toEqual(['2026-01', '2026-02', '2026-03']);
+    expect(tableOf(d).rows.map((r) => r.x)).toEqual(['2026-01', '2026-02', '2026-03']);
+  });
+
+  it('keeps first-seen order for other labels, and the source’s own order when it gives one', () => {
+    expect(categoriesOf(data(['A', [['north', '1'], ['south', '2']]], ['B', [['east', '3']]]))).toEqual(['north', 'south', 'east']);
+    const given: ChartData = { ...data(['A', [['2026-01', '1'], ['2026-03', '3']]], ['B', [['2026-02', '2']]]), categories: ['2026-03', '2026-02'] };
+    expect(categoriesOf(given)).toEqual(['2026-03', '2026-02', '2026-01']);
   });
 });
 
@@ -101,7 +137,7 @@ describe('a trend', () => {
     expect(trendOf('12.5', 'up', 'en')).toMatchObject({ verdict: 'better' });
     expect(trendOf('12.5', 'down', 'en')).toMatchObject({ verdict: 'worse' });
     expect(trendOf('-3', 'down', 'en')).toMatchObject({ verdict: 'better' });
-    expect(trendOf('0.00', 'up', 'en')).toEqual({ word: 'flat', verdict: null, text: '0' });
+    expect(trendOf('0.00', 'up', 'en')).toEqual({ word: 'flat', verdict: null, text: '0.00' });
   });
 
   it('says nothing for a delta that is not a decimal, and prints money from the string', () => {
