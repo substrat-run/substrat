@@ -285,7 +285,7 @@ async function otherLiveScripts(admin: HostAdmin, actor: PlatformActorId, vertic
   for (const name of bare === null ? [vertical] : [vertical, bare]) {
     let cursor: ScopeId | undefined;
     for (;;) {
-      const scopes = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+      const scopes = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, unsettled: 'wire walk (its next pass)', ...(cursor ? { cursor } : {}) });
       for (const scope of scopes) {
         const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
         if (name !== vertical && ref === null) continue;

@@ -614,3 +614,22 @@ describe('the install preflight (#3611)', () => {
     expect((await preflight('notes', asPublisher)).status).toBe(403);
   });
 });
+
+describe('a walk over one app\'s installs in pages (K-68 step 3f)', () => {
+  it('refuses when the install index\'s mark moved between its first page and its last, and reads no mark where none is given', async () => {
+    const marks = ['3:0', '4:0'];
+    const reads: string[] = [];
+    const admin = {
+      listScopes: async (_actor: unknown, filter: { unsettled?: string }) => {
+        reads.push(filter.unsettled === undefined ? 'settled' : 'unsettled');
+        return [];
+      },
+      appInstallsMark: async () => marks.shift() ?? null,
+    };
+    const deps = { admin, actor: 'staff' } as unknown as Parameters<typeof boundUseBreaksOf>[0];
+    await expect(boundUseBreaksOf(deps, 'rack', undefined)).rejects.toMatchObject({ code: 'unavailable' });
+    expect(reads).toEqual(['settled']);
+    const unmarked = { ...admin, appInstallsMark: undefined };
+    expect(await boundUseBreaksOf({ ...deps, admin: unmarked } as never, 'rack', undefined)).toEqual([]);
+  });
+});

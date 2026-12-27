@@ -6163,8 +6163,8 @@ export class ControlPlaneDO extends DurableObject {
       vertical?: string;
       /** #2995: the children of this scope only. */
       parentScopeId?: string;
-      /** K-68 3f: an answer that must not lack an install (`ScopeFilter.settled`): refused while one is being added, where the index answers alone. */
-      settled?: boolean;
+      /** K-68 3f: a read of one app's installs that only shows its answer, by name (`ScopeFilter.unsettled`). Without it, refused while one is being added, where the index answers alone. */
+      unsettled?: string;
     } & ListPage,
   ): ScopeRow[] | Promise<ScopeRow[]> {
     // K-68 step 3e: one cut-over tenant's scopes are its object's; the fleet's are read here, the fallback.
@@ -6172,12 +6172,34 @@ export class ControlPlaneDO extends DurableObject {
     // K-68 step 3f, part B: one app's installs across tenants are its install index's.
     if (!filter.tenantId && filter.vertical) {
       const vertical = filter.vertical;
-      const { settled, ...page } = filter;
+      const { unsettled, ...page } = filter;
       return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(page) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, page),
         (copy, index) => diffScopePages(copy, index, page),
-        { held: (index) => index.listScopesHeld(page) as Promise<HeldRead<ScopeRow[]>>, settled: settled === true });
+        { held: (index) => index.listScopesHeld(page) as Promise<HeldRead<ScopeRow[]>>, settled: unsettled === undefined });
     }
     return listScopesIn(this.sql, filter);
+  }
+
+  /**
+   * K-68 step 3f: the app's install index's mark (`HostAdmin.appInstallsMark`), for a walk in pages that must not
+   * miss an install. Null unless the index answers alone (`DIRECTORY_INSTALL_INDEX_READS=index`): elsewhere the
+   * copy answers, which holds an install's row as it commits. Refused, as the reads it brackets are, without
+   * `DIRECTORY_INSTALL_INTENTS` or when the index cannot be read.
+   */
+  async appInstallsMark(vertical: string): Promise<string | null> {
+    const ns = installIndexReadsOf(this.env);
+    if (!ns || installIndexReadsModeOf(this.env) !== 'index') return null;
+    if (!installIntentsOn(this.env)) {
+      throw substratError('unavailable',
+        `the installs of app '${vertical}' are read from its install index alone, which needs ${DIRECTORY_INSTALL_INTENTS_SWITCH} on; ` +
+          'it is off, so the index can lack an install and the read is refused');
+    }
+    try {
+      return await appInstallIndexStub(ns, vertical).installsMark();
+    } catch (err) {
+      console.error(`install index: appInstallsMark of '${vertical}' could not be read, and the read was refused`, err);
+      throw substratError('unavailable', `the install index of app '${vertical}' could not be read. Try again.`);
+    }
   }
 
   /**
@@ -6191,7 +6213,7 @@ export class ControlPlaneDO extends DurableObject {
    *
    * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
    * here to decide that no install of an app is left, and deletes the app's store script on that answer.
-   * It asks for a `settled` answer, so where the index answers alone (`=index`, `fromInstallIndexAlone`) it gets
+   * Its read is settled, as every read of one app's installs is unless it names itself `unsettled`, so where the index answers alone (`=index`, `fromInstallIndexAlone`) it gets
    * index rows plus no open intent or a refusal, never a list lacking an install; `app-install-index.test.ts`
    * pins the shadow half and `app-install-index-alone.test.ts` the other.
    */

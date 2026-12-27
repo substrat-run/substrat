@@ -36,8 +36,11 @@ async function world() {
 }
 
 const reads = (instance: ControlPlaneDO, vertical: string, kept: string) => ({
-  list: async () => (await instance.listScopes({ vertical })).map((r) => r.scope_id),
-  settled: async () => (await instance.listScopes({ vertical, settled: true })).map((r) => r.scope_id),
+  /** A display read, naming itself: answered as it stands. */
+  list: async () => (await instance.listScopes({ vertical, unsettled: 'a display read' })).map((r) => r.scope_id),
+  /** Every other read of one app's installs naming no tenant: settled by default. */
+  settled: async () => (await instance.listScopes({ vertical })).map((r) => r.scope_id),
+  mark: async () => instance.appInstallsMark(vertical),
   types: async () => instance.scopeTypesHeldBy(vertical),
   counted: async () => instance.provisionedVersionsOf(vertical, SERVING, kept),
 });
@@ -70,14 +73,14 @@ describe('an app install index answering alone (K-68 step 3f)', () => {
     await runInDurableObject(cp, async (instance) => {
       const r = reads(instance, vertical, kept);
       Object.assign(instance, { env: { ...env, ...ALONE, DIRECTORY_INSTALL_INTENTS: undefined } });
-      for (const read of [r.list, r.settled, r.types, r.counted]) {
+      for (const read of [r.list, r.settled, r.types, r.counted, r.mark]) {
         await expect(read()).rejects.toMatchObject({ code: 'unavailable', message: expect.stringContaining('DIRECTORY_INSTALL_INTENTS') });
       }
       const unreachable = { idFromName: env.APP_INSTALL_INDEX.idFromName.bind(env.APP_INSTALL_INDEX), get: () => { throw new Error('index down'); } };
       Object.assign(instance, { env: { ...env, ...ALONE, APP_INSTALL_INDEX: unreachable } });
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
-        for (const read of [r.list, r.settled, r.types, r.counted]) {
+        for (const read of [r.list, r.settled, r.types, r.counted, r.mark]) {
           await expect(read()).rejects.toMatchObject({ code: 'unavailable', message: expect.stringContaining('could not be read') });
         }
       } finally {
@@ -86,7 +89,7 @@ describe('an app install index answering alone (K-68 step 3f)', () => {
     });
   });
 
-  it('refuses the reads that act on a complete answer while an install is being added, and lists for display as before', async () => {
+  it('refuses every read of one app\'s installs while one is being added, by default, and answers a display read that names itself', async () => {
     const { vertical, kept, dropped, inBoth, onlyIndexed, cp } = await world();
     const intentId = ulid();
     await index(vertical).registerInstallIntent({ intentId, tenantId: dropped, scopeId: `s-${ulid()}`, vertical });
@@ -99,6 +102,51 @@ describe('an app install index answering alone (K-68 step 3f)', () => {
       }
       await index(vertical).abandonInstallIntent(intentId);
       expect(await r.settled()).toEqual([inBoth, onlyIndexed].sort());
+    });
+  });
+
+  it('a walk in pages sees, by the mark, an install that started and landed between two pages before its cursor', async () => {
+    const { vertical, kept, dropped, inBoth, onlyIndexed, cp } = await world();
+    await runInDurableObject(cp, async (instance) => {
+      Object.assign(instance, { env: { ...env, ...ALONE } });
+      const page = async (cursor?: string) => (await instance.listScopes({ vertical, limit: 1, ...(cursor ? { cursor } : {}) })).map((r) => r.scope_id);
+      const before = await instance.appInstallsMark(vertical);
+      const first = await page();
+      expect(first).toEqual([inBoth < onlyIndexed ? inBoth : onlyIndexed]);
+      // Between the pages: an install is registered, lands in its tenant's object and is sent, with an id before
+      // the cursor. No page holds it, and neither page saw it being added.
+      const early = `s-${'0'.repeat(26)}`;
+      const intentId = ulid();
+      await index(vertical).registerInstallIntent({ intentId, tenantId: dropped, scopeId: early, vertical });
+      const at = new Date().toISOString();
+      await index(vertical).applyTenantInstalls({ tenantId: dropped, vertical, version: 2, asOf: at, scopes: [
+        { scope_id: onlyIndexed, tenant_id: dropped, vertical, status: 'active', created_at: at, provisioned_version_id: 'v0', scope_type: 'site' },
+        { scope_id: early, tenant_id: dropped, vertical, status: 'active', created_at: at, provisioned_version_id: 'v1' },
+      ] });
+      const second = await page(first[0]);
+      expect([...first, ...second]).not.toContain(early);
+      expect(await instance.appInstallsMark(vertical)).not.toBe(before);
+    });
+    void kept;
+  });
+
+  it('unset and on answer as before: the copy, whatever is being added, and no mark', async () => {
+    const { vertical, kept, dropped, inBoth, cp } = await world();
+    await index(vertical).registerInstallIntent({ intentId: ulid(), tenantId: dropped, scopeId: `s-${ulid()}`, vertical });
+    await runInDurableObject(cp, async (instance) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        for (const reads_ of [undefined, 'on']) {
+          Object.assign(instance, { env: { ...env, ...ALONE, DIRECTORY_INSTALL_INDEX_READS: reads_ } });
+          const r = reads(instance, vertical, kept);
+          expect(await r.settled()).toEqual([inBoth]);
+          expect(await r.list()).toEqual([inBoth]);
+          expect(await r.types()).toEqual([]);
+          expect(await r.mark()).toBeNull();
+        }
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 

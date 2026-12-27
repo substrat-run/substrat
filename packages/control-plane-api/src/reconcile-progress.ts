@@ -54,7 +54,7 @@ export async function readReconcileProgress(
 /** The vertical's active scopes and what it serves: the one read both readings count from. */
 async function readInstalls(admin: InstallsAdmin, actor: PlatformActorId, vertical: string) {
   const [scopes, state, contractsTo, entitlementsOf] = await Promise.all([
-    admin.listScopes(actor, { vertical, status: 'active' }),
+    admin.listScopes(actor, { vertical, status: 'active', unsettled: 'reconcile progress' }),
     admin.verticalServing(actor, vertical),
     contractsToInstalls(admin, actor),
     entitlementsOfTenants(admin, actor),

@@ -694,6 +694,17 @@ export class AppInstallIndexDO extends DurableObject {
     };
   }
 
+  /**
+   * The mark a walk in pages compares before its first page and after its last (`HostAdmin.appInstallsMark`): the
+   * sum of every tenant's applied version, which rises with each send that changes the tenant's rows here (and an
+   * intent settles into an install only by such a send), and the installs being added. A tenant's version only
+   * rises, and its row is kept when it has no installs left, so the sum never comes back to an earlier value.
+   */
+  installsMark(): string {
+    const { sum } = this.sql.exec(`SELECT COALESCE(SUM(version), 0) AS sum FROM ${INDEX_TENANTS_TABLE}`).one() as { sum: number };
+    return `${sum}:${installsHeldIn(this.sql).adding}`;
+  }
+
   /** A page of scopes and the index's status from one synchronous read, so the status dates exactly those rows. */
   listScopesWithStatus(filter: ScopeListFilter): { rows: ScopeRow[]; status: InstallIndexStatus } {
     return { rows: listScopesIn(this.sql, filter), status: installIndexStatusIn(this.sql) };
