@@ -109,6 +109,10 @@ pnpm add @substrat-run/adapter-cloudflare
   A provider's callback and a delivered mail name no tenant, only a connection id or a minted
   address; `DIRECTORY_CONNECTION_LOOKUP` says whether the one directory answers whose it is (the
   default) or the registry, where each tenant's object claims them.
+  The access and admin logs are not copied: each is written once, in the directory, which stays the
+  only complete copy and the only place that ships it to the lake. A comparison and the mirror's
+  status name both as not mirrored, and a directory that used to copy them drops their triggers on
+  its next start and deletes nothing.
   Staff recover one split object by a point-in-time rewind, or a tenant's object from its export
   (D-78); either way the backfill then sends again what the directory wrote since. A rewind of a
   tenant that is cut over holds the tenant's first writes while it is asked, and numbers every later
@@ -148,6 +152,25 @@ pnpm add @substrat-run/adapter-cloudflare
   script: the pass no longer does them itself. A custom hostname's issuance and heal still move behind
   their own switches (`HOSTNAME_OWNER`, `HOSTNAME_HEAL_OWNER`, each `tenant` to move it), unset by
   default.
+- **A connection's own sweep, and the index that finds what is overdue** — `defineConnectionSweepDO`
+  keeps one object per connection, holding its address and its alarm and no credential. Each alarm
+  runs the deployment's sweep for that one connection and arms the next, at the connection's interval
+  or at the time the sweep said was worth another try, so a slow or failing connection holds no other
+  behind it. The sweep is the pass's own: the attempt rows, the crash back-off, the per-connection
+  budget and the operator's pause all hold. `defineTenantDueIndexDO` is one object per environment
+  that keeps one row per tenant and one per connection (and the oldest pending intent per scope),
+  each noting when its alarm is next due. The `*/15` pass reads from it the tenants and connections
+  overdue by more than an hour, a page at a time, instead of walking every one; the scope rows are read
+  with their own bound (no grace for the intent drain, `SCOPE_WAKE_CHECK_GRACE_MS` for a wake check). A note is a hint: an
+  object's alarm still decides when its work runs, and a lost note leaves the index behind its object
+  while the pass's own handoff still covers it.
+- **An app's exit to the internet** — `defineEgressGate`, from the `@substrat-run/adapter-cloudflare/egress-gate`
+  subpath, makes an entrypoint a facet's `fetch` can be pointed at. It judges only the host and the
+  method of a call, never a header, a body or a credential, with the calling tenant, app and version
+  and the hosts that version declares taken from the props the loading script sets. A refused call is
+  answered 403 with a problem document and nothing is sent; an address literal is refused; and a gate
+  whose deployment names no platform domains (`SUBSTRAT_PLATFORM_DOMAINS`) refuses every call. A
+  credential reference passes through unresolved, for the fence to inject or refuse.
 - **Live reads** — `host.liveReads` subscribes a principal to a scope's change feed. The
   scope checks the declared read permission before sending a hint; the client re-reads
   through its normal operation. Narrowed feeds, session expiry and per-principal socket

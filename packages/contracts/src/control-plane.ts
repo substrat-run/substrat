@@ -18,7 +18,7 @@ import {
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
 import { entityRef } from './events.js';
-import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
+import { erasedEntityCount, erasureHookCount, erasureRemainder, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
 import {
@@ -251,6 +251,9 @@ export const adminAction = z.enum([
   // person's master: one row per attempt to reach them, the outcomes as `after`. Its own row,
   // because a dependent not reached is retried long after the shred's row was written.
   'eraseAtDependents',
+  // #37 — a subject erasure the platform owes: one row per try still owed, and one when a row tried
+  // before settles (done, or refused for a real no), with the outcome as `after`.
+  'subjectShredOwed',
   // D-74: one data subject's package handed to the controller, with its receipt as `after`.
   'subjectAccess',
   // #1233 — the issues lifecycle: a staff verdict on a fingerprint-grouped failure class.
@@ -654,8 +657,74 @@ export const subjectShredReceipt = z.object({
    * dependents were reached, or for an app nothing depends on, carries none.
    */
   dependents: z.array(dependentErasure).default([]),
+  /**
+   * What the erasure left in the scope (`erasureRemainder`): files on the records it reached, files
+   * uploaded under the person's id, and the free-text columns a blank keeps. Absent: not counted, as
+   * on a receipt from an app deployed before the count existed, never read as nothing left.
+   */
+  remaining: erasureRemainder.optional(),
+  /** `remaining` in words (`erasureRemainderNotes`), the "not counted" case included. Absent on a receipt minted before it. */
+  remainingNotes: z.array(z.string()).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
+
+/**
+ * A subject erasure the platform owes: one that could not finish when it was asked for, for a
+ * reason that passes (the scope's transition claim held, a copy move in flight, a deployment or
+ * store out of reach), and that it tries again on its own until every copy has answered. It is
+ * never given up on, and is never reported as erased before it has been. The row names the
+ * person by the opaque subject id alone.
+ */
+export const owedErasure = z.object({
+  tenantId,
+  scopeId,
+  subjectId: z.string().min(1),
+  /** Tries so far. Zero is one held when it was asked for and not tried yet. */
+  attempts: z.number().int().nonnegative(),
+  /** When the erasure was first asked for. */
+  firstAt: instant,
+  /** When the platform tries it next. */
+  nextAt: instant,
+  /** The last try's reason, in the platform's words. */
+  reason: z.string(),
+});
+export type OwedErasure = z.infer<typeof owedErasure>;
+
+/** The erasure route's answer when the erasure is owed (`202`): the row, and where to read it. */
+export const subjectShredOwed = z.object({
+  owed: owedErasure,
+  /** The erasure's status: `GET` it for the row while it is owed, and the receipt once it is done. */
+  status: z.string(),
+});
+export type SubjectShredOwed = z.infer<typeof subjectShredOwed>;
+
+/** One erasure still owed to a dependent, with when it was first owed, its next try and last reason. */
+export const owedDependentErasureEntry = z.object({
+  tenantId,
+  subjectId: z.string().min(1),
+  vertical: verticalSlug,
+  scopeId,
+  attempts: z.number().int().nonnegative(),
+  firstAt: instant,
+  nextAt: instant,
+  reason: z.string(),
+});
+export type OwedDependentErasureEntry = z.infer<typeof owedDependentErasureEntry>;
+
+/** Everything a tenant is owed in erasures: at its scopes, and at the dependents of its masters. */
+export const owedErasureList = z.object({
+  erasures: z.array(owedErasure),
+  dependents: z.array(owedDependentErasureEntry),
+});
+export type OwedErasureList = z.infer<typeof owedErasureList>;
+
+/** One erasure's status: owed (with its row), done (with the receipt the admin log holds), or neither. */
+export const subjectShredStatus = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('owed'), owed: owedErasure }),
+  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
+  z.object({ state: z.literal('none') }),
+]);
+export type SubjectShredStatus = z.infer<typeof subjectShredStatus>;
 
 /**
  * One entitlement grant, widened from a bare SKU flag to express a plan (#33):
@@ -1291,7 +1360,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
 export const ACCESS_LOG_METHODS = [
   'accessLog', 'appStaffRead', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
-  'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'dueDependentErasures', 'dueOwedErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
@@ -1299,7 +1368,7 @@ export const ACCESS_LOG_METHODS = [
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
   'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
-  'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
+  'listImpersonations', 'listIssues', 'owedErasures', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
@@ -1864,11 +1933,24 @@ export const MAX_PENDING_SWEEP_RUNS = 8;
 /**
  * How long a scope may hold back a schedule's idle ok runs (`idle` on a sweep-runs entry) after the
  * last row it filed for that schedule: at most one row per this window per schedule while nothing
- * changes. Under the dashboard's readers, which take a schedule's last run and the sweeper's liveness
- * from these rows: overdue is judged at the last row plus the cadence plus `SWEEP_WINDOW_MINUTES`, and
- * silence at 32 minutes, so a row at least this often, plus a pass, keeps both true.
+ * changes. Only for a report whose sender says it pulses a scope whose pass ran nothing else
+ * (`idlePulse`): the pulse then carries the scope's liveness, which these rows used to carry. Without
+ * that word the scope holds `SWEEP_IDLE_HOLD_LEGACY_MS`, as before. A run is held only while the last
+ * filing is younger than this window less `SWEEP_IDLE_HOLD_SLACK_MS`, so a run one window later is
+ * always filed, whatever a pass's length did to the two instants.
+ *
+ * The dashboard's schedule panel takes a schedule's last run from these rows and judges it overdue
+ * past the last row plus the cadence plus a grace (`overdueGraceMinutes`) that follows this window for a
+ * schedule that runs at least as often. So a schedule that stopped while its sweeper runs is found after
+ * its cadence plus about an hour, not its cadence plus fifteen minutes. A failed run is filed at once and
+ * a stopped sweeper is silent after 32 minutes, as before. The dashboard must know the grace before an
+ * app holds this long: it ships with the platform, an app takes the window with its next version.
  */
-export const SWEEP_IDLE_HOLD_MS = 10 * 60_000;
+export const SWEEP_IDLE_HOLD_MS = 60 * 60_000;
+/** The window a scope holds an idle run for when its report does not say its sweeper pulses idle-only passes. */
+export const SWEEP_IDLE_HOLD_LEGACY_MS = 10 * 60_000;
+/** One pass, taken off the window a run is held for, so the run due one window after a filing is filed. */
+export const SWEEP_IDLE_HOLD_SLACK_MS = 2 * 60_000;
 
 /**
  * How long a freshness verdict may go unrecorded before the evaluator writes a
@@ -1982,6 +2064,12 @@ export const sweepRunsPayload = z.object({
    * `entries` of such a report carry the one scope's own pulse as before.
    */
   pulses: z.array(z.object({ scopeId, operation: z.string().min(1) })).max(1000).optional(),
+  /**
+   * The sender's word to the scope that its sweeper pulses a scope whose pass ran only idle ok runs, so
+   * the scope may hold those for `SWEEP_IDLE_HOLD_MS` instead of `SWEEP_IDLE_HOLD_LEGACY_MS`. The scope
+   * removes it before the report is filed. An older scope host ignores it and holds as it always did.
+   */
+  idlePulse: z.literal(true).optional(),
 });
 export type SweepRunsPayload = z.infer<typeof sweepRunsPayload>;
 
