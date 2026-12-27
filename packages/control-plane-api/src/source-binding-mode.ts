@@ -1,6 +1,10 @@
 import {
+  SOURCE_BINDING_FOLDERS_MAX,
+  SOURCE_BINDING_MODE_PREFIX,
   SOURCE_CREDENTIAL_GENERATION_KEY,
   SOURCE_READ_REASON,
+  sourceBindingFolders,
+  sourceBindingModeOf,
   fileSourceRoot,
   storedCredentialGeneration,
   isVerticalConnectorProvider,
@@ -12,6 +16,7 @@ import {
   type FileSourceRoot,
   type PlatformActorId,
   type ScopeId,
+  type SourceBindingFolders,
   type SourceBindingMode,
   type ConnectionId,
   type SourceBindingModeView,
@@ -25,7 +30,7 @@ import { auditedChange } from './audited-change.js';
 import { isConnectionHolder } from './connection-shares.js';
 import { sourceConnectionLive } from './source-connection-live.js';
 import { sourceUploadRefusal } from './source-upload-relay.js';
-import type { SourceUploadPrepared } from './vertical-connectors.js';
+import { resolveVerticalConnectorTarget, storedBindings, type SourceUploadPrepared, type VerticalConnectorReads } from './vertical-connectors.js';
 
 /**
  * #4315 (source-item-presign.md §5.3, §11 Q3 and Q4): the tenant's door to choose, per bound folder,
@@ -73,6 +78,12 @@ export interface SourceBindingModeOptions {
    * is served for those uploads meanwhile, since every other step checks the mode first.
    */
   abortOpenUploads?(connection: Connection, scopeId: ScopeId): Promise<void>;
+  /**
+   * #4315 (rfc §25): whether the connection's connector takes platform-signed uploads, as the app's serving version
+   * declares it (`upload` with `presign.signing`), read once for the connection, not per scope. The folder list shows
+   * no folder without it, and none where it answers false.
+   */
+  takesUploads?(connection: Connection): Promise<boolean>;
 }
 
 export interface SourceBindingModeTarget {
@@ -129,6 +140,67 @@ export async function readSourceBindingMode(
 ): Promise<SourceBindingModeView> {
   const bound = await boundForUploads(host, actor, target, options);
   return viewOf(bound, target.scopeId, bound.prepared.mode, await storedChoice(host, bound.connection, target.scopeId), target.askedBy);
+}
+
+/**
+ * #4315 (rfc §25): whether a connection's connector takes uploads at all, read once for the connection (no scope
+ * named) off the declaration its app's serving version carries: an upload and a presign that names its signing key,
+ * as the uploader asks (`prepareSourceUpload`). A sync or webhook connector binds folders too, and a choice stored for
+ * one of them would read `read-write` where the uploader refuses every upload. `SourceBindingModeOptions.takesUploads`.
+ * The uploader resolves per scope (the scope's running version), this per connection (the app's serving version), so
+ * a folder in a scope pinned to another version of the app may take uploads where the list says none, or the reverse.
+ */
+export async function connectionTakesUploads(reads: VerticalConnectorReads, connection: Connection): Promise<boolean> {
+  const found = await resolveVerticalConnectorTarget(reads, {
+    tenantId: connection.tenantId,
+    vertical: connection.vertical,
+    scopeId: null,
+    provider: connection.provider,
+  });
+  return !('refused' in found) && found.declaration.upload !== undefined && found.declaration.presign?.signing !== undefined;
+}
+
+/**
+ * #4315 (rfc §25): every bound folder of one of the tenant's connections, for the team's list: each scope, when its
+ * folder was bound, its mode as it applies now and when that mode was chosen, at most
+ * {@link SOURCE_BINDING_FOLDERS_MAX} (or `max`, when lower), sorted by scope, with how many there are in all. Read from the connection's own
+ * stored state alone (its bindings, its folders' choices and its credential generation): no scope is read, no
+ * connector is called, nothing is written. A choice made for an earlier binding or an earlier key reads `read`, as
+ * the relay reads it. No folder name and no binding option is answered: they come from what the app supplied.
+ * A connection that is not live, whose provider keeps no bindings, or whose connector takes no uploads
+ * ({@link SourceBindingModeOptions.takesUploads}, read once for the connection) lists none.
+ */
+export async function listSourceBindingFolders(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  target: { tenantId: TenantId; connectionId: string },
+  options: Pick<SourceBindingModeOptions, 'takesUploads'> & { max?: number },
+): Promise<SourceBindingFolders> {
+  const max = Math.min(options.max ?? SOURCE_BINDING_FOLDERS_MAX, SOURCE_BINDING_FOLDERS_MAX);
+  const connection = (await host.admin.listConnections(actor, { tenantId: target.tenantId })).find((c) => c.id === target.connectionId);
+  if (!connection) throw substratError('not_found', 'unknown connection');
+  // A connector that takes no uploads has folders with no mode: none is listed, rather than a choice the relay refuses.
+  const takesUploads =
+    isVerticalConnectorProvider(connection.provider) && sourceConnectionLive(connection) && options.takesUploads !== undefined && (await options.takesUploads(connection));
+  if (!takesUploads) return sourceBindingFolders.parse({ connectionId: connection.id, takesUploads: false, folders: [], total: 0 });
+  const of = { tenantId: connection.tenantId };
+  const [bindings, choices, generation] = await Promise.all([
+    storedBindings(host, connection),
+    host.admin.listConnectorState(connection.id, SOURCE_BINDING_MODE_PREFIX, of),
+    host.admin.getConnectorState(connection.id, SOURCE_CREDENTIAL_GENERATION_KEY, of),
+  ]);
+  const chosen = new Map(choices.map((r) => [r.key.slice(SOURCE_BINDING_MODE_PREFIX.length), r.value]));
+  const folders = [...bindings]
+    .sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0))
+    .slice(0, max)
+    .map((binding) => {
+      const mode = sourceBindingModeOf(binding, chosen.get(binding.scopeId), generation);
+      // As on one folder's page: a time is shown only for the choice the folder has now.
+      const choice = storedSourceBindingMode.safeParse(chosen.get(binding.scopeId));
+      const setAt = choice.success && choice.data.boundAt === binding.boundAt && choice.data.mode === mode ? choice.data.setAt : null;
+      return { scopeId: binding.scopeId, boundAt: binding.boundAt, mode, setAt };
+    });
+  return sourceBindingFolders.parse({ connectionId: connection.id, takesUploads: true, folders, total: bindings.length });
 }
 
 /** Set one bound folder's mode. See the module header for the order and what is refused. */

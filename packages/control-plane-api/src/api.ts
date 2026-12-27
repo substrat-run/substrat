@@ -283,7 +283,7 @@ import {
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { sourceBindingModeChange } from '@substrat-run/contracts';
-import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
+import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
@@ -3627,6 +3627,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #4315: one bound folder's mode, read or read-write, on the same pin.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/folders$/, pin: 'path' },
   // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
@@ -7205,6 +7206,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The person the page is shown to, so the answer can say whether they may allow uploads (D-99).
     const askedBy = z.string().min(1).max(200).optional().parse(c.req.query('askedBy') || undefined);
     return c.json(await readSourceBindingMode(c.var.host, c.get('actor'), { ...modeTarget(c), ...(askedBy ? { askedBy } : {}) }, modes(c.var.host)));
+  });
+  /**
+   * #4315 (rfc §25): every bound folder of one of the tenant's connections, for the team's list: the scope, when it
+   * was bound, its mode as it applies now and when that was chosen, never a folder name or a binding option
+   * (`listSourceBindingFolders`). Tenant-callable, as one folder's mode is: the dashboard checks the person's right
+   * first. Reads the connection's stored state alone. Not served where uploads are off.
+   */
+  app.get('/tenants/:tenantId/connections/:id/folders', async (c) => {
+    const modes = options.sourceBindingModes;
+    if (!modes) return refuse(c, 'not_found', 'no such route');
+    return c.json(await listSourceBindingFolders(c.var.host, c.get('actor'), {
+      tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+      connectionId: z.string().min(1).parse(c.req.param('id')),
+    }, modes(c.var.host)));
   });
   app.put('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
     const modes = options.sourceBindingModes;

@@ -2060,6 +2060,8 @@ export const dashboardRoutes = defineRoutes({
         sweepRuns: z.array(integrationSweepRun),
       })),
       connectTargets: z.array(z.object({ scopeId: z.string(), name: z.string(), vertical: z.string(), connected: z.boolean() })),
+      // #4315 (rfc §25): the connector takes uploads, so the page offers its folders' list.
+      takesUploads: z.boolean().optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/integrations' },
   },
@@ -2068,6 +2070,20 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ connectionId: z.string().min(1) }),
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/integrations/connections/{connectionId}' },
+  },
+  'dashboard/connection-folders': {
+    summary: "Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names",
+    input: z.object({ provider: z.string().min(1), connectionId: z.string().min(1) }),
+    // #4315 (rfc §25): `offered` is false where the platform takes no uploads, or the connector declares none. A folder's name and its binding's
+    // options are never answered: they come from what the app supplied. `elsewhere` counts folders in scopes this
+    // page does not list (previews, forks, other spaces); `beyond` those past the 200 the control plane answers.
+    output: z.object({
+      offered: z.boolean(),
+      folders: z.array(z.object({ scopeId: z.string(), name: z.string(), mode: z.string(), setAt: z.string().nullable(), boundAt: z.string() })),
+      elsewhere: z.number(),
+      beyond: z.number(),
+    }),
+    http: { method: 'GET', path: '/integrations/{provider}/connections/{connectionId}/folders' },
   },
   'dashboard/connection-shares': {
     summary: "The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with",
