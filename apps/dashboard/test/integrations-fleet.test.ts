@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { CONNECTOR_OAUTH_LAPSED_REASON } from '@substrat-run/control-plane-api';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { CONNECT_LINK_PURPOSE, verifyClaim } from '../src/signed-token.js';
 
@@ -393,6 +394,23 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
     }
     failingSyncs = null;
     for (const page of await pages()) expect(page.syncCheckFailed).toBe(true);
+  });
+
+  it('marks a connection lapsed by its exact reason on both pages, and no other failed one (#4806)', async () => {
+    Object.assign(byLabel('Alfa AB'), { status: 'error', lastError: CONNECTOR_OAUTH_LAPSED_REASON });
+    type Conn = { label: string; lapsed: boolean };
+    const appPage = (await (await req('')).json()) as { providers: { provider: string; connections: Conn[] }[] };
+    expect(appPage.providers.find((p) => p.provider === 'fortnox')!.connections.map((c) => [c.label, c.lapsed])).toEqual([
+      ['Gamma AB', false],
+      // `error` with another reason: a failure, not a lapse.
+      ['Beta AB', false],
+      ['Alfa AB', true],
+    ]);
+    const res = await app.request(`/api/teams/${tenant}/integrations`, { headers: { cookie: 'sb_session=sub-owner' } }, env);
+    const team = (await res.json()) as { providers: { provider: string; connections: (Conn & { apps: unknown[] })[] }[] };
+    const alfa = team.providers.find((p) => p.provider === 'fortnox')!.connections.find((c) => c.label === 'Alfa AB')!;
+    // The app the person connects it again from, with the address the dashboard holds for it (none here).
+    expect(alfa).toMatchObject({ lapsed: true, apps: [{ scopeId: appScope, name: 'Books', hostname: null }] });
   });
 
   it('lists every live company of the fleet, newest first, and says the provider is multi-account', async () => {

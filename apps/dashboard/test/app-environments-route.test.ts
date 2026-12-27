@@ -202,7 +202,7 @@ describe('the app environments route (#3648)', () => {
       connections: [{
         provider: 'scrive', providerName: 'Scrive', id: 'staging-scrive', label: 'scrive staging-scrive', status: 'active',
         externalAccountRef: null, ownerScopeId: stagingScope, expiresAt: null, lastOkAt: null, lastError: null, lastErrorAt: null,
-        createdAt: '2026-12-01T10:00:00.000Z',
+        createdAt: '2026-12-01T10:00:00.000Z', lapsed: false,
       }],
     });
   });
