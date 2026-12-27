@@ -50,6 +50,16 @@ it('a node that cannot say who it is, or reach the record, says it runs nothing;
   later.mockRestore();
   expect(summary).toHaveBeenCalledTimes(2);
   resetRegionBuild();
+  // A node that needs the region's addresses and lacks them registers nothing, so the region is credited with nothing from it.
+  const lacking = vi.fn();
+  const incomplete = { REGION_NODE_ID: 'a', REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2', BUILDS: { getByName: () => ({ register: lacking, summary }) } } as never;
+  await regionBuild(incomplete);
+  expect(lacking).not.toHaveBeenCalled();
+  resetRegionBuild();
+  const complete = { REGION_NODE_ID: 'a', REGION_CLUSTER_ADDRESSES: '10.0.0.1,203.0.113.5,203.0.113.6', REGION_NODE_COUNT: '2', BUILDS: { getByName: () => ({ register: lacking, summary }) } } as never;
+  await regionBuild(complete);
+  expect(lacking).toHaveBeenCalledTimes(1);
+  resetRegionBuild();
   const broken = { REGION_NODE_ID: 'a', BUILDS: { getByName: () => ({ register, summary: async () => { throw new Error('unreachable'); } }) } } as never;
   expect(await regionBuild(broken)).toMatchObject({ runs: [], nodes: 0 });
 });

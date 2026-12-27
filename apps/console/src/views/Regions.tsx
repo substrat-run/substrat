@@ -22,10 +22,12 @@ const credentialFields = [
 ] as const;
 const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginBottom: 16 };
 
-const healthLabels = {
+export const healthLabels = {
   ready: ['success', 'Ready'],
   missing: ['warning', 'No directory'],
   expired: ['danger', 'Directory expired'],
+  incomplete: ['warning', 'The node does not know the other nodes’ addresses yet'],
+  'egress-closed': ['warning', 'The node’s network allows an address that must stay shut, so its apps have no way out'],
   unconfigured: ['warning', 'Secret missing'],
   unreachable: ['danger', 'No verified response'],
   failed: ['danger', 'Check failed'],
