@@ -910,11 +910,23 @@ export function droppedObjectsRefusal(dropped: readonly FacetMoveDroppedObject[]
   const what = dropped.map((o) => (o.table ? `the ${o.type} ${o.name} on table ${o.table}` : `the ${o.type} ${o.name}`)).join(', ');
   const verb = toClass === 'object' ? 'rollback' : 'move';
   const serves = toClass === 'object' ? 'its facet' : 'its own object';
+  const triggers = dropped.some((o) => o.type === 'trigger');
+  const others = dropped.some((o) => o.type !== 'trigger');
+  // Why each kind is left out, and what the module changes so it is not: a trigger is kept only as a
+  // guard; an index (or a kind the copy does not know) only under a plain name, with no unquoted text
+  // outside ASCII, since that is all the copy reads back as written.
+  const why = [
+    ...(triggers ? ["a copy keeps a module's trigger only when it is a guard (it refuses a change and writes nothing)"] : []),
+    ...(others ? ["a copy keeps a module's index only under a plain name, with no unquoted text outside ASCII"] : []),
+  ].join(', and ');
+  const fix = [
+    ...(triggers ? ["make the trigger a guard, or do its writes in the module's operations"] : []),
+    ...(others ? ['give the index a plain name and quote any text outside ASCII'] : []),
+  ].join(', and ');
   return (
-    `the ${verb} would leave out ${what}: a copy keeps a module's trigger only when it is a guard (it refuses a ` +
-    `change and writes nothing), so the copy would serve without it. ${copied ? 'Nothing was sealed or routed' : 'Nothing was copied'}, ` +
-    `and the scope still serves from ${serves}, whole. Make the trigger a guard, or do its writes in the module's ` +
-    `operations, then ask again; or leave the scope where it is`
+    `the ${verb} would leave out ${what}: ${why}, so the copy would serve without it. ` +
+    `${copied ? 'Nothing was sealed or routed' : 'Nothing was copied'}, and the scope still serves from ${serves}, whole. ` +
+    `${fix[0]!.toUpperCase()}${fix.slice(1)}, then ask again; or leave the scope where it is`
   );
 }
 

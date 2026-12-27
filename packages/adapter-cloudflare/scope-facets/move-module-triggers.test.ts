@@ -7,7 +7,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import type { ScopeId } from '@substrat-run/contracts';
 import { expect, it } from 'vitest';
 import { unwrapReply } from '../src/do-reply.js';
-import { copyAndSeal, FacetMoveError } from '../src/scope-facet-move.js';
+import { copyAndSeal, droppedObjectsRefusal, FacetMoveError } from '../src/scope-facet-move.js';
 import { bound } from './move-sides.js';
 import { count, e, existingScope, invoke, movedScope, routed, side } from './move-fixture.js';
 
@@ -102,4 +102,11 @@ it('refuses to roll back a facet whose module has a trigger that writes, before 
   expect(await routed.scopeClassLocal(s)).toBe('supervised');
   await invoke(routed, t, s, 'facets/touch', { noteId: 'after' });
   expect(await count(routed, t, s)).toBe(3);
+});
+
+it('gives an index left out its own reason and fix, not a trigger\'s', () => {
+  const words = droppedObjectsRefusal([{ type: 'index', name: 'fx items by id', table: 'fx_items' }], 'supervised');
+  expect(words).toMatch(/^the move would leave out the index fx items by id on table fx_items: a copy keeps a module's index only under a plain name/);
+  expect(words).toContain('Give the index a plain name');
+  expect(words).not.toContain('trigger');
 });
