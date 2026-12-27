@@ -267,6 +267,18 @@ describe('receiveConnectorWebhook (#4806)', () => {
     expect(await receiveConnectorWebhook(deps(), { connectionId: other, body: enc.encode('{"n":2}'), headers: await github('{"n":2}') })).toMatchObject({ status: 404 });
   });
 
+  it('refuses a webhook for a revoked connection\u2019s id, signed correctly, and runs nothing', async () => {
+    const signed = await github('{"n":3}');
+    expect((await receive('{"n":3}', signed)).status).toBe(200);
+    await host.admin.revokeConnection(staff, row.id);
+    // The one-row read must not admit a revoked row: the signature is right, and what refuses is the lookup
+    // itself (its reason), not a later step that happens to fail for a connection with no credential left.
+    const ingress = await receive('{"n":3}', signed);
+    expect(ingress).toMatchObject({ status: 404, log: 'not an app-defined connection' });
+    expect(ingress.run).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
   it('answers a Slack url_verification itself after the signature, remembers nothing and runs nothing; a bad signature gets no challenge', async () => {
     declaration = declare({ webhook: { scheme: 'slack-v0', secretField: 'signingSecret' } });
     const body = '{"type":"url_verification","challenge":"c-9"}';
