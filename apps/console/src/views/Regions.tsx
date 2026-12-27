@@ -31,6 +31,21 @@ const healthLabels = {
   failed: ['danger', 'Check failed'],
 } as const;
 
+/** What the region last said its build runs, and which nodes hold it back: the cause when a release is held and the region is meant to run it. */
+function RegionBuild({ report }: { report: FleetRegistry['regions'][number]['report'] }) {
+  if (!report) return <span>Not heard from yet</span>;
+  const { build, acceptedPassAt } = report;
+  return (
+    <>
+      {build ? <>Version {build.version}, {build.nodes} node{build.nodes === 1 ? '' : 's'}<br />Runs: {build.runs.length ? build.runs.join(', ') : 'nothing yet'}</> : <>Says nothing about its build (an older region)</>}
+      {report.nodeDifference?.missing.length ? <div>Not registered: {report.nodeDifference.missing.join(', ')} (until it is, the region is credited with running nothing)</div> : null}
+      {report.nodeDifference?.unexpected.length ? <div>Recorded but not expected: holds back what it lacks: {report.nodeDifference.unexpected.join(', ')}</div> : null}
+      {build?.held.map(h => <div key={h.node}>Held back by {h.node} ({h.version}), which runs {h.runs.length ? h.runs.join(', ') : 'nothing yet'}</div>)}
+      <br />Last accepted directory: {acceptedPassAt ?? 'never'}
+    </>
+  );
+}
+
 export function DeploymentDetails({ deployment, encrypted }: Pick<FleetRegistry['regions'][number], 'deployment' | 'encrypted'>) {
   if (!deployment) return <span>{encrypted ? 'Unable to decrypt' : 'Unavailable'}</span>;
   return (
@@ -129,6 +144,7 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Fleet prefix / Ed25519 public key', render: r => <DeploymentDetails deployment={r.deployment} encrypted={r.encrypted} /> },
           { header: 'Credentials', render: r => r.encrypted ? 'Encrypted' : <code>{r.bucketKeyRef}<br />{r.platformSecretRef}</code> },
           { header: 'Router health', render: r => <RegionHealth key={r.id} api={api} id={r.id} /> },
+          { header: 'Build', render: r => <RegionBuild report={r.report} /> },
           { header: 'Registration', render: r => <Badge status="neutral">{r.status}</Badge> },
         ]} />
       </Card>
