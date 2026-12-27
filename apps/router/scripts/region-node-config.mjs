@@ -22,13 +22,13 @@ import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 export const FROM_ENVIRONMENT = ['REGION_ID', 'REGION_PLATFORM_SECRET', 'REGION_NODE_ID', 'REGION_CLUSTER_ADDRESSES', 'REGION_NODE_COUNT'];
 
 /**
- * Every private, shared, loopback and link-local range, on top of the generator's fixed deny (translated-IPv4 forms and
+ * Every private, shared, loopback, link-local, multicast and reserved range, on top of the generator's fixed deny (translated-IPv4 forms and
  * the benchmark range). The same for every region, so the bundle is: a node's first boot reads its private range as
  * inside this set.
  */
 export const PRIVATE_RANGES = [
-  '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', '127.0.0.0/8', '0.0.0.0/8',
-  'fc00::/7', 'fe80::/10', '::1/128',
+  '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', '127.0.0.0/8', '0.0.0.0/8', '224.0.0.0/4', '240.0.0.0/4',
+  'fc00::/7', 'fe80::/10', '::1/128', 'ff00::/8',
 ];
 export const EGRESS_NETWORKS = [{ name: 'EGRESS_NET', allow: ['public'], deny: PRIVATE_RANGES, trustBrowserCas: true }];
 
