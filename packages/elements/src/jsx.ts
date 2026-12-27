@@ -4,23 +4,4 @@
  * custom-elements manifest; this only re-points the import so an app depends on this
  * package alone.
  */
-declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
-  namespace JSX {
-    interface IntrinsicElements {
-      /** One record's read view (`<sub-entity-detail>`): `fields`, `load`, `record`, `actions` and `related` are properties, so set them through a ref in React 18. */
-      'sub-entity-detail': {
-        heading?: string;
-        lang?: string;
-        id?: string;
-        class?: string;
-        slot?: string;
-        children?: unknown;
-        ref?: unknown;
-        key?: unknown;
-      };
-    }
-  }
-}
-
 export type {} from '@awesome.me/webawesome/dist/custom-elements-jsx.d.ts';

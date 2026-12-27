@@ -129,4 +129,19 @@ describe('<sub-entity-detail>', () => {
     await el.updateComplete;
     expect(make).toHaveBeenCalledTimes(1);
   });
+
+  it('draws only the newest read: a slower answer for the load it replaced lands nowhere', async () => {
+    const answers: Record<string, (o: Order) => void> = {};
+    const slow = (id: string) => () => new Promise<Order>((resolve) => (answers[id] = resolve));
+    const el = await detail({ load: slow('first') });
+    el.load = slow('second');
+    await el.updateComplete;
+    answers['second']!({ ...order, status: 'second' });
+    await flush();
+    await el.updateComplete;
+    answers['first']!({ ...order, status: 'first' });
+    await flush();
+    await el.updateComplete;
+    expect(root(el).querySelector('dd wa-badge')?.textContent).toBe('second');
+  });
 });

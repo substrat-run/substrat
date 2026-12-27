@@ -11,10 +11,12 @@
  * Properties (objects and functions, so not attributes):
  *   `fields`  — `DetailField[]`: `{ key, label, value?, kind?, tones?, currency?, href?, group? }`;
  *               `kind` is any of the table's cell kinds. `href` makes the value a link, and only a
- *               hash, a path or an http(s) address is drawn as one.
- *   `load`    — `() => Promise<record>`: the read. A refusal is a thrown error with `status`.
+ *               hash, a path, or a web, mail or phone address is drawn as one.
+ *   `load`    — `() => Promise<record>`: the read. Keep the function stable: a new one is a new
+ *               record, read from the start (the previous one's answers are dropped). A refusal is a thrown error with `status`.
  *               Read again after an action, and by `reload()`. Or:
- *   `record`  — a record already read, shown without a read.
+ *   `record`  — a record already read, shown without a read (so `reload()` and an action's
+ *               re-read give the same record back; give `load` for a record that changes).
  *   `actions` — the table's `RowAction[]`, run on this record. `menu`, `icon` and `tone` mean what
  *               they mean on a row; `bulk` and `views` are for a table and ignored here.
  *   `related` — `RelatedList[]`: `{ id, label, source(record), columns, actions?, when? }`, each
@@ -162,9 +164,11 @@ export class SubEntityDetail<T = unknown> extends SubstratElement {
       this.view = undefined;
       return;
     }
-    this.#model = new EntityDetailModel<T>(read, (state) => {
-      this.view = state;
+    // A replaced model's late answers (a slower read of the previous record, an action's re-read) are not drawn over the new one.
+    const model: EntityDetailModel<T> = new EntityDetailModel<T>(read, (state) => {
+      if (this.#model === model) this.view = state;
     });
+    this.#model = model;
     this.view = this.#model.state;
     void this.#model.load();
   }
