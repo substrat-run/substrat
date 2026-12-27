@@ -34,6 +34,8 @@
  * only ever the rows on screen, so it does not survive a page turn.
  */
 
+import { filtersWith, searchableIn } from './filter-bar-model.js';
+
 /** One page of a paged read — the generated client's `Paged<T>`, structurally. */
 export interface Page<T> {
   entries: T[];
@@ -418,8 +420,7 @@ export class EntityTableModel<T, S extends string = string> {
   /** The current view is one the source can search. */
   get searchable(): boolean {
     const { search, searchViews } = this.source;
-    const { view } = this.state.query;
-    return Boolean(search) && (!searchViews || view === null || searchViews.includes(view));
+    return searchableIn({ search: Boolean(search), searchViews }, this.state.query.view);
   }
 
   /** The term is long enough to search, and there is a search to ask in this view. */
@@ -532,9 +533,7 @@ export class EntityTableModel<T, S extends string = string> {
   }
 
   filter(key: string, value: string | null): Promise<void> {
-    const rest = { ...this.state.query.filters };
-    delete rest[key];
-    return this.setQuery({ filters: value === null || value === '' ? rest : { ...rest, [key]: value } });
+    return this.setQuery({ filters: filtersWith(this.state.query.filters, key, value) });
   }
 
   /**

@@ -22,6 +22,10 @@ element's attributes or slots.
   Awesome's translation registry by the table's `lang` (`registerEntityTableLabels('sv', {…})`),
   reusing the words Web Awesome already has (`columns`, `rowsPerPage`, …); the same `lang`
   formats its numbers and dates.
+- **`<sub-filter-bar>`** (import `@substrat-run/elements/filter-bar`) — the views, equality filters and
+  search of a read, bound to a `TableQuery`; the table's own toolbar, usable beside a table or a board.
+  It keeps no query: it draws the one it is given and sends the next (`sub-filter-change`) for whoever
+  holds the state to apply. `FilterBarModel` is its logic with no DOM.
 - **`<sub-entity-detail>`** (import `@substrat-run/elements/entity-detail`, not the root) — one
   record's read view: its fields as label/value pairs in the table's kinds and formatting, its related
   lists as embedded tables, and the table's `RowAction`s on it. Loading, not found, not allowed and

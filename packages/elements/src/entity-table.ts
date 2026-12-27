@@ -138,17 +138,17 @@ import '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
 import '@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js';
 import '@awesome.me/webawesome/dist/components/icon/icon.js';
-import '@awesome.me/webawesome/dist/components/input/input.js';
 import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/popover/popover.js';
-import '@awesome.me/webawesome/dist/components/radio/radio.js';
-import '@awesome.me/webawesome/dist/components/radio-group/radio-group.js';
 import '@awesome.me/webawesome/dist/components/select/select.js';
 import '@awesome.me/webawesome/dist/components/skeleton/skeleton.js';
 import '@awesome.me/webawesome/dist/components/spinner/spinner.js';
 import { css, html, nothing, svg, type PropertyValues, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LabelsController, ownWords, registerLabels } from './internal/labels.js';
+import './filter-bar.js';
+import type { SubFilterBar } from './filter-bar.js';
+import { FilterBarModel, type FilterChange, type TableFilter, type TableView } from './filter-bar-model.js';
 import { renderCell } from './internal/cell.js';
 import { langOf } from './internal/lang.js';
 import SubstratElement from './internal/substrat-element.js';
@@ -190,17 +190,7 @@ export interface Column<T, S extends string = string> extends ColumnSpec<T, S> {
   width?: string;
 }
 
-export interface TableView {
-  id: string;
-  label: string;
-}
-
-export interface TableFilter {
-  /** A declared filterable column — the read's own input field. */
-  key: string;
-  label: string;
-  options: readonly { value: string; label: string }[];
-}
+export type { TableFilter, TableView } from './filter-bar-model.js';
 
 /**
  * Every word the table shows or announces, its `aria-*` and `title` text included. A word that
@@ -369,9 +359,6 @@ export function registerEntityTableLabels(code: string, labels: Partial<EntityTa
 
 registerLabels(PREFIX, 'en', ownWords(ENTITY_TABLE_LABELS, SHARED));
 
-/** How long a typed term waits before it is searched, so a word is one read, not five. */
-const SEARCH_DEBOUNCE_MS = 250;
-
 /** What a click on a row leaves alone: it belongs to the control, not to the row. */
 const OWN_CLICK = 'a,button,input,select,textarea,label,summary,[role="button"],wa-button,wa-checkbox,wa-dropdown,wa-input,wa-select';
 
@@ -534,7 +521,6 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
 
   #model: EntityTableModel<T, S> | undefined;
   #resize = new ResizeObserver(() => this.#fit());
-  #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #mounted = new Map<string, Mounted<T>>();
   /** The priority level `#fit` is dropping, so the picker can say why a column is not there. */
   #drop: '2' | '3' | null = null;
@@ -616,7 +602,6 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#resize.disconnect();
-    clearTimeout(this.#searchTimer);
     if (this.#pendingClick) clearTimeout(this.#pendingClick.timer);
     this.#pendingClick = null;
     this.#endTouch();
@@ -716,6 +701,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       void this.#model?.setOpen(this.#lastOpen);
     }
     if (fresh) void this.#model!.load();
+    else if (changed.has('query') && this.query && this.#model) void this.#applyQuery(this.query);
   }
 
   protected updated(changed: PropertyValues): void {
@@ -1239,10 +1225,41 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return work;
   }
 
-  #onSearch(e: Event) {
-    const q = (e.target as HTMLInputElement).value ?? '';
-    clearTimeout(this.#searchTimer);
-    this.#searchTimer = setTimeout(() => void this.#changed(this.#model!.search(q)), SEARCH_DEBOUNCE_MS);
+  /** The toolbar's bar sent the next query: the table owns its query, so it applies the one change through its model. */
+  #onFilterChange(e: CustomEvent<{ change: FilterChange }>) {
+    e.stopPropagation();
+    const model = this.#model!;
+    const change = e.detail.change;
+    switch (change.kind) {
+      case 'view':
+        return this.#changed(model.setQuery({ view: change.view }));
+      case 'filter':
+        return this.#changed(model.filter(change.key, change.value));
+      case 'search':
+        return this.#changed(model.search(change.q));
+      case 'clear':
+        return this.#changed(model.clear());
+    }
+  }
+
+  /**
+   * The screen set `query` after the table had it: the screen's value wins, so a table and a bar
+   * (or a board) bound to one query agree. Only what differs is applied, so the echo of a change
+   * the table made itself is a no-op.
+   */
+  #applyQuery(next: Partial<TableQuery<S>>): Promise<void> {
+    const model = this.#model!;
+    const now = model.state.query;
+    const patch: Partial<TableQuery<S>> = {};
+    if (next.view !== undefined && next.view !== now.view) patch.view = next.view;
+    if (next.sort !== undefined && next.sort !== now.sort) patch.sort = next.sort;
+    if (next.order !== undefined && next.order !== now.order) patch.order = next.order;
+    if (next.limit !== undefined && next.limit !== now.limit) patch.limit = next.limit;
+    if (next.filters !== undefined && JSON.stringify(Object.entries(next.filters).sort()) !== JSON.stringify(Object.entries(now.filters).sort())) patch.filters = next.filters;
+    const q = next.q;
+    const qChanged = q !== undefined && q !== now.q;
+    if (Object.keys(patch).length === 0) return qChanged ? model.search(q) : Promise.resolve();
+    return model.setQuery(qChanged ? { ...patch, q } : patch);
   }
 
   static css = css`
@@ -1279,9 +1296,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       min-height: calc(var(--wa-form-control-height) + 2 * var(--wa-space-s));
     }
-    .toolbar .grow {
-      flex: 1 1 12rem;
-      max-width: 22rem;
+    /* The bar's controls are the toolbar's own: the bar takes no box of its own. */
+    sub-filter-bar {
+      display: contents;
     }
     /* The Columns button keeps to the end of the toolbar, whatever is before it. */
     .columns-button {
@@ -1337,15 +1354,6 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       margin-top: var(--wa-space-3xs);
       padding-top: var(--wa-space-3xs);
-    }
-    .toolbar wa-select {
-      width: 12rem;
-    }
-    /* "Status  Open": a filter keeps its name once it has a value, the way a chip does. */
-    .filter-name {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-xs);
-      margin-inline-end: var(--wa-space-2xs);
     }
     .bulk {
       background: var(--sub-table-row-selected);
@@ -1631,9 +1639,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     /* Every labelled control in here labels itself for a screen reader only (.vh), and its
        label part keeps a margin regardless, which makes it taller than a button of the same
        size and sits it lower beside one — the toolbar's Columns button, the pager's buttons. */
-    wa-input::part(form-control-label),
-    wa-select::part(form-control-label),
-    wa-radio-group::part(form-control-label) {
+    wa-select::part(form-control-label) {
       margin: 0;
     }
     footer {
@@ -1697,52 +1703,21 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         >
       </div>`;
     }
-    const views = this.views.length > 1;
-    const search = model.searchable;
-    if (!views && !search && this.filters.length === 0 && !this.columnPicker) return nothing;
+    const bar = new FilterBarModel({ views: this.views, filters: this.filters, searchable: model.searchable, minSearch: model.minSearch });
+    if (bar.empty(state.query) && !this.columnPicker) return nothing;
     return html`<div part="toolbar" class="toolbar">
-      ${views
-        ? html`<wa-radio-group
-            lang=${lang}
-            size="s"
-            orientation="horizontal"
-            .value=${state.query.view}
-            @change=${(e: Event) => this.#changed(model.setQuery({ view: (e.target as HTMLInputElement).value }))}
-          >
-            <span slot="label" class="vh">${words.view}</span>
-            ${this.views.map((v) => html`<wa-radio lang=${lang} appearance="button" value=${v.id}>${v.label}</wa-radio>`)}
-          </wa-radio-group>`
-        : nothing}
-      ${search
-        ? html`<wa-input
-            lang=${lang}
-            class="grow"
-            size="s"
-            type="search"
-            with-clear
-            placeholder=${this.searchLabel ?? words.search}
-            .value=${state.query.q}
-            @input=${(e: Event) => this.#onSearch(e)}
-          >
-            <span slot="label" class="vh">${this.searchLabel ?? words.search}</span>
-          </wa-input>`
-        : nothing}
-      ${this.filters.map(
-        (f) => html`<wa-select
-          lang=${lang}
-          size="s"
-          with-clear
-          placeholder=${words.anyValue}
-          .value=${state.query.filters[f.key] ?? ''}
-          ?disabled=${state.mode === 'search'}
-          title=${state.mode === 'search' ? words.searchNotFiltered : nothing}
-          @change=${(e: Event) => this.#changed(model.filter(f.key, (e.target as HTMLSelectElement).value || null))}
-        >
-          <span slot="label" class="vh">${f.label}</span>
-          <span slot="start" class="filter-name" aria-hidden="true">${f.label}</span>
-          ${f.options.map((o) => html`<wa-option lang=${lang} value=${o.value}>${o.label}</wa-option>`)}
-        </wa-select>`,
-      )}
+      <sub-filter-bar
+        lang=${lang}
+        .views=${this.views}
+        .filters=${this.filters}
+        .query=${state.query}
+        .labels=${{ view: words.view, search: words.search, anyValue: words.anyValue, searchNotFiltered: words.searchNotFiltered }}
+        .searchable=${model.searchable}
+        .minSearch=${model.minSearch}
+        .searching=${state.mode === 'search'}
+        search-label=${this.searchLabel ?? nothing}
+        @sub-filter-change=${(e: CustomEvent<{ change: FilterChange }>) => this.#onFilterChange(e)}
+      ></sub-filter-bar>
       ${this.columnPicker ? this.#picker() : nothing}
     </div>`;
   }
@@ -1918,7 +1893,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   #clear() {
-    clearTimeout(this.#searchTimer);
+    this.renderRoot.querySelector<SubFilterBar>('sub-filter-bar')?.cancel();
     return this.#changed(this.#model!.clear());
   }
 

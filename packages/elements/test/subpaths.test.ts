@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'user-menu'];
 
 /** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
@@ -17,10 +17,12 @@ const CARRIES: Record<string, string[]> = {
   './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
-  './entity-detail': ['entity-detail', 'entity-table'],
+  './entity-detail': ['entity-detail', 'entity-table', 'filter-bar'],
   './entity-detail-model': [],
-  './entity-table': ['entity-table'],
+  './entity-table': ['entity-table', 'filter-bar'],
   './entity-table-model': [],
+  './filter-bar': ['filter-bar'],
+  './filter-bar-model': [],
   './kanban': ['kanban'],
   './kanban-model': [],
   './date-input': ['date-input'],
@@ -80,7 +82,7 @@ describe('subpaths', () => {
     expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([...elements].sort());
   });
 
-  it.each(['./assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
+  it.each(['./assistant-model', './date-input-model', './entity-form-model', './filter-bar-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
     expect([...reach(path.slice(2))]).toEqual([path.slice(2)]);
   });
 
@@ -97,6 +99,14 @@ describe('subpaths', () => {
     expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('entity-detail'))).toEqual([]);
     const reached = reach('entity-detail-model');
     expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([]);
-    expect([...reached].filter((spec) => !spec.startsWith('.') && !/^(entity-|internal\/)/.test(spec))).toEqual([]);
+    expect([...reached].filter((spec) => !spec.startsWith('.') && !/^(entity-|filter-bar-model|internal\/)/.test(spec))).toEqual([]);
+  });
+
+  it('has the table’s model reach only the filter bar’s, and neither reach an element', () => {
+    expect([...reach('entity-table-model')].sort()).toEqual(['entity-table-model', 'filter-bar-model']);
+  });
+
+  it('keeps the filter bar off the root: only /filter-bar and /filter-bar-model carry it, and the table carries it', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('filter-bar'))).toEqual([]);
   });
 });

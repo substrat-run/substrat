@@ -450,6 +450,47 @@ detail.related = [{ id: 'lines', label: 'Lines', columns: lineColumns, source: (
 - `EntityDetailModel`, `detailPairs`, `groupPairs` and `relatedFor` (`/entity-detail-model`) are its
   logic with no DOM.
 
+## `<sub-filter-bar>`
+
+The views, equality filters and search box of a read, bound to a `TableQuery`. It is the table's own
+toolbar taken out, so a screen can put it beside a table, a board or anything else that reads with a
+query, and the table has no second copy of it: `<sub-entity-table>` draws this element, and looks and
+behaves as it did.
+
+Import `@substrat-run/elements/filter-bar`. It is not exported from the package root, but the table
+imports it, so a root import carries it regardless: moving the table's controls into it added 4.9 KiB
+minified (0.9 KiB gzipped) to the root, and a table's own entry grew by the same.
+
+```js
+const bar = document.querySelector('sub-filter-bar');
+bar.views = [{ id: 'open', label: 'Open' }, { id: 'all', label: 'All' }];
+bar.filters = [{ key: 'status', label: 'Status', options: [{ value: 'a', label: 'Active' }] }];
+bar.searchable = true;
+bar.query = query; // the screen's TableQuery
+bar.addEventListener('sub-filter-change', (e) => {
+  query = e.detail.query; // the next query: apply it, and hand it back
+  bar.query = table.query = query;
+});
+```
+
+- **Who owns the state: whoever holds the query.** The bar keeps none. It draws the `query` it is given,
+  and a change is `sub-filter-change` `{ query, change }`, carrying the *next* query for the owner to
+  apply (`change` is `{ kind: 'view' | 'filter' | 'search' | 'clear', … }`). Giving the owner's value
+  back is the whole contract, so a bar and a table bound to one query cannot fight: there is one value,
+  and an echo of it changes nothing. A table inside a screen takes the same `query` property after its
+  first read and applies only what differs. The one thing the bar holds is a term still being typed,
+  sent after `debounce` (250 ms) and dropped if the query changes under it.
+- Inside `<sub-entity-table>` the table is the owner: its toolbar is this bar over its model's query,
+  and the bar's event stays inside the table. A screen hears the table's own `sub-query-change`.
+- `views` (a switch from two up), `filters` (a select each) and `searchable` (the read has a search;
+  `searchViews` when only some views are covered). A term of `min-search` (2) letters in a searchable view
+  is a search, and the filters pause while it is on, since a search is ranked, not filtered; `searching`
+  overrides that when the owner knows better.
+- **Words.** `labels` (a partial `FilterBarLabels`: `view`, `search`, `anyValue`, `searchNotFiltered`) or
+  `registerFilterBarLabels('sv', {…})`; the search word is Web Awesome's.
+- `FilterBarModel`, `filtersWith`, `searchableIn` and `searchingIn` (`/filter-bar-model`) are its logic
+  with no DOM, and the table's model uses the same ones.
+
 ## `<sub-kanban>`
 
 <ElementDemo name="kanban" />
@@ -698,6 +739,8 @@ import '@substrat-run/elements/user-menu';
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |
 | `/entity-table-model` | `EntityTableModel` and the table's helpers, with no element |
+| `/filter-bar` | `<sub-filter-bar>` |
+| `/filter-bar-model` | `FilterBarModel` and the query helpers behind the table's views, filters and search, with no element |
 | `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
 | `/date-input` | `<sub-date-input>` |

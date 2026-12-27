@@ -53,6 +53,14 @@
       "types": "./dist/entity-table-model.d.ts",
       "default": "./dist/entity-table-model.js"
     },
+    "./filter-bar": {
+      "types": "./dist/filter-bar.d.ts",
+      "default": "./dist/filter-bar.js"
+    },
+    "./filter-bar-model": {
+      "types": "./dist/filter-bar-model.d.ts",
+      "default": "./dist/filter-bar-model.js"
+    },
     "./kanban": {
       "types": "./dist/kanban.d.ts",
       "default": "./dist/kanban.js"
