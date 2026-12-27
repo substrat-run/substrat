@@ -12,6 +12,7 @@
 import { peopleOfManifestJson, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
@@ -89,7 +90,14 @@ export function erasePersonAtScope(deps: {
     if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
-    const outcome = await deployment.erasePerson({ tenantId, scopeId, principal });
+    const outcome = await deployment.erasePerson({ tenantId, scopeId, principal }).catch((err: unknown) => {
+      // A deployment with no door (404: pushed before the route; 501: its version wires none) is told apart from one
+      // that is down, by a mark at the head of the reason the ledger keeps (`doorWaitOf`).
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) {
+        throw new Error(`${DOOR_MISSING}: ${err.message}`);
+      }
+      throw err;
+    });
     // The person's rows in the dependent scope changed, so its erasure epoch moves — after the
     // rows, and before the caller counts the erasure done. A failure here leaves the erasure owed,
     // and the retry bumps again.
@@ -100,6 +108,29 @@ export function erasePersonAtScope(deps: {
 
 /** K-63: why a dependent's own data waits: its door has not answered, and the door goes first. */
 export const OWN_DATA_AFTER_DOOR = "waiting for the app's people door, which goes first";
+
+/** The mark heading a door's reason when the app's deployment runs no people door at all (404 or 501). */
+export const DOOR_MISSING = 'door-missing';
+/** The mark heading a door's reason when it did not answer for any other reason: down, or out of reach. */
+export const DOOR_DOWN = 'door-down';
+
+/**
+ * Why a dependent's own data is owed, read off the reason the ledger keeps: `door-missing` (the app's version runs no
+ * people door; only a version with one ends it), `door-down` (the door did not answer; it passes), or `erasure` (the
+ * door answered and the erasure itself did not land).
+ */
+export function ownDataWaitOf(reason: string): 'door-missing' | 'door-down' | 'erasure' {
+  if (reason.startsWith(`${DOOR_MISSING}: `)) return 'door-missing';
+  if (reason.startsWith(`${DOOR_DOWN}: `)) return 'door-down';
+  return 'erasure';
+}
+
+/** The reason a dependent's own data waits on its door, from the door's own reason, its kind at the head. */
+export function ownDataWaitReason(doorError: string): string {
+  const missing = doorError.startsWith(`${DOOR_MISSING}: `);
+  const detail = missing ? doorError.slice(DOOR_MISSING.length + 2) : doorError;
+  return `${missing ? DOOR_MISSING : DOOR_DOWN}: ${OWN_DATA_AFTER_DOOR}: ${detail}`;
+}
 
 /**
  * K-63: a dependent's own data as its scope's erasure receipt shows it. `nothing-declared` when the version it ran
@@ -112,4 +143,19 @@ export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedac
   }
   const rowsErased = [...receipt.verticalRows, ...receipt.hookRows].reduce((n, r) => n + r.rows, 0);
   return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed };
+}
+
+/**
+ * K-63: whether a scope's running version takes its people from another app, so an owed erasure at it is a dependent's
+ * own data, which the pass tries at the depth its master's erasure tried it (one level: `shredOnce`'s `ownData`).
+ */
+export async function takesPeopleFromAnother(
+  admin: Pick<HostAdmin, 'verticalServing' | 'versionManifest' | 'listVersions'>,
+  actor: PlatformActorId,
+  scope: Scope,
+): Promise<boolean> {
+  if (!scope.vertical) return false;
+  const { versionId } = await runningVersionOf(admin, actor, scope);
+  if (!versionId) return false;
+  return peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master !== undefined;
 }

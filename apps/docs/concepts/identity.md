@@ -477,7 +477,12 @@ blanked (or the row deleted, for `mode: 'delete'`), each `onSubjectErased` hook 
 every event about them is removed, your stores are asked to erase them, and the scope's key for them
 is destroyed, so no backup or copy of those payloads can be read or brought back. The receipt says,
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
-app), or `nothing-declared` when the plugin's running version declares no erasure of its own. Only
+app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
+`owed` line carries its `kind`: `door-down` and `erasure` pass on a later try, while `door-missing`
+means the plugin's deployment runs no people door (it was pushed before the door existed, or its
+version wires none). Nothing on the platform's side ends that one: push a version of the plugin
+that runs the door, and the next scheduled pass erases the person there. Staff are told after a
+few tries. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app

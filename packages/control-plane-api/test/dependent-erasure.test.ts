@@ -89,7 +89,7 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     // Its own data is tried after the door, and this fake deployment answers no redaction: owed (dependent-own-data.test.ts).
     expect(receipt.dependents).toEqual([{
       vertical: 'notes', scopeId: notes, outcome: 'erased', logins: 1, seats: 1, attempts: 1,
-      ownData: { outcome: 'owed', reason: expect.stringMatching(/^502: /) },
+      ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: /) },
     }]);
     expect(notesState.asked).toEqual([{ tenantId: t, scopeId: notes, principal: subject }]);
     expect(crmState.asked).toEqual([]);
@@ -105,7 +105,7 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(receipt.dependents).toEqual([
       {
         vertical: 'notes', scopeId: notes, outcome: 'outstanding', attempts: 1, error: 'the deployment did not answer',
-        ownData: { outcome: 'owed', reason: "waiting for the app's people door, which goes first: the deployment did not answer" },
+        ownData: { outcome: 'owed', kind: 'door-down', reason: "door-down: waiting for the app's people door, which goes first: the deployment did not answer" },
       },
     ]);
     const owed = async () => (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);

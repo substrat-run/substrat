@@ -195,8 +195,8 @@ export type PersonLogins = z.infer<typeof personLogins>;
  * - `nothing-declared`: it ran, and the version declares no erasure of its own: the event payloads,
  *   the key and the tombstone were written, and no row of the app's own tables was looked at. Never
  *   reported as `erased`.
- * - `owed`: not yet, for `reason` (the door has not answered, the deployment is out of reach, …). The
- *   platform keeps it and tries again until it lands; it blocks no other app's erasure.
+ * - `owed`: not yet, for `reason`, of `kind` (the app runs no people door, the door has not answered, or the erasure
+ *   did not land). The platform keeps it and tries again until it lands; it blocks no other app's erasure.
  *
  * Absent: not reached, as for an erasure made before dependents' own data was.
  */
@@ -216,6 +216,12 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('owed'),
     reason: z.string(),
+    /**
+     * Why it waits: `door-missing` (the app's version runs no people door, so only a version with one ends the wait),
+     * `door-down` (the door did not answer, which passes), `erasure` (the door answered; the erasure did not land).
+     * Absent on an answer from before it.
+     */
+    kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),
   }),
 ]);
 export type DependentOwnData = z.infer<typeof dependentOwnData>;

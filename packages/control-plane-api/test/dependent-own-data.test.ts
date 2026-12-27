@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { erasureMod } from '@substrat-run/contract-tests';
-import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
   principalId,
@@ -16,7 +16,7 @@ import {
   type SubjectShredReceipt,
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
-import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
   it("is 'erased' only where the version declares an erasure, and 'nothing-declared' where it declares none", () => {
@@ -48,6 +48,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
   let bare: ScopeId;
   /** Its deployment refuses the redaction while it is in `refusing`. */
   let distant: ScopeId;
+  /** Takes its people from `declaring`'s app: one level further than the master's erasure reaches own data. */
+  let further: ScopeId;
   /** Every call the deployments took, in order: `door:<scope>` and `redact:<scope>`. */
   const calls: string[] = [];
   const refusing = new Set<string>();
@@ -56,8 +58,11 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const noDoor = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
+  /** Every door ask, answered or not. */
+  const asks: string[] = [];
   const deployment = {
     erasePerson: async (input: { scopeId: string }) => {
+      asks.push(input.scopeId);
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
       if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
@@ -92,8 +97,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
   };
   const status = async (subject: string) =>
     (await (await app.request(`/tenants/${t}/scopes/${master}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
-  const pass = async (subject: string) =>
-    app.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject) });
+  /** One scheduled run, as the worker makes it: the dependents' doors first, then the owed erasures. */
+  const pass = async (subject: string) => {
+    await retryOwedDependentErasures({
+      admin: host.admin, actor: staff, now: '9999-01-01T00:00:00.000Z',
+      erase: erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => deployment }),
+    });
+    return app.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject) });
+  };
   const owedAt = async (subject: string) =>
     (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject).map((o) => o.scopeId);
 
@@ -103,17 +114,18 @@ describe("an erasure at the master erases each dependent's own data, after its d
     host.registerModule(erasureMod);
     await host.admin.createTenant(staff, { id: t, slug: `own-data-${t.toLowerCase()}`, name: 'Own data' });
     await host.admin.grantEntitlement(staff, t, 'erasure');
-    for (const slug of ['todo', 'notes', 'tock', 'ticket0', 'manyfold']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+    for (const slug of ['todo', 'notes', 'tock', 'ticket0', 'manyfold', 'board']) await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
     master = await install('todo');
     declaring = await install('notes', { master: 'todo' });
     bare = await install('tock', { master: 'todo' });
     distant = await install('ticket0', { master: 'todo' });
     // Takes no people from the master: never reached.
     await install('manyfold');
+    further = await install('board', { master: 'notes' });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      verticals: { todo: deployment, notes: deployment, tock: deployment, ticket0: deployment, manyfold: deployment },
+      verticals: { todo: deployment, notes: deployment, tock: deployment, ticket0: deployment, manyfold: deployment, board: deployment },
       resolveVerticalRef: async () => deployment,
     });
   });
@@ -140,7 +152,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await (await dependentScope()).invoke('erasure/read', { sql: 'SELECT email, name FROM er_people WHERE id = ?', params: [subject] }))
       .toEqual([{ email: null, name: '' }]);
     expect(JSON.stringify(await host.admin.exportScope(staff, t, declaring))).not.toContain('said about Pat in the dependent');
-    expect(line(distant)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'owed', reason: expect.stringMatching(/^503: /) } });
+    expect(line(distant)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^503: /) } });
     // The master first, then each dependent's door before its own data.
     expect(calls[0]).toBe(`redact:${master}`);
     for (const s of [declaring, bare]) expect(calls.indexOf(`door:${s}`)).toBeLessThan(calls.indexOf(`redact:${s}`));
@@ -164,13 +176,19 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const receipt = await shred(subject);
     expect(receipt.dependents.find((d) => d.scopeId === declaring)).toMatchObject({
       outcome: 'outstanding',
-      ownData: { outcome: 'owed', reason: expect.stringContaining("people door, which goes first") },
+      ownData: { outcome: 'owed', kind: 'door-down', reason: expect.stringContaining("people door, which goes first") },
     });
     expect(calls).not.toContain(`redact:${declaring}`);
     expect(await owedAt(subject)).toEqual([declaring]);
 
-    // Still down: the own data waits, untouched.
+    // Still down: the own data waits, untouched. One run asks the door once and writes one admin row about it.
+    const doorRows = async () => (await host.admin.auditLog(staff, { tenantId: t, action: 'eraseAtDependents' }))
+      .filter((r) => (r.after as { subjectId?: string } | null)?.subjectId === subject).length;
+    const asked = asks.filter((a) => a === declaring).length;
+    const rows = await doorRows();
     await pass(subject);
+    expect(asks.filter((a) => a === declaring).length).toBe(asked + 1);
+    expect(await doorRows()).toBe(rows + 1);
     expect(calls).not.toContain(`redact:${declaring}`);
     expect(await owedAt(subject)).toEqual([declaring]);
     // The door answers: the pass reaches it, then the own data.
@@ -182,7 +200,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
-  it("keeps a dependent's own data owed for good while its door never answers, untouched, and tells staff after a week", async () => {
+  it("keeps a dependent's own data owed while its app runs no door, untouched, says so by kind, and tells staff after three tries", async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;
     noDoor.add(declaring);
@@ -190,23 +208,52 @@ describe("an erasure at the master erases each dependent's own data, after its d
       const receipt = await shred(subject);
       expect(receipt.dependents.find((d) => d.scopeId === declaring)).toMatchObject({
         outcome: 'outstanding',
-        ownData: { outcome: 'owed', reason: expect.stringContaining('this app takes no people from another app') },
+        ownData: { outcome: 'owed', kind: 'door-missing', reason: expect.stringContaining('this app takes no people from another app') },
       });
-      // Planted: first held eight days ago, last tried a rung before its next try, which is due now.
+      const alerts = async (stage: string) =>
+        (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject) && f.stage === stage);
+      await pass(subject);
+      await pass(subject);
+      expect(await alerts('refused')).toEqual([]);
+      await pass(subject);
+      expect(await alerts('refused')).toEqual([expect.objectContaining({ operation: 'subject-erasure', scopeId: declaring, status: 501 })]);
+      await pass(subject);
+      expect(await alerts('refused')).toHaveLength(1);
+      expect(calls).not.toContain(`redact:${declaring}`);
+      expect(await owedAt(subject)).toEqual([declaring]);
+      expect(await status(subject)).toMatchObject({
+        state: 'done-here',
+        stillOwed: { ownData: [declaring] },
+        receipt: { dependents: expect.arrayContaining([expect.objectContaining({ scopeId: declaring, ownData: expect.objectContaining({ kind: 'door-missing' }) })]) },
+      });
+      // Owed a week: the long-owed alert too, once.
       const db = new Database(join(dir, '_directory.sqlite'));
       const day = 24 * 60 * 60_000;
       db.prepare('UPDATE _substrat_owed_erasures SET first_at = ?, attempts = 9, next_at = ? WHERE subject_id = ? AND scope_id = ?')
         .run(new Date(Date.now() - 8 * day).toISOString(), new Date(Date.now() - 1000).toISOString(), subject, declaring);
       db.close();
-      const alerts = async () => (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject));
       await pass(subject);
       await pass(subject);
-      expect(calls).not.toContain(`redact:${declaring}`);
-      expect(await owedAt(subject)).toEqual([declaring]);
-      expect(await alerts()).toEqual([expect.objectContaining({ operation: 'subject-erasure', stage: 'owed', scopeId: declaring })]);
-      expect(await status(subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [declaring] } });
+      expect(await alerts('owed')).toHaveLength(1);
     } finally {
       noDoor.delete(declaring);
     }
+  });
+
+  it("reaches own data one level from the master, inline and in the pass: the next app's door is asked, its data is not", async () => {
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    refusing.add(declaring);
+    try {
+      await shred(subject);
+      expect(await owedAt(subject)).toEqual([declaring]);
+    } finally {
+      refusing.delete(declaring);
+    }
+    await pass(subject);
+    expect(calls).toContain(`redact:${declaring}`);
+    expect(calls).toContain(`door:${further}`);
+    expect(calls).not.toContain(`redact:${further}`);
+    expect(await owedAt(subject)).toEqual([]);
   });
 });
