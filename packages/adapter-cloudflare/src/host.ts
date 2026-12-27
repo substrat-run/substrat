@@ -7929,7 +7929,7 @@ export class CloudflareScopeHost implements ScopeHost {
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reprojected ? { reprojected } : {}), ...replay },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...replay },
     );
   }
 
@@ -8000,6 +8000,8 @@ export class CloudflareScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
+        ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         // #2820: only where this load IS the scope's store. A hosted scope is loaded again in its
         // deployment after this row is written, so what this copy took would say nothing true there.
         ...(ownStore ? { moduleObjects } : {}),

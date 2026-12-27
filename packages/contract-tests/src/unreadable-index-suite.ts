@@ -93,6 +93,11 @@ export function unreadableIndexContractSuite(
         expect(appTables(restored.map((x) => x.name))).toEqual(['rb_notes']);
         expect(restored.find((x) => x.name === 'rb_notes')).toMatchObject({ rowCount: 1 });
 
+        // The copy and the restore say what they left out, so nobody reads either as whole.
+        const loads = await host.admin.auditLog(staff, { action: ['importScope', 'restoreScope'] });
+        const named = loads.filter((row) => (row.after as { unreadableIndexes?: string[] } | null)?.unreadableIndexes?.[0] === 'app_idx');
+        expect(named.map((row) => row.action).sort()).toEqual(['importScope', 'restoreScope']);
+
         const lines = warn.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("'app_idx'"));
         expect(lines).toHaveLength(1);
       } finally {
@@ -100,14 +105,14 @@ export function unreadableIndexContractSuite(
       }
     }, 30_000);
 
-    it('still fails the export of a table whose rows cannot be read', async () => {
-      // A virtual generated column added over a value it cannot compute: counted, never read.
+    it('still fails the export of an index whose content table is there but cannot be read through it', async () => {
+      // The table is held, so this is not a leftover: a column the index reads was dropped from it.
       const s = await scopeWith([
-        `CREATE TABLE app_bad (a TEXT)`,
-        `INSERT INTO app_bad VALUES ('{not json')`,
-        `ALTER TABLE app_bad ADD COLUMN b TEXT GENERATED ALWAYS AS (json_extract(a, '$.k')) VIRTUAL`,
+        `CREATE TABLE app_src2 (title TEXT, body TEXT)`,
+        `CREATE VIRTUAL TABLE app_idx2 USING fts5(title, content='app_src2')`,
+        `ALTER TABLE app_src2 DROP COLUMN title`,
       ]);
-      await expect(host.admin.exportScope(staff, t, s)).rejects.toThrow(/malformed JSON/);
+      await expect(host.admin.exportScope(staff, t, s)).rejects.toThrow(/no such column/);
     }, 30_000);
   });
 }

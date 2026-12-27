@@ -55,7 +55,7 @@ export interface UnreadableIndex {
 /**
  * The text indexes among `tables` (`sqlite_master` rows) that `read` cannot read, and every name
  * a walk leaves out with them — each index and its shadow tables, lowercased. `read` is called
- * for an index with external content only, so an ordinary table is never judged here; it should
+ * for an index with external content whose table is not among `tables`, so an ordinary table is never judged here; it should
  * read rows (`SELECT *`), since a count may succeed where a row read fails.
  */
 export function unreadableIndexes(
@@ -67,6 +67,9 @@ export function unreadableIndexes(
   for (const t of tables) {
     const contentTable = externalContentOf(t.sql);
     if (contentTable === null) continue;
+    // Only an index whose content table is gone: one whose table is still there and still fails to read is a
+    // fault in data that is held, and it fails the walk where it is.
+    if (tables.some((other) => other.name.toLowerCase() === contentTable.toLowerCase())) continue;
     try {
       read(t.name);
     } catch (e) {

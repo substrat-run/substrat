@@ -34,7 +34,7 @@ describe('unreadableIndexes', () => {
     expect([...leaveOut].sort()).toEqual(['idx', 'idx_config', 'idx_content', 'idx_data', 'idx_docsize', 'idx_idx']);
   });
 
-  it('never judges an ordinary table, or an index that keeps its own text, so their reads still fail the walk', () => {
+  it('never judges an ordinary table, an index that keeps its own text, or an index whose content table is still there, so their reads still fail the walk', () => {
     const asked: string[] = [];
     const { unreadable, leaveOut } = unreadableIndexes(
       [
@@ -45,7 +45,7 @@ describe('unreadableIndexes', () => {
       ],
       (name) => asked.push(name),
     );
-    expect(asked).toEqual(['kept']);
+    expect(asked).toEqual([]);
     expect(unreadable).toEqual([]);
     expect(leaveOut.size).toBe(0);
   });
