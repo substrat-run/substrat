@@ -10,6 +10,7 @@ import {
   SOURCE_UPLOAD_RELAY_PREFIX,
   sourceUploadStep,
   wireRolloutOf,
+  withoutEdgeHeaders,
   type RelayCaller,
   type SourceUploadStep,
   type ScopeId,
@@ -44,6 +45,8 @@ const callers = new WeakMap<Request, RelayCaller>();
  * something unreadable, guessing would be the wrong repair.
  */
 export function relayGatewayRequest(request: Request): Request | Response {
+  // The gateway's caller is a script, and a script sets whatever headers it likes. A header only the edge may set
+  // (`cf-*`, the forwarding family) means nothing from it: the worker serves the request as one that came from no edge.
   const raw = request.headers.get(RELAY_CALLER_HEADER);
   let parsed: ReturnType<typeof relayCaller.safeParse> | undefined;
   try {
@@ -56,8 +59,19 @@ export function relayGatewayRequest(request: Request): Request | Response {
   }
   const served = new Request(request);
   served.headers.delete(RELAY_CALLER_HEADER);
+  withoutEdgeHeaders(served.headers);
   callers.set(served, parsed.data);
   return served;
+}
+
+/**
+ * The key a webhook call is counted under: a relayed call by the tenant the gateway proved, any other by the address the
+ * edge gave it.
+ */
+export function webhookSourceKey(request: Request): string {
+  const proven = relayCallerOf(request);
+  if (proven) return `tenant:${proven.tenantId}`;
+  return `ip:${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
 }
 
 /** The caller the gateway proved for this request, or `undefined` for one off the public origin. */
