@@ -209,6 +209,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     /** Rows of the app's own tables blanked or deleted, its hooks' included. Zero on a re-run. */
     rowsErased: z.number().int().nonnegative(),
     keyDestroyed: z.boolean(),
+    /** Scope store records, platform intents and job runs erased under the person's id. Absent when none, and on a line from before it. */
+    alsoErased: z.number().int().positive().optional(),
     /**
      * `shredStatusNoteOf` over the app's own receipt: what done covers in the app's scope, that some records are kept
      * there, and why its file events were not counted when they were not. Absent on a line written before it.
@@ -219,6 +221,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     outcome: z.literal('nothing-declared'),
     eventsRedacted: z.number().int().nonnegative(),
     keyDestroyed: z.boolean(),
+    /** As on `erased`. */
+    alsoErased: z.number().int().positive().optional(),
     /** As on `erased`. */
     note: z.string().optional(),
   }),

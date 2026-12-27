@@ -773,7 +773,11 @@ export const SHRED_STATUS_UNKNOWN_NOTE =
 export const subjectShredStillOwed = z.object({
   forks: z.array(scopeId),
   dependents: z.array(z.object({ vertical: verticalSlug, scopeId })),
-  /** K-63: each dependent scope whose own data about the person is still owed. Absent on an answer from before it. */
+  /**
+   * K-63: every other scope of the tenant the person's erasure is still owed at, beyond this scope's forks: the dependent
+   * apps' own data, their forks, and any other erasure of the person not landed yet. Read from the owed-erasure ledger by
+   * subject, so it holds after a directory restore. Absent when there is none, and on an answer from before it.
+   */
   ownData: z.array(scopeId).optional(),
   /**
    * K-63: each app further down the chain whose line says `not-found`: nothing was found there under the person's id,

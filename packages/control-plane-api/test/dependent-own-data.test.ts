@@ -21,8 +21,18 @@ import {
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ownDataSeenAt } from '../src/dependent-people.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
+  it("is never 'not-found' where the app's erasure removed store records, intents or job runs under the id", () => {
+    const door = { vertical: 'board', scopeId: scopeId.parse(ulid()), via: 'notes', outcome: 'erased' as const, logins: 0, seats: 0, attempts: 1 };
+    const none = { eventsRedacted: 0, keyDestroyed: true, verticalRows: [], hookRows: [] };
+    expect(ownDataSeenAt(door, ownDataOfReceipt(none)).outcome).toBe('not-found');
+    for (const found of [{ storeErasures: [{ binding: 'GRAPH', erased: 1 }] }, { intentsRedacted: 1 }, { jobRunsRedacted: 2 }]) {
+      expect(ownDataSeenAt(door, ownDataOfReceipt({ ...none, ...found })).outcome, JSON.stringify(found)).not.toBe('not-found');
+    }
+  });
+
   it("is 'erased' only where the version declares an erasure, and 'nothing-declared' where it declares none", () => {
     const counts = { eventsRedacted: 2, keyDestroyed: true };
     const note = expect.any(String);
@@ -74,6 +84,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const doorDown = new Set<string>();
   /** Answer as an app whose version runs no people door. */
   const noDoor = new Set<string>();
+  /** Its door knows the person only on the first ask: a repeat finds them gone, as a real door does. */
+  const onceOnly = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   /** Every door ask, answered or not. */
@@ -87,6 +99,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
       if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
+      if (onceOnly.has(input.scopeId) && asksFor.filter((a) => a === `${input.scopeId}:${input.principal}`).length > 1) return { logins: 0, seats: 0 };
       return { logins: 1, seats: 1 };
     },
     redactSubject: async (s: string) => {
@@ -110,6 +123,36 @@ describe("an erasure at the master erases each dependent's own data, after its d
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     await host.admin.bindScopeVersion(staff, t, s, id);
     return s;
+  };
+  /** A tenant of a scenario's own, so its scopes and forks change nothing the other scenarios see. */
+  const tenantOfItsOwn = async (name: string) => {
+    const tn = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tn, slug: `${name}-${tn.toLowerCase()}`, name });
+    await host.admin.grantEntitlement(staff, tn, 'erasure');
+    const at = async (vertical: string, people?: { master: string }, forkedFrom?: ScopeId): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tn, scopeId: s, vertical, ...(forkedFrom ? { forkedFrom, forkedAt: new Date().toISOString() } : {}) });
+      await host.admin.activateScope(staff, tn, s);
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `${vertical}-${id.toLowerCase()}`,
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, tn, s, id);
+      return s;
+    };
+    const post = async (scope: ScopeId, subject: string) => {
+      const res = await app.request(`/tenants/${tn}/scopes/${scope}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as SubjectShredReceipt;
+    };
+    const read = async (scope: ScopeId, subject: string) =>
+      (await (await app.request(`/tenants/${tn}/scopes/${scope}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    const owed = async (subject: string) =>
+      (await host.admin.owedErasures!(staff, tn)).erasures.filter((o) => o.subjectId === subject).map((o) => o.scopeId);
+    return { tn, at, post, read, owed };
   };
   const shred = async (subject: string): Promise<SubjectShredReceipt> => {
     const res = await app.request(`/tenants/${t}/scopes/${master}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
@@ -407,5 +450,73 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(asksFor.filter((a) => a === `${declaring}:${subject}`)).toHaveLength(1);
     expect(await owedAt(subject)).toEqual([]);
     expect((await status(subject)).receipt?.dependents?.find((d) => d.scopeId === further)).toMatchObject({ via: 'notes' });
+  });
+
+  it("reaches a dependent app's forks as a direct erasure does: each is held, tried, and keeps the status from done while it is owed", async () => {
+    const { at, post, read, owed } = await tenantOfItsOwn('dependent-fork');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    // A copy of the dependent whose version now takes its people from nowhere: no walk of the chain finds it.
+    const fork = await at('notes', undefined, dep);
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    refusing.add(fork);
+    try {
+      const receipt = await post(m, subject);
+      expect(receipt.dependents?.find((d) => d.scopeId === dep)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'erased' } });
+      expect(await owed(subject)).toEqual([fork]);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [fork] } });
+      // The dependent's own status names it as one of its forks.
+      expect(await read(dep, subject)).toMatchObject({ state: 'done-here', stillOwed: { forks: [fork] } });
+    } finally {
+      refusing.delete(fork);
+    }
+    await pass(subject);
+    expect(calls).toContain(`redact:${fork}`);
+    expect(await owed(subject)).toEqual([]);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("keeps the status from done while a dependent's own data is owed, though the records of its door are gone", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('owed-without-door-rows');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    refusing.add(dep);
+    try {
+      await post(m, subject);
+    } finally {
+      refusing.delete(dep);
+    }
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [dep] } });
+    // The door's records go, as a directory restore from before them, or a run of later erasures, leaves them out of reach.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'eraseAtDependents' AND tenant_id = ?").run(tn);
+    } finally {
+      db.close();
+    }
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [dep] } });
+  });
+
+  it('answers the same status to a repeated erasure: a line confirmed once stays confirmed', async () => {
+    const { at, post, read } = await tenantOfItsOwn('repeat');
+    const m = await at('todo');
+    const mid = await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    onceOnly.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      const first = await read(m, subject);
+      expect(first).toMatchObject({ state: 'done' });
+      await post(m, subject);
+      const second = await read(m, subject);
+      expect(second.state).toBe(first.state);
+      expect(second.state === 'done' && second.receipt.dependents.find((d) => d.scopeId === end)?.ownData?.outcome).not.toBe('not-found');
+      void mid;
+    } finally {
+      onceOnly.delete(end);
+    }
   });
 });
