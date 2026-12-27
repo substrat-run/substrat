@@ -659,7 +659,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -2699,7 +2699,7 @@ const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: str
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
 class ReapBackupRefused extends ControlPlaneError {
   constructor(
-    readonly reason: 'backup_empty' | 'kept_copy' | 'copy_unverified',
+    readonly reason: 'backup_empty' | 'kept_copy' | 'copy_unverified' | 'copy_too_large_to_check',
     message: string,
   ) {
     super(409, message);
@@ -8589,7 +8589,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
@@ -12753,7 +12753,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // `erasureEpoch`: only the callers that stand a copy in as the reap's own backup pass it, so a copy taken before an
     // erasure does not count there (take a fresh one, or reap with backup=false). The one that merely lists what an earlier
     // try took (`refuseBackupOfFenced`) passes none: it names facts, and `backup=false` stays the caller's choice.
-    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch) : null;
+    const whole = store ? await wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch) : null;
+    // #4698: a copy that stands in for the reap's own is read back first, like the one a reap takes. One that does not read back,
+    // or was stored before copies had digests, does not stand in: the caller takes a fresh one.
+    if (whole && erasureEpoch !== undefined) {
+      if (!store?.verify) return null;
+      const ok = await store.verify({ tenantId, scopeId: scope.id, capturedAt: whole.capturedAt }).then(() => true, (e: unknown) => {
+        if (e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget) return false;
+        throw e;
+      });
+      if (!ok) return null;
+    }
+    return whole;
   };
 
   /**
@@ -12770,7 +12781,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12808,6 +12819,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       header: { ...header, stores: reach ? [] : header.stores },
       ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
       erasureEpoch,
+      readBack: opts.readBack !== false,
     });
     const backup = backupStage(writer, sealerFor(c, tenantId, scope.id));
     // #2839: from a vertical, the data moves into the store a page at a time, as a paged copy
@@ -12862,7 +12874,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               kind: 'store-backup',
               place: reach.place,
               actor: c.get('actor'),
-              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage(), erasureEpoch },
+              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage(), erasureEpoch, ...(opts.readBack === false ? { readBack: false as const } : {}) },
             }, step.plan, { written: writer.written() });
             const started = await jobs.start(record).catch(async (e: unknown) => {
               await discardMoves(ends, movesOf(step.plan));
@@ -12898,6 +12910,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);
       // #4698: a copy that did not read back is no copy. Nothing is kept of it, and the caller is told so before anything is wiped.
       if (e instanceof CopyUnverified) throw new ReapBackupRefused('copy_unverified', `${e.message}. The copy was not kept, and nothing was deleted.`);
+      if (e instanceof CopyReadBackOverBudget) throw new ReapBackupRefused('copy_too_large_to_check', `${e.message}. The copy was not kept, and nothing was deleted.`);
       throw e;
     }
   };
@@ -13047,7 +13060,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       // A job finished that nobody asked about: its backup is listed, and its record goes.
       if (job) await jobs!.forget(jobId).catch(() => undefined);
-      const taken = await takeBackup(c, tenantId, scope, jobs);
+      const taken = await takeBackup(c, tenantId, scope, jobs, { readBack: false });
       // K-84: a delete that ended this scope's copies while this one was being read did not see it.
       const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
       if (!after || after.status === 'reaped') await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);

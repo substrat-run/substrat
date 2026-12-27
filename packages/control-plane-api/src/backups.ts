@@ -102,6 +102,14 @@ export class CopyUnverified extends Error {
   }
 }
 
+/** A copy a retirement relies on that is too large to read back inside one commit: it was not checked, so it is not relied on. */
+export class CopyReadBackOverBudget extends Error {
+  constructor(readonly entries: number, readonly max: number) {
+    super(`the copy holds ${entries} entries, more than the ${max} that can be read back in one step, so it was not checked`);
+    this.name = 'CopyReadBackOverBudget';
+  }
+}
+
 /** Per stage id: the entries written in order from 0, and their bytes. */
 export type ScopeBackupWritten = Record<string, { entries: number; bytes: number }>;
 
@@ -135,8 +143,16 @@ export interface ScopeBackupStore {
    * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
    * even a copy that never finished goes then. Without it the copy is kept while its scope lives.
    * `erasureEpoch`: the scope's erasure epoch, read before the copy's first page and kept in its manifest.
+   * `readBack` (#4698): the copy is one a retirement relies on, so its `commit` reads every entry and the manifest back
+   * and refuses one that does not match what was written. An ordinary backup does not, and makes no read.
    */
-  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number }): ScopeBackupWriter;
+  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number; readBack?: boolean }): ScopeBackupWriter;
+  /**
+   * Read one held copy back as `begin({ readBack: true })` does at its commit: every entry against the digest stored with
+   * it. Rejects with `CopyUnverified` (or `CopyReadBackOverBudget`) when it does not match, and for a copy with no digests.
+   * Absent on a store that cannot: a copy of it is never stood in for a retirement's own.
+   */
+  verify?(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<void>;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */

@@ -29,7 +29,9 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
   });
 
   /** `tamper` changes what the bucket answers for a key once the copy is written; null answers "no such object". */
-  async function world(tamper?: (key: string, body: string) => string | null) {
+  async function world(initial?: (key: string, body: string) => string | null, opts: { readBackMaxEntries?: number } = {}) {
+    let tamper = initial;
+    let reads = 0;
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: `rb-${t.toLowerCase()}`, name: 'read back' });
     const s = scopeId.parse(ulid());
@@ -40,13 +42,14 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     const reading = {
       ...bucket,
       get: async (key: string) => {
+        reads += 1;
         const held = await bucket.get(key);
         if (!held || !tamper) return held;
         const body = tamper(key, await held.text());
         return body === null ? null : { ...held, text: async () => body };
       },
     };
-    const store = createR2BackupStore(reading);
+    const store = createR2BackupStore(reading, opts);
     const wiped: string[] = [];
     const table: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], rows: [['c1']] };
     const vertical = {
@@ -57,8 +60,9 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     } as unknown as VerticalClient;
     const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': vertical }, scopeBackups: store });
     const reap = (body: object = {}) => api.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    const backup = () => api.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: auth, body: '{}' });
     const copies = () => store.list({ tenantId: t, scopeId: s });
-    return { t, s, reap, copies, wiped, objects };
+    return { t, s, reap, backup, copies, wiped, objects, reads: () => reads, tamper: (f: typeof tamper) => { tamper = f; } };
   }
 
   it('a copy that reads back is kept, and the reap goes on to wipe', async () => {
@@ -83,11 +87,58 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     expect((await host.admin.getScopeRecord(staff, w.t, w.s))?.status).toBe('archived');
   });
 
-  it('an entry stored before digests were written is still read back, by whether it parses', async () => {
-    const w = await world((key, body) => (/\/0\.json$/.test(key) ? '{not json' : body));
+  it('an entry with no digest (stored before they were) is never accepted on its parse alone', async () => {
+    const { bucket, objects } = fakeBucket(100);
+    const store = createR2BackupStore(bucket);
+    const header = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: '2026-12-27T10:00:00.000Z', stores: [] };
+    const writer = store.begin({ vertical: null, header, readBack: true });
+    await writer.put('stage', 0, { kind: 'page', tables: [{ name: 't', ddl: 'CREATE TABLE t (id TEXT)', columns: ['id'], rows: [['a']] }] });
+    for (const o of objects.values()) delete o.customMetadata?.sha256;
+    await expect(writer.commit({ stageId: 'stage', entries: 1, tables: 1, storeEntries: [] })).rejects.toThrow('has no digest');
+    expect(await store.list({ tenantId: 'ten1', scopeId: 'sc1' })).toEqual([]);
+  });
+
+  it('an older good copy of the same scope is untouched when a later one is discarded', async () => {
+    const w = await world();
+    const first = await w.backup();
+    expect(first.status, await first.clone().text()).toBe(201);
+    const before = [...w.objects.keys()].sort();
+    w.tamper((key, body) => (/\/0\.json$/.test(key) ? body.replace('c1', 'c2') : body));
     const res = await w.reap();
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ reason: 'copy_unverified' });
+    expect([...w.objects.keys()].sort()).toEqual(before);
+    expect(await w.copies()).toHaveLength(1);
+  });
+
+  it('a held copy is read back on request, for the reap that would stand it in: whole passes, one with no digests does not', async () => {
+    const { bucket, objects } = fakeBucket(100);
+    const store = createR2BackupStore(bucket);
+    const header = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: '2026-12-27T10:00:00.000Z', stores: [] };
+    const writer = store.begin({ vertical: null, header });
+    await writer.put('stage', 0, { kind: 'page', tables: [{ name: 't', ddl: 'CREATE TABLE t (id TEXT)', columns: ['id'], rows: [['a']] }] });
+    await writer.commit({ stageId: 'stage', entries: 1, tables: 1, storeEntries: [] });
+    const at = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: header.capturedAt };
+    await expect(store.verify!(at)).resolves.toBeUndefined();
+    for (const o of objects.values()) delete o.customMetadata?.sha256;
+    await expect(store.verify!(at)).rejects.toThrow('has no digest');
+  });
+
+  it('an ordinary backup is not read back: it makes no read of the bucket', async () => {
+    const w = await world();
+    const res = await w.backup();
+    expect(res.status).toBe(201);
+    expect(w.reads()).toBe(0);
+  });
+
+  it('a copy too large to read back in one step is refused in its own words, not as a mismatch', async () => {
+    const w = await world(undefined, { readBackMaxEntries: 0 });
+    const res = await w.reap();
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { reason: string; detail: string };
+    expect(body.reason).toBe('copy_too_large_to_check');
+    expect(body.detail).toContain('was not checked');
+    expect(body.detail).not.toContain('differs');
+    expect(w.wiped).toEqual([]);
   });
 
   it('backup=false is unchanged: no copy is taken, so none is read back', async () => {

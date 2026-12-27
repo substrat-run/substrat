@@ -1,7 +1,7 @@
 import { STORE_STAGE_MAX_AGE_MS, type PlatformActorId, type ScopeBackup, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CopyUnverified } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified } from './backups.js';
 import type { ScopeBackupStore, ScopeBackupWritten, ScopeDumpHeader, StoredScopeBackup } from './backups.js';
 import type { PlatformScopeStores } from './platform-scope-stores.js';
 import { COPY_JOB_MAX_FAULTS, COPY_JOB_MAX_MS, COPY_JOB_STEP_MS, type CopyJobStatus } from './copy-job.js';
@@ -57,6 +57,8 @@ export interface StoreMoveJobSpec {
     scopeStage: { stageId: string; entries: number; tables: number };
     /** The scope's erasure epoch, read before the copy's first page. */
     erasureEpoch?: number;
+    /** An ordinary backup says `false`; a record without it, a retirement's or one from before this field, is read back at its commit. */
+    readBack?: false;
   };
   /** A restore's: the backup read, by the scope it was taken of and its capture time. */
   restore?: { sourceScopeId: string; capturedAt: string };
@@ -203,7 +205,7 @@ export async function advanceStoreMoveJob(
   const stopped = opts.stopped ?? (() => false);
   if (stopped()) return job;
   const backups = deps.backups;
-  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, ...(spec.backup.erasureEpoch !== undefined ? { erasureEpoch: spec.backup.erasureEpoch } : {}), written: job.written ?? {} });
+  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, ...(spec.backup.erasureEpoch !== undefined ? { erasureEpoch: spec.backup.erasureEpoch } : {}), written: job.written ?? {}, readBack: spec.backup.readBack !== false });
   let endsOf: StorePlanEnds | undefined;
   /**
    * Where a move is given up: a backup's entries, or a stage at the restored scope's stores. A discard
@@ -273,7 +275,7 @@ export async function advanceStoreMoveJob(
     }
     return { ...done, status: 'done', updatedAt: now() };
   } catch (e) {
-    const status = e instanceof ControlPlaneError ? e.status : e instanceof CopyUnverified ? 409 : 500;
+    const status = e instanceof ControlPlaneError ? e.status : e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget ? 409 : 500;
     const message = e instanceof Error ? e.message : String(e);
     const transient = status === 0 || (status >= 500 && status !== 501);
     if (!transient) return failed(plan, status, message);
