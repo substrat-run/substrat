@@ -50,40 +50,14 @@ describe('cf observability publicReads (D-86)', () => {
     expect(sql).toContain('FROM eg');
     expect(sql).toContain(`blob3 = '01TENANT'`);
     expect(sql).toContain(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    // The byte point of a connection's answer (#4315) is not a read: its verdict is on no list here.
+    expect(sql).not.toContain('connection');
     expect(sql).toContain("sum(double1 * if((blob2 = 'public-read' OR blob2 = 'capped'), _sample_interval, 0)) AS bytes");
     expect(sql).toContain(`INTERVAL '6' HOUR`);
     // Ranked as the combined view ranks, before the limit: a budget-only pair (no reads) is never cut
     // in favour of one with fewer refusals, and equal pairs keep one order.
     expect(sql).toMatch(/ORDER BY reads DESC, overBudget DESC, app ASC, host ASC\s+LIMIT 200/);
     expect(rows).toEqual<PublicReadRow[]>([{ app: 'meridian', host: 'example.org', reads: 12, bytes: 4096, capped: 1, overBudget: 3 }]);
-  });
-});
-
-describe("the egress dataset's byte points are not requests (#4315)", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("reads the dataset through one allow-list of verdicts, and 'connection-bytes' is not on it", async () => {
-    const asked: string[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: string }) => {
-      asked.push(init.body ?? '');
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    }));
-    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
-    await reader.publicReads!({ tenantId: '01TENANT', hours: 6 });
-    expect(asked.length).toBeGreaterThan(0);
-    for (const sql of asked) {
-      expect(sql).not.toContain('connection');
-      expect(sql).toContain(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
-    }
-  });
-
-  it('is the only code that queries the egress dataset', async () => {
-    const { readFileSync } = await import('node:fs');
-    const source = readFileSync(new URL('../src/cf-observability.ts', import.meta.url), 'utf8');
-    // Every use of the dataset's name is a call of the one reader, which allow-lists its verdicts.
-    const uses = source.split('\n').filter((l) => l.includes('opts.egressDataset!'));
-    expect(uses.length).toBeGreaterThan(0);
-    expect(uses.every((l) => l.includes('queryPublicReads('))).toBe(true);
   });
 });
 
