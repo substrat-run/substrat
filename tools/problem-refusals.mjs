@@ -205,6 +205,13 @@ export const ALLOWED = [
   },
   {
     area: 'tcp bridge',
+    path: 'apps/imap-trial/src/entry.ts',
+    sites: 2,
+    kind: 'protocol',
+    reason: 'the throwaway IMAP trial app: an off switch or a wrong URL answers a bare 404 to whatever called, and the bridge reads the status alone',
+  },
+  {
+    area: 'tcp bridge',
     path: 'apps/tcp-bridge/trial-backend/src/index.ts',
     sites: 3,
     kind: 'protocol',
