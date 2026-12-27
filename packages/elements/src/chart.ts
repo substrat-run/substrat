@@ -449,3 +449,9 @@ export class SubChart extends SubstratElement {
 }
 
 if (!customElements.get('sub-chart')) customElements.define('sub-chart', SubChart);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'sub-chart': SubChart;
+  }
+}

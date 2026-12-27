@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { CellHandle, Column, Page, SubEntityTable, TableQuery, TableSource } from '@substrat-run/elements';
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
 
 export interface TableColumn<T> {
   header: string;
@@ -57,14 +58,8 @@ interface Line<T> {
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
-    interface IntrinsicElements {
-      'sub-entity-table': React.DetailedHTMLProps<React.HTMLAttributes<SubEntityTable>, SubEntityTable> & {
-        label?: string | undefined;
-        empty?: string;
-        paging?: 'pages' | 'more';
-        'row-click'?: boolean | undefined;
-      };
-    }
+    // The elements' own types, from `@substrat-run/elements/jsx`; the host attributes are React's.
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
   }
 }
 

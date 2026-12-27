@@ -1,21 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Session, SubUserMenu } from '@substrat-run/elements';
-import type {} from '@substrat-run/elements/jsx';
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
-    interface IntrinsicElements {
-      'sub-user-menu': React.DetailedHTMLProps<React.HTMLAttributes<SubUserMenu>, SubUserMenu> & {
-        show?: 'avatar' | 'name' | 'email';
-        size?: string;
-        placement?: 'bottom-end' | 'bottom-start' | 'top-end' | 'top-start';
-        'session-url'?: string;
-        'logout-url'?: string;
-        'hide-switch-user'?: boolean;
-      };
-    }
+    // The elements' own types, from `@substrat-run/elements/jsx`; the host attributes are React's.
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
   }
 }
 

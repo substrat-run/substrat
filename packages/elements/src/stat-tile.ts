@@ -208,3 +208,9 @@ export class SubStatTile extends SubstratElement {
 }
 
 if (!customElements.get('sub-stat-tile')) customElements.define('sub-stat-tile', SubStatTile);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'sub-stat-tile': SubStatTile;
+  }
+}

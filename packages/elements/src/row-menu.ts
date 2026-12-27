@@ -261,3 +261,9 @@ export class SubRowMenu extends SubstratElement {
 }
 
 if (!customElements.get('sub-row-menu')) customElements.define('sub-row-menu', SubRowMenu);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'sub-row-menu': SubRowMenu;
+  }
+}

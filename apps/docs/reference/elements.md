@@ -1023,4 +1023,25 @@ component.
 ## JSX types
 
 `import type {} from '@substrat-run/elements/jsx'` types every `wa-*` element for a React or
-Preact app. Declare the `sub-*` elements you use in your own `JSX.IntrinsicElements`.
+Preact app, as soon as it is imported.
+
+The `sub-*` elements are a type you opt into, so nothing applies until your app writes one line, and an
+entry of your own for a tag cannot clash with it. In React 18 (the version this was compiled against):
+
+```ts
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
+
+declare module 'react' {
+  namespace JSX {
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
+  }
+}
+```
+
+The argument is what your framework gives every element (`className`, `id`, `ref`, `children`, event
+handlers); the type adds each `sub-*` element's own properties and, for those holding a string, number or
+boolean, their attributes, written in kebab-case (`page-size` for `pageSize`). Objects and functions
+(`columns`, `source`) are properties only; React 18 sets an unknown property as an attribute, so hand
+those over through a ref. The tags are read off the `HTMLElementTagNameMap` each element declares, so a
+new element is in the type with nothing added here. An app that declares its own entry for a tag keeps it
+and does not opt in for that tag, or deletes it and uses this one.

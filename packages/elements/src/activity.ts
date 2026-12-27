@@ -256,3 +256,9 @@ export class SubActivity extends SubstratElement {
 }
 
 if (!customElements.get('sub-activity')) customElements.define('sub-activity', SubActivity);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'sub-activity': SubActivity;
+  }
+}
