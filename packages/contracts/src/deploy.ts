@@ -1896,6 +1896,14 @@ export const deployModuleDeclaration = z.object({
    * module offers nothing; absent means a CLI that predates it.
    */
   offers: z.array(offerSpec).optional(),
+  /**
+   * D-89 (Q5): the apps the module names in its `peers`, slugs only (a field of its own name, since a module manifest's `peers` holds objects), so the read of which running versions
+   * still write a spelling the one dependency replaces (`oldSpellingsOf`) can see them: a deploy manifest
+   * carries no `peers` of its own. Nothing is admitted or seated from it; the scope host reads `peers` from
+   * the modules it registers, as before. A current CLI sends it on every module, empty when the module names
+   * no peer; absent means a CLI that predates it, and the read says it cannot tell for that version.
+   */
+  peerApps: z.array(verticalSlug).optional(),
 });
 export type DeployModuleDeclaration = z.infer<typeof deployModuleDeclaration>;
 
@@ -3622,6 +3630,17 @@ export const deployManifest = z.object({
   entitlements: z.array(z.string()).optional(),
   provides: z.array(capability).optional(),
   requires: z.array(capability).optional(),
+  /**
+   * D-89 (Q5): package.json `substrat.offers`/`substrat.uses` as written, the platform protocol contracts
+   * folded into `provides`/`requires` above, which are what run. Recorded so the read of the old spellings
+   * (`oldSpellingsOf`) can tell a capability written as a contract from one written the old way, which the
+   * folded lists alone cannot. A current CLI sends it whenever the folded lists hold a protocol capability,
+   * and omits it otherwise; absent beside one means a CLI that predates it. Read by nothing that runs.
+   */
+  platformContracts: z
+    .object({ offers: z.array(z.string()).max(PEER_CALLS_MAX).optional(), uses: z.array(z.string()).max(PEER_CALLS_MAX).optional() })
+    .strict()
+    .optional(),
   /** DECLARED provisioner intent (#455): the target verticals this manager provisions
    *  tenants of (package.json `substrat.provisions`). A request, never a grant — the
    *  tenant-provisioner capability stays a staff-flipped registry flag; this feeds the

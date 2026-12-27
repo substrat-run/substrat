@@ -90,6 +90,7 @@ import {
   replacementDependenciesOf,
   foldProtocolContracts,
   PLATFORM_PROTOCOL_CONTRACTS,
+  parseContractName,
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
@@ -808,6 +809,9 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
         contract, operations: [...operations], permissions: [...permissions],
         ...(copied ? { copied: [...copied] } : {}), ...(events ? { events: [...events] } : {}),
       })),
+      // D-89 (Q5): the apps the module names in `peers`, by slug, so the read of the old spellings can see
+      // them. Sent on every module, empty when it names none: an absent field is what marks an older CLI.
+      peerApps: [...new Set((manifest.peers ?? []).map((p) => p.vertical))],
     })),
     envSpec: spec,
     // #1232: the same import that yields the permission surface already holds every
@@ -2556,7 +2560,11 @@ export function oldDependencySpellings(
 export function checkedProtocolContracts(
   opts: Pick<PushOptions, 'offers' | 'uses' | 'provides' | 'requires'>,
   warn: (message: string) => void = console.warn,
-): { provides: readonly unknown[] | undefined; requires: readonly unknown[] | undefined } {
+): {
+  provides: readonly unknown[] | undefined;
+  requires: readonly unknown[] | undefined;
+  platformContracts?: { offers?: string[]; uses?: string[] };
+} {
   const folded = foldProtocolContracts(opts);
   if (folded.problems.length > 0) {
     throw new Error(`package.json \`substrat.offers\`/\`substrat.uses\` cannot be carried:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`);
@@ -2572,7 +2580,19 @@ export function checkedProtocolContracts(
         `  Write instead: "${field}": ${JSON.stringify(replaceable.map(contractOf))}, and drop ${replaceable.map((c) => `'${c}'`).join(', ')} from \`substrat.${old}\`.`,
     );
   }
-  return { provides: folded.provides as readonly unknown[] | undefined, requires: folded.requires as readonly unknown[] | undefined };
+  // D-89 (Q5): the contracts as written, recorded beside the folded lists whenever those hold a protocol
+  // capability, so the read of the old spellings can tell the two spellings apart. Omitted otherwise.
+  const protocol = new Set(Object.values(PLATFORM_PROTOCOL_CONTRACTS).map((p) => p.capability));
+  const holdsProtocol = [folded.provides, folded.requires].some((l) => Array.isArray(l) && l.some((c) => typeof c === 'string' && protocol.has(c)));
+  const written = (raw: unknown): string[] =>
+    Array.isArray(raw) ? raw.flatMap((r) => (typeof r === 'string' ? (parseContractName(r)?.canonical ?? []) : [])) : [];
+  const offers = written(opts.offers);
+  const uses = written(opts.uses);
+  return {
+    provides: folded.provides as readonly unknown[] | undefined,
+    requires: folded.requires as readonly unknown[] | undefined,
+    ...(holdsProtocol ? { platformContracts: { ...(offers.length > 0 ? { offers } : {}), ...(uses.length > 0 ? { uses } : {}) } } : {}),
+  };
 }
 
 export async function push(opts: PushOptions): Promise<PushedRelease> {
@@ -2884,6 +2904,7 @@ export async function buildRelease(
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
     ...(capabilities.provides ? { provides: capabilities.provides } : {}),
     ...(capabilities.requires ? { requires: capabilities.requires } : {}),
+    ...(capabilities.platformContracts ? { platformContracts: capabilities.platformContracts } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),

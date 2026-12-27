@@ -33,6 +33,8 @@ describe('the wording', () => {
     expect(refusal).toContain("'todo.item-added' from 'todo'");
     expect(refusal).toContain('events.uses');
     expect(oldSpellingRefusal({})).toBeNull();
+    // A module's peers and a protocol capability are read and named, never refused by the switch.
+    expect(oldSpellingRefusal({ modules: [{ peerApps: ['todo'] }], requires: ['oidc-issuer'], platformContracts: {} })).toBeNull();
   });
 
   it('suggests no dependency for a people master no call names, and says why, as the CLI does', () => {
@@ -135,15 +137,25 @@ describe('the read', () => {
       digests: { manifest: 'm', permission: 'p', migration: 'g' },
       ...extra,
     });
+  const mod = (extra: object) => ({ id: '@acme/desk', permissions: [], ...extra });
   const manifests: Record<string, string> = {
-    old: stored({ calls: ['todo'], people: { master: 'todo' } }),
-    clean: stored({ calls: ['todo'], dependencies: [{ app: 'todo' }] }),
+    old: stored({ calls: ['todo'], people: { master: 'todo' }, modules: [mod({ peerApps: [] })] }),
+    clean: stored({
+      calls: ['todo'], dependencies: [{ app: 'todo' }], modules: [mod({ peerApps: [] })],
+      requires: ['oidc-issuer'], platformContracts: { uses: ['@substrat/oidc-issuer@1'] },
+    }),
+    // The serving side's peers and a capability still written the old way, from a current CLI.
+    serving: stored({ modules: [mod({ peerApps: ['todo'] })], requires: ['oidc-issuer'], platformContracts: {} }),
+    // A CLI from before the record: neither can be told for it.
+    legacy: stored({ modules: [mod({})], requires: ['oidc-issuer'] }),
   };
   const scope = (id: string, vertical: string, verticalVersionId: string) => ({ id, verticalVersionId, vertical, servingRef: null, tenantId: ulid() });
   const admin = {
     listVerticals: async () => [{ slug: 'desk' }, { slug: 'crm' }],
     listScopes: async (_a: unknown, f: { vertical: string }) =>
-      f.vertical === 'desk' ? [scope('s1', 'desk', 'old'), scope('s2', 'desk', 'old'), scope('s3', 'desk', 'clean')] : [scope('s4', 'crm', 'gone')],
+      f.vertical === 'desk'
+        ? [scope('s1', 'desk', 'old'), scope('s2', 'desk', 'old'), scope('s3', 'desk', 'clean')]
+        : [scope('s4', 'crm', 'gone'), scope('s5', 'crm', 'serving'), scope('s6', 'crm', 'legacy')],
     verticalServing: async () => null,
     versionManifest: async (_a: unknown, _v: string, id: string) => manifests[id] ?? null,
     getVersion: async (_a: unknown, id: string) => ({ id, version: `1.0.${id}` }),
@@ -152,14 +164,20 @@ describe('the read', () => {
   it('lists each running version once, with its installs and the spellings it still writes, and counts what it cannot read apart', async () => {
     const read = await readOldSpellings(admin, actor);
     expect(read.complete).toBe(true);
-    expect(read.covers).toContain('delegations');
-    expect(read.notCovered.join(' ')).toContain('oidc-issuer');
-    expect(read.installs).toBe(4);
-    expect(read.withOldSpelling).toBe(2);
+    expect(read.covers).toEqual(['calls', 'people', 'imports', 'delegations', 'peers', 'capabilities']);
+    expect(read.notCovered).toEqual([]);
+    expect(read.installs).toBe(6);
+    expect(read.withOldSpelling).toBe(3);
     expect(read.unreadable).toBe(1);
     expect(read.running).toEqual([
       expect.objectContaining({ vertical: 'desk', versionId: 'old', installs: 2, spellings: [expect.objectContaining({ spelling: 'calls' }), expect.objectContaining({ spelling: 'people' })] }),
+      expect.objectContaining({
+        vertical: 'crm', versionId: 'serving', installs: 1,
+        spellings: [{ spelling: 'peers', detail: "'todo'" }, { spelling: 'capabilities', detail: "'oidc-issuer' in requires" }],
+      }),
     ]);
+    // The older CLI's version is named apart, so its absence from `running` is not read as clean.
+    expect(read.unread).toEqual([{ vertical: 'crm', versionId: 'legacy', version: '1.0.legacy', installs: 1, spellings: ['peers', 'capabilities'] }]);
   });
 });
 

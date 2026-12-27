@@ -9,10 +9,10 @@ describe.runIf(built)('push carries its loaded module permission declarations (#
       { id: 'helpdesk', ownerGrants: ['helpdesk:read'] },
     ]));
     expect(manifest.modules).toEqual([
-      // `connections` (#2732), `delegations` (#3161) and `offers` (D-89) on every module, empty when it declares none:
+      // `connections` (#2732), `delegations` (#3161), `offers` (D-89) and `peerApps` (D-89 Q5) on every module, empty when it declares none:
       // absent marks an older CLI.
-      { id: '@acme/engine-work', permissions: [{ key: 'engine-work:read', description: 'Read', holder: 'system' }], connections: [], delegations: [], offers: [] },
-      { id: 'helpdesk', permissions: [{ key: 'helpdesk:read', description: 'Read' }], ownerGrants: ['helpdesk:read'], connections: [], delegations: [], offers: [] },
+      { id: '@acme/engine-work', permissions: [{ key: 'engine-work:read', description: 'Read', holder: 'system' }], connections: [], delegations: [], offers: [], peerApps: [] },
+      { id: 'helpdesk', permissions: [{ key: 'helpdesk:read', description: 'Read' }], ownerGrants: ['helpdesk:read'], connections: [], delegations: [], offers: [], peerApps: [] },
     ]);
     expect(manifest.registry.permissions.map(({ key, declaredBy }) => ({ key, declaredBy }))).toEqual([
       { key: 'engine-work:read', declaredBy: ['@acme/engine-work'] },
