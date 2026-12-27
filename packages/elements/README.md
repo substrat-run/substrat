@@ -22,6 +22,11 @@ element's attributes or slots.
   Awesome's translation registry by the table's `lang` (`registerEntityTableLabels('sv', {…})`),
   reusing the words Web Awesome already has (`columns`, `rowsPerPage`, …); the same `lang`
   formats its numbers and dates.
+- **`<sub-entity-detail>`** (import `@substrat-run/elements/entity-detail`, not the root) — one
+  record's read view: its fields as label/value pairs in the table's kinds and formatting, its related
+  lists as embedded tables, and the table's `RowAction`s on it. Loading, not found, not allowed and
+  failed read as four different things; a link goes through the one safe-address rule. `EntityDetailModel`
+  is its logic with no DOM.
 - **`<sub-kanban>`** — cards in columns, moved between states by drag or keyboard. The card
   lifts and tilts as it is picked up, a gap opens where it will land and the others slide
   aside; columns the lifecycle refuses (`canDrop`) dim and say so; WIP limits warn, or refuse

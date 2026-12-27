@@ -123,6 +123,8 @@ import {
   platformHostBuildState,
   RELAY_CALLER_HEADER,
   substratError,
+  tenantAddress,
+  withoutEdgeHeaders,
   toProblem,
   typedHostRefusal,
   type ErrorCode,
@@ -415,6 +417,7 @@ async function passThrough(
  */
 async function relay(request: Request, hostname: string, env: Env): Promise<Response> {
   const forwarded = new Request(request, { redirect: 'manual' });
+  withoutEdgeHeaders(forwarded.headers);
   forwarded.headers.delete(RELAY_CALLER_HEADER);
   const policy = env.OUTBOUND_POLICY;
   if (!env.RELAY || !policy?.slug || !policy.scope) {
@@ -426,6 +429,20 @@ async function relay(request: Request, hostname: string, env: Env): Promise<Resp
   );
   const gateway = env.RELAY;
   return passThrough((r) => gateway.fetch(r), forwarded, hostname, env);
+}
+
+/**
+ * The request as the router is to count it. A call over this binding is counted by the address
+ * it carries, so the edge's headers come off and the address is the tenant the router dispatched
+ * the script for (`tenantAddress`): one count per calling tenant at the destination. A call with
+ * no tenant in its policy carries no address.
+ */
+async function countedAsCaller(request: Request, env: Env): Promise<Request> {
+  const counted = new Request(request);
+  withoutEdgeHeaders(counted.headers, { keepForwardedOrigin: true });
+  const tenant = env.OUTBOUND_POLICY?.tenant;
+  if (tenant) counted.headers.set('cf-connecting-ip', await tenantAddress(tenant));
+  return counted;
 }
 
 /** The host a `Location` points at, resolved against the request it answers; `''` when unparseable. */
@@ -1558,7 +1575,7 @@ const fence = {
       // caller cannot forge the tenant it lands as. Policy never applies here — the
       // router's own resolution + the destination vertical's auth are the gate.
       meter(env, hostname, 'platform');
-      return passThrough((r) => env.ROUTER.fetch(r), request, hostname, env);
+      return passThrough((r) => env.ROUTER.fetch(r), await countedAsCaller(request, env), hostname, env);
     }
     if (hostname.toLowerCase() === relayHost(env)) {
       // The platform's own relay (#981), on a different zone from the tenant apps. The

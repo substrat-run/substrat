@@ -861,6 +861,18 @@ export class EntityTableModel<T, S extends string = string> {
 export const actionsIn = <T>(actions: readonly RowAction<T>[], view: string | null, bulk = false): RowAction<T>[] =>
   actions.filter((a) => (!a.views || view === null || a.views.includes(view)) && (!bulk || a.bulk));
 
+const INLINE_ACTIONS = 2;
+
+/**
+ * Which actions stay on the row and which go to its "More" menu: any that say `menu` go there and
+ * the rest stay; with none saying so, up to two stay and a longer list keeps its first.
+ */
+export function splitActions<T>(actions: readonly RowAction<T>[]): { inline: RowAction<T>[]; more: RowAction<T>[] } {
+  const chosen = actions.some((a) => a.menu);
+  const inline = chosen ? actions.filter((a) => !a.menu) : actions.length <= INLINE_ACTIONS ? [...actions] : actions.slice(0, 1);
+  return { inline, more: actions.filter((a) => !inline.includes(a)) };
+}
+
 /**
  * Which columns a person has chosen to see, and in what order, by column key. Kept apart from
  * the query: it changes nothing the server is asked, so it is not in the URL either. The

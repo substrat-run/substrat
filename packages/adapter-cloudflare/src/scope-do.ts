@@ -538,6 +538,11 @@ import {
   type ServeCallOptions,
   ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
+  KEPT_COPY_KEY,
+  KEPT_COPY_MAX_TRIES,
+  KEPT_COPY_MS,
+  keptCopyDueAt,
+  type KeptCopyTimer,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
   SCOPE_CLASS_KEY,
@@ -898,6 +903,7 @@ import {
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
+import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
@@ -1998,6 +2004,11 @@ const OWED_ERASURES_KEY = 'owed-erasures';
  * bookmark from before it is refused (`rewindToBookmark`), on every door into the scope.
  */
 const LAST_ERASURE_KEY = 'last-erasure-at';
+/**
+ * The time from which THIS object holds the scope, written by a move's last load step and by nothing else (`rewind-moved.ts`).
+ * In key-value storage, so no dump brings another object's value along; absent where the scope was never moved here.
+ */
+const HELD_SINCE_KEY = 'held-since';
 /**
  * #37: the subjects this scope redacted lately, one key each (`<prefix><at>:<subject>`), written in the erasure's own
  * transaction by a direct erasure and an owed pass alike, and kept `ERASURE_LOG_WINDOW_MS`. Every load owes them all
@@ -5153,10 +5164,13 @@ function scopeClass(
     }
 
     migrationBookmarks(limit = 20): { bookmark: string; takenAt: string; pending: string[] }[] {
+      // A moved scope lists only the points taken since it was moved here: the door refuses the rest.
+      const heldSince = this.ctx.storage.kv.get<string>(HELD_SINCE_KEY) ?? '';
       return this.sql
         .exec(
           `SELECT bookmark, taken_at, pending FROM _substrat_migration_bookmarks
-            ORDER BY taken_at DESC LIMIT ?`,
+            WHERE taken_at >= ? ORDER BY taken_at DESC LIMIT ?`,
+          heldSince,
           limit,
         )
         .toArray()
@@ -5189,6 +5203,11 @@ function scopeClass(
       const row = this.sql
         .exec('SELECT taken_at FROM _substrat_migration_bookmarks WHERE bookmark = ?', bookmark)
         .toArray()[0] as { taken_at: string } | undefined;
+      // A moved scope has no rewind points from before the move: the old storage's are not this object's, `force` or not.
+      const heldSince = this.ctx.storage.kv.get<string>(HELD_SINCE_KEY) ?? null;
+      if (rewindCrossesMove({ heldSince, takenAt: row?.taken_at ?? null, now: Date.now() })) {
+        throw new Error(`${REWIND_REFUSED}${rewindMovedRefusalText(heldSince!)}`);
+      }
       // #37: never across an erasure this scope made or owes, whoever calls and whatever `force` says.
       // A raw bookmark (no row, only `force` admits it) has no known time, so any erasure refuses it.
       if (
@@ -15307,7 +15326,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
             repair,
             directory,
             stageId,
@@ -15567,7 +15586,7 @@ function scopeClass(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
       { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText }: ImportDumpOptions,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -15575,6 +15594,8 @@ function scopeClass(
       // #2450: the staged rows are in, so the stage goes, with the load: a load refused or
       // rolled back after this keeps it, for a retry of the same commit.
       if (stageId !== undefined) this.dropStage();
+      // A move's last step: from now this object holds the scope, and the rewind points of the storage it came from are not its own.
+      if (movedPeerCap !== undefined) this.ctx.storage.kv.put(HELD_SINCE_KEY, new Date().toISOString());
       // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
       // not this one, so it is never carried over. #2016: what stays is THIS store's own —
       // the platform's word when the load carries it (a copy into a fresh scope records its
@@ -16423,6 +16444,7 @@ function scopeClass(
               ...(state.provisionedFor !== undefined ? { provisionedFor: state.provisionedFor as TenantId } : {}),
               // Read off the step that closes, as the move asks every step the same: no stored state changes.
               ...(carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+              ...(movedPeerCap !== undefined ? { movedPeerCap } : {}),
             },
             undefined,
             undefined,
@@ -17437,6 +17459,7 @@ function scopeClass(
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
+      this.ctx.storage.kv.delete(KEPT_COPY_KEY);
       this.ctx.storage.kv.delete(FACET_ROLLBACK_KEY);
       this.noteRouteMoved('object', by);
       // A rollback registered to run on this scope's wakes is done, whoever moved the route.
@@ -17489,6 +17512,7 @@ function scopeClass(
       }
       // The facet serves the scope now: its rows are the scope's, no copy left behind.
       this.ctx.storage.kv.delete(FACET_COPY_KEY);
+      this.ctx.storage.kv.delete(KEPT_COPY_KEY);
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(1012, 'the scope moved; reconnect');
@@ -17733,9 +17757,12 @@ function scopeClass(
      * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
      * this scope's own work, so a scope not mid-rollback pays one key read.
      */
-    private async routeSealedRollback(): Promise<'none' | 'not-sealed' | 'held' | 'routed' | { refused: RouteBackRefusal }> {
+    private async routeSealedRollback(
+      /** The copy mark, when the caller has read it this turn already (the wake shares it with `keptCopyOnWake`). */
+      marked?: string | null,
+    ): Promise<'none' | 'not-sealed' | 'held' | 'routed' | { refused: RouteBackRefusal }> {
       const kv = this.ctx.storage.kv;
-      const scopeId = kv.get<string>(OBJECT_COPY_KEY);
+      const scopeId = marked === undefined ? kv.get<string>(OBJECT_COPY_KEY) : marked;
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return 'none';
       if (this.carriedAwayCopy || this.loadInPieces) return 'none';
@@ -18065,6 +18092,114 @@ function scopeClass(
     noteFacetCopy(scopeId: string): void {
       this.assertObjectForm('noteFacetCopy');
       this.ctx.storage.kv.put(FACET_COPY_KEY, scopeId);
+      // A copy marked anew is in use: a timer an earlier copy left starts again when this one is left.
+      this.ctx.storage.kv.delete(KEPT_COPY_KEY);
+    }
+
+    /** How long a copy may be left unserved before this object's wake wipes it (`facetMoveWake.keptCopyMs`). */
+    private get keptCopyMs(): number {
+      return facetMoveWake.keptCopyMs ?? KEPT_COPY_MS;
+    }
+
+    /**
+     * Start the timer on a copy left unserved (`KEPT_COPY_KEY`), once, and arm this object's alarm for its end:
+     * a copy no move and no rollback will continue is wiped once it has been left for the window. Asked by a
+     * wipe that could not run, by the platform's call that kept its copy for a next run (`noteKeptCopy`), and
+     * by the wake that finds a copy left with no timer (one left before the timer existed). Nothing is written
+     * where no copy is marked.
+     */
+    private async armKeptCopy(
+      side: KeptCopyTimer['side'],
+      /** A run left the copy (`noteKeptCopy`, a run's own wipe that could not run): a stopped timer starts over. A wake never passes it. */
+      byRun = false,
+    ): Promise<void> {
+      const kv = this.ctx.storage.kv;
+      if (!kv.get<string>(side === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY)) return;
+      let timer = kv.get<KeptCopyTimer>(KEPT_COPY_KEY);
+      if (!timer || timer.side !== side || (byRun && timer.stopped)) {
+        timer = { side, since: Date.now(), tries: 0 };
+        kv.put(KEPT_COPY_KEY, timer);
+      }
+      if (!timer.stopped) await this.armAlarmBy(keptCopyDueAt(timer, this.keptCopyMs));
+    }
+
+    /**
+     * The platform's move or rollback stopped and kept its copy for a next run to continue: the copy's timer
+     * starts, so it does not outlive the window if no run comes. A copy a run continues meanwhile is in use,
+     * and the wake leaves it (`keptCopyOnWake`).
+     */
+    async noteKeptCopy(): Promise<void> {
+      this.assertObjectForm('noteKeptCopy');
+      const kv = this.ctx.storage.kv;
+      if (kv.get<string>(OBJECT_COPY_KEY)) await this.armKeptCopy('object', true);
+      else if (kv.get<string>(FACET_COPY_KEY)) await this.armKeptCopy('facet', true);
+    }
+
+    /**
+     * A copy marked here on this wake (`side`): wiped once it has been left for the window, by the same wipe a
+     * withdrawal, an erasure and a deletion use, which decides under the scope's transition claim from what
+     * serves the scope at that moment: never the side that serves it, never a copy the facet is sealed toward
+     * (that one becomes the scope: the route moves back instead), and never while another move, rollback,
+     * erasure or deletion holds the claim. A rollback registered on this scope's wakes and not stopped is the
+     * copy's owner, and is left to it. A wipe that cannot run is tried again after a growing wait, up to
+     * `KEPT_COPY_MAX_TRIES`, each try one line in the log; then it stops and says so, and the copy waits for a
+     * move, a rollback, an erasure or a deletion. Only a scope with a copy marked pays any of this.
+     */
+    private async keptCopyOnWake(side: KeptCopyTimer['side']): Promise<void> {
+      const kv = this.ctx.storage.kv;
+      const scope = kv.get<string>(side === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY);
+      // Routed to, or wiped, on this wake already.
+      if (!scope) return;
+      if (side === 'object') {
+        const request = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+        if (request && !request.stopped) return;
+      }
+      const timer = kv.get<KeptCopyTimer>(KEPT_COPY_KEY);
+      if (!timer || timer.side !== side) return this.armKeptCopy(side);
+      if (timer.stopped) return;
+      const due = keptCopyDueAt(timer, this.keptCopyMs);
+      if (Date.now() < due) return this.armAlarmBy(due);
+      let why: string;
+      try {
+        const wipe = side === 'facet' ? await this.wipeFacetCopy({ timed: true }) : await this.wipeObjectCopy({ preempt: false, timed: true });
+        if (wipe.wiped || wipe.reason === 'none' || wipe.reason === 'serving') {
+          const mine = kv.get<KeptCopyTimer>(KEPT_COPY_KEY)?.since === timer.since;
+          if (wipe.wiped || !kv.get<string>(side === 'facet' ? FACET_COPY_KEY : OBJECT_COPY_KEY)) {
+            // Wiped, or the mark went with the route (a copy the facet was sealed toward is the scope's now).
+            if (mine) kv.delete(KEPT_COPY_KEY);
+            if (wipe.wiped) console.log('substrat: kept-copy-wiped', { scopeId: scope, side, leftMs: Date.now() - timer.since });
+            return;
+          }
+          if (wipe.reason === 'none') {
+            // Still marked, no facet class bound: the timer is kept, no try is counted and nothing is armed. The next wake
+            // asks again (no claim is taken before the class is found missing), so the copy has its limit once it is bound.
+            // Said once: the timer notes it.
+            if (!timer.unbound) {
+              if (mine) kv.put(KEPT_COPY_KEY, { ...timer, unbound: true } satisfies KeptCopyTimer);
+              console.warn('substrat: kept-copy-not-wiped', { scopeId: scope, side, why: 'none' });
+            }
+            return;
+          }
+          // Still marked and the side that serves, or a facet sealed toward a load here that is not whole: asking again on
+          // every wake would take a claim and ask the facet each time. Kept stopped, said once; a route moved back clears
+          // the mark and the timer, and a run that leaves the copy starts it over.
+          if (mine) kv.put(KEPT_COPY_KEY, { ...timer, stopped: true } satisfies KeptCopyTimer);
+          console.warn('substrat: kept-copy-not-wiped', { scopeId: scope, side, why: wipe.reason });
+          return;
+        }
+        why = wipe.reason;
+      } catch (err) {
+        why = err instanceof Error ? err.message : String(err);
+      }
+      const tries = timer.tries + 1;
+      const next: KeptCopyTimer = { side, since: timer.since, tries, triedAt: Date.now(), ...(tries >= KEPT_COPY_MAX_TRIES ? { stopped: true as const } : {}) };
+      kv.put(KEPT_COPY_KEY, next);
+      if (next.stopped) {
+        console.error('substrat: kept-copy-wipe-stopped', { scopeId: scope, side, tries, why });
+        return;
+      }
+      console.warn('substrat: kept-copy-wipe-later', { scopeId: scope, side, tries, why, retryInMs: keptCopyDueAt(next, this.keptCopyMs) - Date.now() });
+      await this.armAlarmBy(keptCopyDueAt(next, this.keptCopyMs));
     }
 
     /**
@@ -18077,8 +18212,27 @@ function scopeClass(
      * the scope, and will either route to its copy or leave it marked), `changed` (the facet moved while
      * it was read). The mark stays on everything but a wipe and the route.
      */
-    async wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
+    async wipeFacetCopy(
+      /** `timed`: the copy's own timer asks (`keptCopyOnWake`), which arms its next try itself. */
+      opts: { timed?: boolean } = {},
+    ): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
       this.assertObjectForm('wipeFacetCopy');
+      try {
+        const out = await this.wipeFacetCopyNow(opts.timed === true);
+        // Left unserved: its timer starts, so the copy does not outlive the window if nothing comes back for it.
+        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('facet', true);
+        return out;
+      } catch (err) {
+        if (!opts.timed) await this.armKeptCopy('facet', true).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    private async wipeFacetCopyNow(
+      /** The timer's wipe of a registered move that cannot run here: its paused copy's capture and stage end first,
+       *  under the claim, as an erasure's do, so the move copies from the start if it runs again. */
+      endPaused = false,
+    ): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
       const scopeId = this.ctx.storage.kv.get<string>(FACET_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return { wiped: false, reason: 'none' };
@@ -18086,6 +18240,14 @@ function scopeClass(
       const claimed = await this.claimScopeTransition(claim, 'supervised');
       if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
       try {
+        if (endPaused) {
+          const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+          if (held?.copy && (await this.scopeClassHere()) === 'object') {
+            await this.endPausedCopy(held.scopeId, held.copy);
+            const { copy: _ended, progressAt: _clock, ...rest } = held;
+            await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+          }
+        }
         return await this.wipeFacetCopyUnder(claimed.fence);
       } finally {
         await this.releaseScopeTransition(claim);
@@ -18109,6 +18271,7 @@ function scopeClass(
       );
       if (!wiped) return { wiped: false, reason: 'changed' };
       this.ctx.storage.kv.delete(FACET_COPY_KEY);
+      this.ctx.storage.kv.delete(KEPT_COPY_KEY);
       return { wiped: true };
     }
 
@@ -18116,6 +18279,8 @@ function scopeClass(
     noteObjectCopy(scopeId: string): void {
       this.assertObjectForm('noteObjectCopy');
       this.ctx.storage.kv.put(OBJECT_COPY_KEY, scopeId);
+      // A new run copies here: a timer an earlier copy left starts over once this run, too, leaves it.
+      this.ctx.storage.kv.delete(KEPT_COPY_KEY);
     }
 
     /**
@@ -18164,16 +18329,32 @@ function scopeClass(
      * the scope), `changed` (this object moved while it was read). The mark stays on everything but a wipe
      * and the route.
      */
-    async wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
+    async wipeObjectCopy(
+      /** `preempt` (default): take a wake's rollback claim at once, as a failing rollback does for its own copy; the
+       *  copy's timer never does, and waits for every live claim. `timed`: the timer asks, and arms its next try itself. */
+      opts: { preempt?: boolean; timed?: boolean } = {},
+    ): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
       this.assertObjectForm('wipeObjectCopy');
+      try {
+        const out = await this.wipeObjectCopyNow(opts.preempt ?? true);
+        // Left unserved: its timer starts, so the copy does not outlive the window if nothing comes back for it.
+        if (!out.wiped && (out.reason === 'held' || out.reason === 'changed') && !opts.timed) await this.armKeptCopy('object', true);
+        return out;
+      } catch (err) {
+        if (!opts.timed) await this.armKeptCopy('object', true).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    private async wipeObjectCopyNow(preempt: boolean): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }> {
       const kv = this.ctx.storage.kv;
       const scopeId = kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return { wiped: false, reason: 'none' };
       const claim = ulid();
       // A rollback's claim: admitted only while the facet serves the scope. A wake running a rollback by
-      // wakes is taken over at once; the platform's own call and a move are waited for.
-      const claimed = await this.claimScopeTransition(claim, 'object', SCOPE_TRANSITION_LEASE_MS, { preempt: true });
+      // wakes is taken over at once (`preempt`); the platform's own call and a move are waited for.
+      const claimed = await this.claimScopeTransition(claim, 'object', SCOPE_TRANSITION_LEASE_MS, { preempt });
       if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
       let routed = false;
       try {
@@ -18223,6 +18404,7 @@ function scopeClass(
       if (progress) await facet.endDumpCapture(progress.copy.copyId).catch(() => undefined);
       kv.delete(FACET_ROLLBACK_KEY);
       kv.delete(OBJECT_COPY_KEY);
+      kv.delete(KEPT_COPY_KEY);
       return 'wiped';
     }
 
@@ -18372,14 +18554,29 @@ function scopeClass(
     private async facetMoveOnWake(): Promise<boolean> {
       if ((await this.scopeClassHere()) === 'supervised') {
         await this.recordSealedMove();
-        await this.routeSealedRollback();
+        // Read once for both: the sealed rollback's route and the left copy's timer.
+        const objectCopy = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY) ?? null;
+        await this.routeSealedRollback(objectCopy);
         await this.facetRollbackOnWake();
+        if (objectCopy !== null) await this.keptCopyOnWake('object');
         return true;
       }
+      // One read for the registered move, both copy marks and a rollback request: no storage call beyond the one the move's wake made.
+      const read = await this.ctx.storage.get<FacetMoveRegistration | FacetRollbackRequest | string>([FACET_MOVE_KEY, FACET_COPY_KEY, OBJECT_COPY_KEY, FACET_ROLLBACK_REQUEST_KEY]);
       // A rollback by wakes found while this object serves the scope again is done, whoever moved the
-      // route back (an older adapter's route-back does not know the record).
-      this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
-      const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      // route back (an older adapter's route-back does not know the record). Deleted only when there, so an idle wake writes nothing.
+      if (read.has(FACET_ROLLBACK_REQUEST_KEY)) this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
+      const registration = read.get(FACET_MOVE_KEY) as FacetMoveRegistration | undefined;
+      // A copy in the facet that no move will continue (none registered, it stopped, or it cannot run here: the
+      // switch off, no tenant) has a time limit.
+      if (read.has(FACET_COPY_KEY) && (!registration || registration.stopped || !this.facetMoveRunnable())) await this.keptCopyOnWake('facet');
+      // A rollback copy's mark while this object serves: the route back clears it, so it should not be here. This
+      // object's rows are the scope's, never wiped: said once, and only the mark goes.
+      if (read.has(OBJECT_COPY_KEY)) {
+        console.error('substrat: kept-copy-mark-on-serving-side', { scopeId: read.get(OBJECT_COPY_KEY), side: 'object' });
+        this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
+        if (this.ctx.storage.kv.get<KeptCopyTimer>(KEPT_COPY_KEY)?.side === 'object') this.ctx.storage.kv.delete(KEPT_COPY_KEY);
+      }
       // A move that stopped by itself waits for a person: nothing is armed for it.
       if (!registration || registration.stopped) return false;
       const runnable = this.facetMoveRunnable();

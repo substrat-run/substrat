@@ -4,6 +4,7 @@ import { downloadAppExport } from '../lib/export-download';
 import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
 import {
   boundScopesSummary,
+  dataLeftWords,
   hasBoundScopes,
   isRetireArmed,
   looksStrandedByRename,
@@ -243,9 +244,9 @@ export function BoundScopes({
         setRefusal(result.failure?.message ?? null);
       } else if (result.failure) {
         const who = scopes.find((s) => s.id === result.failure!.scopeId)?.slug ?? result.failure.scopeId;
-        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired. ` : ''}Stopped at ${who}: ${result.failure.message}`);
+        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)} ` : ''}Stopped at ${who}: ${result.failure.message}`);
       } else {
-        setNotice(`${plural(result.retired.length, 'install')} retired.`);
+        setNotice(`${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)}`);
         closeDialog();
       }
     } catch (e) {
