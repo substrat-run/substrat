@@ -244,11 +244,12 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
         throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt, readOldestAt })}`.slice(0, 500));
       }
       if (oldestAt === null) {
-        // A clear decided from a read (`readOldestAt`, the row's `oldest_at` as read) removes a row of the
-        // same stamp only if it still holds what was read: a newer note in the same millisecond, which a
-        // note writes over the row at an equal stamp, stays. A clear without it removes any row up to its stamp.
+        // A clear decided from a read (`readOldestAt`, the row's `oldest_at` as read; `script`, the row's
+        // script as read) removes a row of the same stamp only if it still holds what was read: a newer note
+        // in the same millisecond, which a note writes over the row at an equal stamp, stays. A clear without
+        // it removes any row up to its stamp.
         if (readOldestAt === undefined) this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp);
-        else this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND (stamp < ? OR (stamp = ? AND oldest_at = ?))`, scopeId, stamp, stamp, readOldestAt);
+        else this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND (stamp < ? OR (stamp = ? AND oldest_at = ? AND script = ?))`, scopeId, stamp, stamp, readOldestAt, script);
         // No row left is cleared, whether this removed it or an earlier clear did; a row left is a later note's.
         const left = this.ctx.storage.sql.exec(`SELECT 1 FROM scope_due WHERE scope_id = ?`, scopeId).toArray().length;
         return left === 0 ? 'cleared' : 'stale';
