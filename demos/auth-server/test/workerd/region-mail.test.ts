@@ -63,6 +63,7 @@ describe('mail in a region that offers none', () => {
 
   it('a failed send never changes the answer: an unverified account and an unknown address get the same one, from every route that sends', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('unreachable'); });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const i = await issuer(false);
     const signUp = await i.post('/sign-up/email', { email: 'new@reset.test', password: 'a-long-password-1', name: 'New' });
     expect(signUp.status, await signUp.clone().text()).toBe(200);
@@ -82,6 +83,10 @@ describe('mail in a region that offers none', () => {
       expect(account.status, route).toBe(200);
       expect(unknown, route).toEqual(account);
     }
+    // A verification mail that failed without showing in the answer is still told to the operator, with its reason and no address.
+    const lines = warned.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('verification mail not sent'));
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    expect(lines.join('\n')).not.toContain('reset.test');
   });
   it('a signed-in person resending to their own address is told when the send fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('unreachable'); });
