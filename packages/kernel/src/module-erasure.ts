@@ -587,10 +587,10 @@ const NOT_TEXT_TYPE = /\b(INT|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT2|INT
  * The events the kernel writes about a file: one added or removed, an upload link minted, redeemed or
  * revoked, and a download link minted or revoked. One about a file names it (its name, size, content
  * hash) and its uploader; one about a link names its minter or revoker, and an upload link may name the
- * file it was minted for. Each names the record it is on, and the erasure leaves them as they are
- * (`attachmentEvents`).
+ * file it was minted for. Each names the record it is on. One classified to the person is emptied by
+ * the erasure; the erasure leaves every other as it is (`attachmentEvents`).
  */
-const FILE_EVENT_TYPES = [
+export const FILE_EVENT_TYPES: readonly string[] = [
   ATTACHMENT_ADDED,
   ATTACHMENT_REMOVED,
   ATTACHMENT_UPLOAD_LINK_MINTED,
@@ -598,7 +598,7 @@ const FILE_EVENT_TYPES = [
   ATTACHMENT_UPLOAD_LINK_REVOKED,
   ATTACHMENT_DOWNLOAD_LINK_MINTED,
   ATTACHMENT_DOWNLOAD_LINK_REVOKED,
-] as const;
+];
 
 /** Where each file event's payload names a person: the uploader, a link's minter, a link's revoker. */
 const FILE_EVENT_PEOPLE = ['$.attachment.createdBy', '$.mintedBy', '$.revokedBy'] as const;
@@ -695,8 +695,10 @@ function fileEventsOf(
     const [row] = sql.query<{ n: number }>(
       `SELECT COUNT(*) AS n FROM _substrat_outbox
         WHERE type IN (${types}) AND payload IS NOT NULL
-          AND (${[...reached.map((r) => r.where), ...people].join(' OR ')})`,
-      [...FILE_EVENT_TYPES, ...reached.flatMap((r) => r.params), ...FILE_EVENT_PEOPLE.map(() => subjectId)],
+          AND (${[...reached.map((r) => r.where), ...people].join(' OR ')})
+          -- One classified to the person is emptied by this erasure, so it is not kept: never both.
+          AND NOT (COALESCE(subject_id, '') = ? AND pii_class != 'none')`,
+      [...FILE_EVENT_TYPES, ...reached.flatMap((r) => r.params), ...FILE_EVENT_PEOPLE.map(() => subjectId), subjectId],
     );
     return Number(row?.n ?? 0);
   } catch {

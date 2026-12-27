@@ -129,6 +129,12 @@ export const encodeLifecycles = defineLifecycles(
 });
 ```
 
+`job.run-ended` names a person when the run does: the subject the run was started with, or the
+person who started a process. A job an operation starts names nobody. A named run's end is emptied
+when that person is erased. **An event erased before it is delivered reaches the consumer without a
+payload**, so a strict parse throws and the delivery is dead-lettered, and the events after it are
+still delivered.
+
 The consumer asks the way an operation does, with the event type where the operation's name
 goes: `assertTransition(lc, 'episode', row.status, 'job.run-ended')`. `lint:lifecycle-writes`
 therefore holds a consumer's state write to the same question as an operation's.

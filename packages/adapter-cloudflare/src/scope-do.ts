@@ -131,6 +131,8 @@ import {
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
+  actingPersonOf,
+  fileEventClassified,
   moduleErasurePlan,
   type ModuleErasurePlan,
   redactSubjectScopeText,
@@ -19561,6 +19563,9 @@ function scopeClass(
           full.payload === undefined ? null : JSON.stringify(full.payload),
         );
       };
+      // A kernel-written file event names its record's subject, or the person who acted (file-event-subject.ts).
+      const kernelWrite = (event: DomainEventInput): void =>
+        writeEvent(fileEventClassified({ sql: doSpineSql(this.sql), plans: () => this.erasurePlansRun() }, event, systemActor ? null : actingPersonOf(subject)), 'kernel');
       // #2192: the call's invocation id, one reader for `ctx.log` and `ctx.requestId` — through
       // the DO, not `this` inside the literal below, which is the context.
       const requestIdNow = (): string | null => this.invocationId ?? delivery?.invocationId ?? null;
@@ -19928,7 +19933,7 @@ function scopeClass(
           ...(checker !== this.checker
             ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
             : {}),
-          emit: (event) => writeEvent(event, 'kernel'),
+          emit: kernelWrite,
           isOperation: (name) => this.operations.has(name),
           assertWrites,
           minted,
@@ -19970,7 +19975,7 @@ function scopeClass(
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
           now: at,
           check: runCheck,
-          emit: (event) => writeEvent(event, 'kernel'),
+          emit: kernelWrite,
           assertWrites,
           minted,
           targetOf: (entityType) => {
@@ -19985,7 +19990,7 @@ function scopeClass(
           sql: doSpineSql(sql),
           relations,
           now: at,
-          emit: (event) => writeEvent(event, 'kernel'),
+          emit: kernelWrite,
           assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
           // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
@@ -20000,7 +20005,7 @@ function scopeClass(
           plans: statePlans,
           now: at,
           check: runCheck,
-          emit: (event) => writeEvent(event, 'kernel'),
+          emit: kernelWrite,
           assertWrites,
         }),
         ...createTrashedReads({
@@ -20044,7 +20049,7 @@ function scopeClass(
           return sealTo({ keyId: row.key_id, publicKey: row.public_key }, plaintext);
         },
       };
-      kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
+      kernelEmitters.set(ctxRef, kernelWrite);
       if (outside) markOutsideMembers(ctxRef, outside, () => this.permissionSourceIsRemote());
       // K-85: the fence a kernel read handed this context asks (the attachment search).
       registerContextFence(ctxRef, {

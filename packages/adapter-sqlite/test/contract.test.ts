@@ -41,6 +41,7 @@ import {
   uploadLinkReplayContractSuite,
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
+  fileEventSubjectContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -996,6 +997,9 @@ containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
 
 // #2501: a scope's attachment bytes, from the upload to the storage gauge.
 attachmentBytesContractSuite('adapter-sqlite', attachmentHostFixture);
+
+// A kernel-written file event's subject: the record's person, else the person who acted.
+fileEventSubjectContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // #1575: attachment text — extraction, the FTS5 index and the search gate on node SQLite.
 attachmentTextContractSuite('adapter-sqlite', async (options = {}) => {
