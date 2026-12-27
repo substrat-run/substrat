@@ -510,6 +510,26 @@ describe("the bytes a connection's answer carried", () => {
     expect(await answered(chunked(['abcd', 'efgh']), async (r) => { const rd = r.body!.getReader(); await rd.read(); await rd.cancel('enough'); })).toEqual([[4]]);
   });
 
+  it('holds nothing ahead of a slow app, and an app that stops reading cancels the host', async () => {
+    let pulled = 0;
+    const cancelled: unknown[] = [];
+    const upstream = () => new Response(new ReadableStream<Uint8Array>({
+      pull(c) { pulled += 1; c.enqueue(new Uint8Array(1024)); },
+      cancel(reason) { cancelled.push(reason); },
+    }, { highWaterMark: 0 }));
+    const counted = await answered(upstream, async (r) => {
+      const rd = r.body!.getReader();
+      await rd.read();
+      // The app is slow: nothing reads for a while, and the host is not read ahead of it.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pulled).toBeLessThanOrEqual(3);
+      await rd.cancel('enough');
+    });
+    expect(cancelled).toEqual(['enough']);
+    expect(counted.length).toBe(1);
+    expect(counted[0]![0]).toBeLessThanOrEqual(3 * 1024);
+  });
+
   it('writes nothing for an answer with no body, or for one never read', async () => {
     expect(await answered(() => new Response(null, { status: 204 }), (r) => r.text())).toEqual([]);
     expect(await answered(chunked(['abc']), async () => {})).toEqual([]);

@@ -59,6 +59,34 @@ describe('cf observability publicReads (D-86)', () => {
   });
 });
 
+describe("the egress dataset's byte points are not requests (#4315)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the dataset through one allow-list of verdicts, and 'connection-bytes' is not on it", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: string }) => {
+      asked.push(init.body ?? '');
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }));
+    const reader = createCfObservabilityReader({ accountId: 'a', apiToken: 't', egressDataset: 'eg' });
+    await reader.publicReads!({ tenantId: '01TENANT', hours: 6 });
+    expect(asked.length).toBeGreaterThan(0);
+    for (const sql of asked) {
+      expect(sql).not.toContain('connection');
+      expect(sql).toContain(`(blob2 = 'public-read' OR blob2 = 'capped' OR blob2 = 'budget')`);
+    }
+  });
+
+  it('is the only code that queries the egress dataset', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../src/cf-observability.ts', import.meta.url), 'utf8');
+    // Every use of the dataset's name is a call of the one reader, which allow-lists its verdicts.
+    const uses = source.split('\n').filter((l) => l.includes('opts.egressDataset!'));
+    expect(uses.length).toBeGreaterThan(0);
+    expect(uses.every((l) => l.includes('queryPublicReads('))).toBe(true);
+  });
+});
+
 describe("publicReads adds a container's reads from its pass box's egress lines (D-86)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
