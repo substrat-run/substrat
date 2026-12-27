@@ -3,6 +3,8 @@
  * built and not yet installed. What the review says is `@substrat-run/ui`'s (`install-review.ts`).
  */
 import type { ShownReview } from '@substrat-run/ui/wa';
+import { followedBuild, followRemembered, type FollowedAt, type FollowedBuild } from './followed-build.js';
+import type { FollowReleaseOptions, ReleaseProgress } from './release-follow.js';
 
 /** The plane's answer to an install. `confirm` is sent back as it came once the person agrees. */
 export type InstallAnswer =
@@ -56,3 +58,39 @@ export function rememberedBuilt(store: KeyStore | null, project: string): BuiltV
 		return null;
 	}
 }
+
+/** What a build for one place needs of the studio's API: the press, and the read of an accepted build. */
+export interface BuildCalls {
+	buildRelease(version: string): Promise<
+		| { release: { id: string; admission: string; version?: string } }
+		| { accepted: { buildId: string; slug: string } }
+	>;
+	releaseProgress(buildId: string, slug: string): Promise<ReleaseProgress>;
+}
+
+/** Told where the build is, and the follow's own clock and waits (a test hands it small ones). */
+export type FollowTools = Pick<FollowReleaseOptions<unknown>, 'onState' | 'now' | 'sleep' | 'followMs' | 'signal'>;
+
+/**
+ * Build `version` of the base and wait for it: the build the plane accepted is followed to its
+ * version and remembered while it is, so a page opened again picks it up (`resumeBuild`). A refused
+ * or failed build throws with the plane's sentence.
+ */
+export async function buildForPlace(calls: BuildCalls, at: FollowedAt, version: string, tools: FollowTools = {}): Promise<BuiltVersion> {
+	const started = await calls.buildRelease(version);
+	if ('release' in started) return { id: started.release.id, version };
+	const now = tools.now ?? Date.now;
+	return builtOf(await followAccepted(calls, at, { ...started.accepted, acceptedAt: now() }, tools), version);
+}
+
+/** The build this page was following when it went away, followed on to its version; null when there is none. */
+export async function resumeBuild(calls: BuildCalls, at: FollowedAt, tools: FollowTools = {}): Promise<BuiltVersion | null> {
+	const build = followedBuild(at, (tools.now ?? Date.now)());
+	return build ? builtOf(await followAccepted(calls, at, build, tools), '') : null;
+}
+
+const followAccepted = (calls: BuildCalls, at: FollowedAt, build: FollowedBuild, tools: FollowTools) =>
+	followRemembered(at, build, { ...tools, read: () => calls.releaseProgress(build.buildId, build.slug), acceptedAt: build.acceptedAt } as FollowReleaseOptions<{ id: string; admission: string; version?: string }>);
+
+/** The version the person named, or, for a build followed after a reload, the one the plane published. */
+const builtOf = (release: { id: string; version?: string }, named: string): BuiltVersion => ({ id: release.id, version: named || release.version || release.id });

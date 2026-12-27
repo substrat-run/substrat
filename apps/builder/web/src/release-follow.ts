@@ -1,6 +1,5 @@
 /**
- * Following a release the plane accepted (#2951, D-66). With the builder's `STUDIO_ASYNC_BUILD` on,
- * **Build release** is answered 202 with the build's id as soon as the build is accepted, and the
+ * Following a release the plane accepted (#2951, D-66). **Build release** is answered 202 with the build's id as soon as the build is accepted, and the
  * studio reads its progress until it is published or refused, rather than holding one request open
  * for the whole build. The cadence and bounds are the CLI's (`substrat push --async-build`), and the
  * answer is the one a waited-for release gives: the version, or the sentence it was refused with.
@@ -12,7 +11,7 @@ import { ApiError } from './api.js';
  * published build became: the version, for **Build release**; the slot the worker bound it to, for
  * Run (`POST /api/preview/follow/:buildId`).
  */
-export type ReleaseProgress<T = { id: string; admission: string }> =
+export type ReleaseProgress<T = { id: string; admission: string; version?: string }> =
 	| { state: 'building'; buildId: string }
 	| { state: 'publishing'; buildId: string }
 	/** A production-data Run's copy is still running (#2450): the next read continues it. */
@@ -49,7 +48,7 @@ const transient = (e: unknown): boolean => !(e instanceof ApiError) || e.status 
  * build failed, with the refusal when a read is refused, and with a sentence of its own when the
  * build is not published within the bound or the plane cannot be read.
  */
-export async function followRelease<T = { id: string; admission: string }>(buildId: string, opts: FollowReleaseOptions<T>): Promise<T> {
+export async function followRelease<T = { id: string; admission: string; version?: string }>(buildId: string, opts: FollowReleaseOptions<T>): Promise<T> {
 	const now = opts.now ?? Date.now;
 	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 	const deadline = (opts.acceptedAt ?? now()) + (opts.followMs ?? RELEASE_FOLLOW_MS);
