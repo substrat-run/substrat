@@ -4298,8 +4298,8 @@ export function jobSlotCalls(
   stub: Pick<ScopeStubRpc, 'jobPassSlot' | 'jobSlotsRelease'>,
 ): Pick<JobRunStore, 'passSlot' | 'releaseSlots'> {
   return {
-    passSlot: (moduleId, job, runId, max) => orAbsentOnOlderCallee(() => stub.jobPassSlot(moduleId, job, runId, max), null),
-    releaseSlots: (moduleId, job, max) => orAbsentOnOlderCallee(() => stub.jobSlotsRelease(moduleId, job, max), 0),
+    passSlot: (moduleId, job, runId, max) => orAbsentOnOlderCallee('jobPassSlot', () => stub.jobPassSlot(moduleId, job, runId, max), null),
+    releaseSlots: (moduleId, job, max) => orAbsentOnOlderCallee('jobSlotsRelease', () => stub.jobSlotsRelease(moduleId, job, max), 0),
   };
 }
 
