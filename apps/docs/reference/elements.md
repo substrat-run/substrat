@@ -654,6 +654,65 @@ puts what it chooses into a type's label.
 - **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.
 - `ActivityModel` (`/activity-model`) is its logic with no DOM.
 
+## `<sub-chart>` and `<sub-stat-tile>`
+
+A bar or line chart of one or more series, and a tile for one number with how it moved. Both are drawn
+here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
+
+Import `@substrat-run/elements/chart` and `@substrat-run/elements/stat-tile`. Neither is exported from the
+package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 197.1 KiB minified
+(48.0 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
+included; the chart's own logic, `/chart-model`, is 4.4 KiB (1.9 KiB gzipped).
+
+**The platform has no read that aggregates.** There is no model-declared group-by or sum a page can call:
+a paged list carries a count (`X-Total-Count`) and nothing more. The app computes the series in its own
+operation, behind its own permission check, over its own tables with `ctx.sql`, and the element takes that
+read as a function:
+
+```ts
+// An app's operation: the check first, then the aggregate.
+'order/by-month': async (ctx, input) => {
+  assertAllowed(await ctx.check('order:read'));
+  const rows = ctx.sql.query<{ month: string; total: string }>(`SELECT month, total FROM order_totals ORDER BY month`);
+  return { series: [{ label: 'Revenue', points: rows.map((r) => ({ x: r.month, value: r.total })) }] };
+},
+```
+
+```js
+const chart = document.querySelector('sub-chart');
+chart.heading = 'Revenue by month';
+chart.kind = 'bar'; // or 'line'
+chart.format = 'money'; chart.currency = 'USD';
+chart.source = { load: () => api.post('/api/orders/by-month', {}) }; // { series: [{ label, points: [{ x, value }] }] }
+
+const tile = document.querySelector('sub-stat-tile');
+Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'down', deltaLabel: 'since last week' });
+// or: tile.source = { load: () => api.post('/api/tickets/open', {}) }   // { value, delta? }
+```
+
+- **The same numbers without seeing the chart.** The chart is an image with a text alternative, followed
+  by a real table of every point; "Show as table" shows it to everyone. A tile is plain text, number first.
+- **Numbers are strings.** Values are decimal strings (money included) and are printed from the string through
+  `Intl.NumberFormat`, never from a float. `Number()` is used only to put a value at a position on the page,
+  so a drawing is approximate and the number shown is exact. A value that is not a decimal is a gap, drawn as
+  none and printed "—".
+- **Colour is never the only difference.** Series take the theme's brand and neutral tokens, so light, dark
+  and forced colours follow the theme (`--sub-series-1` … `--sub-series-6` override them), each at 4:1 or
+  more against the surface in light and dark. Success, warning and danger are not used for series, since they
+  mean something elsewhere. Each series also has its own dash (lines) or pattern (bars), its own mark, and a
+  legend entry.
+- **Limits.** At most `max-series` (6) series and `max-points` (60) categories are drawn. Past that the chart is
+  not drawn, says how many there are, and the table has all of them; nothing is dropped silently.
+- **Edge cases.** No series, or none with a value, is "No data." and no axes. One point is a labelled bar or
+  mark. Negative values hang below a zero baseline, and the axis always includes zero. A gap breaks a line.
+- **A tile's trend** is an arrow and a word, never colour alone. Up is not always good, so with no `good`
+  (`up` or `down`) it only says "up" or "down" in a neutral colour; with it, it also says "better" or
+  "worse", and only then is it coloured.
+- **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data and says so.
+- **Not here:** a donut. The issue names one; it is not built.
+- **Words.** `labels` or `registerChartLabels('sv', {…})` and `registerStatTileLabels`.
+- `chart-model` has the read, the limits, the layout and the trend with no DOM.
+
 ## `<sub-kanban>`
 
 <ElementDemo name="kanban" />
@@ -908,6 +967,9 @@ import '@substrat-run/elements/user-menu';
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
 | `/activity` | `<sub-activity>` |
 | `/activity-model` | `ActivityModel`, the timeline page read and the rows it draws, with no element |
+| `/chart` | `<sub-chart>` |
+| `/chart-model` | The chart's read, limits, layout, table and the tile's trend, with no element |
+| `/stat-tile` | `<sub-stat-tile>` |
 | `/attachments` | `<sub-attachments>` |
 | `/attachments-model` | `AttachmentsModel`, the upload queue and the preview list behind it, with no element |
 | `/date-input` | `<sub-date-input>` |

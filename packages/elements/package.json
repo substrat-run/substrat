@@ -41,6 +41,18 @@
       "types": "./dist/activity-model.d.ts",
       "default": "./dist/activity-model.js"
     },
+    "./chart": {
+      "types": "./dist/chart.d.ts",
+      "default": "./dist/chart.js"
+    },
+    "./chart-model": {
+      "types": "./dist/chart-model.d.ts",
+      "default": "./dist/chart-model.js"
+    },
+    "./stat-tile": {
+      "types": "./dist/stat-tile.d.ts",
+      "default": "./dist/stat-tile.js"
+    },
     "./attachments": {
       "types": "./dist/attachments.d.ts",
       "default": "./dist/attachments.js"

@@ -30,6 +30,10 @@ element's attributes or slots.
   newest first: what happened, when and by whom. The app's own read is a function; a name appears only
   through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
   with no DOM.
+- **`<sub-chart>`** and **`<sub-stat-tile>`** (import `@substrat-run/elements/chart`, `/stat-tile`, not the
+  root) — a bar or line chart and a number tile, drawn without a charting library. The app's own aggregate
+  is a function; values stay decimal strings; the same numbers are always a table; series differ by more
+  than colour; a chart past its limits says so instead of dropping points.
 - **`<sub-attachments>`** (import `@substrat-run/elements/attachments`, not the root) — one record's
   files: list, upload through a link the app mints, preview for a fixed list of safe types, remove.
   The app's list route and mint operation are given as functions; hiding a control is a courtesy and
