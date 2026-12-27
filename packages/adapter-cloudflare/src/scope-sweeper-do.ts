@@ -634,6 +634,8 @@ export function defineScopeSweeperDO<Env>(
           config.onPass?.(report, this.env);
           return report;
         } catch (err) {
+          // A pass that ends in an error sleeps no further than the gap, whatever it proposed before.
+          this.#netSleepAt = null;
           const outcome = { error: err instanceof Error ? err.message : String(err) };
           config.onPass?.(outcome, this.env);
           return outcome;
@@ -645,14 +647,16 @@ export function defineScopeSweeperDO<Env>(
         this.#pass = null;
         // Gap, not rate — and only while there is anything to sweep: the alarm
         // lapses on an empty roster, and `noteScope` restarts the loop.
+        // The roster first: no await may come between the wake check below and the alarm it decides.
+        const rostered = (await this.#rosterSize()) > 0;
         // A wake while the pass ran (a scope noted) cancels the sleep the pass decided before it.
         const sleep = this.#woken === woken ? this.#netSleepAt : null;
         this.#netSleepAt = null;
-        if ((await this.#rosterSize()) > 0) {
+        if (rostered) {
           const now = Date.now();
           const gap = now + config.intervalMs;
-          // K-69 (`sleepToNet`): to the earliest mark, at least the gap and at most the net's interval.
-          const at = sleep === null ? gap : Math.min(Math.max(gap, sleep), now + (config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS));
+          // K-69 (`sleepToNet`): to the earliest mark, at most the net's interval, and never sooner than the gap.
+          const at = sleep === null ? gap : Math.max(gap, Math.min(sleep, now + (config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS)));
           await this.ctx.storage.setAlarm(at);
           if (at > gap) {
             const under = sweepSleepUnderOf(config.versionId?.(this.env) ?? null, this.env);

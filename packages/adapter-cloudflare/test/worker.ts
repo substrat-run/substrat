@@ -1527,6 +1527,8 @@ export interface SweepNetTestState {
   version: string | null;
   answers: Record<string, SweepNetAnswer>;
   visits: Record<string, number>;
+  /** Set to make the next pass's `onPass` throw once. */
+  onPassThrows?: boolean;
   /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
@@ -1553,6 +1555,13 @@ const netSweeperConfig = (timing: { intervalMs: number; netIntervalMs: number; s
   ...timing,
   schedulePulse: () => sweepNetTest().pulse !== false,
   scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  // A pass's report hook that throws once when asked (`onPassThrows`): the pass then ends in an error outcome.
+  onPass: (outcome) => {
+    if (sweepNetTest().onPassThrows && !('error' in outcome)) {
+      sweepNetTest().onPassThrows = false;
+      throw new Error('the report hook threw');
+    }
+  },
   pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {

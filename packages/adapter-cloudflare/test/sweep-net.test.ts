@@ -47,7 +47,7 @@ const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) 
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], scriptPulse: true, carries: true, refuse: 0, perReport: 1000, attempts: [] });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], scriptPulse: true, carries: true, refuse: 0, perReport: 1000, attempts: [], onPassThrows: false });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
@@ -540,6 +540,14 @@ describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet
     expect(await alarmOf(again)).toBeGreaterThan(Date.now() + SLEEP_NET_TEST_GAP_MS);
     await again.ensureArmed();
     expect(await alarmOf(again)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  it('a pass that ends in an error keeps the gap, though every scope holds a mark', async () => {
+    const sweeper = sleeperOf();
+    await noted(sweeper);
+    sweepNetTest().onPassThrows = true;
+    expect(await sweeper.sweepNow()).toEqual({ error: 'the report hook threw' });
+    expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
   });
 
   /** A pass whose visit to `s` waits until `release` is called: the fake host awaits the drain answer. */
