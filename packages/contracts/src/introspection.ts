@@ -478,6 +478,7 @@ export const CAPTURE_REFUSALS = {
   gone: 'the copy\'s capture of this scope is gone (it ended, expired or a load replaced the store); start the copy again',
   schemaMoved: 'the scope\'s schema changed while it was copied (a migration ran, or a table was rebuilt); start the copy again',
   expressionIndex: 'a table with a unique index on an expression cannot be copied while it takes writes; copy it at a quiet moment',
+  followBound: 'the copy\'s capture logged more rows than a copy following it may hold, so it ended; copy the scope frozen',
 } as const;
 
 export const scopeDumpChange =scopeDumpPageTable.extend({ deleted: z.array(z.number().int()) });
@@ -493,6 +494,21 @@ export const scopeDumpChanges = z.object({
   tables: z.array(scopeDumpChange),
   final: z.boolean(),
   revision: z.string().min(1).nullable(),
+  /**
+   * The batch was asked with `follow` and the capture follows: it stays open after a `final` batch and is never cut.
+   * Absent on a batch asked with `follow`: the source predates it, so its `final` ended the capture.
+   */
+  followed: z.literal(true).optional(),
+  /**
+   * Asked with `counts`: the rows a dump of the store moves, per table, read in the same turn as `revision`, so they
+   * are the store's at that revision (a scope class move compares them with its load's before it holds the calls).
+   */
+  counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
+  /**
+   * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
+   * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
+   */
+  sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 

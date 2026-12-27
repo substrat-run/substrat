@@ -290,7 +290,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : 'paged');
+        phases.push(progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.loading ? 'loading' : 'paged');
         // The facet serves the scope whole until the rollback cuts over.
         expect(await count(routed, t, s)).toBe(3);
         // A load begun and not finished serves nothing: a caller still addressing the object form is refused
@@ -301,7 +301,8 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         }
       }
     }
-    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases[0]).toBe('paged');
+    expect(phases).toContain('caught up');
     expect(phases.at(-1)).toBe('loaded');
     expect(phases.filter((p) => p === 'loading').length).toBeGreaterThan(3);
     expect(partial).toBe(true);

@@ -247,8 +247,9 @@ yielded nothing can say so rather than look like a search with no match. The job
 the upload, so a file is not searchable in the same breath it lands. On a hosted app,
 the scope sweeper drives it when its `runJobs` option is on, which it is not by default: the sweeper
 the platform supplies to an app that exports none leaves it off. A scope with an event-driven
-schedule (`due: 'event'`) also runs its jobs from its own alarm, once a pass has reached it: the
-platform turns that on for every app it uploads. Files uploaded before a scope had
+schedule (`due: 'event'`) also runs its jobs from its own alarm, once a pass has reached it. Under the
+sweeper the platform supplies today, the scope's provision and every reconcile count as that first
+pass, so it need not wait for one. The platform turns this on for every app it uploads. Files uploaded before a scope had
 extraction are queued by the same driver, once per scope, a batch at a time.
 
 Unlike `ctx.search`, this search **does** check permission. It works out which files the
@@ -279,7 +280,9 @@ This keeps the read operation as the source of both data and permission decision
 polling and focus revalidation as a recovery path: a socket can disconnect, a feed can be
 bounded, and a frame is a hint rather than a durable consumer delivery. A socket also closes
 with code `1012` when the platform moves the scope to where it runs next: open a new one, which
-reaches the scope there, and re-read what the screen shows. The pure SQLite
+reaches the scope there, and re-read what the screen shows. A request made during a move's last
+steps is not refused for it: the scope holds its calls at its door for those steps, two seconds by
+default and never more than ten, and a held call then goes on. The pure SQLite
 host has no live surface; the shared route answers `501` with `x-substrat-live: poll`.
 
 Three feed shapes serve different audiences:
