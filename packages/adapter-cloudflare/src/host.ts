@@ -3137,6 +3137,8 @@ interface ScopeStubRpc {
     executors: readonly OutboxSubscriber[],
     due?: boolean,
   ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }>;
+  /** #3540 (c): the pass has recorded what the alarm deleted up to `upTo` rows in all; only that part is removed. */
+  acknowledgeOutboxPruneReport(upTo: number): Promise<void>;
   /** #3540 (c): the prune handed to the scope's own alarm, or done here where the scope refuses it. */
   takeOutboxPruneHandOff(
     versionId: string,
@@ -3752,6 +3754,11 @@ export interface EventDrainDelegation {
     /** The retention `drainedBefore` was cut with (`outboxRetentionDays`), for a scope that is handed its prune. */
     retentionDays?: number;
   }): Promise<number | null | { pruned: number; alarmPruned?: OutboxAlarmPruned }>;
+  /**
+   * #3540 (c): the pass has written its row for what the scope's alarm deleted, up to `upTo` rows in all. Optional: a
+   * far end without it keeps the report and answers it again, which is a repeat, never a loss.
+   */
+  acknowledgePruneReport?(args: { tenantId: TenantId; scopeId: ScopeId; vertical: string; upTo: number }): Promise<void>;
 }
 
 export interface CloudflareScopeHostOptions {
@@ -6766,6 +6773,11 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async pruneDrainedEventsReportingLocal(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
     return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due);
+  }
+
+  /** #3540 (c): `acknowledgeOutboxPruneReport` through the stub, for the deployment that holds the scope. */
+  async acknowledgeOutboxPruneReportLocal(scopeId: ScopeId, upTo: number): Promise<void> {
+    await this.scopeStub(scopeId).acknowledgeOutboxPruneReport(upTo);
   }
 
   /**
@@ -13366,7 +13378,20 @@ export class CloudflareScopeHost implements ScopeHost {
             drainedBefore: byAlarm.through,
             by: 'scope-alarm',
             at: byAlarm.at,
+            upTo: byAlarm.upTo,
           });
+          // Only now, with the row written, is the scope told what it may forget. A call that fails or is never heard
+          // (a deployment too old for it) leaves the report there, and the next visit answers it again: a repeat,
+          // recognisable by `at`, `drainedBefore` and `upTo`, never a loss.
+          try {
+            if (this.eventDrainDelegation && record.vertical) {
+              await this.eventDrainDelegation.acknowledgePruneReport?.({ tenantId, scopeId, vertical: record.vertical, upTo: byAlarm.upTo });
+            } else {
+              await this.scopeStub(scopeId).acknowledgeOutboxPruneReport(byAlarm.upTo);
+            }
+          } catch (err) {
+            console.error('substrat: the alarm prune report could not be acknowledged', { scopeId, err });
+          }
         }
         return pruned;
       },

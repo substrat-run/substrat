@@ -920,6 +920,8 @@ import {
   outboxPruneLeaseUntil,
   outboxPruneNextHour,
   outboxPruneReportAfter,
+  outboxPruneReportAcknowledged,
+  liveOutboxPruneState,
   outboxPruneWakeWanted,
   type OutboxPruneAlarmState,
   type OutboxPruneHandOff,
@@ -4893,7 +4895,7 @@ function scopeClass(
           if (held) {
             this.dropOutboxPruneHandOff();
             if (runtime !== 'facet') this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
-            alarmPruned = this.takeOutboxPruneReport();
+            alarmPruned = this.peekOutboxPruneReport();
           }
           const sql = this.switchSql();
           const n = pruneDrainedOutbox(sql, {
@@ -4908,22 +4910,49 @@ function scopeClass(
           return { n, alarmPruned };
         }),
       );
-      if (held) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      // What its alarm deleted stays until the pass acknowledges it: the state is kept as a marker that a visit has it to answer.
+      if (held) {
+        if (done.alarmPruned === undefined) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+        else await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 0, stopped: true } satisfies OutboxPruneAlarmState);
+      }
       return { pruned: done.n, ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }) };
     }
 
     /**
-     * (c): what this scope's alarm deleted since a visit of the pass last answered it, read and removed inside the
-     * caller's transaction. Undefined where it deleted nothing since, or a visit has answered it. A facet holds none.
+     * (c): what this scope's alarm deleted that the pass has not acknowledged, read inside the caller's transaction and
+     * left where it is: it goes only when the pass acknowledges what it recorded (`acknowledgeOutboxPruneReport`), so
+     * a visit whose answer was lost, or read by a control plane too old to record it, answers it again. A facet holds none.
      */
-    private takeOutboxPruneReport(): OutboxAlarmPruned | undefined {
+    private peekOutboxPruneReport(): OutboxAlarmPruned | undefined {
       if (runtime === 'facet') return undefined;
       const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
       if (report === undefined) return undefined;
-      this.ctx.storage.kv.delete(OUTBOX_PRUNE_REPORT_KEY);
       // A value that does not parse is dropped, never answered: the rows are in the lake either way.
       const parsed = outboxAlarmPruned.safeParse(report);
       return parsed.success ? parsed.data : undefined;
+    }
+
+    /**
+     * (c): the pass has written its row for the report it was answered, up to `upTo` rows deleted in all. Only that part
+     * is removed; what the alarm deleted since stays for the next visit, and an acknowledgement already applied changes
+     * nothing. A plain visit's marker goes with the last of it.
+     */
+    async acknowledgeOutboxPruneReport(upTo: number): Promise<void> {
+      if (runtime === 'facet' || !Number.isInteger(upTo) || upTo < 1) return;
+      const left = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+          if (report === undefined) return undefined;
+          const after = outboxPruneReportAcknowledged(report, upTo);
+          if (after === undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_REPORT_KEY);
+          else if (after !== report) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, after);
+          return after;
+        }),
+      );
+      if (left === undefined) {
+        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        if (state?.stopped) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      }
     }
 
     /**
@@ -4984,7 +5013,7 @@ function scopeClass(
       const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
       const alarmIn = await this.alarmPruneSubscribers();
       const now = Date.now();
-      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      let state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
       const passDigest = await outboxSubscriberDigest(passSubscribers);
       const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
       if (answer.state === 'overdue' && state) answer.lateDays = outboxPruneLateDays(state, now);
@@ -5037,7 +5066,7 @@ function scopeClass(
             };
           }
           this.dropOutboxPruneHandOff();
-          const alarmPruned = this.takeOutboxPruneReport();
+          const alarmPruned = this.peekOutboxPruneReport();
           const pruned = pruneDrainedOutbox(sql, passInput);
           return { pruned, compare, lapDays: this.noteOutboxPruneLap(sql, now), alarmPruned };
         }),
@@ -5095,7 +5124,7 @@ function scopeClass(
       const passDigest = await outboxSubscriberDigest(passSubscribers);
       const alarmIn = await this.alarmPruneSubscribers();
       const now = Date.now();
-      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      let state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
       const hourStart = scope.success ? outboxPruneHourStart(scope.data, now) : 0;
       // The lease the scope grants is its own clock's, capped by its next hour (`outboxPruneLeaseUntil`).
       const leaseUntil = outboxPruneLeaseUntil(hourStart, now, leaseMs);
@@ -5134,10 +5163,10 @@ function scopeClass(
               ? 0
               : pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
             this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now, retentionDays } satisfies OutboxPruneHandOff);
-            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned: this.takeOutboxPruneReport() };
+            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned: this.peekOutboxPruneReport() };
           }
           this.dropOutboxPruneHandOff();
-          const alarmPruned = this.takeOutboxPruneReport();
+          const alarmPruned = this.peekOutboxPruneReport();
           const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
           return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned };
         }),
@@ -5173,7 +5202,7 @@ function scopeClass(
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       let armed = false;
       try {
-        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        const state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
         if (!state || !scope.success) return;
         armed = true;
         const now = Date.now();

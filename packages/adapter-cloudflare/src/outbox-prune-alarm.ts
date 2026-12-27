@@ -5,7 +5,7 @@
  * prune really takes, in one transaction over the same rows. A plain prune visit forgets the state, so
  * switching compare off is the way back. It DELETES only under a hand-over the pass granted it
  * (`LAKE_PASS_NET=on`, below), by the retention the pass handed over with it, and what it deleted is kept in
- * the scope's own storage until the next visit the pass makes answers it (`OUTBOX_PRUNE_REPORT_KEY`).
+ * the scope's own storage until the pass acknowledges it (`OUTBOX_PRUNE_REPORT_KEY`).
  *
  * The alarm shares the scope's one alarm slot (`armAlarmBy`, earliest wins). Its work is not
  * time-critical, so it asks for a wake of its own only when nothing else is due within a day
@@ -33,6 +33,16 @@ export interface OutboxPruneAlarmState {
   unavailable?: string;
   /** (c): what the last run deleted, under the pass's hand-over; absent where it held none. */
   deleted?: number;
+  /**
+   * (c): a plain visit forgot the alarm prune but its report is not yet acknowledged: only the marker that a visit still
+   * has something to answer. The alarm does not run, and a compare or a hand-over reads it as no state.
+   */
+  stopped?: true;
+}
+
+/** The alarm prune's state as the alarm, a compare visit and a hand-over read it: a plain visit's marker is no state. */
+export function liveOutboxPruneState(state: OutboxPruneAlarmState | undefined): OutboxPruneAlarmState | undefined {
+  return state?.stopped ? undefined : state;
 }
 
 /**
@@ -87,29 +97,44 @@ export function outboxPruneWakeWanted(current: number | null, nowMs: number): bo
 export const OUTBOX_PRUNE_HANDOFF_KEY = 'substrat:outbox-prune-handoff';
 
 /**
- * (c): what the scope's alarm deleted since a visit of the pass last answered it, written in the same
- * transaction as the delete (synchronous key-value storage) and read and removed in the transaction of the visit
- * that answers it. Absent: the alarm deleted nothing since, or it has been answered. Nothing is ever sent for it:
- * an idle scope makes no call and no wake on its account.
+ * (c): what the scope's alarm deleted that the pass has not yet acknowledged, written in the same transaction as the
+ * delete (synchronous key-value storage). A visit of the pass answers it without removing it; the pass acknowledges
+ * what it recorded (`acknowledgeOutboxPruneReport`) and only then is that part removed. Absent: the alarm deleted
+ * nothing unacknowledged. Nothing is ever sent for it: an idle scope makes no call and no wake on its account.
  */
 export const OUTBOX_PRUNE_REPORT_KEY = 'substrat:outbox-prune-alarm-report';
 
 export interface OutboxPruneReport {
-  /** Rows deleted since the last answer, over every run of the alarm. */
+  /** Rows deleted and not yet acknowledged, over every run of the alarm. */
   count: number;
   /** The latest cutoff a run deleted up to. */
   through: string;
   /** When the last run that deleted did, by the scope's clock (ISO). */
   at: string;
+  /** Rows deleted in all, up to this report: `upTo - count` is what has been acknowledged. */
+  upTo: number;
 }
 
-/** The report after a run that deleted `deleted` rows up to `through`, added to what an earlier run left unanswered. */
+/** The report after a run that deleted `deleted` rows up to `through`, added to what an earlier run left unacknowledged. */
 export function outboxPruneReportAfter(before: OutboxPruneReport | undefined, deleted: number, through: string, at: string): OutboxPruneReport {
   return {
     count: (before?.count ?? 0) + deleted,
     through: before !== undefined && Date.parse(before.through) > Date.parse(through) ? before.through : through,
     at,
+    upTo: (before?.upTo ?? 0) + deleted,
   };
+}
+
+/**
+ * The report once the pass has acknowledged everything up to `upTo`. Only the acknowledged part goes: a run that deleted
+ * since leaves its rows for the next visit. An acknowledgement already applied changes nothing (the same one can arrive
+ * twice), and one naming more than was ever deleted is not believed.
+ */
+export function outboxPruneReportAcknowledged(report: OutboxPruneReport, upTo: number): OutboxPruneReport | undefined {
+  if (upTo > report.upTo) return report;
+  if (upTo <= report.upTo - report.count) return report;
+  if (upTo === report.upTo) return undefined;
+  return { ...report, count: report.upTo - upTo };
 }
 
 export interface OutboxPruneHandOff {

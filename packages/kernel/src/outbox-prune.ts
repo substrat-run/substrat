@@ -171,7 +171,7 @@ export type OutboxPruneSummary = z.infer<typeof outboxPruneSummary>;
 /**
  * #3540 (c): what a scope's own alarm deleted from its outbox under the pass's hand-over, since a visit of the pass last
  * answered it. The scope keeps it in its own storage, written in the delete's own transaction, and the next visit the pass
- * already makes answers it once and clears it: no call or wake is made for it. `through` is the cutoff the alarm deleted up to
+ * already makes answers it, and it is removed only when the pass acknowledges what it recorded: no call or wake is made for it. `through` is the cutoff the alarm deleted up to
  * (the latest of its runs), `at` when the last run deleted. The pass records it as an admin row of its own (`pruneEvents`, by
  * `scope-alarm`), beside the pass's own.
  */
@@ -179,6 +179,12 @@ export const outboxAlarmPruned = z.object({
   count: z.number().int().min(1),
   through: instant,
   at: instant,
+  /**
+   * How many rows the alarm has deleted in all, up to and including this report. A report is the part of that total
+   * not yet acknowledged, so the same report is recognisable when it is answered again, and an acknowledgement names
+   * exactly the part it saw (`upTo`), leaving whatever the alarm deleted since.
+   */
+  upTo: z.number().int().min(1),
 });
 export type OutboxAlarmPruned = z.infer<typeof outboxAlarmPruned>;
 
@@ -217,7 +223,7 @@ export const outboxPruneAlarmAnswer = z.object({
   lateDays: z.number().int().min(0).optional(),
   /** (c): whole days the scope's prune lap has stayed open after this visit; absent where none is open. */
   lapDays: z.number().int().min(0).optional(),
-  /** (c): what the scope's alarm deleted since a visit last answered it, reported once. */
+  /** (c): what the scope's alarm deleted that the pass has not acknowledged; a visit answers it again until it does. */
   alarmPruned: outboxAlarmPruned.optional(),
 });
 export type OutboxPruneAlarmAnswer = z.infer<typeof outboxPruneAlarmAnswer>;

@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost, type EventDrainDelegation } from './test-host.js';
@@ -155,7 +155,9 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
   const s = scopeId.parse(ulid());
   const through = '2026-09-01T00:00:00.000Z';
   const at = '2026-09-17T03:00:00.000Z';
-  let answer: number | { pruned: number; alarmPruned?: { count: number; through: string; at: string } } = 0;
+  let answer: number | { pruned: number; alarmPruned?: { count: number; through: string; at: string; upTo: number } } = 0;
+  const acknowledged: number[] = [];
+  let ackFails = false;
   const hostFor = () =>
     new CloudflareScopeHost({
       scope: env.SCOPE,
@@ -165,6 +167,10 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
         markDrained: async () => 0,
         redrain: async () => 0,
         prune: async () => answer as never,
+        acknowledgePruneReport: async (a) => {
+          if (ackFails) throw new Error('lost');
+          acknowledged.push(a.upTo);
+        },
       },
     });
   const rows = async () =>
@@ -183,9 +189,9 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
     await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(4);
     expect(await rows()).toEqual([{ pruned: 4, drainedBefore: input.drainedBefore }]);
 
-    answer = { pruned: 2, alarmPruned: { count: 7, through, at } };
+    answer = { pruned: 2, alarmPruned: { count: 7, through, at, upTo: 7 } };
     await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(2);
-    answer = { pruned: 0, alarmPruned: { count: 5, through, at } };
+    answer = { pruned: 0, alarmPruned: { count: 5, through, at, upTo: 12 } };
     await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
 
     const all = await rows();
@@ -193,9 +199,29 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
     expect(all).toEqual(
       expect.arrayContaining([
         { pruned: 2, drainedBefore: input.drainedBefore },
-        { pruned: 7, drainedBefore: through, by: 'scope-alarm', at },
-        { pruned: 5, drainedBefore: through, by: 'scope-alarm', at },
+        { pruned: 7, drainedBefore: through, by: 'scope-alarm', at, upTo: 7 },
+        { pruned: 5, drainedBefore: through, by: 'scope-alarm', at, upTo: 12 },
       ]),
     );
+    // Acknowledged once per report, after its row, naming what it saw; a plain count acknowledges nothing.
+    expect(acknowledged).toEqual([7, 12]);
+  });
+
+  it('keeps the report for the next visit when the acknowledgement is lost: the row is already written, and the repeat is the same row', async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    const before = (await rows()).length;
+    ackFails = true;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    answer = { pruned: 0, alarmPruned: { count: 3, through, at, upTo: 15 } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+    ackFails = false;
+    const repeats = (await rows()).slice(before);
+    // Two rows naming the same report, told apart from a second report by `at`, `drainedBefore` and `upTo`.
+    expect(repeats).toEqual([
+      { pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 },
+      { pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 },
+    ]);
+    vi.restoreAllMocks();
   });
 });

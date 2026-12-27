@@ -41,6 +41,7 @@ const suspend = deliver('suspended');
 interface HandOffScope {
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
   pruneDrainedEventsReporting(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }>;
+  acknowledgeOutboxPruneReport(upTo: number): Promise<void>;
   pruneDrainedEventsCompared(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }>;
   takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean, retentionDays?: number): Promise<OutboxPruneHandOffAnswer>;
 }
@@ -123,7 +124,7 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     // Its alarm has deleted this hour: the next take in it leaves the rows to the alarm a day on.
     await plantB0(s);
     // The take answers what its alarm deleted since (below), once; nothing else changes.
-    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, alarmPruned: { count: 1, through: expect.any(String), at: expect.any(String) } });
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, alarmPruned: { count: 1, through: expect.any(String), at: expect.any(String), upTo: 1 } });
     expect(await outbox(s)).toEqual(['A1', 'A2', 'B0', 'B2']);
   });
 
@@ -284,17 +285,17 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect([outboxPruneNextHour(before), outboxPruneNextHour(Date.now())]).toContain(state!.armedFor);
     // The lap opened two days ago by its record: the next hand-over says so.
     await runInDurableObject(scopeDo(s), (_i, st) => st.storage.kv.put(OUTBOX_PRUNE_LAP_KEY, Date.now() - 2 * DAY - 1000));
-    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, lapDays: 2, alarmPruned: { count: OUTBOX_PRUNE_BATCH, through: expect.any(String), at: expect.any(String) } });
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, lapDays: 2, alarmPruned: { count: OUTBOX_PRUNE_BATCH, through: expect.any(String), at: expect.any(String), upTo: OUTBOX_PRUNE_BATCH } });
   });
 });
 
 /**
  * The alarm's deletes are recorded outside the scope (#5544): kept in the scope's own storage in the delete's transaction
- * and answered once by the next visit the pass makes, whichever kind. It deletes by the retention the pass handed over, never a
+ * and answered by the next visit the pass makes, whichever kind, until the pass acknowledges what it recorded. It deletes by the retention the pass handed over, never a
  * shorter one, and where a delivery broker is bound only up to what it has acknowledged, on both delete paths.
  */
 describe("what the scope's alarm deleted is answered to the pass, and the alarm keeps the pass's retention and the broker's mark (#3540 c)", () => {
-  const reportOf = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.kv.get<{ count: number; through: string; at: string }>(OUTBOX_PRUNE_REPORT_KEY));
+  const reportOf = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.kv.get<{ count: number; through: string; at: string; upTo: number }>(OUTBOX_PRUNE_REPORT_KEY));
   /** A scope handed its prune, with `B0` and `B1` superseded by `B2`, taken without the call's own prune. */
   const handedScope = async () => {
     executors = [MAIL];
@@ -314,10 +315,34 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
     expect(kept.count).toBe(1);
     // Up to the cutoff the alarm deleted by: the retention it was handed, counted back from its own run.
     expect(Math.abs(Date.parse(kept.through) - (before - OUTBOX_RETENTION_DAYS * DAY))).toBeLessThan(60_000);
-    const answered = await take(s);
-    expect(answered).toEqual({ pruned: 0, handedOver: true, alarmPruned: kept });
+    // Answered without being removed: a visit whose answer is lost, or read by a control plane too old to record it, answers it again.
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, alarmPruned: kept });
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, alarmPruned: kept });
+    expect(await reportOf(s)).toEqual(kept);
+    // The acknowledgement removes exactly what it names, and one that arrives twice changes nothing.
+    await stub(s).acknowledgeOutboxPruneReport(kept.upTo);
+    await stub(s).acknowledgeOutboxPruneReport(kept.upTo);
     expect(await reportOf(s)).toBeUndefined();
     expect((await take(s)).alarmPruned).toBeUndefined();
+  });
+
+  it('removes only the part acknowledged when the alarm deleted again between the answer and the acknowledgement', async () => {
+    const s = await handedScope();
+    await runAlarmPrune(s);
+    const seen = (await take(s)).alarmPruned!;
+    await plantB0(s);
+    await runAlarmPrune(s);
+    const grown = (await reportOf(s))!;
+    expect(grown).toMatchObject({ count: seen.count + 1, upTo: seen.upTo + 1 });
+    await stub(s).acknowledgeOutboxPruneReport(seen.upTo);
+    const left = (await reportOf(s))!;
+    expect(left).toMatchObject({ count: 1, upTo: seen.upTo + 1, at: grown.at, through: grown.through });
+    // A repeat of the same acknowledgement takes no more of it; one naming more than was ever deleted is not believed.
+    await stub(s).acknowledgeOutboxPruneReport(seen.upTo);
+    await stub(s).acknowledgeOutboxPruneReport(seen.upTo + 50);
+    expect(await reportOf(s)).toEqual(left);
+    await stub(s).acknowledgeOutboxPruneReport(left.upTo);
+    expect(await reportOf(s)).toBeUndefined();
   });
 
   it("answers it to a plain visit too, which forgets the alarm's state, and to a compare visit, so turning the setting off loses no count", async () => {
@@ -327,10 +352,15 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
       expect((await reportOf(s))?.count, visit).toBe(1);
       if (visit === 'plain') {
         expect(await stub(s).pruneDrainedEventsReporting(retention(), 500, [MAIL], false), visit).toEqual({ pruned: 0, alarmPruned: expect.objectContaining({ count: 1 }) });
+        // What it forgot is the alarm; a marker stays so the next plain visit, with the setting off, still has the report to answer.
+        expect(await pruneState(s), visit).toEqual({ armedFor: 0, stopped: true });
+        expect(await stub(s).pruneDrainedEventsReporting(retention(), 500, [MAIL], false), visit).toEqual({ pruned: 0, alarmPruned: expect.objectContaining({ count: 1 }) });
+        await stub(s).acknowledgeOutboxPruneReport(1);
         expect(await pruneState(s), visit).toBeUndefined();
       } else {
         const answer = await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], false);
         expect(answer.alarm.alarmPruned, visit).toMatchObject({ count: 1 });
+        await stub(s).acknowledgeOutboxPruneReport(1);
       }
       expect(await reportOf(s), visit).toBeUndefined();
       // The visit took the prune back (the way from `on` to `compare` and to off): the alarm then deletes nothing.

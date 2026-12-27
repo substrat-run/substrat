@@ -3402,6 +3402,20 @@ export class VerticalClient {
   }
 
   /**
+   * (c): tells the scope its alarm's deletes up to `upTo` rows in all are recorded, so it may forget them. `false`: the
+   * deployment cannot take it (404, 501), and keeps the report to answer again.
+   */
+  async acknowledgeOutboxPruneReport(scopeId: ScopeId, upTo: number): Promise<boolean> {
+    try {
+      await this.postInternal<{ acknowledged: boolean }>('/internal/prune-report-ack', { scopeId, upTo }, 'prune-report-ack');
+      return true;
+    } catch (err) {
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return false;
+      throw err;
+    }
+  }
+
+  /**
    * #3540: `pruneDrainedEvents`, with the scope's alarm prune set beside it (`alarmCompare`). The prune is
    * the same call: a deployment older than the field strips it at its body parse and prunes as before,
    * answering no `alarm`, which reads as `undefined` here; one whose answer does not parse is `unreadable`.

@@ -4883,6 +4883,10 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       const plain = await client.pruneDrainedEventsReporting(a.scopeId, a.drainedBefore, a.limit, a.due);
       return plain ? withAlarmPruned(plain.pruned, plain.alarmPruned) : null;
     },
+    // (c) #3540: after the admin row for what a scope's alarm deleted is written, the scope may forget it.
+    acknowledgePruneReport: async (a) => {
+      await (await clientFor(a.tenantId, a.scopeId, a.vertical)).acknowledgeOutboxPruneReport(a.scopeId, a.upTo);
+    },
   };
 }
 

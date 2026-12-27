@@ -717,6 +717,8 @@ export interface VerticalScopeHost {
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
   /** #3540 (c): the same prune, also answering what the scope's own alarm deleted since a visit last answered it. */
   pruneDrainedEventsReportingLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: unknown }>;
+  /** (c): the pass recorded what the scope's alarm deleted, up to `upTo` rows in all; only that part is removed. */
+  acknowledgeOutboxPruneReportLocal?(scopeId: ScopeId, upTo: number): Promise<void>;
   /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
   pruneDrainedEventsComparedLocal?(
     scopeId: ScopeId,
@@ -2870,6 +2872,15 @@ export function mountPlatformSurface<Env extends object>(
     // (c): a visit that forgets the alarm prune's state answers what that alarm deleted, so the pass can record it.
     if (host.pruneDrainedEventsReportingLocal) return c.json(await host.pruneDrainedEventsReportingLocal(scope, body.drainedBefore, body.limit, body.due));
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
+  });
+  // (c): the pass's acknowledgement of what a scope's alarm deleted, sent after it wrote its row. Its own path, so a
+  // deployment older than it answers 404 rather than reading the body as a prune: the report then waits.
+  app.post('/internal/prune-report-ack', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf, upTo: z.number().int().min(1) }).parse(await c.req.json());
+    const host = deps.hostFor(c.env);
+    if (!host.acknowledgeOutboxPruneReportLocal) return refuseStatus(c, 501, 'this deployment cannot acknowledge a prune report — redeploy it');
+    await host.acknowledgeOutboxPruneReportLocal(body.scopeId, body.upTo);
+    return c.json({ acknowledged: true });
   });
   // The stamp's inverse. No audit here, as with the stamp: the platform's `redrainEvents`
   // is the door and writes the receipt, whichever deployment held the rows.

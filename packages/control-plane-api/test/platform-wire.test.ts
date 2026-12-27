@@ -380,6 +380,7 @@ describe('every call a client makes, resolved for a scope', () => {
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],
     pruneDrainedEventsReporting: [S, at, 5],
+    acknowledgeOutboxPruneReport: [S, 7],
     pruneDrainedEventsCompared: [S, at, 5],
     takeOutboxPruneHandOff: [S, { versionId: X, leaseMs: 5 }, at, 5],
     redrainEvents: [S, at],

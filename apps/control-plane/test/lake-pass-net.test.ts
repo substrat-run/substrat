@@ -83,6 +83,9 @@ const baseEnv = (settings: Record<string, unknown>) => ({
 });
 
 /** The pass, with every vertical's deployment answering its prune; the bodies it was sent, by scope. */
+/** A scope whose plain prune answers what its alarm deleted, and the acknowledgements the pass sent. */
+let reportFrom: { scope: string; report: Record<string, unknown> } | undefined;
+const acks: Record<string, unknown>[] = [];
 const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> | (() => Response) = { pruned: 0, handedOver: true }) => {
   const prunes = new Map<string, Record<string, unknown>[]>();
   const b = {
@@ -98,7 +101,12 @@ const pass = async (settings: Record<string, string>, handOffAnswer: Record<stri
             const body = (await request.json()) as Record<string, unknown>;
             prunes.set(body.scopeId as string, [...(prunes.get(body.scopeId as string) ?? []), body]);
             if (body.handOff) return typeof handOffAnswer === 'function' ? handOffAnswer() : Response.json(handOffAnswer);
+            if (body.scopeId === reportFrom?.scope) return Response.json({ pruned: 0, alarmPruned: reportFrom.report });
             return Response.json(body.alarmCompare ? { pruned: 3, alarm: { state: 'ran' } } : { pruned: 3 });
+          }
+          if (pathname === '/internal/prune-report-ack') {
+            acks.push((await request.json()) as Record<string, unknown>);
+            return Response.json({ acknowledged: true });
           }
           return new Response('not here', { status: 404 });
         },
@@ -283,4 +291,18 @@ it("is one pass of the drain object when the scope's ask and the pass's kick com
   expect(delegated).toBe(true);
   // Neither ran a drain in its caller: both joined the object's one pending pass, run from its alarm, one at a time.
   expect(ask.lakeBackstop).toEqual(expect.stringMatching(/^(coalesced|deferred)$/));
+});
+
+it("records what a scope's alarm deleted as its own admin row and acknowledges it only after, whatever the setting", async () => {
+  const report = { count: 4, through: '2026-09-01T00:00:00.000Z', at: '2026-09-17T03:00:00.000Z', upTo: 9 };
+  reportFrom = { scope: scopes.unselected, report };
+  acks.length = 0;
+  try {
+    await pass({});
+  } finally {
+    reportFrom = undefined;
+  }
+  expect(acks).toEqual([{ scopeId: scopes.unselected, upTo: 9 }]);
+  const rows = await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.auditLog(staff, { tenantId: tenant, scopeId: scopes.unselected, action: 'pruneEvents' });
+  expect(rows.map((r) => r.after)).toContainEqual({ pruned: 4, drainedBefore: report.through, by: 'scope-alarm', at: report.at, upTo: 9 });
 });
