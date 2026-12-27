@@ -17,6 +17,8 @@ import {
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   scopeDueOf,
+  scopeDueLate,
+  SCOPE_DUE_UNSETTLEABLE_AT,
   scopeScriptKey,
   unreachedRowFate,
   type PlatformRequestHandler,
@@ -142,6 +144,28 @@ describe('the note one drain asks for', () => {
     expect(scopeDueOf({ pending: 0, unreachable: true })).toBeUndefined();
     expect(scopeDueOf({ pending: 0, more: true })).toBeUndefined();
     expect(scopeDueOf({ pending: 1 })).toBeUndefined();
+  });
+
+  it('notes a scope holding an unsettleable intent as due since ever, so a net that asks only listed scopes still reports it', () => {
+    expect(scopeDueOf({ pending: 0, unsettleable: { count: 1 } })).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+    expect(scopeDueOf({ pending: 1, oldestPendingAt: '2026-12-26T08:00:00.000Z', unsettleable: { count: 1 } })).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+  });
+
+  it('sees a miss from the scope’s side: an intent past the grace that its last note did not cover', async () => {
+    const HOLD = Date.parse('2026-12-26T09:00:00.000Z');
+    const at = (iso: string) => Date.parse(iso);
+    const store = (noted?: number) => ({
+      get: async <T>(k: string) => (k === SCOPE_DUE_NOTED_KEY && noted !== undefined ? ({ oldestAt: noted, script: 's|v1' } as T) : undefined),
+    });
+    // No note: the index never listed it.
+    expect(await scopeDueLate(store(), '2026-12-26T07:00:00.000Z', HOLD)).toEqual({ listedAt: at('2026-12-26T07:00:00.000Z'), indexedAt: 'absent' });
+    // A note for a later intent: the index listed it later than it was due.
+    expect(await scopeDueLate(store(at('2026-12-26T08:00:00.000Z')), '2026-12-26T07:00:00.000Z', HOLD))
+      .toEqual({ listedAt: at('2026-12-26T07:00:00.000Z'), indexedAt: at('2026-12-26T08:00:00.000Z') });
+    // Covered by its note, young, or nothing listed: not late.
+    expect(await scopeDueLate(store(at('2026-12-26T07:00:00.000Z')), '2026-12-26T07:00:00.000Z', HOLD)).toBeNull();
+    expect(await scopeDueLate(store(), '2026-12-26T09:30:00.000Z', HOLD)).toBeNull();
+    expect(await scopeDueLate(store(), undefined, HOLD)).toBeNull();
   });
 
   it('names the script by serving ref and bound version, so a move changes it', () => {

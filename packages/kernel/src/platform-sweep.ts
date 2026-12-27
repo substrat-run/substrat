@@ -862,6 +862,11 @@ export interface PlatformSweepReport {
    */
   platformRequestNetLeft?: number;
   /**
+   * K-69 (#3540): scopes left to the net whose schedules enqueued platform requests this pass, and which
+   * the schedule phase therefore drained once itself. Absent when none.
+   */
+  platformRequestNetDrainedAfterSchedules?: number;
+  /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
    * standing condition, so it is reported on every pass and never an `errors` entry.
@@ -2483,10 +2488,19 @@ async function runPlatformSweepPass(
         // for the next pass. It skips every intent the first drain tried, so no intent spends two
         // attempts toward its ceiling in one pass and none is counted twice. What it reports, an
         // unreachable answer included, is read by `tallyPlatformDrain`; a throw lands in `errors`.
+        // K-69 (#3540): a scope the intent phase left to the net was not drained, so this is its first drain of
+        // the pass, counted as one: what its schedules just enqueued does not wait for its own wake.
         const earlier = drainedThisPass.get(s.id);
-        if (!earlier) return;
+        const left = !earlier && leftThisPass.has(s.id);
+        if (!earlier && !left) return;
         try {
-          const again = await drain!(s.tenantId, s.id, { skip: earlier.attempted });
+          if (left) {
+            const first = await drain!(s.tenantId, s.id, {});
+            report.platformRequestNetDrainedAfterSchedules = (report.platformRequestNetDrainedAfterSchedules ?? 0) + 1;
+            tallyPlatformDrain(report, s, first);
+            return;
+          }
+          const again = await drain!(s.tenantId, s.id, { skip: earlier!.attempted });
           tallyPlatformDrain(report, s, again, earlier);
         } catch (err) {
           report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });

@@ -258,6 +258,8 @@ export {
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   SCOPE_DUE_NOTE_TIMEOUT_MS,
+  SCOPE_DUE_UNSETTLEABLE_AT,
+  scopeDueLate,
   scopeDueOf,
   scopeScriptKey,
   unreachedRowFate,

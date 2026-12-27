@@ -358,6 +358,7 @@ import {
   intentDrainNetOf,
   intentDrainNetOn,
   walkedWakeOf,
+  scopeDueLate,
   intentDrainNetSelects,
   noteScopeDue,
   scopeDueOf,
@@ -5726,6 +5727,18 @@ async function noteIntentDue(
   const index = tenantDueIndexFor(env);
   const due = scopeDueOf(report);
   if (!index || due === undefined) return;
+  // A miss seen from the scope's side, before the note changes what it remembers: what still shows one under
+  // `on`, where the pass no longer walks the scope. Only when there is one, so a drain on time writes nothing more.
+  const late = await scopeDueLate(storage, report.oldestListedAt, Date.now() - SCOPE_WAKE_CHECK_GRACE_MS).catch(() => null);
+  if (late) {
+    console.log(JSON.stringify({ substrat: 'intent-drain-net', late: 1, scopeId: s, listedAt: late.listedAt, indexedAt: late.indexedAt }));
+    await recordTenantDueEvidence(index, {
+      at: Date.now(),
+      source: INTENT_DRAIN_NET_EVIDENCE,
+      counts: { late: 1 },
+      named: [{ tenantId: t, verdict: 'late', dueAt: late.listedAt, indexedAt: late.indexedAt }],
+    });
+  }
   await noteScopeDue(storage, index, { tenantId: t, scopeId: s, script: report.script }, due).catch((err: unknown) =>
     console.error('intent drain net: the index did not take the due note; the next drain sends it again', { scopeId: s, err }),
   );

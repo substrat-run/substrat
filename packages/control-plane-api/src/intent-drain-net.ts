@@ -92,8 +92,14 @@ export type ScopeDue = number | null | undefined;
  * `null` when it left none, or `undefined` when it cannot tell and the row is left as it is (it reached no
  * deployment, or it stopped before reading every page, which its drain object comes back for).
  */
-export function scopeDueOf(report: { pending: number; unreachable?: boolean; more?: boolean; oldestPendingAt?: string }): ScopeDue {
+export function scopeDueOf(report: {
+  pending: number; unreachable?: boolean; more?: boolean; oldestPendingAt?: string; unsettleable?: { count: number };
+}): ScopeDue {
   if (report.unreachable === true) return undefined;
+  // A row the drain can neither run nor settle (#1637) stays until an operator repairs it, and its stored time is
+  // not trusted. Noted as due since ever, so the index lists it and the pass reports it on every pass, as the walk
+  // does; noted as empty, a net that asks only the listed scopes would never report it again.
+  if ((report.unsettleable?.count ?? 0) > 0) return SCOPE_DUE_UNSETTLEABLE_AT;
   if (report.oldestPendingAt !== undefined) {
     const at = Date.parse(report.oldestPendingAt);
     return Number.isSafeInteger(at) ? at : undefined;
@@ -133,9 +139,33 @@ export interface ScopeDueStore {
 /** The key the drain object remembers the index's row under. Absent: the index holds no row for the scope. */
 export const SCOPE_DUE_NOTED_KEY = 'scope-due-noted';
 
+/** The due time a scope holding an unsettleable intent is noted at (`scopeDueOf`): listed at once, and until repaired. */
+export const SCOPE_DUE_UNSETTLEABLE_AT = 0;
+
 interface Noted {
   oldestAt: number;
   script: string;
+}
+
+/**
+ * K-69 (#3540): a miss seen from the scope's side. Asked by the drain object after its own drain, before it
+ * notes: the drain listed an intent older than the grace (`holdFromMs`) that the note it last left did not
+ * cover (no note, or one for a later intent). The index then did not list it for the pass, so under `on` the
+ * pass would not have asked: its own wake or a call came late instead. Null when not late; otherwise what the
+ * index held, as its remembered oldest or `absent`. A note whose answer was lost is remembered as absent, so it
+ * may read late where the index did hold it.
+ */
+export async function scopeDueLate(
+  store: Pick<ScopeDueStore, 'get'>,
+  oldestListedAt: string | undefined,
+  holdFromMs: number,
+): Promise<{ listedAt: number; indexedAt: number | 'absent' } | null> {
+  if (oldestListedAt === undefined) return null;
+  const listedAt = Date.parse(oldestListedAt);
+  if (!Number.isSafeInteger(listedAt) || !(listedAt < holdFromMs)) return null;
+  const kept = await store.get<Noted>(SCOPE_DUE_NOTED_KEY);
+  if (kept !== undefined && kept.oldestAt <= listedAt) return null;
+  return { listedAt, indexedAt: kept?.oldestAt ?? 'absent' };
 }
 
 const chains = new WeakMap<object, Promise<unknown>>();
