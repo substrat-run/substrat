@@ -380,7 +380,11 @@ function vaultOf(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: str
     async put(name, keyId, secret) {
       const sealed = await sealRunSecret(deps.bindings, runId, `key:${name}`, secret);
       const wrote = whileRunning(storage, runId, (kv) => (kv.put(keyPrefix(runId) + name, { keyId, sealed } satisfies HeldKey), true));
-      if (!wrote) throw new RecordChanged(`run ${runId} is no longer running: the key's secret is not kept`);
+      if (!wrote) {
+        // The provider has made the key: a stopped run keeps its id without the secret, as wipeKeys leaves one, so undo finds it.
+        if (storage.kv.get(runKey(runId))) storage.kv.put(keyPrefix(runId) + name, { keyId } satisfies HeldKey);
+        throw new RecordChanged(`run ${runId} is no longer running: the key's secret is not kept, its id is, for undo`);
+      }
     },
     async held(name) {
       const held = await storage.get<HeldKey>(keyPrefix(runId) + name);

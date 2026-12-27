@@ -1244,7 +1244,17 @@ describe('a stop that lands while a secret is being made', () => {
   const heldKeys = async (storage: Storage, runId: string) =>
     Object.entries(await entries(storage)).filter(([k, v]) => k.startsWith(`key:${runId}:`) && (v as { sealed?: string }).sealed).length;
 
-  it('during the access key create: the vault keeps nothing and the key just made is removed', async () => {
+  /** The key the provider made is held by id alone, still at the provider, and the run's undo removes it. */
+  const keptForUndo = async (storage: Storage, w: ReturnType<typeof world>, runId: string) => {
+    const made = w.cloud.resources.filter((r) => r.kind === 'access-key');
+    expect(made).toHaveLength(1);
+    const kept = Object.entries(await entries(storage)).filter(([k]) => k.startsWith(`key:${runId}:`)).map(([, v]) => v);
+    expect(kept).toEqual([{ keyId: made[0]!.id }]);
+    await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });
+    expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
+  };
+
+  it('during the access key create: the vault keeps the key\'s id and not its secret, and undo removes the key', async () => {
     const w = world();
     const regionId = 'run-stop-in-create';
     await inObject(regionId, async (storage) => {
@@ -1259,11 +1269,11 @@ describe('a stop that lands while a secret is being made', () => {
       await drive(storage, w, runId);
       expect(stopped).toBe(true);
       expect(await heldKeys(storage, runId)).toBe(0);
-      expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
+      await keptForUndo(storage, w, runId);
     });
   });
 
-  it('between the seal and the write: the vault keeps nothing and the key just made is removed', async () => {
+  it('between the seal and the write: the vault keeps the key\'s id and not its secret, and undo removes the key', async () => {
     const w = world();
     const regionId = 'run-stop-in-seal';
     await inObject(regionId, async (storage) => {
@@ -1286,7 +1296,7 @@ describe('a stop that lands while a secret is being made', () => {
       await drive(stopping, w, runId);
       expect(stopped).toBe(true);
       expect(await heldKeys(storage, runId)).toBe(0);
-      expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
+      await keptForUndo(storage, w, runId);
     });
   });
 });

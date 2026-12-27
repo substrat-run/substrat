@@ -732,10 +732,10 @@ async function ensureKey(c: StepContext): Promise<StepRecord> {
     if (!made.made.secret) throw new StepFailure('the provider answered the key without its secret');
     await deps.vault.put(name, made.made.id, made.made.secret);
   } catch (error) {
+    // A run stopped meanwhile: the vault kept the key's id and not its secret, and undo removes the key.
+    if (error instanceof RecordChanged) throw error;
     // Its secret is gone: remove the key now. Should that fail too, the next attempt finds it unheld.
     await deps.provider.remove('access-key', made.made.id).catch(() => undefined);
-    // A run stopped meanwhile: the vault kept nothing, and the step ends as every refused write does.
-    if (error instanceof RecordChanged) throw error;
     throw error instanceof StepFailure ? error : new StepFailure('the vault did not keep the key secret');
   }
   return done(current, made.made.id);
