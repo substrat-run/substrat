@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { clusterAddressesOf, isPublicAddress } from './cluster-addresses.mjs';
+import { clusterAddressesOf, isPublicAddress } from '@substrat-run/contracts';
 import { answerProblem } from './worker.js';
 
 /**

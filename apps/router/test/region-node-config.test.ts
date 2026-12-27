@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EGRESS_FORM_DENY, nodeDenyFile } from '@substrat-run/contracts';
 import { afterAll, expect, it } from 'vitest';
 // @ts-expect-error a script module with no types
 import { FROM_ENVIRONMENT, PRIVATE_RANGES, writeNodeAddresses, writeRegionNodeConfig } from '../scripts/region-node-config.mjs';
@@ -27,6 +28,18 @@ it('writes the app one network of public addresses whose deny list is the node\'
   expect(readdirSync(dir)).not.toContain('var-REGION_ID.txt'); // the region's id is the node's environment, not this file
   expect(text).toContain('durableObjectStorage = (localDisk = "do-storage")');
   expect(text.match(/\d+\.\d+\.\d+\.\d+:\d+/g)).toEqual(['127.0.0.1:0', '127.0.0.1:0']); // only the placeholders the flags override
+});
+
+it('contracts and the generator agree on the fixed forms, and the control plane\'s text is what the harness writes', async () => {
+  // @ts-expect-error a script module with no types
+  const { EGRESS_DENY } = await import('../../../tools/local-env/capnp.mjs');
+  expect([...EGRESS_FORM_DENY]).toEqual(EGRESS_DENY);
+  const dir = out();
+  const env = writeNodeAddresses(dir, 2, '203.0.113.5,198.51.100.7');
+  const made = nodeDenyFile(2, '203.0.113.5,198.51.100.7');
+  expect(readFileSync(join(dir, 'node-deny.capnp'), 'utf8')).toBe(made?.file);
+  expect(env).toEqual(made?.env);
+  expect(nodeDenyFile(2, '203.0.113.5')).toBeNull();
 });
 
 it('the node file denies every private range, the fixed forms and the node addresses, the same list the probe asks about', () => {

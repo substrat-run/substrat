@@ -27,16 +27,6 @@ export const NODE_DENY_FILE = 'node-deny.capnp';
 /** An address as a deny entry: its own /32 or /128 (a range stays as it is). */
 const denyEntry = (a) => (a.includes('/') ? a : a.includes(':') ? `${a.replace(/^\[|\]$/g, '')}/128` : `${a}/32`);
 
-/**
- * `node-deny.capnp`: one constant, the list a network with a `denyFile` denies: the fixed ranges the network always
- * denies, the ranges the caller adds, then the region's nodes' addresses. It is written on the node, beside the config
- * that imports it, and the config's bytes do not change with it.
- */
-export function nodeDenyCapnp(addresses, ranges = []) {
-  const deny = [...EGRESS_DENY, ...ranges, ...addresses.map(denyEntry)];
-  return `@0xb3a1c2d4e5f60718;\nconst egressDeny :List(Text) = [${[...new Set(deny)].map(q).join(', ')}];\n`;
-}
-
 /** `deny` as the network service reads it: the fixed ranges, then the region's other nodes (an address becomes its own /32 or /128). */
 function networkService(n) {
   if (n.allow.length !== 1 || n.allow[0] !== 'public') throw new Error(`network ${n.name}: the only allow is "public" (got ${JSON.stringify(n.allow)})`);
@@ -52,7 +42,7 @@ function networkService(n) {
  *   come from the environment; with `workerJs`: a bundle the caller made (a suite whose entry needs its own bundling rules) written
  *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default;
  *   `secrets`: names read from the instance's environment at start (`fromEnvironment`), never written to this file;
- *   `networks`: named network services bound to the worker under their name (`allow` must be ["public"], `deny` the region's private range and, in a proof, its other nodes' addresses, on top of EGRESS_DENY; with `denyFile` the deny list is the constant of `node-deny.capnp`, written by `nodeDenyCapnp` on the node, and the config does not carry it)
+ *   `networks`: named network services bound to the worker under their name (`allow` must be ["public"], `deny` the region's private range and, in a proof, its other nodes' addresses, on top of EGRESS_DENY; with `denyFile` the deny list is the constant of `node-deny.capnp`, made by contracts' `nodeDenyFile` and delivered to the node, and the config does not carry it)
  * @returns {Promise<string>} the path of `config.capnp`
  */
 export async function writeCapnp(cfg, dir, opts = {}) {
