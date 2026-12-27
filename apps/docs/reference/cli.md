@@ -791,7 +791,7 @@ sit in the root `package.json` and it builds with `vite build app`, or it is a m
 the app's `pnpm-workspace.yaml`. It never has a lockfile of its own. A `package-lock.json`,
 `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` or `bun.lock` below the app's root makes
 its directory a separate project that the root `pnpm install` leaves empty,
-so `push` and `push --check` warn about it now, naming the file, and a later version refuses it. `node_modules` and dot directories are not
+so `push` and `push --check` refuse it, naming the file and the way out (they warned for one release, 0.104.0). `node_modules` and dot directories are not
 read.
 
 **Push runs the layer rules.** Before anything is built, `push` runs
