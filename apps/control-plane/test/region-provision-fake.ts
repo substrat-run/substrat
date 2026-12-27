@@ -55,7 +55,7 @@ export class FakeCloud {
       prices: () => call('prices', () => this.options.prices),
       labelled: (kind, runId) => call(`list:${kind}`, () => this.paged(this.labelled(kind, runId, token))),
       children: (kind, parent) => call(`list:${kind}`, () => this.paged(this.children(kind, parent))),
-      create: (spec) => call(`create:${spec.name || `key@${spec.parent}`}`, () => this.create(spec, token)),
+      create: (spec) => call(`create:${this.target(spec)}`, () => this.create(spec, token)),
       setFirewall: (serverId, rules) => call(`firewall:${serverId}`, () => this.setFirewall(serverId, rules)),
       stopServer: (id) => call(`stop:${id}`, () => this.stop(id)),
       remove: (kind, id) => call(`remove:${id}`, () => this.remove(kind, id)),
@@ -100,6 +100,11 @@ export class FakeCloud {
     return this.resources.filter((r) => r.kind === kind && r.parent === parent && this.visible(r)).map(({ visibleAfter: _v, state: _s, ...r }) => r);
   }
 
+  /** What a fault names a create by: its name, or for an access key (which has none) `key@` and its user's name. */
+  private target(spec: ResourceSpec): string {
+    return spec.name || `key@${this.resources.find((r) => r.id === spec.parent)?.name ?? spec.parent}`;
+  }
+
   private create(spec: ResourceSpec, token: string): Resource & { secret?: string } {
     const labelled = LABELLED_KINDS.includes(spec.kind as LabelledKind);
     if (spec.parent && !this.resources.some((r) => r.id === spec.parent)) throw new ProviderError('http-404');
@@ -121,7 +126,7 @@ export class FakeCloud {
     if (spec.kind === 'server') {
       this.resources.push({ kind: 'disk', id: `disk-${++this.seq}`, name: diskName(spec.name), labels: { ...labels }, parent: id, sizeGb: Number(spec.config.diskGb), visibleAfter: made.visibleAfter });
     }
-    if (this.loseAnswer.delete(spec.name || `key@${spec.parent}`)) throw this.refusal('create (answer lost)', token);
+    if (this.loseAnswer.delete(this.target(spec))) throw this.refusal('create (answer lost)', token);
     return { ...this.view(made, token), ...(spec.kind === 'access-key' ? { secret: `key-secret-${id}-${crypto.randomUUID()}` } : {}) };
   }
 
