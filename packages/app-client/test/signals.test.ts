@@ -169,6 +169,43 @@ describe('the signal socket', () => {
     expect(sockets).toHaveLength(5);
   });
 
+  it('tries once more on the next poll tick after poll closed an open socket, at a random point of the spread', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    look('visible');
+    start(fakeApp(), 60_000);
+    show(count);
+    await wait();
+    sockets[0]!.open();
+    sockets[0]!.end(4001);
+    // Polled meanwhile; the try comes on the tick (60 s from the start, 10 ms of it gone), half of the 15 s spread after it.
+    await wait(59_990 + 7_499);
+    expect(sockets).toHaveLength(1);
+    await wait(1);
+    expect(sockets).toHaveLength(2);
+    // Refused this time: it rests until the tab is looked at again, whatever the ticks.
+    sockets[1]!.end(1006);
+    await wait(180_000);
+    expect(sockets).toHaveLength(2);
+    // Looked at while a tick's try is queued (ticks fall every 60 s from the start; 247.5 s are gone): it opens
+    // now, and the queued try goes with the rest it ended, so a later socket's rest waits for its own tick.
+    look('visible');
+    sockets[2]!.open();
+    sockets[2]!.end(4001);
+    await wait(52_500);
+    expect(sockets).toHaveLength(3);
+    look('visible');
+    expect(sockets).toHaveLength(4);
+    sockets[3]!.open();
+    sockets[3]!.end(4001);
+    await wait(7_500);
+    expect(sockets).toHaveLength(4);
+    // A hidden tab does not try on its tick.
+    look('hidden');
+    await wait(180_000);
+    expect(sockets).toHaveLength(4);
+    random.mockRestore();
+  });
+
   it('asks for no socket where the app serves no batch, even when the tab is looked at again', async () => {
     const app = fakeApp();
     app.status = 404;

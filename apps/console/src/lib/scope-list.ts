@@ -248,6 +248,18 @@ export async function readLastUse(api: Pick<Api, 'readRequestRollup'>, now: Date
 }
 
 /**
+ * The sentence for a scope's own expiry (a preview, or a fork, that has one): the sweep erases it at that moment
+ * whatever the archive window says, and takes no copy first. Empty for any other scope.
+ */
+export function ownExpiryNote(scope: { kind: string; forkedFrom: string | null; expiresAt: string | null }): string {
+  if (scope.expiresAt === null || (scope.forkedFrom === null && scope.kind !== 'preview')) return '';
+  const when = sayMoment(scope.expiresAt);
+  return Date.parse(scope.expiresAt) <= Date.now()
+    ? `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}, which has passed: the sweep erases it whatever the archive window says, with no copy taken first; the copies it already has are given an end 30 days on.`
+    : `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}: it is erased then, even if the archive window is longer or unset, with no copy taken first; the copies it already has are given an end 30 days on.`;
+}
+
+/**
  * What the archive dialog says of the retention window: the real one, and that its erase takes no copy. `null` is a
  * platform that sets none; `undefined` is a read that has not answered (or failed), which says nothing of the window.
  */

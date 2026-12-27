@@ -127,13 +127,20 @@ const DERIVED_COLUMNS: Record<string, Record<string, string>> = {
  * `spineRowsInsert` directly. The names are quoted as given: the loader has already passed
  * the dump through `assertReplayableDump`.
  */
-export function dumpRowsInsert(table: { name: string; columns: readonly string[] }, columnsOf: KernelColumnsOf): string {
-  return isSpineTable(table.name) ? spineRowsInsert(table, columnsOf(table.name)) : plainInsert(table);
+export function dumpRowsInsert(
+  table: { name: string; columns: readonly string[] },
+  columnsOf: KernelColumnsOf,
+  /** `rowid`: each execution takes the row's rowid first, then its cells, and the row keeps that rowid. For a
+   *  table with a rowid that no column's name takes: an INTEGER PRIMARY KEY column is the rowid, and wins. */
+  opts: { rowid?: boolean } = {},
+): string {
+  const rowid = opts.rowid === true;
+  return isSpineTable(table.name) ? spineRowsInsert(table, columnsOf(table.name), rowid) : plainInsert(table, rowid);
 }
 
-const plainInsert = (table: { name: string; columns: readonly string[] }): string =>
-  `INSERT INTO "${table.name}" (${table.columns.map((c) => `"${c}"`).join(', ')}) ` +
-  `VALUES (${table.columns.map(() => '?').join(', ')})`;
+const plainInsert = (table: { name: string; columns: readonly string[] }, rowid = false): string =>
+  `INSERT INTO "${table.name}" (${[...(rowid ? ['rowid'] : []), ...table.columns.map((c) => `"${c}"`)].join(', ')}) ` +
+  `VALUES (${[...(rowid ? ['?'] : []), ...table.columns.map(() => '?')].join(', ')})`;
 
 /** Column names as SQLite resolves them, without case. */
 const lowered = (columns: readonly string[]) => new Set(columns.map((c) => c.toLowerCase()));
@@ -186,6 +193,7 @@ const ROWID_ALIASES: ReadonlySet<string> = new Set(['rowid', 'oid', '_rowid_']);
 function spineRowsInsert(
   table: { name: string; columns: readonly string[] },
   kernelColumns: readonly string[] | undefined,
+  rowid = false,
 ): string {
   // `assertSpineTablesBuilt` / `assertDirectoryTablesBuilt` has refused this already, naming every such table.
   if (kernelColumns === undefined) throw unbuiltSpineTables([table.name]);
@@ -203,13 +211,14 @@ function spineRowsInsert(
   const derived = Object.entries(DERIVED_COLUMNS[table.name.toLowerCase()] ?? {}).filter(
     ([c]) => known.has(c) && !dumped.has(c),
   );
-  if (derived.length === 0) return plainInsert(table);
+  if (derived.length === 0) return plainInsert(table, rowid);
   const quoted = table.columns.map((c) => `"${c}"`);
-  // The derivation reads the dumped row by name, so the row is a one-row SELECT to read from.
+  // The derivation reads the dumped row by name, so the row is a one-row SELECT to read from. The rowid's
+  // parameter comes first in the text, so it binds first.
   const row = table.columns.map((c, i) => `? AS ${quoted[i]}`).join(', ');
   return (
-    `INSERT INTO "${table.name}" (${[...quoted, ...derived.map(([c]) => `"${c}"`)].join(', ')}) ` +
-    `SELECT ${[...quoted, ...derived.map(([, expr]) => expr)].join(', ')} FROM (SELECT ${row})`
+    `INSERT INTO "${table.name}" (${[...(rowid ? ['rowid'] : []), ...quoted, ...derived.map(([c]) => `"${c}"`)].join(', ')}) ` +
+    `SELECT ${[...(rowid ? ['?'] : []), ...quoted, ...derived.map(([, expr]) => expr)].join(', ')} FROM (SELECT ${row})`
   );
 }
 
