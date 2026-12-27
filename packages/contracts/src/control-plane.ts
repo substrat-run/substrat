@@ -1864,11 +1864,24 @@ export const MAX_PENDING_SWEEP_RUNS = 8;
 /**
  * How long a scope may hold back a schedule's idle ok runs (`idle` on a sweep-runs entry) after the
  * last row it filed for that schedule: at most one row per this window per schedule while nothing
- * changes. Under the dashboard's readers, which take a schedule's last run and the sweeper's liveness
- * from these rows: overdue is judged at the last row plus the cadence plus `SWEEP_WINDOW_MINUTES`, and
- * silence at 32 minutes, so a row at least this often, plus a pass, keeps both true.
+ * changes. Only for a report whose sender says it pulses a scope whose pass ran nothing else
+ * (`idlePulse`): the pulse then carries the scope's liveness, which these rows used to carry. Without
+ * that word the scope holds `SWEEP_IDLE_HOLD_LEGACY_MS`, as before. A run is held only while the last
+ * filing is younger than this window less `SWEEP_IDLE_HOLD_SLACK_MS`, so a run one window later is
+ * always filed, whatever a pass's length did to the two instants.
+ *
+ * The dashboard's schedule panel takes a schedule's last run from these rows and judges it overdue
+ * past the last row plus the cadence plus a grace (`overdueGraceMinutes`) that follows this window for a
+ * schedule that runs at least as often. So a schedule that stopped while its sweeper runs is found after
+ * its cadence plus about an hour, not its cadence plus fifteen minutes. A failed run is filed at once and
+ * a stopped sweeper is silent after 32 minutes, as before. The dashboard must know the grace before an
+ * app holds this long: it ships with the platform, an app takes the window with its next version.
  */
-export const SWEEP_IDLE_HOLD_MS = 10 * 60_000;
+export const SWEEP_IDLE_HOLD_MS = 60 * 60_000;
+/** The window a scope holds an idle run for when its report does not say its sweeper pulses idle-only passes. */
+export const SWEEP_IDLE_HOLD_LEGACY_MS = 10 * 60_000;
+/** One pass, taken off the window a run is held for, so the run due one window after a filing is filed. */
+export const SWEEP_IDLE_HOLD_SLACK_MS = 2 * 60_000;
 
 /**
  * How long a freshness verdict may go unrecorded before the evaluator writes a
@@ -1982,6 +1995,12 @@ export const sweepRunsPayload = z.object({
    * `entries` of such a report carry the one scope's own pulse as before.
    */
   pulses: z.array(z.object({ scopeId, operation: z.string().min(1) })).max(1000).optional(),
+  /**
+   * The sender's word to the scope that its sweeper pulses a scope whose pass ran only idle ok runs, so
+   * the scope may hold those for `SWEEP_IDLE_HOLD_MS` instead of `SWEEP_IDLE_HOLD_LEGACY_MS`. The scope
+   * removes it before the report is filed. An older scope host ignores it and holds as it always did.
+   */
+  idlePulse: z.literal(true).optional(),
 });
 export type SweepRunsPayload = z.infer<typeof sweepRunsPayload>;
 

@@ -643,6 +643,7 @@ export const INDEX_VALUE_EXPORTS = [
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
   // K-70: the catch-ups an admin row is followed by, in its unit.
+  'adminRecordCatchUpsAfter',
   'adminRecordCatchUpsOf',
   'admissionBackoffMs',
   'admissionMissOutcome',

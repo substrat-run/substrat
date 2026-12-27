@@ -1385,7 +1385,7 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
-export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
+export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsAfter, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
 export {
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
   readStoreDriverAttestation,
