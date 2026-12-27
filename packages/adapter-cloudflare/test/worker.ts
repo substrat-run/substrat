@@ -1713,11 +1713,17 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   },
 });
 
-/** A coalescer whose every pass throws. The kick must still answer, never throw. */
+/**
+ * A coalescer whose pass records what it was asked for and then throws, until the log says
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ */
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async () => {
-    throw new Error('the pass failed');
+  run: async (env, producer, wants) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
+    await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
   onError: () => undefined,
 });
