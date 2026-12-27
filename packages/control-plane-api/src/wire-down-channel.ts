@@ -12,8 +12,8 @@
  *
  * - the setting asks for `signed-only` (unset, empty or `dual` asks for nothing; anything else is
  *   refused, and reads as `dual`);
- * - the control plane's own wire settings are usable, its rollout is `fleet`, and each issuer's list
- *   holds a standby key beside the key in use (RFC §6);
+ * - the control plane's own wire settings are usable, both lists are set (every upload is then given
+ *   them), and each issuer's list holds a standby key beside the key in use (RFC §6);
  * - the counts can be used (read, whole and not estimated), and show at least one signed call accepted.
  *
  * Then each script not yet `signed-only`, in every pass, and never again once it is:
@@ -40,7 +40,7 @@
 import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
+import { wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
 import type { InventoryScript } from './wire-walk.js';
 
 /** What the down-channel setting asks for. */
@@ -150,8 +150,7 @@ export function wireCutoverTally(rows: readonly WireCountRow[]): WireCutoverTall
 
 /** Why the flip is held: fixed sentences, naming at most a setting or a count. */
 export const WIRE_DOWN_CHANNEL_HOLDS = {
-  notFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
-  listsUnloaded: 'the control plane’s key lists do not load',
+  listsUnloaded: 'the control plane’s key lists are unset or do not load, so no deployment is given them',
   noRouterStandby: 'WIRE_ROUTER_PUBLIC_KEYS lists no standby key beside the key in use',
   noPlatformStandby: 'WIRE_PLATFORM_PUBLIC_KEYS lists no standby key beside the key in use',
   noReader: 'this control plane reads no wire counts, so the cutover criterion cannot be judged',
@@ -429,9 +428,7 @@ export async function wireDownChannelFor(deps: {
   if (refused) {
     held.push(`the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}`);
   } else {
-    const rollout = wireKeysRolloutOf(deps.settings?.rollout);
-    if ('refused' in rollout || rollout.kind !== 'fleet') held.push(H.notFleet);
-    const kids = await listedKidCounts(deps.settings);
+    const kids = deps.settings?.routerKeys?.trim() || deps.settings?.platformKeys?.trim() ? await listedKidCounts(deps.settings) : null;
     if (!kids) held.push(H.listsUnloaded);
     else {
       if (kids.router < 2) held.push(H.noRouterStandby);

@@ -3683,11 +3683,11 @@ export const wireAuthRecord = z
     routerKids: z.array(z.string().min(1)),
     platformKids: z.array(z.string().min(1)),
     /**
-     * Why no lists were given: the rollout names no deployment yet (`unconfigured`), names others but
-     * not this one's vertical (`not-in-rollout`), could not be read (`rollout-refused`), or the lists
-     * it would have given were refused before injecting (`lists-refused`), or the fleet walk could not
-     * confirm what a script it found with no record carries, and so claims no lists for it
-     * (`unverified`, always beside `walkHold`). Null when lists were given.
+     * Why no lists were given: the control plane holds no list (`unconfigured`), or the lists were
+     * refused before injecting (`lists-refused`). `not-in-rollout` and `rollout-refused` are read in
+     * records written while the rollout setting existed, and no upload writes them now. Or the fleet
+     * walk could not confirm what a script it found with no record carries, and so claims no lists for
+     * it (`unverified`, always beside `walkHold`). Null when lists were given.
      */
     withheld: z.enum(['unconfigured', 'not-in-rollout', 'rollout-refused', 'lists-refused', 'unverified']).nullable(),
     /**
