@@ -10,7 +10,7 @@
 import '@substrat-run/ui/wa/register';
 import '@substrat-run/ui/wa.css';
 import { Button, Dialog, Input, InstallReview } from '@substrat-run/ui/wa';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { browserStore, followedBuild, type FollowedAt } from './followed-build.js';
 import { buildForPlace, installedText, missingText, rememberBuilt, rememberedBuilt, resumeBuild, type BuiltVersion, type InstallAnswer } from './install.js';
@@ -24,7 +24,13 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 	const [error, setError] = useState('');
 	const [progress, setProgress] = useState('');
 	const at = (): FollowedAt => ({ store: browserStore(), project: props.project, kind: 'release' });
-	const tools = { onState: (state: string) => setProgress(state === 'publishing' ? 'Built; publishing the version…' : 'Accepted; building on the platform…') };
+	// Closing the dialog stops following; the build goes on, and a reopened dialog picks it up again.
+	const leaving = useRef(new AbortController());
+	useEffect(() => {
+		leaving.current = new AbortController();
+		return () => leaving.current.abort();
+	}, []);
+	const tools = { get signal() { return leaving.current.signal; }, onState: (state: string) => setProgress(state === 'publishing' ? 'Built; publishing the version…' : 'Accepted; building on the platform…') };
 	const keep = (next: BuiltVersion) => { rememberBuilt(browserStore(), props.project, next); setBuilt(next); };
 
 	async function act(doing: NonNullable<typeof working>, run: () => Promise<void>): Promise<void> {
