@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { ATTACHMENT_TEXT_JOB, ATTACHMENT_TEXT_MODULE, UNSAFE_allowAllChecker, manualClock, ulid, webCryptoSecretBox, type ModuleLogLine, type InvocationLogLine, type TenantBlobStore } from '@substrat-run/kernel';
+import { ATTACHMENT_TEXT_JOB, ATTACHMENT_TEXT_MODULE, OWED_ERASURE_RETRY_GAP_MS, UNSAFE_allowAllChecker, manualClock, ulid, webCryptoSecretBox, type ModuleLogLine, type InvocationLogLine, type TenantBlobStore } from '@substrat-run/kernel';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import {
   atomicContractSuite,
@@ -10,6 +10,7 @@ import {
   facetRecencyContractSuite,
   impersonationContractSuite,
   dependentErasureContractSuite,
+  owedErasureContractSuite,
   inertScopeContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
@@ -105,6 +106,7 @@ import {
   updatedStampsContractSuite,
   TRASH_MODULE_ID,
   subjectErasureContractSuite,
+  restoreErasureContractSuite,
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
@@ -1324,6 +1326,49 @@ entityTrashContractSuite(
   },
 );
 
+// A load runs the recorded erasures again before the scope serves, on the pure host.
+let restoreErasureHost: SqliteScopeHost | undefined;
+restoreErasureContractSuite(
+  'adapter-sqlite',
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-restore-erasure-'));
+    const host = new SqliteScopeHost({
+      dir,
+      checker: UNSAFE_allowAllChecker,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    });
+    restoreErasureHost = host;
+    return {
+      host,
+      cleanup: async () => {
+        await host.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  },
+  {
+    // The marks live in the directory, read through the host's own connection.
+    owed: async (_tenantId, scopeId) => {
+      const directory = (restoreErasureHost as unknown as { directory: { prepare(sql: string): { get(...a: unknown[]): unknown } } }).directory;
+      return (directory.prepare('SELECT COUNT(*) AS n FROM private_owed_scope_erasures WHERE scope_id = ?').get(scopeId) as { n: number }).n;
+    },
+    plantTombstones: async (tenantId, scopeId, subjects) => {
+      const directory = (restoreErasureHost as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+      const at = new Date().toISOString();
+      const insert = directory.prepare(
+        'INSERT INTO _substrat_subject_keys (scope_id, subject_id, tenant_id, key_id, wrapped_dek, created_at, shredded_at) VALUES (?, ?, ?, NULL, NULL, ?, ?)',
+      );
+      for (const subject of subjects) insert.run(scopeId, subject, tenantId, at, at);
+    },
+    // The gap between tries is kept per scope on the host, by its clock.
+    failedAt: async (_tenantId, scopeId) => (restoreErasureHost as unknown as { owedFailedAt: Map<string, number> }).owedFailedAt.get(scopeId),
+    ageFailure: async (_tenantId, scopeId) => {
+      const failed = (restoreErasureHost as unknown as { owedFailedAt: Map<string, number> }).owedFailedAt;
+      failed.set(scopeId, failed.get(scopeId)! - OWED_ERASURE_RETRY_GAP_MS);
+    },
+  },
+);
+
 // #2068: subject erasure inside a module's own tables. Allow-all: the erasure is a staff verb
 // and the fixture's operations check nothing; what is pinned is what the erasure reaches.
 let erasureHost: SqliteScopeHost | undefined;
@@ -1887,6 +1932,19 @@ declaredEntitlementsContractSuite('adapter-sqlite', async ({ declared }) => {
     setDeclared: (value) => {
       on = value;
     },
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #37: a subject erasure the platform owes is kept until it lands.
+owedErasureContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-owed-erasures-'));
+  const host = new SqliteScopeHost({ dir });
+  return {
+    host,
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

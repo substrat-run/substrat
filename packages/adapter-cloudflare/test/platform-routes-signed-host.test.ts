@@ -25,6 +25,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/restore': { body: { ...load, tables: [] } },
   'POST /internal/rewind': { body: { scopeId, bookmark: 'b1' } },
   'POST /internal/redact-subject': { body: { scopeId, subjectId: 'person-1' } },
+  'POST /internal/owe-erasures': { body: { scopeId, tenantId, stageId: '01JG0000000000000000000000', subjects: ['person-1'] } },
   'POST /internal/delete-scope': { body: { scopeId } },
   'GET /internal/attachment-text': { query: { scopeId } },
   'POST /internal/attachment-text': { body: { scopeId, rows: [], first: true, last: true } },

@@ -219,6 +219,11 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Tenant', render: p => tenants.get(p.tenantId)?.slug ?? p.tenantId },
           { header: 'App', render: p => p.vertical },
           { header: 'Region', render: p => p.regionId },
+          { header: 'Release held back', render: p => p.held?.length
+            ? <>{p.held.map(h => <div key={h.scopeId}>{h.serving
+              ? 'This release is serving, and the next one that uses the same will not go out'
+              : 'A newer release is not going out, and the release already there keeps serving'}: not supported in regions yet ({h.reasons.join('; ')}). Since {h.since}.</div>)}</>
+            : '' },
         ]} />
       </Card>
     </div>
