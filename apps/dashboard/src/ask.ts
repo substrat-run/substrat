@@ -135,6 +135,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/get-app-connection-activity': 'connection activity was not an assistant tool before this route moved',
   'dashboard/list-app-connect-links': 'outstanding connect links were not an assistant tool before this route moved',
   'dashboard/list-team-integrations': 'connection metadata was not an assistant tool before this route moved',
+  'dashboard/connection-shares': 'which apps use a connection is connection metadata, which no connection read is an assistant tool for',
   'dashboard/fleet-health': 'fleet health was not an assistant tool before this route moved',
   'dashboard/identity-mirror': 'identity links were not an assistant tool before this route moved',
   'dashboard/github-workflow-preview': 'the deploy workflow was not an assistant tool before this route moved',
