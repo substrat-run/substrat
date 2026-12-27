@@ -39,8 +39,10 @@ describe("a dependent's own data on the receipt (K-63)", () => {
     const base = { eventsRedacted: 1, keyDestroyed: true, verticalRows: [{ module: 'm', entityType: 'note', mode: 'blank' as const, rows: 1 }], hookRows: [] };
     const remaining: ErasureRemainder = { attachmentsOnReached: [], notCounted: [], uploaded: { total: 0, outsideReached: 0 }, keptText: [], attachmentEvents: 0 };
     const counted = ownDataOfReceipt({ ...base, remaining, remainingNotes: erasureRemainderNotes(remaining) });
-    expect(counted).toEqual({ outcome: 'erased', eventsRedacted: 1, rowsErased: 1, keyDestroyed: true, note: shredStatusNoteOf({ remaining, remainingNotes: erasureRemainderNotes(remaining) }) });
-    expect(counted.outcome === 'erased' && counted.note).toMatch(/Some records are kept.*: see the receipt's remainingNotes\.$/);
+    expect(counted).toEqual({ outcome: 'erased', eventsRedacted: 1, rowsErased: 1, keyDestroyed: true, note: shredStatusNoteOf({ remaining, remainingNotes: erasureRemainderNotes(remaining) }, 'dependent') });
+    // The receipt the line's reader holds is the master's: the line points at the app's own status, never at that receipt.
+    expect(counted.outcome === 'erased' && counted.note).toMatch(/Some records are kept.*: see remainingNotes on this app's own erasure status, the same status read at its scope/);
+    expect(counted.outcome === 'erased' && counted.note).not.toContain("the receipt's remainingNotes");
     const uncounted = ownDataOfReceipt({ ...base, verticalRows: [], hookRows: [] });
     expect(uncounted.outcome === 'nothing-declared' && uncounted.note).toMatch(/Some records are kept, .*\. The file events the erasure keeps were not counted: /);
   });
@@ -189,7 +191,13 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(done).toMatchObject({ state: 'done' });
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
     // The dependent's line says what its scope kept, as the master's status does beside `done`.
-    expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    const distantLine = done.state === 'done' ? done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData : undefined;
+    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    // The receipt held here is the master's: the line never points at its remainingNotes, which are about the master's scope.
+    expect(distantLine?.outcome === 'erased' && distantLine.note).not.toContain("the receipt's remainingNotes");
+    // The app's own status, the same read at its scope by the same caller, is where its own notes are.
+    const own = (await (await app.request(`/tenants/${t}/scopes/${distant}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(own).toMatchObject({ state: 'done', receipt: { subjectId: subject } });
   });
 
   it("leaves a dependent's own data owed while its door has not answered, and the pass asks the door first", async () => {

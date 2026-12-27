@@ -245,8 +245,9 @@ export function ownDataWaitReason(doorError: string): string {
 export function ownDataOfReceipt(
   receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed' | 'remaining' | 'remainingNotes'>,
 ): DependentOwnData {
-  // The words the master's status carries beside `done`, over the app's own receipt: a line that reads done says what was kept.
-  const note = shredStatusNoteOf(receipt);
+  // The words the master's status carries beside `done`, over the app's own receipt: a line that reads done says what was
+  // kept. Pointed at the app's own status, since the receipt the line's reader holds is the master's.
+  const note = shredStatusNoteOf(receipt, 'dependent');
   if (receipt.verticalRows.length === 0 && receipt.hookRows.length === 0) {
     return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed, note };
   }
