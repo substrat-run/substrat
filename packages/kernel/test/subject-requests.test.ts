@@ -51,20 +51,26 @@ describe('withholdLinks', () => {
   });
 
   it('takes time linear in the text, whatever it repeats', () => {
-    // Shapes a backtracking pattern, or a scan that is thrown away, stalls on. Doubling the text must
-    // not much more than double the time: a quadratic scan would quadruple it. Wall time on a loaded
-    // runner is noisy, so the bound is a wide ratio of two runs, not a number of milliseconds.
-    const time = (text: string): number => {
-      const started = performance.now();
-      withholdLinks(text);
-      return performance.now() - started;
+    // Shapes a backtracking pattern, or a scan that is thrown away, stalls on. Four times the text must
+    // take about four times as long: a quadratic scan takes sixteen. Each length is timed in the CPU time
+    // the process spent, which a descheduled stretch on a loaded runner does not add to, five times with
+    // the fastest run kept, and the bound sits between the two growths, not at a number of milliseconds.
+    const fastest = (text: string): number => {
+      let best = Infinity;
+      for (let run = 0; run < 5; run += 1) {
+        const started = process.cpuUsage();
+        withholdLinks(text);
+        const spent = process.cpuUsage(started);
+        best = Math.min(best, (spent.user + spent.system) / 1000);
+      }
+      return best;
     };
     for (const unit of ['a.', 'http:/', 'www.x', 'a-', 'http://)', 'a://', 'a.b:1', '1/', 'a.bc? ', "x.test/'", 'mailto:', 'x:1/', '1.1.1.1:']) {
-      const n = 100_000;
-      time(unit.repeat(n)); // warm
-      const once = Math.max(time(unit.repeat(n)), 1);
-      const twice = time(unit.repeat(2 * n));
-      expect(twice / once, unit).toBeLessThan(6);
+      const n = 20_000;
+      withholdLinks(unit.repeat(n)); // warm
+      const once = Math.max(fastest(unit.repeat(n)), 0.05);
+      const four = fastest(unit.repeat(4 * n));
+      expect(four / once, unit).toBeLessThan(10);
     }
   });
 });
