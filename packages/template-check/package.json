@@ -6,8 +6,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p builder/tsconfig.json --noEmit && tsc -p outside/tsconfig.json",
-    "test": "node ../../tools/template-sync.mjs && vitest run && vitest run -c vitest.outside.config.ts"
+    "typecheck": "node ../../tools/template-sync.mjs && tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p builder/tsconfig.json --noEmit && tsc -p blank/tsconfig.json --noEmit && tsc -p blank/tsconfig.worker.json --noEmit && tsc -p outside/tsconfig.json",
+    "test": "node ../../tools/template-sync.mjs && vitest run && vitest run -c vitest.blank.config.ts && vitest run -c vitest.outside.config.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",

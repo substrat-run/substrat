@@ -377,6 +377,7 @@ import {
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
+  connectionTakesUploads,
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
@@ -3894,6 +3895,8 @@ function sourceBindingModesFor(env: Env, actor: PlatformActorId): SourceBindingM
     now: () => Date.now(),
     abortOpenUploads: (connection, scopeId) =>
       endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
+    // #4315 (rfc §25): the serving version's declaration, read once for the connection (no scope named).
+    takesUploads: (connection) => connectionTakesUploads(verticalConnectorReadsOf(hostFor(env), actor), connection),
   };
 }
 
@@ -6050,11 +6053,11 @@ export function noteFirstSelected(setting: string | undefined, tenant: string): 
  * #37 with K-69: arm the `erasures` item of each tenant among the pass's due rows, at its earliest. A tenant
  * whose object cannot be reached is logged and left to the pass, which tries its rows anyway.
  */
-async function armOwedErasuresMet(env: Env, due: readonly DueOwedErasure[]): Promise<void> {
+async function armOwedErasuresMet(env: Env, due: readonly { tenantId: string; nextAt?: string }[]): Promise<void> {
   if (due.length === 0 || !tenantOwnsDueWork(env, 'erasures')) return;
   const earliest = new Map<string, number>();
   for (const row of due) {
-    const at = Date.parse(row.nextAt);
+    const at = row.nextAt === undefined ? NaN : Date.parse(row.nextAt);
     if (Number.isFinite(at)) earliest.set(row.tenantId, Math.min(earliest.get(row.tenantId) ?? at, at));
   }
   for (const [tenant, dueAt] of earliest) {
@@ -6066,25 +6069,54 @@ async function armOwedErasuresMet(env: Env, due: readonly DueOwedErasure[]): Pro
 /** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
 const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
 
+/** K-63 (#3624): how the pass and the tenant's alarm ask a dependent's door: the API's own ladder, the dispatch rungs in its order. */
+function dependentEraseFor(env: Env, host: ReturnType<typeof hostFor>) {
+  return erasePersonAtScope({
+    admin: host.admin,
+    actor: SWEEP_ACTOR,
+    deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
+  });
+}
+
 /**
- * #37 with K-69: the tenant alarm's `erasures` item. It tries the tenant's owed subject erasures due now,
- * at most the pass's batch, through the pass's own retry (`retryOwedErasures`: the same rows, the same
- * guard, each claimed first, so the pass and this item at once try a row once), and wakes again at the
- * earliest row left. Nothing owed: the item is done, and an idle tenant holds no row. A failure is the
- * alarm's back-off; the pass keeps its own phase meanwhile.
+ * #37 and K-63 with K-69: the tenant alarm's `erasures` item. It tries the tenant's two ledgers due now, each
+ * at most the pass's batch, through the pass's own retries, and wakes again at the earliest row left in
+ * either. Nothing owed: the item is done, and an idle tenant holds no row.
  *
- * The dependents' ledger (K-63) is its second ledger, to be tried here once its retry takes one tenant.
+ * The dependents' doors first (`retryOwedDependentErasures`), then the subject erasures (`retryOwedErasures`),
+ * as the pass orders them: a dependent's own data waits until its door has answered (`doorFirst`, which reads
+ * the ledger the doors' try has just left). Each row is claimed before it is tried, so the pass and this item
+ * at once try it once, counted once. One door that is down holds up no other, and keeps only its own row on
+ * its ladder. A failure is the alarm's back-off, a row whose try was swallowed and left it due included; the pass keeps its own phases meanwhile.
  */
-async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>, tenant: TenantId): Promise<'done' | { at: number }> {
+async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>, tenant: TenantId): Promise<'done' | 'retry' | { at: number }> {
   const admin = host.admin;
-  if (!admin.dueOwedErasures) return 'done';
-  const due = await admin.dueOwedErasures(SWEEP_ACTOR, new Date().toISOString(), DEPENDENT_ERASURE_PASS_MAX, tenant);
+  if (!admin.dueOwedErasures && !admin.dueDependentErasures) return 'done';
+  const now = new Date().toISOString();
+  // One read of the doors' ledger, oldest due first: the rows due now, and the earliest when none is.
+  const doorRows = (await admin.dueDependentErasures?.(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, DEPENDENT_ERASURE_PASS_MAX, tenant)) ?? [];
+  const doors = doorRows.filter((r) => r.nextAt !== undefined && r.nextAt <= now);
+  let [door] = doorRows;
+  if (doors.length > 0) {
+    const owed = await retryOwedDependentErasures({ admin, actor: SWEEP_ACTOR, now, due: doors, erase: dependentEraseFor(env, host) });
+    console.log(JSON.stringify({ event: 'tenant-dependent-erasures', tenantId: tenant, ...owed }));
+    [door] = (await admin.dueDependentErasures?.(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant)) ?? [];
+  }
+  const due = (await admin.dueOwedErasures?.(SWEEP_ACTOR, new Date().toISOString(), DEPENDENT_ERASURE_PASS_MAX, tenant)) ?? [];
   if (due.length > 0) {
     const owed = await createControlPlaneApi(controlPlaneApiOptionsFor(env, host)).retryOwedErasures({ actor: SWEEP_ACTOR, due });
     console.log(JSON.stringify({ event: 'tenant-owed-erasures', tenantId: tenant, ...owed }));
   }
-  const [earliest] = await admin.dueOwedErasures(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant);
-  return earliest ? { at: Date.parse(earliest.nextAt) } : 'done';
+  const [erasure] = (await admin.dueOwedErasures?.(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant)) ?? [];
+  // A ledger whose earliest row left is one this run took as due, at the same next_at, was not moved by its try: a claim
+  // or a read that threw, which each row's own try catches and counts as owed. Answering its time would wake the item
+  // again within a second, for as long as that fails; `retry` puts the item on its back-off instead. A batch that moved
+  // its rows leaves a row the run did not take, so more due goes on at once.
+  const took = (taken: readonly { subjectId: string; scopeId: string; nextAt?: string }[], left: { subjectId: string; scopeId: string; nextAt?: string } | undefined) =>
+    left !== undefined && taken.some((d) => d.subjectId === left.subjectId && d.scopeId === left.scopeId && d.nextAt === left.nextAt);
+  if (took(doors, door) || took(due, erasure)) return 'retry';
+  const next = [door?.nextAt, erasure?.nextAt].filter((t): t is string => t !== undefined).map((t) => Date.parse(t)).filter(Number.isFinite);
+  return next.length > 0 ? { at: Math.min(...next) } : 'done';
 }
 
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */
@@ -8494,17 +8526,12 @@ export default {
       // K-63 (#3624): erasures still owed to a master's dependents, asked again. A bounded batch of
       // what is owed, not a pass over scopes; a failure is the next pass's, and is logged.
       try {
-        const owed = await retryOwedDependentErasures({
-          admin: host.admin,
-          actor: SWEEP_ACTOR,
-          now: new Date().toISOString(),
-          // The API's own ladder: the dispatch rungs, in its order.
-          erase: erasePersonAtScope({
-            admin: host.admin,
-            actor: SWEEP_ACTOR,
-            deploymentOf: async (scope) => (await scopeDeployment(scopeDeploymentLadderFor(env), SWEEP_ACTOR, scope))?.client,
-          }),
-        });
+        const now = new Date().toISOString();
+        const doors = (await host.admin.dueDependentErasures?.(SWEEP_ACTOR, now, DEPENDENT_ERASURE_PASS_MAX)) ?? [];
+        // K-69: each tenant whose door row the pass meets gets its alarm's `erasures` item, as for a subject
+        // erasure below; each row is claimed before its door is asked, so the item and the pass ask it once.
+        await armOwedErasuresMet(env, doors);
+        const owed = await retryOwedDependentErasures({ admin: host.admin, actor: SWEEP_ACTOR, now, due: doors, erase: dependentEraseFor(env, host) });
         if (owed.erased + owed.outstanding > 0) console.log(JSON.stringify({ dependentErasures: owed }));
       } catch (err) {
         console.error('dependent erasures: retry failed', err);

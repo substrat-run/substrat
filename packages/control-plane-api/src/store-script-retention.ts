@@ -173,6 +173,7 @@ export async function storeScriptHoldsOf(
   backups: Pick<ScopeBackupStore, 'list'> | undefined,
 ): Promise<StoreScriptHolds> {
   const record = (await admin.listVerticals(actor)).find((v) => v.slug === vertical) ?? null;
+  // Settled, as every read of one app's installs is by default: an empty answer here deletes the store script.
   const scopes = await admin.listScopes(actor, { vertical });
   const environments = record?.ownerTenant ? await admin.listEnvironments(actor, record.ownerTenant, vertical) : [];
   let held: ScopeBackup[] | null = null;

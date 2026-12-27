@@ -6464,6 +6464,132 @@
         }
       }
     },
+    "/api/teams/{teamId}/integrations/{provider}/connections/{connectionId}/folders": {
+      "get": {
+        "operationId": "dashboard-connection-folders",
+        "summary": "Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "connectionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "offered": {
+                      "type": "boolean"
+                    },
+                    "folders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string"
+                          },
+                          "setAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "boundAt": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name",
+                          "mode",
+                          "setAt",
+                          "boundAt"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "elsewhere": {
+                      "type": "number"
+                    },
+                    "beyond": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "offered",
+                    "folders",
+                    "elsewhere",
+                    "beyond"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/teams/{teamId}/integrations/connections/{connectionId}/shares": {
       "get": {
         "operationId": "dashboard-connection-shares",
@@ -10419,6 +10545,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -10431,7 +10560,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     },
@@ -12970,6 +13100,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -12982,7 +13115,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     },
@@ -13559,6 +13693,9 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "lapsed": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
@@ -13571,7 +13708,8 @@
                                   "lastOkAt",
                                   "lastError",
                                   "lastErrorAt",
-                                  "createdAt"
+                                  "createdAt",
+                                  "lapsed"
                                 ],
                                 "additionalProperties": false
                               },
@@ -13701,6 +13839,9 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "lapsed": {
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -13713,7 +13854,8 @@
                                 "lastOkAt",
                                 "lastError",
                                 "lastErrorAt",
-                                "createdAt"
+                                "createdAt",
+                                "lapsed"
                               ],
                               "additionalProperties": false
                             }
@@ -24253,6 +24395,9 @@
                               }
                             ]
                           },
+                          "lapsed": {
+                            "type": "boolean"
+                          },
                           "provider": {
                             "type": "string"
                           },
@@ -24271,6 +24416,7 @@
                           "lastError",
                           "lastErrorAt",
                           "createdAt",
+                          "lapsed",
                           "provider",
                           "providerName"
                         ],
@@ -27258,6 +27404,9 @@
                                     }
                                   ]
                                 },
+                                "lapsed": {
+                                  "type": "boolean"
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -27271,11 +27420,22 @@
                                       },
                                       "name": {
                                         "type": "string"
+                                      },
+                                      "hostname": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       }
                                     },
                                     "required": [
                                       "scopeId",
-                                      "name"
+                                      "name",
+                                      "hostname"
                                     ],
                                     "additionalProperties": false
                                   }
@@ -27337,6 +27497,7 @@
                                 "lastError",
                                 "lastErrorAt",
                                 "createdAt",
+                                "lapsed",
                                 "vertical",
                                 "apps",
                                 "sweepRuns"
@@ -27370,6 +27531,9 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "takesUploads": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -38057,6 +38221,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -38069,7 +38236,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     }
@@ -38393,6 +38561,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -38405,7 +38576,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     }

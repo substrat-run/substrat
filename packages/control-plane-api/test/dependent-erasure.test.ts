@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type DependentNotReached, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
 import {
+  ControlPlaneError,
   createControlPlaneApi,
   dependentsOf,
   DEV_ACTOR_HEADER,
@@ -86,7 +87,11 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     const crmState = { reachable: true, asked: [] as unknown[] };
     const receipt = await shred(apiWith(door(notesState), door(crmState)), subject);
 
-    expect(receipt.dependents).toEqual([{ vertical: 'notes', scopeId: notes, outcome: 'erased', logins: 1, seats: 1, attempts: 1 }]);
+    // Its own data is tried after the door, and this fake deployment answers no redaction: owed (dependent-own-data.test.ts).
+    expect(receipt.dependents).toEqual([{
+      vertical: 'notes', scopeId: notes, outcome: 'erased', logins: 1, seats: 1, attempts: 1,
+      ownData: { outcome: 'owed', kind: 'erasure', reason: expect.stringMatching(/^502: /) },
+    }]);
     expect(notesState.asked).toEqual([{ tenantId: t, scopeId: notes, principal: subject }]);
     expect(crmState.asked).toEqual([]);
     expect(crm).toBeDefined();
@@ -99,10 +104,13 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     const receipt = await shred(apiWith(door(notesState), door({ reachable: true, asked: [] })), subject);
 
     expect(receipt.dependents).toEqual([
-      { vertical: 'notes', scopeId: notes, outcome: 'outstanding', attempts: 1, error: 'the deployment did not answer' },
+      {
+        vertical: 'notes', scopeId: notes, outcome: 'outstanding', attempts: 1, error: 'the deployment did not answer',
+        ownData: { outcome: 'owed', kind: 'door-down', reason: "door-down: waiting for the app's people door, which goes first: the deployment did not answer" },
+      },
     ]);
     const owed = async () => (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
-    expect(await owed()).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 1 }]);
+    expect(await owed()).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 1, nextAt: expect.any(String) }]);
 
     // The pass, as `apps/control-plane` runs it: still unreachable keeps it owed, reachable settles it.
     const pass = () =>
@@ -118,6 +126,26 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(await pass()).toMatchObject({ erased: 1 });
     expect(await owed()).toEqual([]);
     expect(notesState.asked).toHaveLength(3);
+  });
+
+  // K-63: a deployment with no door route is told from a door that answered it holds no one, so neither stays owed wrongly.
+  // Every 404 is a missing door, a problem document too: the door's own 'no one here' is its 200 with zero counts.
+  it.each<[string, number, string, 'missing' | 'done' | 'down']>([
+    ['a 501 from a version that wires no door', 501, 'application/problem+json', 'missing'],
+    ['a plain 404 from a deployment pushed before the route', 404, 'text/plain', 'missing'],
+    ['a 404 problem document', 404, 'application/problem+json', 'missing'],
+    ["the door's 200 with zero counts", 200, 'application/json', 'done'],
+    ['a 503', 503, 'application/problem+json', 'down'],
+  ])('reads %s', async (_name, status, type, read) => {
+    const answering = { erasePerson: async () => {
+      if (status === 200) return { logins: 0, seats: 0 };
+      throw new ControlPlaneError(status, 'refused', undefined, { body: '', statusText: '', headers: new Headers({ 'content-type': type }) });
+    } } as unknown as VerticalClient;
+    const erase = erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => answering });
+    const asked = erase({ tenantId: t, scopeId: notes }, dataSubjectId.parse(ulid()));
+    if (read === 'done') await expect(asked).resolves.toEqual({ logins: 0, seats: 0 });
+    else if (read === 'missing') await expect(asked).rejects.toThrow(/^door-missing: /);
+    else await expect(asked).rejects.toThrow(/^refused$/);
   });
 
   it("moves the dependent scope's own erasure epoch after the rows, and a bump that fails leaves it owed until the retry bumps", async () => {
@@ -231,7 +259,7 @@ describe('an erasure owed to a dependent survives a failure after the master era
       expect(((await res.json()) as SubjectShredReceipt).dependents).toMatchObject([{ vertical: 'notes', scopeId: notes, outcome: 'outstanding' }]);
 
       const owed = (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
-      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0 }]);
+      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0, nextAt: expect.any(String) }]);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -261,6 +289,105 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
 
   it('and is not one when no version of its app ever did', async () => {
     expect(await dependentsOf(admin([scope({ servingRef: 'notes-old', verticalVersionId: null })], []), staff, master)).toEqual([]);
+  });
+
+  // K-63: every scope a link leads to, live or past, is either reached or named in notReached, whatever the order the
+  // scopes are listed in. The master is todo. `notes@?` is a notes install whose running version cannot be read, judged by
+  // every version notes ever declared; `@reaped` an uninstalled one, judged by its last version.
+  type Node = { id: string; vertical: string; master?: string; kind?: 'unreadable' | 'reaped' };
+  const graphs: { name: string; nodes: Node[]; notesVersions?: string[]; reached: string[]; notReached: string[] }[] = [
+    {
+      name: 'an uninstalled link a live install contradicts: the app behind it is named',
+      nodes: [{ id: 'B0', vertical: 'notes', master: 'todo', kind: 'reaped' }, { id: 'B1', vertical: 'notes', master: 'zed' }, { id: 'C', vertical: 'board', master: 'notes' }],
+      reached: [], notReached: ['C'],
+    },
+    {
+      name: 'an uninstalled link no live install contradicts: followed',
+      nodes: [{ id: 'B0', vertical: 'notes', master: 'todo', kind: 'reaped' }, { id: 'C', vertical: 'board', master: 'notes' }],
+      reached: ['C'], notReached: [],
+    },
+    {
+      name: 'a direct dependent judged by its past, contradicted: not reached, and named with the app behind it',
+      nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      notesVersions: ['todo'], reached: [], notReached: ['S', 'X'],
+    },
+    {
+      name: 'a direct dependent judged by its past, uncontradicted: reached, and the app behind it too',
+      nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      notesVersions: ['todo'], reached: ['S', 'X'], notReached: [],
+    },
+    {
+      name: 'a contradicted direct dependent whose app another link walks: the app behind it reached',
+      nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'todo' }, { id: 'L2', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      notesVersions: ['todo'], reached: ['L', 'X'], notReached: ['S'],
+    },
+    {
+      name: 'a past scope whose versions name two chain apps, one link holding: reached',
+      nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'C', vertical: 'board', master: 'todo' }, { id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'board' }],
+      notesVersions: ['tock', 'board'], reached: ['A', 'C', 'S', 'L'], notReached: [],
+    },
+    {
+      name: 'a past scope below the master whose only link is contradicted: named',
+      nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'zed' }],
+      notesVersions: ['tock'], reached: ['A'], notReached: ['S'],
+    },
+    {
+      name: 'a contradicted uninstalled link while another live install still names the chain app: nothing named',
+      nodes: [{ id: 'A', vertical: 'tock', master: 'todo' }, { id: 'R', vertical: 'notes', master: 'tock', kind: 'reaped' }, { id: 'L1', vertical: 'notes', master: 'tock' }, { id: 'L2', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      reached: ['A', 'L1', 'X'], notReached: [],
+    },
+  ];
+  const orders = <T,>(items: T[]): T[][] =>
+    items.length <= 1 ? [items] : items.flatMap((item, i) => orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+  it.each(graphs)('reaches or names every linked scope, in any order: $name', async ({ nodes, notesVersions, reached, notReached: named }) => {
+    const ids = new Map(nodes.map((n) => [n.id, scopeId.parse(ulid())]));
+    const scopes = nodes.map((n) => scope({
+      id: ids.get(n.id), vertical: n.vertical,
+      ...(n.kind === 'unreadable' ? { servingRef: `${n.vertical}-old`, verticalVersionId: null } : { servingRef: null, verticalVersionId: `v-${n.id}` }),
+      ...(n.kind === 'reaped' ? { status: 'reaped' } : {}),
+    }));
+    const masterOf = new Map<string, string | undefined>(nodes.map((n) => [`v-${n.id}`, n.master]));
+    (notesVersions ?? []).forEach((m, i) => masterOf.set(`p-${i}`, m));
+    const directory = (listed: unknown[]) => ({
+      listScopes: async () => listed,
+      getTenant: async () => undefined,
+      verticalServing: async (_a: unknown, vertical: string) => ({ ref: `${vertical}-new`, versionId: 'none', doClasses: [], migrationTag: null }),
+      listVersions: async (_a: unknown, vertical: string) => (vertical === 'notes' ? (notesVersions ?? []).map((_m, i) => ({ id: `p-${i}` })) : []),
+      versionManifest: async (_a: unknown, _s: string, id: string) => JSON.stringify(masterOf.get(id) ? { people: { master: masterOf.get(id) } } : {}),
+    }) as never;
+    const name = (id: string) => [...ids].find(([, v]) => v === id)![0];
+    for (const listed of orders(scopes)) {
+      const out: DependentNotReached[] = [];
+      const found = await dependentsOf(directory(listed), staff, master, out);
+      expect(found.map((d) => name(d.scopeId)).sort()).toEqual([...reached].sort());
+      expect(out.map((d) => name(d.scopeId)).sort()).toEqual([...named].sort());
+    }
+  });
+
+  it('names, in each reason, the install whose past link the chain reaches it only through', async () => {
+    // todo → an uninstalled notes → board → ticket0, while the live notes takes its people from zed.
+    const [b0, b1, c, d] = [0, 1, 2, 3].map(() => scopeId.parse(ulid()));
+    const scopes = [
+      scope({ id: b0, vertical: 'notes', status: 'reaped', servingRef: null, verticalVersionId: 'v-b0' }),
+      scope({ id: b1, vertical: 'notes', servingRef: null, verticalVersionId: 'v-b1' }),
+      scope({ id: c, vertical: 'board', servingRef: null, verticalVersionId: 'v-c' }),
+      scope({ id: d, vertical: 'ticket0', servingRef: null, verticalVersionId: 'v-d' }),
+    ];
+    const masterOf: Record<string, string> = { 'v-b0': 'todo', 'v-b1': 'zed', 'v-c': 'notes', 'v-d': 'board' };
+    const out: DependentNotReached[] = [];
+    await dependentsOf({
+      listScopes: async () => scopes,
+      getTenant: async () => undefined,
+      verticalServing: async (_a: unknown, vertical: string) => ({ ref: `${vertical}-new`, versionId: 'none', doClasses: [], migrationTag: null }),
+      listVersions: async () => [],
+      versionManifest: async (_a: unknown, _s: string, id: string) => JSON.stringify(masterOf[id] ? { people: { master: masterOf[id] } } : {}),
+    } as never, staff, master, out);
+    expect(out.map((l) => l.scopeId).sort()).toEqual([c, d].sort());
+    for (const line of out) {
+      expect(line.reason).toContain(`a past link of notes (scope ${b0}:`);
+      expect(line.reason).toContain('a live install of notes takes them from zed');
+      expect(line.reason).not.toContain('a live install of board');
+    }
   });
 
   it('skips a scope never bound to a version: no door has run there', async () => {

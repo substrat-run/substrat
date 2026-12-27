@@ -79,9 +79,9 @@ export async function workerEntries() {
   const { packageJson } = await import('../packages/create-substrat/project-files.js');
   for (const t of templates()) {
     workers.push({
-      name: 'the scaffold template (packages/template-check)',
+      name: t.id === 'sample' ? 'the scaffold template (packages/template-check)' : `the ${t.id} scaffold template (packages/template-check/${t.id})`,
       dir: t.dir,
-      cfg: { main: JSON.parse(packageJson(t.name)).substrat.runtimeNeeds.entry, compatibility_flags: [] },
+      cfg: { main: JSON.parse(packageJson('template', t.kind)).substrat.runtimeNeeds.entry, compatibility_flags: [] },
     });
   }
   return { workers, unreadable };

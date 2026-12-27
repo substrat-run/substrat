@@ -21,6 +21,10 @@ export interface ModelViewSource {
   readonly source: string;
   /** The `<title>` subject. Defaults to the source path's parent directory name. */
   readonly title?: string;
+  /** Pin the palette. Absent, the page follows the viewer's system (`prefers-color-scheme`);
+   *  an embedder that lets its viewer choose a theme passes the one in force, since an
+   *  iframe's media query answers for the system, not for the page around it. */
+  readonly theme?: 'light' | 'dark';
 }
 
 /**
@@ -326,9 +330,13 @@ const STYLE = `
 :root { color-scheme: light dark; --fg: #16181d; --dim: #5b6272; --line: #d7dbe3; --bg: #fbfbfd;
         --card: #ffffff; --accent: #2f5bd7; --warn: #b2542b; }
 @media (prefers-color-scheme: dark) {
-  :root { --fg: #e8eaf0; --dim: #9aa3b5; --line: #333844; --bg: #14161b; --card: #1b1e25;
+  :root:not([data-theme]) { --fg: #e8eaf0; --dim: #9aa3b5; --line: #333844; --bg: #14161b; --card: #1b1e25;
           --accent: #7fa2ff; --warn: #e2986a; }
 }
+/* A page pinned by its embedder (\`theme\`) ignores the system's preference. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --fg: #e8eaf0; --dim: #9aa3b5; --line: #333844; --bg: #14161b;
+          --card: #1b1e25; --accent: #7fa2ff; --warn: #e2986a; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 32px; background: var(--bg); color: var(--fg);
        font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -383,7 +391,7 @@ export function renderModelHtml(model: EmittedModel, opts: ModelViewSource): str
   const erasable = names.filter((n) => (entities[n]?.erasable ?? []).length > 0).length;
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${opts.theme ? ` data-theme="${opts.theme}"` : ''}>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />

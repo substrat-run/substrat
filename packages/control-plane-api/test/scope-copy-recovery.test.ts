@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
@@ -812,6 +813,24 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect((await app.request(`/verticals/${slug}/previews/clean-preview`, { method: 'DELETE', headers: asStaff })).status).toBe(200);
       expect((await host.admin.listOpsFailures(staff, { scopeId: clean })).filter((f) => f.stage === 'storage-stranded')).toEqual([]);
     } finally {
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: an entry already stranded is neither asked again nor settled by a later reap's drain.
+  it('a reap leaves a stranded entry as it is: its script is not asked, and the entry stays named', async () => {
+    const old = `${slug}-stranded-before`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, sid, old, ulid());
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: false });
+      expect(await ledgerByRef(sid)).toEqual({ [old]: 'stranded' });
+      expect((await host.admin.listOpsFailures(staff, { scopeId: sid })).filter((f) => f.stage === 'storage-stranded')).toEqual([]);
+    } finally {
+      db.close();
       noDeleteVerb.delete(old);
     }
   });

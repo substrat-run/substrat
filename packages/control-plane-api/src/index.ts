@@ -419,7 +419,7 @@ export {
   type DeclaredScopeStore,
   declaredStoresOf,
 } from './platform-scope-stores.js';
-export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
+export { dependentsOf, erasePersonAtScope, OWN_DATA_AFTER_DOOR, ownDataOfReceipt } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
@@ -956,10 +956,14 @@ export {
   platformS3UploadCalls,
   type PlatformS3Options,
   type PlatformS3Target,
+  type PlatformS3Step,
   type PlatformS3Use,
 } from './source-upload-s3.js';
+export { SOURCE_UPLOAD_LAST_FAILURE_KEY, readSourceUploadFailure, recordSourceUploadFailure, sourceUploadLastFailure, type SourceUploadLastFailure } from './source-upload-failure.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
+  connectionTakesUploads,
+  listSourceBindingFolders,
   readSourceBindingMode,
   setSourceBindingMode,
   type SourceBindingModeOptions,
