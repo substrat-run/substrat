@@ -145,10 +145,11 @@ describe('examples/connector-callbacks', () => {
 
     it('refuses a call signed with another secret, and one with no signature, with one 404 and nothing run', async () => {
       const before = calls.length;
+      const rows = await landed(); // whatever the scope holds now: a refusal leaves it as it is
       expect(await receive('{"a":1}', await delivery('{"a":1}', 'some-other-secret'))).toMatchObject({ status: 404 });
       expect(await receive('{"a":2}', new Headers({ 'x-github-event': 'push' }))).toMatchObject({ status: 404 });
       expect(calls).toHaveLength(before);
-      expect(await landed()).toHaveLength(1);
+      expect(await landed()).toEqual(rows);
     });
   });
 });
