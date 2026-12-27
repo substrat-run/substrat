@@ -815,8 +815,8 @@ export interface FacetMoveSide {
   exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** `transitionFence`: the claim's token, admitted with the page, so a superseded run stages nothing. */
-  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
-  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number }): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number; revision?: string | null }): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number; revision?: string | null }): Promise<DoReply<{ staged: boolean }>>;
   /** A move's or a rollback's load, one bounded step a call (`loadStagedStep`): `done` on the last. */
   loadStagedStep(
     stageId: string,
