@@ -11,7 +11,7 @@ import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connect
 import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
-import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
+import { sourceBindingLabel, sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
 import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
@@ -1126,6 +1126,12 @@ export const connectorConnectionSweepResult = z
   .strict();
 export type ConnectorConnectionSweepResult = z.infer<typeof connectorConnectionSweepResult>;
 
-/** `result` of a `bind` call: the options normalised, which the platform stores on the binding. */
-export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()) });
+/**
+ * `result` of a `bind` call: the options normalised, which the platform stores on the binding, and
+ * optionally (#4315) the text a person reads as where the binding points ("the folder"), in the
+ * connector's own words. The platform stores the text beside the binding (`sourceBindingLabelKey`) and
+ * shows it on its own pages; it never reads a root of its own from it. An answer without it reads as it
+ * did before the field existed.
+ */
+export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()), label: sourceBindingLabel.optional() });
 export type ConnectorBindResult = z.infer<typeof connectorBindResult>;

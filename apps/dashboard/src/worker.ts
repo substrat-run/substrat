@@ -5427,7 +5427,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
   // (staff, the console). Neither goes through this route; covering team deletion is a separate decision.
   if (live && !exportOffered) {
     await assertMayManageApps(host, node);
-    if ((await cp.pluginHosts()).has(live.app_scope_id)) {
+    if ((await cp.pluginInstalls()).has(live.app_scope_id)) {
       throw substratError('precondition_failed', `${live.name} is a plugin and its data is deleted with it: offer its export first (GET /apps/${live.app_scope_id}/export), then retry this delete with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
     }
   }
@@ -7168,10 +7168,43 @@ async function moveScopesIn(
   return asHttp(() => moveBoundScopes(cp, { vertical: slug, ...body }));
 }
 
-async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string }) {
+async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
+  // D-84, as `removeAppIn` asks of a single delete, and by the same reading (`pluginInstalls`): a plugin's
+  // data goes with it, so retiring one carries the confirmation that its export was offered. Judged before
+  // the first install is taken down, so the answer changes nothing. It is an answer and not an error: the
+  // dialog lists the plugins and offers each one's export, and an older page shows the failure's words.
+  const { exportOffered, ...retire } = body;
+  if (!exportOffered) {
+    const plugins = await cp.pluginInstalls();
+    const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
+    if (asked.length > 0) {
+      const rows = new Map((await asHttp(() => readBoundScopes(cp, slug))).scopes.map((s) => [s.id, s.name]));
+      // Whether the dashboard can export it: the export reads the app's own page, which an install made elsewhere has none of.
+      const needsExport = await Promise.all(
+        asked.map(async (id) => ({ scopeId: id, name: rows.get(id) ?? id, canExport: (await appByScopeId(dash, id)) !== undefined })),
+      );
+      const names = needsExport.map((p) => p.name).join(', ');
+      const many = needsExport.length > 1;
+      return {
+        retired: [] as string[],
+        failure: {
+          scopeId: needsExport[0]!.scopeId,
+          message:
+            `${names} ${many ? 'are plugins' : 'is a plugin'}: ${many ? 'their' : 'its'} data is deleted with ${many ? 'them' : 'it'}. ` +
+            (needsExport.every((p) => p.canExport)
+              ? `Export ${many ? 'them' : 'it'} from the app page first, or confirm retiring without an export. `
+              : needsExport.some((p) => p.canExport)
+                ? `${needsExport.filter((p) => !p.canExport).map((p) => p.name).join(', ')} ${needsExport.filter((p) => !p.canExport).length > 1 ? 'have' : 'has'} no app page in this dashboard and cannot be exported from here; export the others from their app pages first, and confirm retiring without an export only if you do not need the data. `
+                : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
+            'Nothing was retired.',
+        },
+        needsExport,
+      };
+    }
+  }
   return asHttp(() =>
-    retireBoundScopes(cp, { vertical: slug, ...body }, async (id) => {
+    retireBoundScopes(cp, { vertical: slug, ...retire }, async (id) => {
       // An app this dashboard installed has a row of its own; close it, or the Apps list
       // keeps showing an app whose storage is gone. A scope with no row (a fork, or an
       // install from before the dashboard tracked them) answers "no app" — nothing to close.

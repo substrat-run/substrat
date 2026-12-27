@@ -108,6 +108,7 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  generatedColumnsContractSuite,
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
   childScopesContractSuite,
@@ -1439,6 +1440,19 @@ moduleObjectsContractSuite(
   },
   { audited: true },
 );
+
+// A table with generated columns across export, restore and copy.
+generatedColumnsContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-generated-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #2068 r5: commented migration DDL, then a DROP COLUMN of the last column.
 migrationCommentsContractSuite('adapter-sqlite', async () => {

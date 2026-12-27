@@ -107,6 +107,7 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  generatedColumnsContractSuite,
   manyMigrationsContractSuite,
   untypedScopeTypeContractSuite,
   migrationFenceContractSuite,
@@ -1817,6 +1818,17 @@ moduleObjectsContractSuite(
   },
   { audited: false },
 );
+
+// A table with generated columns across export, restore and copy. `generatedColumnsMod` is in `contractTestModules`.
+generatedColumnsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
 
 // #2553: the applied-migrations read answers with every row, past the 100 it once stopped at.
 // `manyMigrationsMod` is in `contractTestModules`.
