@@ -123,6 +123,8 @@ import {
   type PlatformSweepOptions,
   OWNED_REAP_HORIZON_MS,
   retentionReapDueAt,
+  scopeRetentionDays,
+  retentionWindowDays,
   retentionCutoff,
   snapshotReapDueAt,
   tenantReapDueAt,
@@ -399,6 +401,8 @@ import {
   openConnectCredentialForm,
   submitConnectCredentialForm,
   type ConnectCredentialDeps,
+  type ConnectCredentialStored,
+  type SourceBindingModeOptions,
   connectLinkSendHandler,
   connectLinkUrlOf,
   mintConnectLinkUrl,
@@ -700,11 +704,11 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const keep: string[] = [];
     let intentsLeft = true;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
-    const carried = takeCarriedRecord(t, s, returns, Date.now());
+    const carried = takeCarried(t, s, returns, Date.now());
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
-        ...(carried ? { rec: carried } : {}),
+        ...(carried ? { rec: carried.rec, ...(carried.verdict ? { verdict: carried.verdict } : {}) } : {}),
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
@@ -772,26 +776,41 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  */
 
 /** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
-const carriedRecords = new Map<string, { rec: Scope; at: number }>();
+const carriedRecords = new Map<string, { rec: Scope; at: number; verdict?: CarriedVerdict }>();
 
 /**
  * Kept only for the scope the kick names, and only while young; older entries go as a new one comes. A kick
  * that carries no record (or one for another scope) clears the one an earlier kick left.
  */
-function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number): void {
+function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number, verdict?: CarriedVerdict): void {
   for (const [key, held] of carriedRecords) if (now - held.at > CARRIED_RECORD_MS) carriedRecords.delete(key);
   const key = kickCoalescerName(t, s);
   if (!known || known.tenantId !== t || known.id !== s) carriedRecords.delete(key);
-  else carriedRecords.set(key, { rec: known, at: now });
+  else carriedRecords.set(key, { rec: known, at: now, ...(carriedVerdictFor(known, verdict) ? { verdict: verdict! } : {}) });
 }
 
-/** The carried record, taken (never left for a second run), when the run is a kick's and the record young. */
-export function takeCarriedRecord(t: TenantId, s: ScopeId, returns: number, now: number): Scope | undefined {
+/**
+ * K-73: the broker verdict the door read for the record it carries, kept beside it only when it is that
+ * record's (`verdictKeyOf`) and was read: an `unreadable` one is read again by the run, as before. It goes
+ * with the record, so it is as old as the record at most (`CARRIED_RECORD_MS`), and the run decides on it
+ * for its budget as it decides on the record.
+ */
+function carriedVerdictFor(rec: Scope, verdict: CarriedVerdict | undefined): boolean {
+  return verdict !== undefined && verdict.verdict !== 'unreadable' && verdict.key === verdictKeyOf(rec);
+}
+
+/** The carried record and its verdict, taken (never left for a second run), when the run is a kick's and the record young. */
+export function takeCarried(t: TenantId, s: ScopeId, returns: number, now: number): { rec: Scope; verdict?: CarriedVerdict } | undefined {
   const key = kickCoalescerName(t, s);
   const held = carriedRecords.get(key);
   carriedRecords.delete(key);
   if (!held || returns > 0 || now - held.at > CARRIED_RECORD_MS) return undefined;
-  return held.rec;
+  return { rec: held.rec, ...(held.verdict ? { verdict: held.verdict } : {}) };
+}
+
+/** `takeCarried`'s record alone. */
+export function takeCarriedRecord(t: TenantId, s: ScopeId, returns: number, now: number): Scope | undefined {
+  return takeCarried(t, s, returns, now)?.rec;
 }
 
 /**
@@ -814,8 +833,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
   }
 
-  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope): Promise<KickOutcome> {
-    carryRecord(tenantId, scopeId, known, Date.now());
+  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope, verdict?: CarriedVerdict): Promise<KickOutcome> {
+    carryRecord(tenantId, scopeId, known, Date.now(), verdict);
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
@@ -1008,10 +1027,16 @@ export function reconcileWarmupStarterFor(
 /** #4315: the deployment that serves a scope, which redeems and settles its source reads and uploads. */
 /**
  * #4315 (source-item-presign.md §5.8): where uploads are on, an unbind first aborts the open uploads
- * started through the binding and settles them in the scope's deployment (`endSourceUploads`).
+ * started through the binding and settles them in the scope's deployment (`endSourceUploads`), and a
+ * scope's first bind consumes the choice its credential form recorded before the folder was bound (A2).
  */
-function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick<VerticalConnectorDeps, 'settleSourceUpload'> {
-  return env.SOURCE_ITEM_UPLOAD === 'on' ? { settleSourceUpload: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body) } : {};
+function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> {
+  return env.SOURCE_ITEM_UPLOAD === 'on'
+    ? {
+        settleSourceUpload: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body),
+        sourceModes: () => sourceBindingModesFor(env, SERVICE_ACTOR),
+      }
+    : {};
 }
 
 /**
@@ -1224,12 +1249,14 @@ export async function kickPlatformDrain(
   wants: readonly PlatformDrainWant[] = ['intents'],
   /** The scope's record when the caller has just read it, which the run takes instead of reading it again (`carriedRecordFor`). */
   known?: Scope,
+  /** K-73: the broker verdict the caller read for `known`, which the run takes with it (`carriedVerdictFor`). */
+  verdict?: CarriedVerdict,
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
   try {
     const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as Pick<PlatformDrainKickDO, 'kick'>;
-    return await stub.kick(scope.tenantId, scope.scopeId, wants, known);
+    return await stub.kick(scope.tenantId, scope.scopeId, wants, known, verdict);
   } catch (err) {
     console.warn('platform drain kick lost; the sweep is the backstop', { scopeId: scope.scopeId, err });
     return 'lost';
@@ -3775,6 +3802,22 @@ function servingConnectorDeclaration(env: Env, actor: PlatformActorId): Vertical
     resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), actor), { tenantId, vertical, scopeId: null, provider });
 }
 
+/**
+ * #4315 (source-item-presign.md §11 Q3, Q4): the options of the one door to a bound folder's mode, read or
+ * read-write, read the way the upload relay reads it, or `undefined` unless SOURCE_ITEM_UPLOAD=on.
+ * The dashboard's door and the credential form's question both take these. A switch to read, once written, ends the folder's open uploads (§5.8, §20), keeping one the
+ * storage refused for the alarm to retry.
+ */
+function sourceBindingModesFor(env: Env, actor: PlatformActorId): SourceBindingModeOptions | undefined {
+  if (env.SOURCE_ITEM_UPLOAD !== 'on') return undefined;
+  return {
+    uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), actor)),
+    now: () => Date.now(),
+    abortOpenUploads: (connection, scopeId) =>
+      endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
+  };
+}
+
 /** #4806: who reads and renews an app-defined connector's OAuth token: the platform, never a person. */
 const CONNECTOR_OAUTH_ACTOR = platformActorId.parse('01JZ00000000000000000000CB');
 
@@ -4031,13 +4074,22 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
 
 /**
- * `SCOPE_RETENTION_DAYS` → the sweep's `reapArchivedAfterDays`, or `undefined` when
- * unset/blank/invalid so the kernel skips the reap phase. A non-negative integer only:
- * a garbled value must disable auto-reap, never coerce to `0` and reap everything the
- * next sweep sees. `0` is honored (reap on the first pass) — an operator can ask for it.
+ * A retention window setting (`TENANT_RETENTION_DAYS`, `SCOPE_BACKUP_RETENTION_DAYS`, `ACCESS_LOG_RETENTION_DAYS`) as
+ * a count of days, or `undefined` when unset/blank/unreadable so the kernel skips the phase. Whole decimal digits
+ * only, and not past what a date holds: a garbled value (`0x1e`, `1e1`, `+5`, `1.0`) must disable the phase, never
+ * arm a deletion. `0` is honored for these windows (reap on the first pass), as before. The archived-scope window
+ * (`SCOPE_RETENTION_DAYS`) is read by the kernel's `scopeRetentionDays`, where `0` is no window.
  */
 function parseRetentionDays(raw: string | undefined): number | undefined {
-  return parseNonNegativeInteger(raw);
+  return retentionWindowDays(raw);
+}
+
+/** A window setting that is set and not readable disables its phase; the log says which, once per pass. */
+function windowOf(setting: string, raw: string | undefined, read: (raw: string | undefined) => number | undefined): number | undefined {
+  const days = read(raw);
+  // A window that reads as none because it is `0` (the archive window's) is a setting, not an unreadable one.
+  if (days === undefined && raw !== undefined && raw.trim() !== '' && retentionWindowDays(raw) === undefined) console.warn(JSON.stringify({ retention: 'unreadable-setting', setting }));
+  return days;
 }
 
 /**
@@ -4955,7 +5007,7 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
  */
 async function passLakeOwned(env: Env, net: PassLakeNet, rec: Scope): Promise<boolean> {
   if (!isPrimaryScope(rec) || deliveryOfScope(env, rec).lake !== true) return false;
-  const key = `${rec.vertical ?? ''}|${rec.servingRef ?? ''}|${rec.verticalVersionId ?? ''}`;
+  const key = verdictKeyOf(rec);
   let verdict = net.verdicts.get(key);
   if (!verdict) {
     verdict = hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable');
@@ -5898,7 +5950,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!isSnapshotReapDue(record, now)) return { at: Date.parse(due) };
       await reapExpiredSnapshot({ ...deps, issuerClient: resolveVerticalForScopeFor(env) }, t, s);
     } else {
-      const days = parseRetentionDays(env.SCOPE_RETENTION_DAYS);
+      const days = scopeRetentionDays(env.SCOPE_RETENTION_DAYS);
       const due = retentionReapDueAt(record, days);
       if (due === null || days === undefined) return 'done';
       if (!isRetentionReapDue(record, days, nowMs)) return { at: Date.parse(due) };
@@ -6401,7 +6453,10 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   const reach = modeRec && kick.brokerEnvironments && !isPrimaryScope(modeRec)
     ? await hostFor(env).admin.connectionReach(SWEEP_ACTOR, ids.data, sids.data).catch(() => 'none' as const)
     : undefined;
-  const delivery = await effectiveDeliveryOfScope(env, modeRec, reach);
+  // K-73: the broker verdict read for `modeRec`, carried to the run with it, so the run reads it once.
+  const verdicts: VerdictMemo = {};
+  const delivery = await effectiveDeliveryOfScope(env, modeRec, reach, verdicts);
+  const routedVerdict = (rec: Scope | undefined) => (rec !== undefined && rec === modeRec ? verdicts.verdict : undefined);
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
@@ -6448,6 +6503,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     const drain = (s: { scopeId: ScopeId; rec: Scope | undefined }) =>
       drainOneScope(env, ids.data, s.scopeId, {
         ...(s.rec ? { rec: s.rec } : {}),
+        ...(routedVerdict(s.rec) ? { verdict: routedVerdict(s.rec)! } : {}),
         byBroker: kick.broker && s.scopeId === sids.data,
         ...(s.scopeId === sids.data && peerWay.returned ? { peerReturned: [peerWay.returned] } : {}),
         ...(s.scopeId === sids.data && peerWay.seed ? { brokerSeed: true } : {}),
@@ -6457,7 +6513,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
       // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
       const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: PlatformDrainWant[]) =>
-        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants, s.rec) : ('not-on-record' as const);
+        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants, s.rec, routedVerdict(s.rec)) : ('not-on-record' as const);
       // A scope's own wake that also asked for its lake gets both from the one pass.
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
         ...report,
@@ -6736,6 +6792,11 @@ export async function effectiveDeliveryOfScope(
   env: Env,
   rec: Scope | null | undefined,
   reach?: ConnectionReach,
+  /**
+   * K-73: a verdict already read for a record with the same key (the door's, carried to the run), taken
+   * in place of a read; and where the one read here is left, for the caller to carry. Never `unreadable`.
+   */
+  verdicts?: VerdictMemo,
 ): Promise<ReturnType<typeof deliveryOfScope> & { retirementHeld?: true }> {
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
@@ -6750,9 +6811,7 @@ export async function effectiveDeliveryOfScope(
   // without the drain's retirement; an install with no version read, or a failed one, is drain only.
   const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
-  const verdict: BrokerRetirementVerdict | null = eligible
-    ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
-    : null;
+  const verdict: BrokerRetirementVerdict | null = eligible ? await retirementVerdictOf(env, rec, verdicts) : null;
   // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
@@ -6760,6 +6819,35 @@ export async function effectiveDeliveryOfScope(
   // sweeper's report to the broker (#4281), the `leaves` verdict. Any other install is drain only.
   if (verdict !== 'leaves') return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   return selected;
+}
+
+/** K-73: a broker verdict and the record key it was read for (`verdictKeyOf`). */
+export type CarriedVerdict = { key: string; verdict: BrokerRetirementVerdict };
+/** K-73: where `effectiveDeliveryOfScope` takes a carried verdict from, and leaves the one it read. */
+export type VerdictMemo = { verdict?: CarriedVerdict };
+
+/**
+ * What a broker verdict depends on in a scope's record: its app, its serving reference and its pinned
+ * version (`brokerRetirementVerdict`). The pass reads one per key, and a carried one is good for a record
+ * with the same key. Not all it depends on: a scope with no pinned version runs what its app's serving
+ * pointer names (`runningVersionOf`), so a promote or rollback keeps the key and may change the verdict.
+ * A carried verdict can lag that by the carry's bound (`CARRIED_RECORD_MS`), and the pass's by one pass;
+ * a run that reads the wrong one drains as before or leaves its intents to the next kick or pass.
+ */
+export function verdictKeyOf(rec: Pick<Scope, 'vertical' | 'servingRef' | 'verticalVersionId'>): string {
+  return `${rec.vertical ?? ''}|${rec.servingRef ?? ''}|${rec.verticalVersionId ?? ''}`;
+}
+
+async function retirementVerdictOf(env: Env, rec: Scope, verdicts: VerdictMemo | undefined): Promise<BrokerRetirementVerdict> {
+  const key = verdictKeyOf(rec);
+  const known = verdicts?.verdict;
+  if (known && known.key === key && known.verdict !== 'unreadable') return known.verdict;
+  const verdict = await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable');
+  if (verdicts) {
+    if (verdict === 'unreadable') delete verdicts.verdict;
+    else verdicts.verdict = { key, verdict };
+  }
+  return verdict;
 }
 
 function withoutDrainRetired(d: ReturnType<typeof deliveryOfScope>): ReturnType<typeof deliveryOfScope> {
@@ -7021,18 +7109,27 @@ export async function drainTarget<R extends { vertical: string | null }, C>(
 export function drainContextOf(
   rec: Pick<Scope, 'tenantId' | 'id' | 'verticalVersionId' | 'kind' | 'forkedFrom' | 'status'>,
   vertical: string,
-  tenant: Pick<Tenant, 'status'> | undefined,
+  /**
+   * The tenant's record, or (K-73) how to read it: then it is read only when the drain lists an intent
+   * (`PlatformDrainContext.lifecycleOf`), and the context holds until it is.
+   */
+  tenant: Pick<Tenant, 'status'> | undefined | (() => Promise<Pick<Tenant, 'status'> | undefined>),
   /** #3530 step 6: the directory's reach for a scope that is not an install; absent reads as `none`. */
   reach?: ConnectionReach,
 ): PlatformDrainContext {
+  // #1713: a scope whose tenant has no record is held, never drained as if it were live.
+  const lifecycleOf = (t: Pick<Tenant, 'status'> | undefined) => ({ scope: rec.status, tenant: t?.status ?? ('reaped' as const) });
   return {
     tenantId: rec.tenantId,
     scopeId: rec.id,
     vertical,
     versionId: rec.verticalVersionId ?? null,
     scope: { kind: rec.kind, forkedFrom: rec.forkedFrom },
-    // #1713: a scope whose tenant has no record is held, never drained as if it were live.
-    lifecycle: { scope: rec.status, tenant: tenant?.status ?? 'reaped' },
+    // Until the tenant is read, `lifecycle` is the holding value (`reaped`) on purpose: nothing reads it
+    // before `lifecycleOf` answers, and a reader that never asks must hold rather than drain.
+    ...(typeof tenant === 'function'
+      ? { lifecycle: lifecycleOf(undefined), lifecycleOf: async () => lifecycleOf(await tenant()) }
+      : { lifecycle: lifecycleOf(tenant) }),
     ...(reach ? { reach } : {}),
   };
 }
@@ -7141,6 +7238,8 @@ async function drainOneScope(
   opts?: {
     skip?: readonly string[];
     rec?: Scope;
+    /** K-73: the broker verdict the door read for `rec`, taken where the drain's record has its key. */
+    verdict?: CarriedVerdict;
     rounds?: number;
     deadline?: number;
     holdFrom?: string;
@@ -7193,7 +7292,7 @@ async function drainOneScope(
   // every kick but that broker's own is held. A scope on an adapter from before #3639 is never told
   // `live`, so its intents wait out the hold (`BROKER_LIVE_HOLD_MS`) and then any kick runs them, as a
   // production scope from before A5 in a live tenant does.
-  const delivery = await effectiveDeliveryOfScope(env, rec, reach);
+  const delivery = await effectiveDeliveryOfScope(env, rec, reach, opts?.verdict ? { verdict: opts.verdict } : undefined);
   const deliveryPath = delivery.mode === 'live' ? (opts?.byBroker ? 'broker-kick' : 'drain') : undefined;
   const deliveryEvidence = deliveryPath === undefined ? {} : { deliveryPath } as const;
   const now = Date.now();
@@ -7233,7 +7332,7 @@ async function drainOneScope(
     client,
     // #3695: the scope's delivery mode rides the pending read, for a deployment with no scope wake
     // to be told on (the auth-server's journal); a kernel scope ignores it.
-    { ...drainContextOf(rec, vertical, await host.admin.getTenant(SWEEP_ACTOR, t), reach), broker: delivery, ...deliveryEvidence },
+    { ...drainContextOf(rec, vertical, () => host.admin.getTenant(SWEEP_ACTOR, t), reach), broker: delivery, ...deliveryEvidence },
     {
       [PROVISION_SIBLING_KIND]: provisionSiblingHandler({
         host,
@@ -7797,7 +7896,7 @@ export default {
         // (its storage is CP-less), then the in-process reapScope for the directory
         // transition + audit. Left unset ⇒ the kernel skips the phase, so a deployment that
         // has not chosen a retention window never auto-deletes an app's data.
-        reapArchivedAfterDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS),
+        reapArchivedAfterDays: windowOf('SCOPE_RETENTION_DAYS', env.SCOPE_RETENTION_DAYS, scopeRetentionDays),
         reapScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId),
         // The tenant reap's per-scope reap: the same, holding the tenant to `deleting` (D-71).
         reapTenantScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId, { whileTenantDeleting: true }),
@@ -7806,7 +7905,7 @@ export default {
         // scope's DO in its vertical deployment → reapScope), then clears the directory via
         // reapTenant — so the orchestrated per-scope wipe applies here without a separate
         // override. Left unset ⇒ the kernel skips the phase.
-        reapDeletingAfterDays: parseRetentionDays(env.TENANT_RETENTION_DAYS),
+        reapDeletingAfterDays: windowOf('TENANT_RETENTION_DAYS', env.TENANT_RETENTION_DAYS, parseRetentionDays),
         // #4379: the pass reaps a tenant itself only where no due-work object is bound; there, as for a
         // staff reap, the removal of its studio workspace is armed first, which refuses without one.
         ...(withTenantStudioEnd(env).tenantStudioEnd
@@ -8311,7 +8410,7 @@ export default {
             await recordDirectoryCopyFailure(message, null);
           }
           // #3325: a `verify` copy found an append-only table changing under a copy. The switch must
-          // stay off until that is explained, so it is said where a failing backup is said.
+          // not be turned on until that is explained, so it is said where a failing backup is said.
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
@@ -8347,8 +8446,8 @@ export default {
       // must not sink the sweep, but it must be loud, because a lifecycle rule that has
       // been quietly failing is a cost leak wearing a policy's name.
       try {
-        const scopeBackupDays = parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS);
-        const accessLogDays = parseRetentionDays(env.ACCESS_LOG_RETENTION_DAYS);
+        const scopeBackupDays = windowOf('SCOPE_BACKUP_RETENTION_DAYS', env.SCOPE_BACKUP_RETENTION_DAYS, parseRetentionDays);
+        const accessLogDays = windowOf('ACCESS_LOG_RETENTION_DAYS', env.ACCESS_LOG_RETENTION_DAYS, parseRetentionDays);
         const scopeCopies =
           scopeBackupDays !== undefined && env.SCOPE_BACKUPS
             ? await pruneScopeBackups(env.SCOPE_BACKUPS, { olderThanDays: scopeBackupDays })
@@ -9199,7 +9298,7 @@ export default {
     );
     // #4315: one step of an upload straight to the customer's own storage (source-item-presign.md §5),
     // for the person whose operation minted the step's proof. The same gate as a read; every link is
-    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on, which no environment sets.
+    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on.
     app.post(`${SOURCE_UPLOAD_RELAY_PREFIX}:step`, async (c) => {
       if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
       const step = sourceUploadStep.safeParse(c.req.param('step'));
@@ -9368,6 +9467,7 @@ export default {
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
+      const sourceModes = sourceBindingModesFor(env, CONNECTION_RELAY_ACTOR);
       return {
         host,
         actor: CONNECTION_RELAY_ACTOR,
@@ -9379,12 +9479,23 @@ export default {
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
         declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
         // Proven: the request was read out of the scope's own journal.
-        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
-          ...connectionUpsertOptionsFor(env, waitUntil, true),
-          // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
-          // server calls, is given none, so it is refused for a connector that declares such an address.
-          typedHosts: typedHostDoorFor(env),
-        }),
+        upsert: async (body) => {
+          // #4315: which credential generation this store made, and whether it holds only what was typed:
+          // told to the form alone, never in the relay's answer.
+          let credential: ConnectCredentialStored['credential'];
+          const stored = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
+            ...connectionUpsertOptionsFor(env, waitUntil, true),
+            // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
+            // server calls, is given none, so it is refused for a connector that declares such an address.
+            typedHosts: typedHostDoorFor(env),
+            onCredential: (c) => {
+              credential = c;
+            },
+          });
+          return { ...stored, ...(credential ? { credential } : {}) };
+        },
+        // #4315 (D1 b): a key rotating a connection bound here asks whether the app may upload to its folder.
+        ...(sourceModes ? { sourceModes } : {}),
       };
     };
     const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
@@ -10155,20 +10266,9 @@ export default {
           binders: connectionBindersFor(env),
           binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
-        // #4315 (source-item-presign.md §11 Q3, Q4): the tenant's door to a bound folder's mode, read
-        // or read-write, read the way the upload relay reads it. Off unless SOURCE_ITEM_UPLOAD=on, which
-        // no environment sets; off, its routes answer 404 as before. A switch to read, once written, ends
-        // the folder's open uploads (§5.8, §20), keeping one the storage refused for the alarm to retry.
-        ...(env.SOURCE_ITEM_UPLOAD === 'on'
-          ? {
-              sourceBindingModes: () => ({
-                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR)),
-                now: () => Date.now(),
-                abortOpenUploads: (connection, scopeId) =>
-                  endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
-              }),
-            }
-          : {}),
+        // #4315: the tenant's door to a bound folder's mode (`sourceBindingModesFor`). Off unless
+        // SOURCE_ITEM_UPLOAD=on; off, its routes answer 404 as before.
+        ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),
         // #2343: a mail connection's send test, through the senders the email relay uses.
@@ -10210,7 +10310,7 @@ export default {
         platformRuntime: platformRuntimeFor(env),
         // The windows the sweep below reaps and prunes by, so the console can say until when a delete is undone.
         platformRetention: {
-          archivedScopeDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
+          archivedScopeDays: scopeRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
           scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
         },
         doNamespaces: doNamespacesFor(env),

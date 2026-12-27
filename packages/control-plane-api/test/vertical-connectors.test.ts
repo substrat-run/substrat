@@ -14,6 +14,7 @@ import {
   scopeId,
   tenantId,
   verticalConnectorBindingKey,
+  sourceBindingLabelKey,
   verticalConnectorDeclaration,
   verticalConnectorStateKey,
   type Connection,
@@ -599,13 +600,15 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(calls).toEqual([]);
 
     declaration = declare({ binds: true });
-    answer = async () => ok({ result: { options: { folderId: 'F1' } } });
+    answer = async () => ok({ result: { options: { folderId: 'F1' }, label: 'Inbox (team)' } });
     await binder.bind(host, row, { ...target, scopeId: a });
 
     expect(calls[0]!.request).toMatchObject({ role: 'bind', scopeId: a, options: { folder: 'Inbox' } });
     expect(await host.admin.getConnectorState(row.id, verticalConnectorBindingKey(a))).toEqual({
       scopeId: a, operation: 'docs/land', permission: LAND, options: { folderId: 'F1' }, declared: { folder: 'Inbox' }, boundAt: NOW,
     });
+    // #4315: the connector's own words for where it points, kept beside the binding they were given for.
+    expect(await host.admin.getConnectorState(row.id, sourceBindingLabelKey(a))).toEqual({ label: 'Inbox (team)', boundAt: NOW });
     // The pass compares a declaration with what was declared, not with what the hook made of it.
     expect(await binder.list(host, row)).toEqual([{ folder: 'Inbox', scopeId: a, operation: 'docs/land', permission: LAND }]);
 

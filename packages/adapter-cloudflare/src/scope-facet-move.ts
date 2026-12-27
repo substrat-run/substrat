@@ -48,7 +48,7 @@
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
  * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
-import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
+import { errorCodeOf, SCOPE_FACET_MOVE_VAR, substratError, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
   FacetMoveRunProgress,
   ScopeDumpChange,
@@ -175,6 +175,12 @@ export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
 /** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
 export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/**
+ * What the route adds to its ask of the object form (`serveCall`, `serveSigned`). `routeBack`: the second ask, after
+ * the supervisor answered that the facet moved on, so the object form may finish a rollback's route back before it
+ * answers (`routeBackForCall`). An object form that predates it ignores it.
+ */
+export type ServeCallOptions = { routeBack?: true };
 /** The state each refusal of the route leaves the scope in, for the caller's error. */
 export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
   'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
@@ -268,6 +274,12 @@ export interface FacetMoveRegistration {
    * almost nothing, and is counted in `attempts` alone.
    */
   copiedTries?: number;
+  /**
+   * When the paused copy (`copy`) last got further: written at each boundary it reaches. A wake that finds
+   * it older than `FACET_MOVE_STALL_MS` counts a failed try (`FacetMoveStalled`). Absent: no copy paused, or
+   * a record from before the field, whose clock the first wake that reads it starts.
+   */
+  progressAt?: string;
   /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
 }
@@ -358,8 +370,10 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
 }
 
 /** The stop after the last failed try that copied: what happened and what a person can do. */
-export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
-  `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
+export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
+  (stalledTwice
+    ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
+    : `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and `) +
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
@@ -444,6 +458,8 @@ export interface FacetMoveWakeOptions {
   claimLeaseMs?: number;
   /** The storage the move's target may hold, bytes (`facetMoveSizeRefusal`). Default `FACET_MOVE_OBJECT_LIMIT_BYTES`. */
   objectLimitBytes?: number;
+  /** How long a call that meets a rollback between its seal and its route back waits for the route, ms. Default `FACET_ROUTE_BACK_WAIT_MS`. */
+  routeBackWaitMs?: number;
 }
 
 /**
@@ -468,8 +484,9 @@ export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
- *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
-export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
+ *  (from the object form, with the token its record names: `ScopeClassRecord.under`, and the last token it had
+ *  issued when it said so: `upTo`, absent from an object form older than the field). */
+export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number; upTo?: number };
 
 /**
  * Methods the object form answers first even for a scope a facet serves, never under a moved hint: an
@@ -524,7 +541,8 @@ export function servingScopeStub<T extends object>(
   const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
-    throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
+    // `unavailable`: nothing ran, and a door answers it as the platform's (503), so the caller makes it again.
+    throw substratError('unavailable', `scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
   };
   if (!supervised) {
     return new Proxy(
@@ -559,7 +577,9 @@ export function servingScopeStub<T extends object>(
     }
     // A held restore's dump travels in the proof's body alone, to whichever class serves the scope.
     const sent = signed(method) ? withoutSignedTables(method, args, platformProof) : args;
-    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof) : await object.serveCall!(method, args)) as ServedCall;
+    // The second ask, after the supervisor answered moved: the object form may finish a rollback's route back first.
+    const opts: ServeCallOptions | undefined = again ? { routeBack: true } : undefined;
+    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof, opts) : await object.serveCall!(method, args, opts)) as ServedCall;
     if ('served' in answer) return answer.served;
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
@@ -571,6 +591,17 @@ export function servingScopeStub<T extends object>(
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // Under the record's word: a facet loaded since under a later token (a rollback came back and another
+    // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
+    // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
+    // within the same one extra round as the hint's (`again`, which also carries `routeBack`), so a call
+    // makes at most two rounds. An object form that sends no `upTo` is followed as before.
+    if (answer.upTo !== undefined) {
+      const there = (await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall;
+      if ('served' in there) return there.served;
+      if (!again) return call(method, args, true);
+      return served(there, method);
+    }
     return supervisor()[method]!(...args);
   };
   return new Proxy(
@@ -606,6 +637,16 @@ export const FACET_MOVE_MAX_RESTARTS = 3;
 export const FACET_MOVE_CALL_HOLD_MS = 2_000;
 /** The longest hold a source admits, whatever a move asks (`holdCalls`), ms. */
 export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
+/**
+ * How long a call waits at the object form for a rollback's route back, ms, once the facet is sealed toward
+ * the object form's copy and the record still names the facet: the moment between a rollback's seal and its
+ * route back, which one call into this object normally closes. A call held at the supervisor's door until the
+ * hold's bound may meet that moment; it waits here for the route instead of reaching the sealed facet.
+ */
+export const FACET_ROUTE_BACK_WAIT_MS = 500;
+/** What a call answers that met a rollback between its seal and its route back, and waited out its bound. */
+export const FACET_ROUTE_BACK_PENDING =
+  'the scope is moving back from its facet to the object form, and its route has not moved back yet; nothing ran — send it again';
 
 /**
  * How many runs may continue a move's or a rollback's recorded copy from the same point without getting
@@ -615,6 +656,55 @@ export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
  * it, an error that keeps repeating, and that says nothing about the copy, would be continued for ever.
  */
 export const FACET_MOVE_MAX_STALLS = 3;
+
+/**
+ * How long a paused copy may go without getting further before a wake counts a failed try, ms. Counted only
+ * while a copy is paused (`FacetMoveRegistration.progressAt`), never in a back-off, where no copy is held. The
+ * longest pause measured in a move that went on is a reset's wait for the lapsed wake lease
+ * (`facetMoveWakeLeaseMs`, 90 s), so this is ten times it.
+ */
+export const FACET_MOVE_STALL_MS = 15 * 60_000;
+
+/**
+ * A move that stopped by itself says so, once (the wake that records the stop): one error line an operator
+ * finds by `facet-move-stopped`, beside the staff read that keeps `stopped`. `lastError` is the move's own
+ * message, capped: the copy's errors name tables, steps and counts, never a row's values.
+ */
+export function noteFacetMoveStopped(scopeId: string, stopped: FacetMoveStopped, also: { attempts?: number; copiedTries?: number; lastError?: string } = {}): void {
+  console.error(
+    JSON.stringify({
+      substrat: 'facet-move-stopped',
+      level: 'error',
+      scopeId,
+      reason: stopped.reason,
+      at: stopped.at,
+      rows: stopped.rows,
+      bytes: stopped.bytes,
+      ...(also.attempts !== undefined ? { attempts: also.attempts } : {}),
+      ...(also.copiedTries !== undefined ? { copiedTries: also.copiedTries } : {}),
+      ...(also.lastError !== undefined ? { lastError: also.lastError.slice(0, 300) } : {}),
+    }),
+  );
+}
+
+/** A paused copy that got no further for `FACET_MOVE_STALL_MS`: counted as a failed try, and a second in a row stops the move. */
+export class FacetMoveStalled extends Error {
+  static readonly PREFIX = 'the paused copy got no further for ';
+  constructor(stalledMs: number, copy: FacetMoveCopyProgress) {
+    super(
+      `${FacetMoveStalled.PREFIX}${Math.round(stalledMs / 60_000)} min (after ${copy.pages} pages${copy.loading ? `, ${copy.loading} load steps` : ''}); ` +
+        'it was ended, and the source still serves the scope, whole',
+    );
+  }
+  /** Whether a recorded error is a stall's: the try before this one stalled too. */
+  static was(lastError: string | undefined): boolean {
+    return lastError?.startsWith(FacetMoveStalled.PREFIX) === true;
+  }
+}
+
+/** How long the paused copy of `registration` has gone without getting further at `now`, ms; 0 with none paused or no clock yet. */
+export const facetMoveStalledFor = (registration: FacetMoveRegistration, now: number): number =>
+  registration.copy && registration.progressAt ? Math.max(0, now - Date.parse(registration.progressAt)) : 0;
 
 /** The progress a run continues, counted as one more run from that point (`FacetMoveCopyProgress.stalls`). */
 export const stalledOnce = (copy: FacetMoveCopyProgress): FacetMoveCopyProgress => ({ ...copy, stalls: (copy.stalls ?? 0) + 1 });

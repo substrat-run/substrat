@@ -22,6 +22,14 @@ const notes: ScopeDumpTable = {
   rows: Array.from({ length: ROWS }, (_, i) => [`n${i}`, `body ${i} `.repeat(10)]),
 };
 
+/** A table with a VIRTUAL and a STORED generated column: its pages carry what it stores, and the fork computes the rest. */
+const gen: ScopeDumpTable = {
+  name: 'sp_gen',
+  ddl: `CREATE TABLE sp_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, dbl INTEGER GENERATED ALWAYS AS (n * 2) VIRTUAL, tag TEXT GENERATED ALWAYS AS ('t' || id) STORED)`,
+  columns: ['id', 'n'],
+  rows: Array.from({ length: ROWS }, (_, i) => [`g${i}`, i]),
+};
+
 type Call = { method: string; args: unknown[] };
 type TestStub = { testSql(query: string, ...bindings: unknown[]): Promise<Record<string, unknown>[]> };
 
@@ -119,5 +127,57 @@ describe('a pre-promote snapshot is paged, never one whole dump (#2450)', () => 
       (await sql(sid, `SELECT name FROM sqlite_master WHERE name GLOB '_substrat_capture*' OR name GLOB '_substrat_stage*'`)).map((r) => r.name);
     expect(await left(source)).toEqual([]);
     expect(await left(fork)).toEqual([]);
+  });
+
+  it('copies a table with generated columns, its pages and its caught-up changes carrying the stored columns only', async () => {
+    const source = scopeId.parse(ulid());
+    await seeding.restoreScopeLocal(source, [notes, gen], { sourceScopeId: source });
+    const fork = scopeId.parse(ulid());
+    let wrote = false;
+    const calls: Call[] = [];
+    const host = hostOver(calls, async (call) => {
+      if (call.method === 'exportDumpPage' && call.args[0] === null && !wrote) {
+        wrote = true;
+        await sql(source, `UPDATE sp_gen SET n = 100 WHERE id = 'g0'`);
+        await sql(source, `INSERT INTO sp_gen (id, n) VALUES ('g-late', 7)`);
+      }
+    });
+    await host.snapshotScopeLocal(source, fork, undefined, { maxBytes: 600 });
+
+    expect(wrote).toBe(true);
+    const carried = calls
+      .filter((c) => c.method === 'stageDumpPage' || c.method === 'stageDumpChanges')
+      .flatMap((c) => c.args[2] as { name: string; columns: string[] }[])
+      .filter((t) => t.name === 'sp_gen');
+    expect(carried.length).toBeGreaterThan(1);
+    for (const t of carried) expect(t.columns).toEqual(['id', 'n']);
+    const read = (sid: ScopeId) => sql(sid, `SELECT id, n, dbl, tag FROM sp_gen ORDER BY id`);
+    const copied = await read(fork);
+    expect(copied).toEqual(await read(source));
+    expect(copied).toContainEqual({ id: 'g0', n: 100, dbl: 200, tag: 'tg0' });
+    expect(copied).toContainEqual({ id: 'g-late', n: 7, dbl: 14, tag: 'tg-late' });
+  });
+
+  it('loads in pieces a dump that still names the generated columns, taking their values from the table', async () => {
+    const sid = scopeId.parse(ulid());
+    await seeding.restoreScopeLocal(sid, [notes, gen], { sourceScopeId: sid });
+    const stub = env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(sid)) as unknown as {
+      exportDump(): Promise<ScopeDumpTable[]>;
+      stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
+      loadStagedStep(stageId: string, dest: string, opts: { sourceScopeId: string }): Promise<{ refused?: unknown; done?: true }>;
+    };
+    // Written before dumps left generated columns out: they are named, with values that are wrong.
+    const old = (await stub.exportDump()).map((t) =>
+      t.name === 'sp_gen' ? { ...t, columns: [...t.columns, 'dbl', 'tag'], rows: t.rows.map((r) => [...r, -1, 'stale']) } : t,
+    );
+    const stageId = ulid();
+    expect((await stub.stageDumpPage(stageId, 0, old)).failure).toBeUndefined();
+    let step: { refused?: unknown; done?: true } = {};
+    for (let i = 0; i < 100 && !step.done; i++) {
+      step = await stub.loadStagedStep(stageId, sid, { sourceScopeId: sid });
+      expect(step.refused).toBe(false);
+    }
+    expect(step.done).toBe(true);
+    expect(await sql(sid, `SELECT id, n, dbl, tag FROM sp_gen WHERE id = 'g3'`)).toEqual([{ id: 'g3', n: 3, dbl: 6, tag: 'tg3' }]);
   });
 });

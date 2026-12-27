@@ -117,12 +117,26 @@ describe('a connection', () => {
     expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
   });
 
-  // About 1 s: the idle limit (800 ms) plus the check interval, which is the thing under test.
+  // About 1.4 s: the idle limit (800 ms) plus the check interval (600 ms), which is the thing under test.
+  // It is judged on this connection's own close, not on a count of every idle close in the file. The
+  // upgrade has its own limit (300 ms here, kept short for the test before this one), and a busy runner can
+  // cut a healthy connection's upgrade with it: the bridge then closes at once as 'error', which says
+  // nothing about idleness. That one named transient is absorbed here, by opening again (three tries in
+  // all); a connection that was greeted and then closed for any reason but idleness still fails, and says which.
   it('is closed when both directions stay silent past the idle limit', async () => {
-    const before = closes('idle');
-    const c = await raw();
-    await c.ended;
-    await until(() => closes('idle') === before + 1);
+    for (let attempt = 1; ; attempt += 1) {
+      const known = new Set(w.logs().map((l) => l.connection));
+      const c = await raw();
+      await c.ended;
+      // This attempt's own close is read before anything is decided, so a cut connection's id is logged
+      // (it has no 'open' line to put it there) before the next attempt takes its snapshot.
+      const closed = await until(() => w.logs().find((l) => l.event === 'close' && !known.has(l.connection)));
+      if (!c.text().includes('* OK') && attempt < 3) continue; // ended before the app greeted it: the upgrade was cut, not idleness
+      expect(c.text(), 'the app greeted the connection').toContain('* OK');
+      const why = w.logs().filter((l) => l.connection === closed.connection && l.event === 'error').map((l) => l.error);
+      expect(closed.reason, `closed after the greeting: ${why.join('; ')}`).toBe('idle');
+      return;
+    }
   });
 
   // About 1.2 s: 16 MiB has to be appended first, and asked for four times over: loopback buffers can take a lot.

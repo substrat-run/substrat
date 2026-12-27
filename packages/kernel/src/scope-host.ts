@@ -1874,6 +1874,12 @@ export interface ScheduleRunReport {
    */
   runs?: { operation: string; outcome: 'ok' | 'failed' | 'skipped'; reason?: ScheduleSkipReason }[];
   /**
+   * The positions in `runs` of the ok runs that emitted no event and asked the platform for nothing
+   * (`SWEEP_IDLE_HOLD_MS`; never a purge). Beside `runs` rather than on its entries, so a caller that
+   * pins a run entry exactly reads the same entry as before. Absent when no run was idle.
+   */
+  idleRuns?: number[];
+  /**
    * Platform requests this pass's runs enqueued (#2431): exactly what
    * `ScopeStubOptions.onPlatformRequests` reports for each fire's invoke. That is the
    * `ctx.requestPlatform` calls the operation itself committed, plus, on Cloudflare, the
@@ -5837,6 +5843,12 @@ export interface HostAdmin {
    * a recorder that throws must never sink the pass it is recording.
    */
   recordSweepRun(entry: SweepRunInput): Promise<void>;
+  /**
+   * The liveness pulse of a script's sweep pass: the scopes it reached with nothing due, held as each
+   * one's stamp instead of one row each. Only a scope of `vertical` is held (a script vouches for its own).
+   * Optional: a host without it records the pulse as rows through `recordSweepRun`.
+   */
+  recordSweepPulses?(input: { carrierScopeId: ScopeId; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: ScopeId; operation: string }[] }): Promise<{ held: number }>;
 
   /**
    * The recorded operational failures, newest first by default — the console's

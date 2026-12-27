@@ -399,6 +399,7 @@ import {
   namedAppsOf,
   offeringInstallsIn,
   pluginHostsOf,
+  pluginInstallsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -656,8 +657,8 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
-import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
+import { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
   storeMoveJobAt,
@@ -1037,8 +1038,10 @@ export interface ControlPlaneApiOptions {
   /**
    * Where a backup's or a backup restore's store move goes on once it is past one request's budget
    * (D-69, #2854): the copy-job Durable Object in the hosted control plane. Without it such a move
-   * refuses (409) with nothing changed, as before. A reap's own backup and an uploaded dump's restore
-   * never hand off: the one must be durable before the wipe, the other's body is gone with its request.
+   * refuses (409) with nothing changed, as before. An uploaded dump's restore never hands off: its body
+   * is gone with its request. A reap's own backup hands off only when the caller asks (`copyAs: 'job'`):
+   * the wipe still waits for a whole, checked copy taken after the archive, however it was taken, and
+   * each call before that answers 202 with where the copy has got to and wipes nothing.
    */
   storeMoveJobs?: StoreMoveJobs;
   /**
@@ -2598,6 +2601,13 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
+/** What a copy taken for a reap, or for an archive that asks for it first, says when it refuses. */
+type CopyFor = 'reap' | 'archive';
+const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: string }> = {
+  reap: { not: 'It was NOT reaped.', notLower: 'it was NOT reaped.', without: 'reap this scope with backup=false' },
+  archive: { not: 'It was NOT archived and still serves.', notLower: 'it was NOT archived and still serves.', without: 'archive it without a copy' },
+};
+
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
 class ReapBackupRefused extends ControlPlaneError {
   constructor(
@@ -2683,6 +2693,8 @@ function carriedAwayPhrase(mark: string | null): string {
 const reapScopeBody = z
   .object({
     backup: z.boolean().optional(),
+    /** A copy past one request's budget goes on in the copy job; the wipe waits for it (answered 202 until whole). */
+    copyAs: z.literal('job').optional(),
   })
   .strict();
 
@@ -3874,6 +3886,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ? undefined
       : new ControlPlaneError(409, storesFencedRefusal(scope.id));
 
+  /** Whether an earlier try of a reap marked this scope's stores (D-71), so its copies were ended before the wipe began. */
+  const storesMarked = async (c: ReqCtx, scope: Scope): Promise<boolean> =>
+    (await c.var.admin.scopeStoresFencedAt(c.get('actor'), scope.tenantId, scope.id)) !== null;
+
   /**
    * A reap asked again on a family an earlier try of it marked: a backup now would hold the marked
    * stores wiped, and would stand as the reap's recorded copy in place of the one taken before the
@@ -4831,7 +4847,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/reap', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const actor = c.get('actor');
-    const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
+    const { backup: wantsBackup, copyAs } = await readJsonBody(c, reapScopeBody);
+    if (copyAs !== undefined) return refuse(c, 'validation_failed', '`copyAs` is for reaping one scope; a tenant reap takes its copies in one request');
     const tenant = await c.var.admin.getTenant(actor, tenantId);
     if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${tenantId}`);
     if (tenant.status !== 'deleting') {
@@ -11617,7 +11634,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
   app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+    // `installs`: every plugin install short of reaped, bound or not, which is what a delete's export prompt reads.
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    return c.json({ plugins: await pluginHostsOf(deps, tenantId), installs: await pluginInstallsOf(deps, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {
@@ -11697,10 +11716,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // As the reap does: a copy asked for and no store to put it in is a refusal, never a silent skip.
           if (!options.scopeBackups) return refuseStatus(c, 501, 'no backup target configured');
           try {
-            await backupScope(c, tenantId, rec);
+            await backupScope(c, tenantId, rec, 'archive');
           } catch (e) {
             if (e instanceof ControlPlaneError) {
-              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
+              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : e instanceof StoreMoveOverBudget ? 'backup_too_large' : 'backup_failed' });
             }
             return refuseStatus(c, 502, 'backup failed — the scope was NOT archived and is still serving; retry', {
               detail: e instanceof Error ? e.message : String(e),
@@ -12361,8 +12380,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /**
-   * The copy a reap wipes on: a backup taken whole in this request (past the store budget it refuses,
-   * 409) that holds what the reap destroys. Both refusals are the last thing between a scope and an
+   * The copy a reap wipes on: a whole, checked backup that holds what the reap destroys, taken after the
+   * archive. Taken in this request it refuses past the store budget (409), unless the caller asked for the
+   * copy job (`copyAs: 'job'`, which `backupScopeIn` serves). Both refusals are the last thing between a scope and an
    * unrecoverable wipe, so neither stores a backup, and `backup: false` is the way past each.
    *
    * - A **kept copy** in another script (#1722) holds writes the scope's own store never took. The
@@ -12374,8 +12394,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
    *   records the copy that holds the data.
    */
-  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
-    const route = await routeOf(c, scope);
+  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope, of: CopyFor = 'reap'): Promise<ScopeBackup> => {
+    const taken = await backupScopeIn(c, tenantId, scope, undefined, of);
+    if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
+    return taken.backup;
+  };
+
+  /** A kept copy in another script (#1722) holds writes a backup does not: refuse, whatever copy stands. */
+  const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null, of: CopyFor = 'reap'): Promise<void> => {
+    route ??= await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
     const candidates = new Set(
       (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
@@ -12390,36 +12417,56 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       throw new ReapBackupRefused(
         'kept_copy',
         `scope ${scope.id} has ${kept.length === 1 ? '1 kept copy in another script' : `${kept.length} kept copies in other scripts`} ` +
-          `(${kept.join(', ')}), which a reap wipes and a backup does not hold. It was NOT reaped. ` +
-          `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
+          `(${kept.join(', ')}), which a reap wipes and a backup does not hold. ${copyRefusal[of].not} ` +
+          `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or ${copyRefusal[of].without} to lose it`,
       );
     }
+  };
+
+  /** `backupScope`, which with `jobs` may hand a store move past one request's budget to the copy job. */
+  const backupScopeIn = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scope: Scope,
+    jobs: StoreMoveJobs | undefined,
+    of: CopyFor = 'reap',
+  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
+    const route = await routeOf(c, scope);
+    await refuseKeptCopies(c, tenantId, scope, route, of);
     try {
-      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null });
-      if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-      return taken.backup;
+      return await takeBackup(c, tenantId, scope, jobs, { refuseEmpty: scope.verticalVersionId !== null, of });
     } catch (e) {
       // No earlier backup stands in here: the scope's data is not in the store the reap reads.
       if (e instanceof SealedCopyRefused) {
         throw new SealedCopyRefused(
           scope.id,
-          'no backup was taken, and it was NOT reaped. Reap this scope with backup=false to accept an unrecoverable wipe',
+          `no backup was taken, and ${copyRefusal[of].notLower} ${copyRefusal[of].without[0]!.toUpperCase()}${copyRefusal[of].without.slice(1)} to accept an unrecoverable wipe`,
           e.mark,
         );
       }
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
-      if (earlier) return earlier;
+      // The scope holds nothing now, so no write can be lost to a wipe: a copy taken since its archive that holds its data is
+      // the one that matters, ended or not. An earlier reap may have wiped it, filed the ends, and failed before it marked
+      // the stores (a scope with none to mark), so a retry a day later finds only ended copies.
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, true) : null;
+      if (earlier) return { backup: earlier };
       throw e;
     }
   };
 
-  /** The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data. */
-  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string): Promise<ScopeBackup | null> => {
+  /**
+   * The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data.
+   *
+   * A copy with an end of its own (K-79, K-84) stands only while it would outlast the end a reap gives (30 days),
+   * unless the scope's stores are already marked by an earlier try of a reap (`marked`, or `until`, which is that
+   * mark): that try ended its copies before it began, and its copy may be the only one left.
+   */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
     const since = scope.archivedAt;
     if (!store || !since) return null;
     const key = { tenantId, scopeId: scope.id };
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+    const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
+    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
     const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
     if (!newest || !held) return null;
     // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
@@ -12444,7 +12491,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12517,8 +12564,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ReapBackupRefused(
           'backup_empty',
           `the backup of scope ${scope.id} holds none of the app's data: the store it was read from has no migration, grant, event ` +
-            `or row, so the app's data may be in the script of an earlier version. It was NOT reaped. ` +
-            `Reap this scope with backup=false to accept an unrecoverable wipe`,
+            `or row, so the app's data may be in the script of an earlier version. ${copyRefusal[opts.of ?? 'reap'].not} ` +
+            `${copyRefusal[opts.of ?? 'reap'].without[0]!.toUpperCase()}${copyRefusal[opts.of ?? 'reap'].without.slice(1)} to accept an unrecoverable wipe`,
         );
       }
       if (reach) {
@@ -13033,14 +13080,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : 'whole';
     const note = {
       whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
-      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on it: leave the switch off and report the copy.',
+      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
     }[verdict];
+    // The newest copy's own count of each table (its manifest, one small read), and how each was read.
+    const newest = copies[0];
+    const sizes = newest && options.directoryBackups.tableSizes ? await options.directoryBackups.tableSizes({ capturedAt: newest.capturedAt }) : null;
+    const byReference = new Set((newest?.reference?.tables ?? []).map((t) => t.table));
+    const newestSizes = newest && sizes
+      ? {
+          capturedAt: newest.capturedAt,
+          tables: sizes
+            .map((t) => ({ ...t, read: byReference.has(t.table) ? ('reference' as const) : ('snapshot' as const) }))
+            .sort((a, b) => b.bytes - a.bytes || a.table.localeCompare(b.table)),
+        }
+      : null;
     const body: DirectoryCopyReferenceReadout = {
       mode,
       verdict,
       newestCapturedAt: copies[0]?.capturedAt ?? null,
+      newestSizes,
       lastByReference: last
         ? { capturedAt: last.capturedAt, whole: last.reference!.whole, problems: last.reference!.problems, tables: last.reference!.tables, bookmark: Boolean(last.bookmark) }
         : null,
@@ -13608,9 +13668,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const actor = c.get('actor');
-    // Body is optional so the bare `POST …/reap` every existing caller sends still
-    // parses; `backup` tri-states on purpose (see the ordering comment below).
-    const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
+    // The body is optional: a bare `POST …/reap` asks for the copy, as `backup: true` does, and `backup: false`
+    // is the one way to reap without it (see the ordering comment below).
+    const { backup: wantsBackup, copyAs } = await readJsonBody(c, reapScopeBody);
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     // #2995 (K-64): a child does not outlive its parent. Its children are reaped first, each through
@@ -13623,33 +13683,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const what = member.id === scopeId ? `scope ${scopeId}` : `child ${member.id} of scope ${scopeId}`;
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
-      // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
-      // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
-      // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
-      // (This route is the interactive per-scope reap; the tenant-teardown route forces past
-      // the same guard because releasing every name is the point there.)
-      const boundNames = await c.var.admin.listHostnames(actor, { scopeId: member.id, limit: 1 });
-      if (boundNames.length > 0) {
-        return refuse(
-          c,
-          'conflict',
-          `scope ${member.id} still resolves hostname '${boundNames[0]!.hostname}' — ` +
-            `unbind it before reaping (reap wipes storage and cannot be undone)`,
-        );
-      }
     }
-    // The recoverable copy, BEFORE any byte is wiped (#493). Ordering is the whole
-    // guarantee: `backupScope` has to have resolved — durably stored — before
-    // `deleteScope` runs, so a store that throws (or is missing when one was asked for)
-    // aborts the reap with the scope intact. `backup: false` is the explicit "I accept an
-    // unrecoverable wipe"; omitting it backs up when a store is configured and proceeds
-    // without one when the platform has none. #2995: one copy per scope, children included,
-    // all of them before the first wipe.
-    //
-    // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
-    // different facts to an operator, and collapsing a dead bucket into the generic 500
-    // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    const backups = new Map<string, ScopeBackup>();
     // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
     // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
     const workspaces = new Map<string, ReapedWorkspace>();
@@ -13662,7 +13696,83 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw e;
       }
     }
-    if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
+    // A copy that goes on in the copy job (`copyAs: 'job'`) is taken while the names are still bound: the
+    // scope is archived, so nothing is written to it, and a copy that finishes after the archive is the
+    // whole of it. Each call answers 202 until every member's copy is whole and checked; none wipes.
+    const jobbed = copyAs === 'job' && wantsBackup !== false;
+    const backups = new Map<string, ScopeBackup>();
+    if (jobbed) {
+      if (!options.scopeBackups) {
+        return refuseStatus(c, 501, 'no backup target configured — this control plane cannot store a scope backup', { reason: 'backup_failed' });
+      }
+      const jobs = options.storeMoveJobs;
+      for (const member of family) {
+        const jobId = storeMoveJobId('store-backup', tenantId, member.id);
+        try {
+          const held = jobs ? await jobs.get(jobId) : null;
+          const job = held && storeMoveJobAt(held, Date.now());
+          if (job?.status === 'copying') {
+            return c.json({ ...storeJobAnswer(job, job.spec.backup!.header.capturedAt), scopeId: member.id }, 202);
+          }
+          if (job) await jobs!.forget(jobId).catch(() => undefined);
+          if (job && job.status !== 'done') {
+            return relayRefusal(c, new ControlPlaneError(job.error?.status ?? 500, job.error?.message ?? `the backup of scope ${member.id} did not finish`), {
+              reason: 'backup_failed',
+            });
+          }
+          // Before any copy stands in: a kept copy in another script is wiped by a reap, whoever took the copy.
+          await refuseKeptCopies(c, tenantId, member);
+          const whole = await backupSinceArchive(tenantId, member, undefined, await storesMarked(c, member));
+          if (whole) {
+            backups.set(member.id, whole);
+            continue;
+          }
+          if (job) {
+            return refuseStatus(c, 502, `the copy of scope ${member.id} finished, but it was taken before the archive or holds no data to keep — it was NOT reaped; ask again to take a new one`, { reason: 'backup_failed' });
+          }
+          const fenced = await refuseBackupOfFenced(c, [member]);
+          if (fenced) return fenced;
+          const taken = await backupScopeIn(c, tenantId, member, jobs);
+          if ('job' in taken) {
+            return c.json({ ...storeJobAnswer(taken.job, taken.job.spec.backup!.header.capturedAt), scopeId: member.id }, 202);
+          }
+          backups.set(member.id, taken.backup);
+        } catch (e) {
+          if (e instanceof ControlPlaneError) {
+            return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
+          }
+          throw e;
+        }
+      }
+    }
+    for (const member of family) {
+      // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
+      // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
+      // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
+      // (This route is the interactive per-scope reap; the tenant-teardown route forces past
+      // the same guard because releasing every name is the point there.)
+      const boundNames = await c.var.admin.listHostnames(actor, { scopeId: member.id, limit: 1 });
+      if (boundNames.length > 0) {
+        return refuse(
+          c,
+          'conflict',
+          `scope ${member.id} still resolves hostname '${boundNames[0]!.hostname}' — ` +
+            `unbind it before reaping (reap wipes storage and cannot be undone)`,
+          { reason: 'names_bound', ...(jobbed ? { copyWhole: true } : {}) },
+        );
+      }
+    }
+    // The recoverable copy, BEFORE any byte is wiped (#493). Ordering is the whole
+    // guarantee: `backupScope` has to have resolved — durably stored — before
+    // `deleteScope` runs, so a store that throws (or is missing when one was asked for)
+    // aborts the reap with the scope intact. `backup: false` is the explicit "I accept an
+    // unrecoverable wipe"; without it a copy is taken first, and a plane with no store refuses. #2995: one copy per scope, children included,
+    // all of them before the first wipe.
+    //
+    // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
+    // different facts to an operator, and collapsing a dead bucket into the generic 500
+    // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
+    if (!jobbed && wantsBackup !== false) {
       const fenced = await refuseBackupOfFenced(c, family);
       if (fenced) return fenced;
       for (const member of family) {
