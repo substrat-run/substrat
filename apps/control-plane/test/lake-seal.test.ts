@@ -9,9 +9,18 @@ import {
   type ScopeHost,
   type SubjectKeyRow,
 } from '@substrat-run/kernel';
-import { lakePayloadSealOf } from '../src/lake-seal.js';
+import { lakePayloadSealOf, lakeSealStateOf } from '../src/lake-seal.js';
 
 describe('LAKE_PAYLOAD_SEAL (#3464)', () => {
+  it('reads back as three booleans: sealing, a wrapping key of the right size, and a value it knows', () => {
+    const key = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
+    expect(lakeSealStateOf({ SECRET_BOX_KEY: key })).toEqual({ sealing: true, wrappingKey: true, valueKnown: true });
+    expect(lakeSealStateOf({ LAKE_PAYLOAD_SEAL: ' OFF ' })).toEqual({ sealing: false, wrappingKey: false, valueKnown: true });
+    expect(lakeSealStateOf({ LAKE_PAYLOAD_SEAL: 'yes', SECRET_BOX_KEY: key })).toEqual({ sealing: true, wrappingKey: true, valueKnown: false });
+    // A key that does not decode to 32 bytes seals nothing, so it is not a wrapping key here.
+    expect(lakeSealStateOf({ SECRET_BOX_KEY: 'c2hvcnQ=' })).toEqual({ sealing: true, wrappingKey: false, valueKnown: true });
+  });
+
   it('seals unset and when on, ships clear only when off, and seals on a value it does not know', () => {
     const warn = vi.fn();
     expect([undefined, '', ' ', 'on', ' ON '].map((v) => lakePayloadSealOf(v, warn))).toEqual([true, true, true, true, true]);
