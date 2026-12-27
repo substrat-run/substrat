@@ -26,8 +26,8 @@ export interface ContainerPassFixture extends ScopeHostFixture {
   /** Delete every tuple `system:<module>` holds on the scope, straight from its own store. */
   forgetJobSeats(tenantId: string, scopeId: string, moduleId: string): Promise<void>;
   /**
-   * #3823: end a run straight in the scope's own store, as a container that died leaves it once its lease
-   * ran out: the run is no longer live and no end was written, so no write freed its slot.
+   * #3823: end a run straight in the scope's own store, with no write that frees its slot: the run is no
+   * longer live and nothing reported it, which is the slot the scope's look before a drive has to find.
    */
   abandonRun(tenantId: string, scopeId: string, runId: string): Promise<void>;
 }
