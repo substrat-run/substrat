@@ -1884,7 +1884,7 @@ the app itself. **Built:**
   before the rollback and never replaced counts again after a later roll forward, though a key may have
   changed in between.
 
-**Not built here:** the dashboard's list of every scope's folders and a choice inside a consent round (§25);
+**Not built here:** a choice inside a consent round (§25); the dashboard's list of every scope's folders was built later (§25);
 the question at a connection's first bind was built by §24. The door and the relay still build keys under `fileSourceRoot`, as before.
 
 ## 23. What the folder check at completion made (§5.3)
@@ -1943,7 +1943,10 @@ app that sends `bindOptions`. **Built:**
 Of #4315, once §13 to §24 are built. Each is its own piece of work and none is needed for an app to read from or
 upload to a customer's storage.
 
-- **The dashboard's list of every scope's folders** (§22), for a person who holds several. Medium.
+- ~~**The dashboard's list of every scope's folders** (§22), for a person who holds several.~~ Built: the team's
+  Integrations page lists, per storage connection, the team's apps it is bound into and each folder's mode as it applies
+  now, without the folder's name or any binding option (they come from what the app supplied), read when the connection
+  is opened (`/tenants/:tenantId/connections/:id/folders`, behind `SOURCE_ITEM_UPLOAD`), at most 200 with the rest counted.
 - **A choice inside a consent round** (§22): a connector connected by its consent round keeps a token half and a typed
   half, and its typed form offers no upload. Large, and only for providers that have a round.
 - **Bytes on a `process` call** (§4.14, §15): the call's requests are counted, its bytes are not. Small.

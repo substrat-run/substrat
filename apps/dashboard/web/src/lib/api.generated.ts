@@ -780,6 +780,13 @@ export interface DashboardClient {
   connectGithub(): Promise<{ url: string }>;
 
   /**
+   * Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names
+   *
+   * `GET /integrations/{provider}/connections/{connectionId}/folders` — `dashboard/connection-folders`
+   */
+  connectionFolders(input: { provider: string; connectionId: string }): Promise<{ offered: boolean; folders: ({ scopeId: string; name: string; mode: string; setAt: string | null; boundAt: string })[]; elsewhere: number; beyond: number }>;
+
+  /**
    * Connector calls for this team on Pulse's time axis
    *
    * `GET /observability/connector-calls` — `dashboard/connector-calls`
@@ -1967,6 +1974,8 @@ export const reads = {
   appTraceSampling: read("dashboard/app-trace-sampling", "appTraceSampling"),
   /** Lifecycle move volumes for this team's installed apps */
   businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
+  /** Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names */
+  connectionFolders: read("dashboard/connection-folders", "connectionFolders"),
   /** Connector calls for this team on Pulse's time axis */
   connectorCalls: read("dashboard/connector-calls", "connectorCalls"),
   /** What a new install of an app would bind its contract uses to: a plugin’s possible hosts, or the installs that fit each use */
@@ -2298,6 +2307,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}`, "POST", omit(input, ["scopeId","provider"]), undefined),
     connectGithub: () =>
       send("/github/connect", "POST", undefined, undefined),
+    connectionFolders: (input: Args) =>
+      send(`/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/folders`, "GET", undefined, omit(input, ["provider","connectionId"])),
     connectorCalls: (input: Args) =>
       send("/observability/connector-calls", "GET", undefined, input),
     contractChoices: (input: Args) =>

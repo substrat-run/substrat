@@ -34,6 +34,7 @@ import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStr
 import { relativeTime, untilTime } from '../lib/format';
 import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
+import { ConnectionFolders } from './ConnectionFolders';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
 /**
@@ -1946,6 +1947,8 @@ export function Integrations({ teamId }: { teamId: string }) {
                         </Button>
                       </div>
                       <HealthLine conn={c} />
+                      {/* #4315 (rfc §25): only an app-defined connector binds folders. */}
+                      {isVerticalConnectorProvider(p.provider) && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>
                   ))}

@@ -2052,6 +2052,20 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/integrations/connections/{connectionId}' },
   },
+  'dashboard/connection-folders': {
+    summary: "Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names",
+    input: z.object({ provider: z.string().min(1), connectionId: z.string().min(1) }),
+    // #4315 (rfc §25): `offered` is false where the platform takes no uploads. A folder's name and its binding's
+    // options are never answered: they come from what the app supplied. `elsewhere` counts folders in scopes this
+    // page does not list (previews, forks, other spaces); `beyond` those past the 200 the control plane answers.
+    output: z.object({
+      offered: z.boolean(),
+      folders: z.array(z.object({ scopeId: z.string(), name: z.string(), mode: z.string(), setAt: z.string().nullable(), boundAt: z.string() })),
+      elsewhere: z.number(),
+      beyond: z.number(),
+    }),
+    http: { method: 'GET', path: '/integrations/{provider}/connections/{connectionId}/folders' },
+  },
   'dashboard/connect-app-integration': {
     summary: 'Connect or rotate one provider credential for an app',
     input: z.object({
