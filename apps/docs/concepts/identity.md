@@ -484,8 +484,10 @@ plugin's deployment runs no people door (it was pushed before the door existed, 
 wires none). Such a plugin cannot let the person in again, since its people come from the other
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
 the erasure is still let in until its kept answer runs out (the people TTL, five minutes at most),
-so the data is erased once more on the next try, which comes after that, and once more when a
-version with the door first answers. Until then the door stays owed, the line stays `owed`, and
+so the data is erased once more on the next try, which comes after that window, and once more when
+a version with the door first answers. That last round runs at the next scheduled try after the
+door answers, which may be up to a day later; by then the data has been erased twice, the second
+time after the window closed. Until then the door stays owed, the line stays `owed`, and
 staff are told after a few tries. A door that answers 404 itself has no one under that id, which
 counts as answered. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
@@ -501,7 +503,8 @@ that name each other end the walk where it began. An archived app in the middle 
 other, and an uninstalled one, which holds nothing, is passed through to the apps behind it. A
 further app whose door knew no login and no seat under the person's id, and whose own erasure found
 nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
-id of its own, and the reason on the line says so.
+id of its own, and the reason on the line says so. The erasure's status names such an app under
+`stillOwed.unconfirmed` and is never `done` while it does, though nothing is retried for it.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →

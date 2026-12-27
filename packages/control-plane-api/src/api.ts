@@ -13760,9 +13760,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}),
         ...(dependents.length > 0 ? { dependents } : {}),
       });
-      // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it.
-      const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)));
-      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0) {
+      // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it, and
+      // none further down the chain where nothing was found under the person's id (`not-found`), which is unconfirmed.
+      const unconfirmed = dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => d.scopeId);
+      const stillOwed = {
+        ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
+        ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+      };
+      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0) {
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
       }
       return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
@@ -13773,7 +13778,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // older tombstone is the earlier erasure's, whose receipt is not this one's.
     if (!(done && gone) && (await hasTombstone(c, tenantId, scopeId, subjectId))) {
       const doors = await dependentsSince(c, tenantId, subjectId, undefined, ledgers.dependents);
-      const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)));
+      const unconfirmed: ScopeId[] = [];
+      for (const d of doors) {
+        if (d.via === undefined) continue;
+        const ownData = await ownDataNow(c, tenantId, d.scopeId, subjectId, undefined, owedNow);
+        if (ownData && ownDataSeenAt(d, ownData).outcome === 'not-found') unconfirmed.push(d.scopeId);
+      }
+      const stillOwed = {
+        ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
+        ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+      };
       return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
     }
     // The record read above is the directory's admin log, which a directory restore replaces with the copy's:

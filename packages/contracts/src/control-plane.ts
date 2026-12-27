@@ -770,6 +770,12 @@ export const subjectShredStillOwed = z.object({
   dependents: z.array(z.object({ vertical: verticalSlug, scopeId })),
   /** K-63: each dependent scope whose own data about the person is still owed. Absent on an answer from before it. */
   ownData: z.array(scopeId).optional(),
+  /**
+   * K-63: each app further down the chain whose line says `not-found`: nothing was found there under the person's id,
+   * which the app between may have replaced with one of its own, so the erasure there is not confirmed. Nothing is
+   * retried for it; the status is never `done` while one is named. Absent when there is none.
+   */
+  unconfirmed: z.array(scopeId).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
@@ -780,9 +786,9 @@ export const SHRED_STATUS_ERASED_NOTE =
 
 export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
-  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it. */
+  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it or unconfirmed. */
   z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
-  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at. */
+  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. */
   z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */
   z.object({ state: z.literal('erased'), receipt: z.null(), note: z.string(), stillOwed: subjectShredStillOwed }),

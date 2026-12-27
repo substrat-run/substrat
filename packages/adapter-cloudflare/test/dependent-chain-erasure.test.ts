@@ -225,9 +225,10 @@ it('does not say erased for an app further down whose door knows no one under th
     });
     expect(receipt.dependents.find((d) => d.scopeId === b)).toMatchObject({ ownData: { outcome: 'erased' } });
     expect(await owedFor(who)).toEqual({ ownData: [], doors: [] });
-    // The status says the same.
-    const status = await (await api().request(`/tenants/${t}/scopes/${a}/subjects/${who}/shred`, { headers: auth })).json() as { receipt: SubjectShredReceipt };
+    // The status says the same, and never calls the erasure done while a line is unconfirmed, though nothing is owed.
+    const status = await (await api().request(`/tenants/${t}/scopes/${a}/subjects/${who}/shred`, { headers: auth })).json() as { state: string; receipt: SubjectShredReceipt; stillOwed: unknown };
     expect(status.receipt.dependents.find((d) => d.scopeId === c)).toMatchObject({ via: app('b'), ownData: { outcome: 'not-found' } });
+    expect(status).toMatchObject({ state: 'done-here', stillOwed: { forks: [], dependents: [], unconfirmed: [c] } });
   } finally {
     knowsNoOne.delete(c);
   }
