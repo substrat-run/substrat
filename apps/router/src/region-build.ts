@@ -79,7 +79,9 @@ const CLAIM_MAX_CHARS = 2500;
  * saying nothing about who runs what (which credits nothing). Never more than was asked.
  */
 export function clipped(claim: FleetRegionBuild): FleetRegionBuild {
-  const none: FleetRegionBuild = { version: claim.version.slice(0, 64), runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
+  // The region's own build label, cut to the schema's length: not a label made from an id.
+  const label = claim.version.slice(0, 64);
+  const none: FleetRegionBuild = { version: label, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
   for (const attempt of [claim, { ...claim, held: [] }, none]) {
     const parsed = fleetRegionBuild.safeParse(attempt);
     if (parsed.success && JSON.stringify(parsed.data).length <= CLAIM_MAX_CHARS) return parsed.data;
