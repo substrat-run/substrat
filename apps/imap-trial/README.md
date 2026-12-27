@@ -46,6 +46,36 @@ the current one, and a session that is not is closed with a goodbye.
   is in until the bridge's 60 second stall limit closes the connection; if it resumes first, the next slice finds the revoke.
 - **IDLE announces nothing.** The mailbox is fixed, so nothing is lost; a client sees a change only when it asks.
 
+## Removing it
+
+The app is for one trial. When the trial ends, in this order:
+
+1. **Empty its data first.** Clear `IMAP_TRIAL` (or change `IMAP_PASSWORD_SHA256`): every open session sees that its
+   account is no longer current within one check and is closed, and a closed connection gives its place back. What
+   `TrialState` still holds is then only rows with an expiry (a session's claim lasts `CLAIM_MS`, two minutes in
+   `src/deps.ts`; an attempt count decays), and the object's alarm sweeps them every five minutes while it holds
+   anything, then stops. Wait a quarter of an hour before the next step.
+2. **Delete the app's script** from the test environment, through the platform's own script delete. That call is
+   `DELETE …/scripts/<name>?force=true` (`packages/control-plane-api/src/wfp.ts`, `createWfpScriptDeleter`): `force` is
+   what makes Cloudflare delete the script's Durable Object classes **and their storage** with it, and without it
+   Cloudflare refuses to delete a script that defines a class. So the objects' storage goes with the script, and nothing of
+   the app's is left in the namespace.
+   What that storage holds, so a reader knows what step 1 emptied and step 2 removes: in `TrialState`, the `sessions`
+   table (the account as user name plus the start of the password hash, and the connection id) and the `attempts` table
+   (a count per name tried); in each `ImapSession`, a `used` and an `ended` marker and an alarm, from the bridge's
+   `WebSocketHost` (`apps/tcp-bridge/src/host-websocket.ts`). No message and no password is stored.
+   If the script is removed some other way and the storage stays, the content is the two tables above and a few
+   markers: delete the script again with `force=true`, which is the one step that removes a class's storage.
+3. **Delete the code**, in one change: `apps/imap-trial`; the `@substrat-run/imap-trial` devDependency in
+   `apps/tcp-bridge/package.json` and the line of `apps/tcp-bridge/build.mjs` that bundles `../imap-trial/src`, with
+   `apps/tcp-bridge/test/imap-trial.test.ts`; the `'imap-trial'` branch of `app` in `apps/tcp-bridge/scripts/config.ts`
+   and the `imapTrial` option in `apps/tcp-bridge/test/harness.ts`; this app's `PERMISSIONS.md` (it goes with the
+   directory); its entry in the private list of `packages/contracts/test/store-driver-repository.repo.test.ts`; its
+   entry in `ALLOWED` in `tools/problem-refusals.mjs`; and its row in the layout table in `CLAUDE.md`. Then
+   `pnpm install` refreshes the lockfile.
+
+`packages/imap-server` stays: it knows no app and is connected to nothing deployed.
+
 ## Tests
 
 `pnpm --filter @substrat-run/imap-trial test` runs the settings, the mailbox, the attempt store
