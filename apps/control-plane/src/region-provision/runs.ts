@@ -360,7 +360,6 @@ export async function cancel(storage: DurableObjectStorage, deps: RegionRunsDeps
   return { ok: true, run: viewOf(run) };
 }
 
-/** The access keys' secrets, sealed in the object under the run, until the register step or a stop. */
 /**
  * A write that holds only while the run is still going: one synchronous transaction re-reads the run (running, not
  * stopped, still the current one) and runs `body` over the object's storage only then, with nothing else in between.
@@ -375,6 +374,7 @@ export function whileRunning<T>(storage: DurableObjectStorage, runId: string, bo
   })?.value;
 }
 
+/** The access keys' secrets, sealed in the object under the run, until the register step or a stop. */
 function vaultOf(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string): KeyVault & { secret(name: string): Promise<HeldKey & { secret?: string }> } {
   return {
     async put(name, keyId, secret) {
