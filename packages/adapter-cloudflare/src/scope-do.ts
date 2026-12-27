@@ -7207,9 +7207,10 @@ function scopeClass(
       if (info?.isRetry === true && runtime === 'object') await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       // Erasures a load left owing come first: until they are done no wake's work runs, and nothing
       // restored leaves (a drain, a delivery, a move's page). A failure tries again on a later wake.
-      // Not deferred by a move's held calls: a move's every entry on its source runs this pass first
-      // (`holdOwedErasureEntries`), so a source it holds owes nothing; were one owed, its writes move the revision
-      // the move's final batch read, and the wipe is refused as for any late write (`scope-facet-move.ts`).
+      // The one exception to "the alarm writes nothing while a move holds the calls" (below): an erasure is never
+      // deferred by a move, since this alarm is its only retry. A move's every entry on its source runs this pass
+      // first (`holdOwedErasureEntries`), so one is owed under a hold only if a load lands mid-move; then it moves the
+      // revision the move read and ends every capture, so the copy starts again from the scope as erased.
       if (this.owedErasures) {
         try {
           // Not held to the gap: the alarm is the retry, on its own back-off. A chain past the hold of
@@ -7233,7 +7234,7 @@ function scopeClass(
       this.#alarmRuns++;
       try {
         // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
-        // writes nothing, and comes back when the hold ends at the latest, which its bound caps
+        // writes nothing (owed erasures above excepted), and comes back when the hold ends at the latest, which its bound caps
         // (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already running when a hold begins counts as a call inside: the hold
         // waits for it, or answers `held: false` if it outlasts the bound. A facet's alarm is deferred by its
         // supervisor, whose door is the one a rollback holds.

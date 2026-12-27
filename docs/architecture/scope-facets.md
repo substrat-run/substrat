@@ -606,7 +606,7 @@ of this, so a call to a moved scope that is not mid-rollback pays nothing for it
 (`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). The scope's alarm is not a call, but it writes
 nothing under a hold either (decision (a), `CallDoor.unlessHeld`), on both sides. An alarm that fires while a hold
 stands runs nothing and re-arms for the hold's end at the latest. One already running when a hold begins is waited
-for, as a call inside is, and a hold it outlasts answers that it did not hold. Under a rollback's hold the supervisor
+for, as a call inside is, and a hold it outlasts answers that it did not hold. One exception: erasures a load left owing still run under a hold, since the alarm is their only retry. Every move entry on the source runs them first, so they can be owed under a hold only if a load lands mid-move; their writes move the revision and end every capture, so the copy starts again from the scope as erased (`busy-move.test.ts`). Under a rollback's hold the supervisor
 does not forward the facet's alarm, and keeps the facet's due wake for the hold's end. A schedule's sweep reaches the
 scope through the host, so it waits at the door like any call. The fence still refuses a write that lands past them
 (`move-rounds.test.ts`). An erasure or a deletion sent to a
