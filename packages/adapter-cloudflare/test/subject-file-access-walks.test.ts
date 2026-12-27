@@ -72,7 +72,7 @@ describe("the subject access read's bounded walks on a Durable Object", () => {
       const plan = (q: string, ...p: (string | number)[]) =>
         state.storage.sql.exec(`EXPLAIN QUERY PLAN ${q}`, ...p).toArray().map((r) => String(r['detail'])).join(' | ');
       return [
-        plan('SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000),
+        plan('SELECT rowid AS rid, subject_id, started_by, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000),
         plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`, 'job-run', 'x', '0', 'job.run-ended'),
       ];
     });

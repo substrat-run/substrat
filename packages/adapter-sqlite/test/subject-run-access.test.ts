@@ -1,7 +1,9 @@
 /**
  * The subject access read's walk over the scope's runs (kernel `subject-access.ts`, source (c)) where
  * a node SQLite can plant the run table: the rows a page reads at most (the host's `subjectScanRows`),
- * a run's end event listed with it only when no other source lists it, and the plans the walk takes.
+ * a run's end event listed with it only when no other source lists it, a run the person is both
+ * subject and starter of, an app as starter, what a run holds and does not show, an erased run whose
+ * older end event is still held, and the plans the walk takes.
  * What the walk lists is held on both adapters by `subjectRunAccessContractSuite`.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -41,19 +43,20 @@ const world = async (subjectScanRows?: number) => {
   await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'jobs-vertical' });
   await host.admin.activateScope(staff, t, s);
   const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: Db } }).runtime(t, s).db;
-  /** A run of `subject`, started at second `i`, as the host's run table holds it. */
-  const plantRun = (i: number, subject: string | null, status = 'done') => {
+  /** A run of `subject`, started at second `i` (by `startedBy`, when given), as the host's run table holds it. */
+  const plantRun = (i: number, subject: string | null, status = 'done', startedBy: string | null = null) => {
     const id = ulid();
     const at = `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`;
-    db.prepare(`INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, subject_id, status, cursor, started_at, updated_at, ended_at, definition_version)
-      VALUES (?, '@test/jobs', 'walk', ?, 'null', ?, ?, '{"sent":1}', ?, ?, ?, 1)`).run(id, `i${i}`, subject, status, at, at, at);
+    db.prepare(`INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, subject_id, status, cursor, started_at, updated_at, ended_at, definition_version, started_by)
+      VALUES (?, '@test/jobs', 'walk', ?, 'null', ?, ?, '{"sent":1}', ?, ?, ?, 1, ?)`)
+      .run(id, `i${i}`, subject, status, at, at, status === 'running' ? null : at, startedBy);
     return id;
   };
   /** The run's `job.run-ended` row, keyed to `subject` (null: as a run that predates classification wrote it). */
   const plantEnded = (runId: string, subject: string | null) =>
     db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
       VALUES (?, 'job.run-ended', 1, '2026-12-01T00:01:00.000Z', ?, ?, '{"system":"kernel"}', 'job-run', ?, ?, ?, ?)`)
-      .run(ulid(), t, s, runId, subject === null ? 'none' : 'direct', subject, JSON.stringify({ runId, status: 'done' }));
+      .run(ulid(), t, s, runId, subject === null ? 'none' : 'direct', subject, JSON.stringify({ runId, status: 'done', result: { sent: 1 } }));
   const walk = async (subject: string) => {
     const pages: SubjectReadPage[] = [];
     let cursor: string | undefined;
@@ -64,7 +67,7 @@ const world = async (subjectScanRows?: number) => {
     } while (cursor);
     return pages;
   };
-  return { db, plantRun, plantEnded, walk };
+  return { host, s, db, plantRun, plantEnded, walk };
 };
 
 afterAll(async () => {
@@ -95,7 +98,7 @@ describe("the subject access read's walk over the scope's runs", () => {
     w.plantEnded(keyed, carol);
     const pages = await w.walk(carol);
     const runs = pages.flatMap((p) => p.runs ?? []);
-    expect(runs.map((r) => [r.id, r.ended?.type ?? null])).toEqual([
+    expect(runs.map((r) => [r.id, (r.via === 'subject' && r.ended?.type) || null])).toEqual([
       [older, 'job.run-ended'],
       [keyed, null],
     ]);
@@ -103,10 +106,43 @@ describe("the subject access read's walk over the scope's runs", () => {
     expect(pages.flatMap((p) => p.events).map((e) => e.entity.entityId)).toEqual([keyed]);
   });
 
+  it('lists a run once, as subject, when the person is also its starter; an app as starter is not a person', async () => {
+    const w = await world();
+    const both = w.plantRun(0, carol, 'done', carol);
+    const started = w.plantRun(1, someone, 'done', carol);
+    w.plantRun(2, null, 'done', `vertical:jobs-vertical@${w.s}`);
+    const runs = (await w.walk(carol)).flatMap((p) => p.runs ?? []);
+    expect(runs.map((r) => [r.id, r.via])).toEqual([[both, 'subject'], [started, 'started']]);
+    // The app's run names no person, so nobody's read finds it.
+    expect((await w.walk(`vertical:jobs-vertical@${w.s}`)).flatMap((p) => p.runs ?? [])).toEqual([]);
+  });
+
+  it('names what a run holds and does not show: its steps, and a running run’s progress', async () => {
+    const w = await world();
+    const done = w.plantRun(0, carol);
+    const running = w.plantRun(1, carol, 'running');
+    w.db.prepare(`INSERT INTO _substrat_job_steps (run_id, step, result, recorded_at) VALUES (?, 'send', '{"to":"x"}', '2026-12-01T00:00:01.000Z')`).run(running);
+    const runs = (await w.walk(carol)).flatMap((p) => p.runs ?? []);
+    expect(runs.map((r) => r.via === 'subject' && [r.id, r.notShown])).toEqual([
+      [done, ['start-input']],
+      [running, ['start-input', 'steps', 'progress']],
+    ]);
+  });
+
+  it('marks an erased run whose older end event is still held, and lists that event', async () => {
+    const w = await world();
+    const run = w.plantRun(0, carol);
+    w.plantEnded(run, null);
+    await w.host.admin.shredSubject(staff, t, w.s, carol);
+    const [entry] = (await w.walk(carol)).flatMap((p) => p.runs ?? []);
+    expect(entry).toMatchObject({ via: 'subject', id: run, erased: true, review: 'run-output' });
+    expect(entry!.via === 'subject' && entry!.ended?.payload).toEqual(expect.objectContaining({ result: { sent: 1 } }));
+  });
+
   it('walks the runs on the rowid and reads a run’s end on the entity index', async () => {
     const w = await world();
     const plan = (q: string, ...p: unknown[]) => w.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...p).map((r) => String(r['detail'])).join(' | ');
-    const walked = plan('SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000);
+    const walked = plan('SELECT rowid AS rid, subject_id, started_by, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000);
     expect(walked).toContain('USING INTEGER PRIMARY KEY (rowid>?)');
     expect(walked).not.toContain('TEMP B-TREE');
     expect(plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`, 'job-run', 'x', '0', 'job.run-ended'))

@@ -98,37 +98,65 @@ export const subjectFileEvent = z.discriminatedUnion('via', [subjectRecordFileEv
 export type SubjectFileEvent = z.infer<typeof subjectFileEvent>;
 
 /**
- * A job or process run whose declared subject is the subject (`_substrat_job_runs.subject_id`): what
- * it was, how it went, and what it left. Never its start payload or its step memos, which are the
- * caller's working data. A run started without a declared subject is not found.
+ * What a run holds and its entry does not show, named without content: `start-input` (what the run
+ * was started with), `steps` (what its completed steps returned, or why one failed), `progress` (the
+ * cursor of a run that is not done). Each is named only when the row holds it; erasure empties all
+ * three.
  */
-export const subjectRun = z.object({
+export const subjectRunHeld = z.enum(['start-input', 'steps', 'progress']);
+export type SubjectRunHeld = z.infer<typeof subjectRunHeld>;
+
+/** The fields a run shows in both kinds of entry. */
+const subjectRunFacts = {
   id: z.string().min(1),
   /** The module that declared the job and the job's name: together, what the run was. */
   module: z.string().min(1),
   job: z.string().min(1),
-  instance: z.string().min(1),
   status: z.string().min(1),
   startedAt: z.string().min(1),
   endedAt: z.string().min(1).nullable(),
-  /** A `done` run's result as stored: the cursor its last pass committed. Absent otherwise. */
-  result: z.unknown().optional(),
-  /** Why the last pass failed, as stored. */
-  lastError: z.string().nullable(),
-  /** An erasure of the subject emptied the run's payload, result and error: what is left is the row. */
-  erased: z.boolean(),
-  /**
-   * `run-output`: the result or the error is the app's own text, and it can name another person (so
-   * can the same fields in `ended`). The controller judges it before the package reaches the subject
-   * (Art. 15(4)).
-   */
-  review: z.literal('run-output').optional(),
-  /**
-   * The run's `job.run-ended` event, when it is not keyed to the subject (written before runs were
-   * classified, or keyed to another person): one keyed to the subject is in `events`, once.
-   */
-  ended: subjectEvent.optional(),
-});
+};
+
+/**
+ * A job or process run the subject is in, by `via`:
+ *
+ * - `subject`: the run's declared subject is them. It shows the app's own text as stored (`instance`,
+ *   `result`, `lastError`, and the same in `ended`), which is free data the platform cannot read, so
+ *   the entry is marked `review: 'run-output'`, and the package's handling note says what to remove.
+ * - `started`: they started the run, which is about someone or something else. It says only what
+ *   ran, when, and that they started it; none of the run's own text. A run they are both subject and
+ *   starter of is listed once, as `subject`. An app as starter is not a person.
+ */
+export const subjectRun = z.discriminatedUnion('via', [
+  z.object({
+    via: z.literal('subject'),
+    ...subjectRunFacts,
+    /** The app's own key for what the run walks, as stored: free text, under the review mark. */
+    instance: z.string().min(1),
+    /** A `done` run's result as stored: the cursor its last pass committed. Absent otherwise. */
+    result: z.unknown().optional(),
+    /** Why the last pass failed, as stored: free text, under the review mark. */
+    lastError: z.string().nullable(),
+    /** An erasure of the subject emptied the run's payload, result and error: what is left is the row. */
+    erased: z.boolean(),
+    /**
+     * `run-output`: the entry shows the app's own text (the instance, a result, an error, or an end
+     * event carrying them), which can name another person. The controller judges it before the
+     * package reaches the subject (Art. 15(4)).
+     */
+    review: z.literal('run-output').optional(),
+    /** What the row holds and the entry does not show. Absent: nothing. */
+    notShown: z.array(subjectRunHeld).optional(),
+    /**
+     * The run's `job.run-ended` event, when it is not keyed to the subject (written before runs were
+     * classified, or keyed to another person): one keyed to the subject is in `events`, once. It is
+     * listed even when the run's row is erased: an erasure empties the end events keyed to the subject, and
+     * this one is not.
+     */
+    ended: subjectEvent.optional(),
+  }),
+  z.object({ via: z.literal('started'), ...subjectRunFacts }),
+]);
 export type SubjectRun = z.infer<typeof subjectRun>;
 
 /**
@@ -170,8 +198,7 @@ export const SUBJECT_SCAN_ROWS_DEFAULT = 2000;
 /**
  * One page of `readSubject`. Each source is walked in turn, the events first, then each declared
  * entity, then the file events on the person's records and the file events naming them, then the
- * runs whose declared subject they are, until the
- * page's budget is spent; `nextCursor` resumes where it stopped and is null once every source is
+ * runs they are in, until the page's budget is spent; `nextCursor` resumes where it stopped and is null once every source is
  * exhausted. Opaque to the caller, and a cursor an earlier version issued still resumes.
  *
  * `unreachedEntities` is the list a shred receipt names (an entity with erasable fields and no
@@ -190,7 +217,7 @@ export const subjectReadPage = z.object({
    * page an older kernel produced, which did not read them.
    */
   fileEvents: z.array(subjectFileEvent).optional(),
-  /** The runs whose declared subject is the subject. Read after the file events. Absent from a page an older kernel produced. */
+  /** The runs the subject is in: as declared subject or as starter. Read after the file events. Absent from a page an older kernel produced. */
   runs: z.array(subjectRun).optional(),
   /** How far each bounded walk this page touched got. Absent when it touched none. */
   scans: z.array(subjectScan).optional(),
@@ -269,7 +296,7 @@ export const subjectAccessReceipt = z.object({
   erasedEvents: z.number().int().nonnegative(),
   /** The file events the package carries that are the subject's and not keyed to them. Absent from a receipt written before they were read. */
   fileEvents: z.number().int().nonnegative().optional(),
-  /** The runs the package carries whose declared subject is the subject. Absent from a receipt written before they were read. */
+  /** The runs the package carries that the subject is in, either way. Absent from a receipt written before they were read. */
   runs: z.number().int().nonnegative().optional(),
   records: z.array(accessedEntityCount),
   /** The scope stores read. Empty: a scope with a store is refused until a driver can answer. */

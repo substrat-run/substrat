@@ -1,0 +1,91 @@
+{
+  "name": "blankapp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "substrat": {
+    "permissions": "src/provision.ts",
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "src/operations.ts",
+      "operations": [
+        "blankAppOperations"
+      ],
+      "ownerRole": "owner",
+      "world": "src/world.ts",
+      "routes": "src/entry-routes.ts"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
+    },
+    "devServers": [
+      {
+        "name": "issuer",
+        "run": "issuer",
+        "portEnv": "ISSUER_PORT",
+        "portFrom": "@substrat-run/dev-issuer"
+      },
+      {
+        "name": "api",
+        "run": "server",
+        "portEnv": "PORT",
+        "portFrom": "@substrat-run/cli"
+      },
+      {
+        "name": "tests",
+        "run": "test:ui",
+        "portEnv": "VITEST_UI_PORT",
+        "portFrom": "vitest.ui.config.ts"
+      }
+    ]
+  },
+  "scripts": {
+    "dev": "concurrently -n issuer,api -c magenta,blue \"pnpm run issuer\" \"pnpm run server\"",
+    "issuer": "substrat-dev-issuer --personas src/personas.ts",
+    "server": "substrat serve",
+    "test": "vitest run",
+    "test:ui": "vitest --watch --ui --open=false -c vitest.ui.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "lint:boundaries": "substrat-boundary-lint"
+  },
+  "dependencies": {
+    "@substrat-run/kernel": "^0.304.0",
+    "@substrat-run/contracts": "^0.292.0",
+    "@substrat-run/adapter-sqlite": "^0.304.0",
+    "@substrat-run/adapter-cloudflare": "^0.304.0",
+    "@substrat-run/vertical-host": "^0.304.0",
+    "@substrat-run/attachment-extractors": "^0.2.165",
+    "hono": "^4.6.0",
+    "better-sqlite3": "^13.0.3"
+  },
+  "devDependencies": {
+    "@substrat-run/boundary-lint": "^0.11.0",
+    "@substrat-run/cli": "^0.112.1",
+    "@substrat-run/model-emit": "^0.41.3",
+    "@substrat-run/dev-issuer": "^0.18.8",
+    "wrangler": "^4.151.0",
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "concurrently": "^9.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^5.0.0",
+    "@vitest/ui": "^5.0.0"
+  }
+}

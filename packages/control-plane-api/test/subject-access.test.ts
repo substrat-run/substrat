@@ -18,7 +18,7 @@ import {
   z,
 } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
-import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml, type SubjectAccessPackage } from '../src/subject-access.js';
+import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml, SUBJECT_ACCESS_HANDLING, type SubjectAccessPackage } from '../src/subject-access.js';
 
 /**
  * Subject access end to end (D-74): the route assembles one person's package from the read, masks
@@ -253,26 +253,45 @@ describe('the subject access package carries file events (D-74)', () => {
     const html = renderSubjectAccessHtml(pkg);
     expect(html).toContain('<h2>Files</h2>');
     expect(html).toContain('udoc (a record not matched to you)');
+    // Both entries are marked, and the page says so where they are.
+    expect(html.match(/<strong>review<\/strong> \(file-name\)/g)).toHaveLength(2);
   });
 
   it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {
     const run = {
-      id: 'run-1', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,
-      result: { sent: 3 }, lastError: null, erased: false, review: 'run-output',
+      via: 'subject', id: 'run-1', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,
+      result: { sent: 3 }, lastError: 'one address bounced', erased: false, review: 'run-output', notShown: ['start-input', 'steps'],
+      // Another person as the end event's actor: masked there as in any event.
       ended: { ...fileAdded('run-1', colleague, null), type: 'job.run-ended', entity: { entityType: 'job-run', entityId: 'run-1' }, payload: { runId: 'run-1' } },
     };
+    const erased = {
+      via: 'subject', id: 'run-2', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,
+      lastError: null, erased: true, review: 'run-output',
+      ended: { ...fileAdded('run-2', colleague, null), type: 'job.run-ended', entity: { entityType: 'job-run', entityId: 'run-2' }, payload: { runId: 'run-2', result: { sent: 2 } } },
+    };
+    const started = { via: 'started', id: 'run-3', module: '@app/docs', job: 'rename', status: 'running', startedAt: at, endedAt: null };
     const { package: pkg, receipt } = await assembleSubjectAccess({
       tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
-      reference: 'DSAR-2', salt: 'salt', pages: [page({ runs: [run] as never })],
+      reference: 'DSAR-2', salt: 'salt', pages: [page({ runs: [run, erased, started] as never })],
     });
     expect(pkg.runs).toEqual([
       expect.objectContaining({ id: 'run-1', review: 'run-output', result: { sent: 3 }, ended: expect.objectContaining({ type: 'job.run-ended', actor: { kind: 'person', ref: expect.any(String) } }) }),
+      expect.objectContaining({ id: 'run-2', erased: true, review: 'run-output' }),
+      started,
     ]);
     expect(JSON.stringify(pkg)).not.toContain(colleague);
-    expect(receipt.runs).toBe(1);
+    expect(receipt.runs).toBe(3);
+    expect(pkg.handling).toBe(SUBJECT_ACCESS_HANDLING);
     const html = renderSubjectAccessHtml(pkg);
+    expect(html).toContain(`<strong>Handling.</strong> ${SUBJECT_ACCESS_HANDLING}`);
     expect(html).toContain('<h2>Runs about you</h2>');
     expect(html).toContain('@app/billing / send-invoices');
+    // The result and the error, both; the mark in words; what is held and not shown.
+    expect(html).toContain('{&quot;sent&quot;:3}</td><td>one address bounced</td>');
+    expect(html).toContain('<strong>review</strong> (run-output)');
+    expect(html).toContain('what it was started with; what its steps returned or why one failed');
+    expect(html).toContain("This run's row is erased; its end event is still held: ");
+    expect(html).toContain('you started it; it is about someone or something else');
   });
 });
 

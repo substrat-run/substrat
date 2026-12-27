@@ -43,10 +43,12 @@ import {
   type SubjectReadRequest,
   type SubjectRecords,
   type SubjectRun,
+  type SubjectRunHeld,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { base64UrlToBytes, bytesToBase64Url } from '@substrat-run/contracts/scope-store-envelope';
 import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
+import { isAppStarter } from './process.js';
 import type { ScopedSql } from './scope-host.js';
 import { isRedactedPayloadText } from './subject-redaction.js';
 import { readSubjectEvents, SUBJECT_EVENT_COLUMNS, subjectEventOfRow, type SubjectEventRow } from './timeline.js';
@@ -413,16 +415,14 @@ function readNamedFiles(
 }
 
 /**
- * (c) The job and process runs whose declared subject is the subject (`_substrat_job_runs.subject_id`,
- * which erasure redacts by). No index finds them: the table is indexed for the drive, not by subject.
- * So the scope's runs are walked by rowid, at most `scanRows` a page, reading only the id and subject
- * of each, and a run that matches is then read whole by its rowid. Its `job.run-ended` event is read
- * on the outbox's entity index, and listed with it only when it is not keyed to the subject (one
- * keyed to them is in `events`). The cursor is the last rowid read: a restore renumbers rowids, so it
- * is for one package only.
- *
- * A run's result and error are the app's own text and can name another person, so a run that carries
- * either is marked for review. An erased run is listed as what is left of it: its row, `erased`.
+ * (c) The job and process runs the subject is in: those whose declared subject is them
+ * (`_substrat_job_runs.subject_id`, which erasure redacts by), and those they started
+ * (`started_by`, which erasure clears). No index finds either: the table is indexed for the drive,
+ * not by person. So the scope's runs are walked by rowid, at most `scanRows` a page, reading only the
+ * id, subject and starter of each, and a run that matches is then read by its rowid. A declared
+ * subject wins: a run they are both subject and starter of is listed once, as `subject`. An app as
+ * starter (`isAppStarter`) is not a person. The cursor is the last rowid read: a restore renumbers
+ * rowids, so it is for one package only.
  */
 function readRuns(
   sql: Pick<ScopedSql, 'query'>,
@@ -443,16 +443,17 @@ function readRuns(
   for (;;) {
     if (budget === 0 || rowsRead >= scanRows) return stop();
     const room = scanRows - rowsRead;
-    const rows = sql.query<{ rid: number; subject_id: string | null; started_at: string }>(
-      'SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?',
+    const rows = sql.query<{ rid: number; subject_id: string | null; started_by: string | null; started_at: string }>(
+      'SELECT rowid AS rid, subject_id, started_by, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?',
       [after, room],
     );
     rowsRead += rows.length;
     for (const row of rows) {
       after = row.rid;
       reachedAt = row.started_at;
-      if (row.subject_id !== subjectId) continue;
-      entries.push(runOf(sql, subjectId, row.rid));
+      if (row.subject_id === subjectId) entries.push(runOf(sql, subjectId, row.rid));
+      else if (row.started_by === subjectId && !isAppStarter(row.started_by)) entries.push(startedRunOf(sql, row.rid));
+      else continue;
       budget -= 1;
       if (budget === 0 && row !== rows[rows.length - 1]) return stop();
     }
@@ -460,7 +461,12 @@ function readRuns(
   }
 }
 
-/** One matched run, read whole by its rowid, with its end event when no other source lists it. */
+/**
+ * A run whose declared subject is the subject, read by its rowid, with its end event when no other
+ * source lists it. It shows the app's own text as stored (the instance, a result, an error, the same
+ * in that end event), so it is marked for review whenever it shows any; what the row holds and the
+ * entry does not show (the start input, the steps, a running run's progress) is named, not shown.
+ */
 function runOf(sql: Pick<ScopedSql, 'query'>, subjectId: string, rid: number): SubjectRun {
   const [run] = sql.query<{
     id: string; module_id: string; job: string; instance: string; status: string; payload: string;
@@ -479,6 +485,17 @@ function runOf(sql: Pick<ScopedSql, 'query'>, subjectId: string, rid: number): S
     }
   }
   const lastError = erased ? null : run!.last_error;
+  // An erasure empties all three, so an erased run holds none of them.
+  const notShown: SubjectRunHeld[] = [];
+  if (!erased) {
+    notShown.push('start-input');
+    const [step] = sql.query<{ held: number }>(
+      'SELECT 1 AS held FROM _substrat_job_steps WHERE run_id = ? AND (result IS NOT NULL OR last_error IS NOT NULL) LIMIT 1',
+      [run!.id],
+    );
+    if (step) notShown.push('steps');
+    if (run!.status !== 'done' && run!.cursor !== null) notShown.push('progress');
+  }
   // `+type`: the type is a filter, never the index. On `_substrat_outbox_type_id` this would walk every
   // run's end in the scope; on the entity index it reads this run's few events.
   const [ended] = sql.query<SubjectEventRow & { subject_id: string | null }>(
@@ -486,7 +503,9 @@ function runOf(sql: Pick<ScopedSql, 'query'>, subjectId: string, rid: number): S
       WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`,
     [JOB_RUN_ENTITY_TYPE, run!.id, RECORD_START, JOB_RUN_ENDED],
   );
+  // The instance is always shown, and it is the app's own text.
   return {
+    via: 'subject',
     id: run!.id,
     module: run!.module_id,
     job: run!.job,
@@ -497,8 +516,26 @@ function runOf(sql: Pick<ScopedSql, 'query'>, subjectId: string, rid: number): S
     ...(result !== undefined ? { result } : {}),
     lastError,
     erased,
-    ...(result !== undefined || lastError !== null ? { review: 'run-output' as const } : {}),
+    review: 'run-output',
+    ...(notShown.length ? { notShown } : {}),
     ...(ended && ended.subject_id !== subjectId ? { ended: subjectEventOfRow(ended) } : {}),
+  };
+}
+
+/** A run the subject started and is not the declared subject of: what ran, when, and nothing of its text. */
+function startedRunOf(sql: Pick<ScopedSql, 'query'>, rid: number): SubjectRun {
+  const [run] = sql.query<{ id: string; module_id: string; job: string; status: string; started_at: string; ended_at: string | null }>(
+    'SELECT id, module_id, job, status, started_at, ended_at FROM _substrat_job_runs WHERE rowid = ?',
+    [rid],
+  );
+  return {
+    via: 'started',
+    id: run!.id,
+    module: run!.module_id,
+    job: run!.job,
+    status: run!.status,
+    startedAt: run!.started_at,
+    endedAt: run!.ended_at,
   };
 }
 
