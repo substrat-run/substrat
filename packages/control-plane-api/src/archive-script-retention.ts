@@ -1,7 +1,7 @@
 import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, type PlatformActorId, type Scope, type Vertical, type VerticalVersion } from '@substrat-run/contracts';
 import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
+import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
  * The archive-script retention. Every push uploads a script of its own for the version
@@ -113,8 +113,12 @@ export function archiveScriptDeleteRefusal(input: {
  */
 export function bundlePrunedRefusal(
   slug: string,
-  version: Pick<VerticalVersion, 'id' | 'version' | 'bundlePrunedAt'>,
+  version: Pick<VerticalVersion, 'id' | 'version' | 'bundlePrunedAt' | 'deploymentRef'>,
 ): ControlPlaneError | null {
+  // A version is served, bound and promoted by the name derived for it: one whose stored ref differs is not.
+  if (deploymentRefProblem(slug, version.id, version.deploymentRef)) {
+    return new ControlPlaneError(409, `version ${version.version} (${version.id}) of '${slug}' cannot be served: its deployment ref is not the name derived for this app and version`);
+  }
   if (!version.bundlePrunedAt) return null;
   return new ControlPlaneError(
     409,

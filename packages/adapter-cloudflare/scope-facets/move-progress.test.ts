@@ -90,7 +90,8 @@ it('reads a move under way as its phase and how far it came, through to the seal
 it('numbers the try and the copy of a move that copied again, and shows none once it stopped', async () => {
   const { t, s } = await scopeWithNotes();
   const copy = (await wake(t, s))!;
-  const base: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 2, copiedTries: 2 };
+  // In its backoff (30 s), so the call below that arms a registered move (`migrate`) arms none due within the test.
+  const base: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 2, copiedTries: 2, lastTriedAt: new Date().toISOString() };
   // The third try, on its second copy: a write landed after its first copy's final batch.
   expect((await readAs(s, { ...base, copy: { ...copy, restarts: 1 } })).progress).toMatchObject({ phase: 'copying', try: 3, copy: 2 });
   // Between two tries: the next one's number, and no copy yet.

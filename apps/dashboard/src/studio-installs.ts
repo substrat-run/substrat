@@ -1,4 +1,5 @@
 import { ownNameEntitlement, scopeId as scopeIdSchema } from '@substrat-run/contracts';
+import { DELETE_UNFINISHED } from './rows.js';
 import { defaultHostnameAmong } from '@substrat-run/control-plane-api/app-install';
 import { homeScopeAmong, type ScopeStub } from '@substrat-run/kernel';
 import type { TenantNarrowedControlPlane } from './authority.js';
@@ -82,6 +83,8 @@ export async function recoverFinishedInstall(
   app: DashboardAppRow,
   live?: Awaited<ReturnType<TenantNarrowedControlPlane['listLiveScopes']>>,
 ): Promise<DashboardAppRow | null> {
+  // An app whose deletion began never comes back through here: its scope is being wiped, not finished.
+  if (app.provision_result === DELETE_UNFINISHED) return null;
   const appScopeId = app.app_scope_id;
   const failures = (await walkAll(dash, 'dashboard/install-steps', { appScopeId })).filter((s) => s.status === 'failed');
   if (!failures.length || failures.some((s) => !['directory', 'provision', 'activate'].includes(s.step))) return null;

@@ -99,12 +99,12 @@ describe('the event-id floor survives an eviction (#1335)', () => {
 });
 
 /**
- * #1750: the business-volumes read seeks a CLOSED range of the outbox's primary key, which is
- * what lets a window years ago cost its own rows and not everything written since. The
+ * #1750: the business-volumes read seeks the outbox's primary key from the window's start, so it
+ * never visits what was written before the window. The
  * kernel's suite asks node's SQLite; this asks the Durable Object's, for exactly what runs.
  */
-describe('operationSeries plans a closed key range on the DO (#1750)', () => {
-  it('a minute years ago is a SEARCH on the primary key, never a scan of the outbox', async () => {
+describe('operationSeries plans a key range from since on the DO (#1750)', () => {
+  it('a window is a SEARCH on the primary key from its start, never a scan of the outbox', async () => {
     const host = new CloudflareScopeHost({
       scope: env.SCOPE,
       controlPlane: env.CONTROL_PLANE,
@@ -132,7 +132,7 @@ describe('operationSeries plans a closed key range on the DO (#1750)', () => {
           .toArray()
           .map((r) => String(r['detail'])),
       );
-      expect(detail.some((d) => /^SEARCH _substrat_outbox USING INDEX sqlite_autoindex__substrat_outbox_1 \(id>\? AND id<\?\)/.test(d))).toBe(true);
+      expect(detail.some((d) => /^SEARCH _substrat_outbox USING INDEX sqlite_autoindex__substrat_outbox_1 \(id>\?\)/.test(d))).toBe(true);
       expect(detail.filter((d) => /^SCAN _substrat_outbox\b/.test(d))).toEqual([]);
     } finally {
       await host.close();

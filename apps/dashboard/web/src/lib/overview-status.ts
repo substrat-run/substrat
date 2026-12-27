@@ -20,7 +20,7 @@ import { obsPath } from './router';
 export type Read<T> = T | null | 'failed';
 
 /** An app verdict that puts the app on Needs attention. `installing` is on its way, not wrong. */
-const ATTENTION: ReadonlySet<FleetVerdict> = new Set(['install-failed', 'needs-setup', 'failing', 'stale', 'silent', 'unknown']);
+const ATTENTION: ReadonlySet<FleetVerdict> = new Set(['delete-unfinished', 'install-failed', 'needs-setup', 'failing', 'stale', 'silent', 'unknown']);
 
 export function needsAttention(v: FleetVerdict): boolean {
   return ATTENTION.has(v);
@@ -71,6 +71,7 @@ function usedBy(c: OverviewConnection['connection']): string {
 
 /** How one app's problem reads, naming whose side it is on where the verdict says so. */
 const APP_PHRASE: Partial<Record<FleetVerdict, string>> = {
+  'delete-unfinished': 'was not finished being deleted',
   'install-failed': 'failed to install',
   'needs-setup': 'cannot sign anyone in',
   failing: 'is failing on the app’s side',

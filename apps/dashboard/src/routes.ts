@@ -1687,7 +1687,8 @@ export const dashboardRoutes = defineRoutes({
     // ordinary app's ignores it.
     input: z.object({ id: z.string().min(1), exportOffered: z.enum(['true', 'false']).optional() }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
+    // copy is being made, or after a refused wipe, its record goes only after the wipe.
     output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
@@ -2569,10 +2570,15 @@ export const dashboardRoutes = defineRoutes({
       scopeIds: z.array(z.string().min(1)).min(1).max(100),
       // What the caller TYPED, verbatim — checked server-side against how many scopes are retired.
       confirm: z.string(),
+      // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
+      // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
+      exportOffered: z.boolean().optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
+      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/scopes/retire' },
   },
