@@ -1,5 +1,61 @@
 # @substrat-run/adapter-sqlite
 
+## 0.305.0
+
+### Minor Changes
+
+- fa0059f: A connection read can ask for a scope's own connections and the tenant's together (`ownerScopeOrTenant`), never another scope's; a routed event to an app-defined connector reads its connections with it once.
+- 0f4d7e0: A scope copy records the scope's erasure epoch, read before its first page (`scopeBackup.erasureEpoch`, optional). `HostAdmin.bumpScopeErasureEpoch` moves the epoch by one, and an unfenced `shredSubject` calls it after the rows changed. `wholeCopySinceArchive` takes the epoch and counts only a copy carrying it.
+- 76b91ff: A subject erasure reaches the copies forked from its scope: every scope of the tenant whose `forkedFrom` chain reaches it (`forksReaching`, through a copy deleted between, read from the admin log; archived ones count) is held as owed before the erased scope's own hold, tried once, and finished by the owed-erasure pass. The forks are searched again once the scope's redaction lands, before its row settles, and again when the pass lands an erasure that was owed, so a fork made in between is held too. The receipt gains `forks` (an outcome each) and `forkNotes` (what was not searched, `FORK_NOT_SEARCHED_NOTE`, and each fork still owed, `forkNotesOf`), kept in their own `eraseAtForks` admin row (`recordForkErasures`) and answered as they stand now by the status read; an owed answer (`202`) carries them too.
+- 00977f4: An owed subject erasure (#37) is tried from its tenant's alarm too (K-69's `erasures` item), armed when the erasure is held or kept owed. `HostAdmin.dueOwedErasures` takes an optional tenant, and the new optional `HostAdmin.claimOwedErasure` claims a due row before each try, counting it, so the scheduled pass and the alarm running at once try a row once, and a try that dies after its claim keeps its count and the week alert. `OwedErasureAttempt` takes `claimed`, so the try's record does not count it twice. The pass arms the item for each tenant whose due row it meets.
+- 0f4d7e0: A subject erasure that cannot finish when it is asked for is owed by the platform: held before anything is erased, answered `202` with its row and a status URL, and tried again by the scheduled pass until every copy has answered. A refusal of the request itself is answered as before and leaves nothing owed. Staff read one erasure's status, and every erasure a tenant is owed, and an erasure owed longer than a week files one ops failure for the staff digest.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+
+### Patch Changes
+
+- e702535: A container job's passes that wait for a slot (its `maxConcurrent`, five when it declares none) are now parked an hour at no cost while they wait, where each look wrote every waiter a minute ahead, and they start in the order the runs asked: the write that ends a pass makes the oldest waiting runs that fit the free slots due, in its own transaction. The wait is kept on the run (a new empty column `queued_at` on the scope's job runs, added when a scope next opens). A run is never left for good: it is due by itself within the hour, so an app rolled back to code that does not know the queue runs it, and a job removed by a promote ends it as any run of a job nobody places. A job that declares nothing behaves as before, except that its waiting runs no longer cost a write each minute and no longer overtake each other.
+- f09b9f5: A whole-directory restore keeps every subject key and admin-archive key the directory holds as shredded, including one shredded after the copy was taken, and every subject erasure it holds as owed, at a scope or at a dependent app, as it holds it (on the pure host also the erasures a load left a scope owing). No scope's erasure epoch falls: each is raised one past both the copy's and the directory's, so no copy taken before the restore counts as taken after an erasure it may predate. New kernel exports: `reapplyKeyTombstones`, `HELD_SUBJECT_KEY_TOMBSTONES_SQL`, `HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL`, `HELD_OWED_ERASURES_SQL`, `HELD_DEPENDENT_ERASURES_SQL` and `HELD_SCOPE_EPOCHS_SQL`.
+- 0f4d7e0: An erasure receipt says what the erasure left in the scope: the files on the records it blanked or deleted, the files uploaded under the person's id on other records, and the kept columns that can hold text, by name, with the rule they are chosen by. Record types the count does not look at (a custom erasure, or none) are named as not counted. Counted before the erasure writes, and never a reason for the erasure or its receipt to fail: `remaining` is absent and `remainingNotes` says "not counted" when the app answers without a count or a read of it fails, and a count that cannot be made is `null`, never zero.
+- 76b91ff: A load owes every subject the scope erased in the last day, in its own transaction, and erases them again before the scope serves. Additive: one new private directory table, read by nothing older.
+- 1464ed6: A scope's liveness pulse that finds the scope's newest pulse row for the same app, version and operation at least eight minutes old, and that row also the scope's newest schedule row, moves that row's time on instead of adding a row and its five indexes. Once any later row of the scope's exists (a real run), the next pulse is a row of its own, so a reader that takes the scope's newest row by id still finds it. In the lake a moved row ships as a new version of the same id with a later time. The SQLite host keeps the same one row.
+- 0f4d7e0: A restore that will owe an erasure moves the scope's erasure epoch before it loads, and a refused move refuses the restore. A deployment that serves between its load and the erasures moves it again once they are done, and owes the subjects it could not erase in the directory.
+- 6c90628: The D-88 check that follows a recorded cost day now visits that day's payers by their cost, largest first, with every fifth visit going to the payer checked longest ago. The walk's bounds no longer leave out the team spending fastest, and every payer is still reached within a bounded number of days. Hosts answer `servingPayersDueOf` (each tenant with its payer), which reads the same rows as `servingPayersDue`.
+- be108bd: A scope holding a text index whose content table is gone can be listed, exported, backed up, copied, moved and restored again. The index is left out and named (`unreadable` on the table listing, `unreadableIndexes` on a dump, a dump page and a copy estimate) and logged once; every other table is copied in full, and a table that cannot be read still fails the read, and so does an index whose content table is still there. A backup's record and listing (`unreadableIndexes`), the copy's and the restore's audit rows name what was left out, so a copy is not read as whole.
+- a117541: An app-defined connector's webhook route reads the one connection its id names, not every connection of the tenant (#4806). `listConnections` takes a `connectionId` filter on both adapters.
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
 ## 0.304.0
 
 ### Patch Changes

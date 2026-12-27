@@ -1,5 +1,11 @@
 # @substrat-run/app-client
 
+## 0.3.2
+
+### Patch Changes
+
+- fbced3b: A signal socket the scope closed with `poll` after it had opened is tried once more on the next poll tick, at a random point within 15 s of it, so a page is live again soon after a short outage and pages do not all reopen together.
+
 ## 0.3.1
 
 ### Patch Changes
