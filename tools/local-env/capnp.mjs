@@ -17,13 +17,15 @@ const q = (s) => JSON.stringify(String(s));
 /**
  * @param {Record<string, any>} cfg  `localConfigFor`'s answer
  * @param {string} dir  where `config.capnp` and the files it embeds are written
- * @param {{ cluster?: boolean }} [opts]  with `cluster`: a `cluster` block whose bucket and key come from the environment
+ * @param {{ cluster?: boolean, workerJs?: Uint8Array, internet?: string[] }} [opts]  with `cluster`: a `cluster` block whose bucket and key
+ *   come from the environment; with `workerJs`: a bundle the caller made (a suite whose entry needs its own bundling rules) written
+ *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default
  * @returns {Promise<string>} the path of `config.capnp`
  */
 export async function writeCapnp(cfg, dir, opts = {}) {
   mkdirSync(dir, { recursive: true });
   const flags = cfg.compatibility_flags ?? [];
-  writeFileSync(join(dir, 'worker.js'), await bundledEntry(String(cfg.main), { nodeCompat: flags.includes('nodejs_compat') }));
+  writeFileSync(join(dir, 'worker.js'), opts.workerJs ?? (await bundledEntry(String(cfg.main), { nodeCompat: flags.includes('nodejs_compat') })));
   const bindings = [];
   for (const [name, value] of Object.entries(cfg.vars ?? {})) {
     const file = `var-${name}.txt`;
@@ -58,7 +60,7 @@ const config :Workerd.Config = (
       ) ),
     ( name = "do-storage", disk = (writable = true) ),
     # Loopback only: the worker reaches the local issuer and nothing else, never the internet.
-    ( name = "internet", network = (allow = ["local"]) )
+    ( name = "internet", network = (allow = [${(opts.internet ?? ['local']).map(q).join(', ')}]) )
   ],
   sockets = [ ( name = "http", address = "127.0.0.1:0", http = (), service = "main" ) ]${
     opts.cluster ? `,\n  cluster = ( address = "127.0.0.1:0" )` : ''

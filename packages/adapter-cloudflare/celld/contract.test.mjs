@@ -26,7 +26,7 @@ function namespace(binding) {
   };
 }
 
-scopeHostContractSuite('celld', async () => {
+scopeHostContractSuite(process.env.CONTRACT_RUNTIME === 'workerd' ? 'workerd' : 'celld', async () => {
   const host = new CloudflareScopeHost({
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
     fetch: connectorTestFetch,

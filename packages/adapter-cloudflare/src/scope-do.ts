@@ -19561,9 +19561,13 @@ function scopeClass(
     }
   };
   // #3316: each RPC entry counts the rows it runs under its origin (`scope-work.ts`). `invoke` is
-  // the vertical's own operation when a person or a connection calls it, and one of its declared
-  // schedules when the platform's sweeper does (`systemModuleId`, its eighth argument) — a purge
-  // schedule apart, since a binned row's purge is the platform's retention, not the vertical's work.
+  // the vertical's own operation when a person or a connection calls it. Through a system door
+  // (`systemModuleId`, its eighth argument) it is one of the vertical's declared schedules only when
+  // the operation is a schedule that module declares (`schedule`); a purge schedule apart, since a
+  // binned row's purge is the platform's retention, not the vertical's work. Any other system-door
+  // call is `system`: the app's own host code or sweep acting as a module, a job pass, a contract
+  // offer's answer. It carries no trigger and is never a fixed cadence's cost, since no declared
+  // schedule ran it.
   // K-69 (#3540): a scheduled origin's point says whether the sweeper's cadence or the scope's own
   // due alarm ran it (`scopeWorkTrigger`), so a fixed cadence is counted in the cost per tenant.
   meterScopeWorkEntries(
@@ -19572,8 +19576,13 @@ function scopeClass(
     {
       invoke: (self, args) => {
         if (typeof args[7] !== 'string') return 'operation';
-        const purges = (self as { purgeSchedules?: ReadonlyMap<string, unknown> }).purgeSchedules;
-        return purges?.has(String(args[0])) ? 'purge' : 'schedule';
+        const declared = self as {
+          purgeSchedules?: ReadonlyMap<string, unknown>;
+          cadenceSchedules?: ReadonlyMap<string, { readonly moduleId: string }>;
+        };
+        const operation = String(args[0]);
+        if (declared.purgeSchedules?.has(operation)) return 'purge';
+        return declared.cadenceSchedules?.get(operation)?.moduleId === args[7] ? 'schedule' : 'system';
       },
     },
     (self) => (self as unknown as { scopeWorkTrigger(): ScopeWorkTrigger | null }).scopeWorkTrigger(),

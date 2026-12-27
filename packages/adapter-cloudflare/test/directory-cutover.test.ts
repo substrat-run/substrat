@@ -2952,6 +2952,13 @@ describe('directory cut-over, what happened to a tenant (K-68 step 3e)', () => {
     await directory.recordSweepRun(run(t));
     await directory.recordSweepRun(run(t));
     expect(await sameIn(directory, t, '_substrat_sweep_runs')).toHaveLength(1);
+    // A scope's pulse a window on moves its row's time on, in the object and in the directory's copy alike (the copy follows an UPDATE, not only an insert).
+    const pulse = (more: Record<string, unknown>) => run(t, { outcome: 'skipped', error: null, unit: `${SCOPE}:meridian/pulse`, request_id: ulid(), ...more });
+    const later = new Date(Date.parse(at) + 10 * 60_000).toISOString();
+    await directory.recordSweepRun(pulse({ at }));
+    await directory.recordSweepRun(pulse({ at: later }));
+    const pulses = (await sameIn(directory, t, '_substrat_sweep_runs')).filter((r) => String(r['unit']).endsWith('/pulse'));
+    expect(pulses).toMatchObject([{ at: later }]);
     expect([await directory.recordModelUsage(usage(t)), await directory.recordModelUsage(usage(t))]).toEqual([{ recorded: true }, { recorded: false }]);
     const build = { buildId: ulid(), tenantId: t as never, vertical: 'meridian', ms: 40, at };
     expect([await directory.recordBuildUsage(build), await directory.recordBuildUsage(build)]).toEqual([{ recorded: true }, { recorded: false }]);

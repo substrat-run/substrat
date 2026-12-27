@@ -285,6 +285,13 @@ export const DEFAULT_PREARM_MS = 30_000;
 /** How many catch-up passes one trigger runs before it leaves the rest to an alarm armed now. */
 const LIVE_CATCHUP_PASSES = 8;
 
+/**
+ * Facet calls for signals that may throw in a row before the sockets are closed with `poll`: room for a
+ * facet restart, and a page reopening after a message closed with `again`. A page that was told `poll`
+ * opens no socket until the tab is looked at again.
+ */
+export const READS_FAILED_POLL = 3;
+
 /** The facet's name inside this object. One facet: the scope. */
 const FACET = 'scope';
 
@@ -802,6 +809,11 @@ export function defineScopeSupervisorDO(
     #readsSince: number | null = null;
     /** The wait before a pass, as the facet last said (it lengthens after a costly pass). */
     #readsPassMs: number = READ_SIGNAL_LIMITS.passEveryMs;
+    /**
+     * Facet calls for signals that threw in a row, a pass or a message. A good one clears it; a close does
+     * not, so a socket reopened on a facet still throwing is closed on its first failure.
+     */
+    #readsFailed = 0;
     readonly #sockets: LiveSockets;
 
     constructor(ctx: DurableObjectState, env: ScopeSupervisorEnv) {
@@ -1707,9 +1719,12 @@ export function defineScopeSupervisorDO(
         );
       } catch (err) {
         console.error('substrat: scope supervisor could not decide a signal message', err);
-        ws.close(READ_SIGNAL_CLOSE.again, 'this socket could not be served; open another');
+        // `again` reopens at once, and a page whose facet keeps throwing would reopen for ever.
+        if (++this.#readsFailed >= READS_FAILED_POLL) ws.close(READ_SIGNAL_CLOSE.poll, 'this scope could not check its reads; poll instead');
+        else ws.close(READ_SIGNAL_CLOSE.again, 'this socket could not be served; open another');
         return;
       }
+      this.#readsFailed = 0;
       this.#readsPassMs = answer.passMs;
       this.#readsApply(ws, answer, tenant);
       if (answer.pass) this.#readsSchedule();
@@ -1749,11 +1764,15 @@ export function defineScopeSupervisorDO(
         answer = await this.#inside((facet) => facet.readsPass(held, since, this.#platformCall(callTenant)));
       } catch (err) {
         // Nothing was decided: the writes it would have looked at wait for the next pass.
-        console.error('substrat: scope supervisor read signals pass failed; queued again', err);
+        console.error('substrat: scope supervisor read signals pass failed', err);
+        // A facet that keeps throwing would hold the object awake on the timer for as long as a page is open,
+        // since only a pass that ran closes a socket at the end of its life: its pages poll instead.
+        if (++this.#readsFailed >= READS_FAILED_POLL) return this.#readsClose(READ_SIGNAL_CLOSE.poll, 'this scope could not check its reads; poll instead');
         this.#readsSince ??= since ?? Date.now();
         this.#readsSchedule();
         return;
       }
+      this.#readsFailed = 0;
       this.#readsPassed = answer.writes;
       this.#readsPassMs = answer.passMs;
       for (const [sid, turn] of Object.entries(answer.turns)) {
