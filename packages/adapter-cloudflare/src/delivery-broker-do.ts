@@ -109,6 +109,16 @@ import {
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
 
+/**
+ * How long the broker waits before its next pass after one that threw, doubling with each pass in a row
+ * that throws, up to {@link BROKER_FAILED_PASS_MAX_MS}. A pass that throws still arms the alarm (in its
+ * `finally`), or nothing would wake the broker again until the next handoff; the wait keeps a work that
+ * stays due from waking it on every round trip. In memory, like `shipBlockedUntil`: a reset starts again
+ * at the first wait, and a pass that runs through clears it. A healthy pass arms exactly as before.
+ */
+export const BROKER_FAILED_PASS_RETRY_MS = 2_000;
+export const BROKER_FAILED_PASS_MAX_MS = 5 * 60_000;
+
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
   name: string;
@@ -268,6 +278,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private readonly deliveryLake: BrokerDeliveryEventSink | null;
     /** #3472: as `shipBlockedUntil`, for the delivery events. */
     private deliveryShipBlockedUntil = 0;
+    /** The passes in a row that threw (`BROKER_FAILED_PASS_RETRY_MS`). In memory: a reset starts again at none. */
+    private failedPasses = 0;
     /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
     private readonly brokerName: string | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
@@ -453,16 +465,34 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       await this.runPass();
     }
 
-    /** One delivery pass and, with a relay, the relay's pass, then the alarm re-armed for what they left. */
+    /**
+     * One delivery pass and, with a relay, the relay's pass, then the alarm re-armed for what they left.
+     * Re-armed whether or not the pass threw: a throw is still thrown, so it is seen (the runtime logs the
+     * alarm's failure and retries it), and the alarm then waits `BROKER_FAILED_PASS_RETRY_MS`, doubling,
+     * rather than stay unset until the next handoff or wake at once for work that stays due.
+     */
     protected async runPass(): Promise<DeliveryPass> {
-      const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
-      if (this.relay) await this.relay.pass();
-      this.leftovers.prune(now());
-      this.telemetry?.settle(now());
-      await this.shipCountsIfDue();
-      await this.shipDeliveryEventsIfDue();
-      await this.armFor();
-      return pass;
+      let ranThrough = false;
+      try {
+        const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
+        if (this.relay) await this.relay.pass();
+        this.leftovers.prune(now());
+        this.telemetry?.settle(now());
+        await this.shipCountsIfDue();
+        await this.shipDeliveryEventsIfDue();
+        ranThrough = true;
+        return pass;
+      } finally {
+        if (ranThrough) {
+          this.failedPasses = 0;
+          await this.armFor();
+        } else {
+          const wait = Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** this.failedPasses, BROKER_FAILED_PASS_MAX_MS);
+          this.failedPasses += 1;
+          // The pass's own throw is the one that leaves here: an arm that throws too is only logged.
+          await this.armFor(Date.now() + wait).catch((err: unknown) => console.error('substrat: the broker could not re-arm after a pass that threw', err));
+        }
+      }
     }
 
     // -- broker to broker (#3469) --------------------------------------------------------------
@@ -501,13 +531,15 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     /**
      * The one alarm, moved only earlier: the next due delivery, relay item or deadline, or the next
      * row whose bound runs out (`BrokerStore.nextWakeAt`, `BrokerRelay.nextWakeAt`), and nothing when
-     * the broker holds nothing.
+     * the broker holds nothing. `notBefore`: after a pass that threw, the earliest it may be set for
+     * (`runPass`).
      */
-    private async armFor(): Promise<void> {
+    private async armFor(notBefore?: number): Promise<void> {
       // Track B: a facet cannot set an alarm. Its supervisor arms from `supervisedCall`'s answer.
       if (runtime === 'facet') return;
-      const at = this.nextWakeAt();
-      if (at === null) return;
+      const next = this.nextWakeAt();
+      if (next === null) return;
+      const at = notBefore === undefined ? next : Math.max(next, notBefore);
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }

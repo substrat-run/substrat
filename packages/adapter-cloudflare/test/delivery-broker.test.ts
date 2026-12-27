@@ -12,6 +12,7 @@ import { deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
 import { VerticalClient } from '@substrat-run/control-plane-api';
 import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
+import { BROKER_FAILED_PASS_RETRY_MS } from '../src/delivery-broker-do.js';
 import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { DELIVERY_BROKER_APP, deliveryBrokerTest, type TestDeliveryBrokerDO } from './worker.js';
@@ -173,6 +174,31 @@ describe('the broker on the Durable Object (K-74)', () => {
       return state.storage.getAlarm();
     });
     expect(armed).toBe(due);
+  });
+
+  it('a pass that throws still re-arms the broker, after a wait that doubles, and the next pass that runs through delivers', async () => {
+    const test = deliveryBrokerTest();
+    const { t, stub } = await scopeOn(env.BROKER_SCOPE);
+    const broker = brokerStub(env.TEST_DELIVERY_BROKER, t);
+    const received = test.received.length;
+    await stub.invoke('test/emit-event', {});
+    const throwOnce = async () => {
+      await runInDurableObject(broker, async (_i, state) => state.storage.deleteAlarm());
+      test.passThrows = 1;
+      const before = Date.now();
+      // The throw is still thrown: the runtime sees the alarm fail.
+      await expect(() => drive(t)).rejects.toThrow('the pass threw');
+      const alarm = await runInDurableObject(broker, async (_i, state) => state.storage.getAlarm());
+      return { before, alarm };
+    };
+    const first = await throwOnce();
+    expect(first.alarm).not.toBeNull();
+    expect(first.alarm!).toBeGreaterThanOrEqual(first.before + BROKER_FAILED_PASS_RETRY_MS);
+    const second = await throwOnce();
+    expect(second.alarm!).toBeGreaterThanOrEqual(second.before + 2 * BROKER_FAILED_PASS_RETRY_MS);
+    // The message is still due, and the next pass that runs through delivers it.
+    await drive(t);
+    expect(test.received.length).toBe(received + 1);
   });
 
   it('a broker with no receiver holds what it accepts, under one prune alarm; one holding nothing arms nothing', async () => {

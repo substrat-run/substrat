@@ -679,6 +679,8 @@ export interface DeliveryBrokerTestState {
   erasureRefusals: number;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
+  /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
+  passThrows?: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -692,6 +694,15 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
   policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
+  // The wall clock, unless the suite asks a pass to throw: then the next read throws, once per ask.
+  now: () => {
+    const state = deliveryBrokerTest();
+    if ((state.passThrows ?? 0) > 0) {
+      state.passThrows! -= 1;
+      throw new Error('the pass threw');
+    }
+    return Date.now();
+  },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
