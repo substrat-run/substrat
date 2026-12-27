@@ -1,5 +1,24 @@
 # @substrat-run/model-view
 
+## 0.20.0
+
+### Minor Changes
+
+- 79ed376: `renderModelHtml` takes an optional `theme: 'light' | 'dark'` that pins the page's palette. Without it the page still follows the viewer's system.
+
+### Patch Changes
+
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+
 ## 0.19.4
 
 ### Patch Changes
