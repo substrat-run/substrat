@@ -3058,9 +3058,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     });
 
     it('a push is newer by when the registry recorded it, not by how its id sorts', async () => {
-      // A version its publisher named, recorded after every other, whose id sorts before every ULID.
-      const named = `0-named-${ulid().toLowerCase()}`;
-      await publish(named, '2.0.0-named', refOf.get(version.v3)!);
+      // A version recorded after every other, whose id sorts before every other ULID.
+      const named = `00${ulid().slice(2)}`;
+      const namedRef = `carry-vert-${named.toLowerCase()}`;
+      hostOf.set(namedRef, hostOf.get(refOf.get(version.v3)!)!);
+      await publish(named, '2.0.0-named', namedRef);
       expect(named < version.v1).toBe(true);
       const create = async (versionId: string) => {
         const res = await bg.request(`/verticals/${slug}/previews`, {

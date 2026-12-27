@@ -232,6 +232,8 @@ export async function moveBoundScopes(
 export interface RetireOutcome {
   retired: string[];
   failure: { scopeId: string; message: string } | null;
+  /** Set when nothing was retired because a plugin is among the chosen and its export was not confirmed (D-84). */
+  needsExport?: { scopeId: string; name: string; /** False when the install has no app page here, so this dashboard cannot export it. Absent: an older answer, read as true. */ canExport?: boolean }[];
 }
 
 type RetirePlane = ReadPlane &

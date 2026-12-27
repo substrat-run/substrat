@@ -4,9 +4,9 @@
  * table keeps its rowids and takes the logged rows alone, bound after the filter's own bindings as
  * (log id, table name); any other table is kept whole.
  */
-export function cutRowsInsert(o: { kept: string; from: string; cells: string; where: string; byRowid: boolean }): string {
+export function cutRowsInsert(o: { kept: string; from: string; cells: string; select: string; where: string; byRowid: boolean }): string {
   return o.byRowid
-    ? `INSERT INTO ${o.kept} (rowid, ${o.cells}) SELECT rowid, * FROM ${o.from}
+    ? `INSERT INTO ${o.kept} (rowid, ${o.cells}) SELECT rowid, ${o.select} FROM ${o.from}
         WHERE (${o.where}) AND rowid IN (SELECT rid FROM _substrat_capture_changes WHERE copy_id = ? AND tbl = ?)`
-    : `INSERT INTO ${o.kept} (${o.cells}) SELECT * FROM ${o.from} WHERE ${o.where}`;
+    : `INSERT INTO ${o.kept} (${o.cells}) SELECT ${o.select} FROM ${o.from} WHERE ${o.where}`;
 }

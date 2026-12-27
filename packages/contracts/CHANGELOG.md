@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.291.0
+
+### Minor Changes
+
+- da86dc0: A rollback whose route back is refused after the facet's seal answers `conflict` with the reason `facet_route_refused`; a scope's move state says why (`routeBack`), and shows the route's last move by the scope's own wake (`lastWakeRoute`).
+
 ## 0.290.0
 
 ### Minor Changes
