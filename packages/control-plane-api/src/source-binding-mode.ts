@@ -147,6 +147,8 @@ export async function readSourceBindingMode(
  * named) off the declaration its app's serving version carries: an upload and a presign that names its signing key,
  * as the uploader asks (`prepareSourceUpload`). A sync or webhook connector binds folders too, and a choice stored for
  * one of them would read `read-write` where the uploader refuses every upload. `SourceBindingModeOptions.takesUploads`.
+ * The uploader resolves per scope (the scope's running version), this per connection (the app's serving version), so
+ * a folder in a scope pinned to another version of the app may take uploads where the list says none, or the reverse.
  */
 export async function connectionTakesUploads(reads: VerticalConnectorReads, connection: Connection): Promise<boolean> {
   const found = await resolveVerticalConnectorTarget(reads, {
