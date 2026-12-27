@@ -94,3 +94,31 @@ test('a template or an option that does not exist is refused, and the default is
     rmSync(parent, { recursive: true, force: true });
   }
 });
+
+// Every tool that reads the template reads `templates()` / `TEMPLATE_LIST` in tools/template-sync.mjs, so a
+// template added to the list is covered by all of them (#4590). A tool that still writes the template's
+// path itself would cover the sample and forget the next one: this finds it. The ones listed read the
+// sample's own files for a reason that is not "which templates are there", and each says which.
+test('no tool names the template directory itself, but those that read one file of it', () => {
+  const reads = {
+    'agent-rules-emit.mts': "the sample's AGENTS.md is the one copy of the rules, which every template shares",
+    'concept-lint.mts': 'the scaffold constant: its Decisions log wording rule, for the template with a concept',
+    'concept-lint.test.mts': 'the same, in its test',
+    'playbook-sync.mts': "the sample's playbook is the one copy, which every template shares",
+    'plugin-emit.mts': "the sample's session-start hook is the one copy, which every template shares",
+    'problem-refusals.test.mjs': 'a route file of the sample, read as a fixture',
+    'scaffold-check.mjs': 'a message about where a repair belongs, and the registry install of the default scaffold',
+    'skill-paths.mjs': 'a path a skill cites, checked to exist',
+    'template-sync.mjs': 'the list itself',
+  };
+  const tools = fileURLToPath(new URL('../../tools/', import.meta.url));
+  const named = readdirSync(tools)
+    .filter((f) => /\.(m?js|mts|ts|json)$/.test(f) && f !== 'playbook-sync.json')
+    .filter((f) => readFileSync(join(tools, f), 'utf8').includes('create-substrat/template'));
+  assert.deepEqual(
+    named.filter((f) => !(f in reads)),
+    [],
+    'a tool names packages/create-substrat/template itself: loop over templates() or TEMPLATE_LIST from tools/template-sync.mjs instead, or add it to `reads` here with the reason',
+  );
+  assert.deepEqual(Object.keys(reads).filter((f) => !named.includes(f)), [], 'a tool listed in `reads` no longer names the template: remove it from the list');
+});

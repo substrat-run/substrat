@@ -88,11 +88,18 @@ export const BLANK_DIR = join(CHECK_DIR, 'blank');
  */
 export function templates() {
   syncTemplate();
-  return [
-    { id: 'sample', kind: 'sample', dir: CHECK_DIR, outDir: TEMPLATE, rel: 'packages/create-substrat/template', name: TEMPLATES.sample.name },
-    { id: 'blank', kind: 'blank', dir: BLANK_DIR, outDir: TEMPLATE_BLANK, rel: 'packages/create-substrat/template-blank', name: TEMPLATES.blank.name },
-  ];
+  return TEMPLATE_LIST;
 }
+
+/**
+ * The same list without materializing anything, for a tool that only reads the templates' own files.
+ * `engines` is whether the template composes a published engine: the layer rules hold each to what
+ * it says (a template that says it has none and imports one is refused, and the reverse).
+ */
+export const TEMPLATE_LIST = [
+  { id: 'sample', kind: 'sample', engines: true, dir: CHECK_DIR, outDir: TEMPLATE, rel: 'packages/create-substrat/template', name: TEMPLATES.sample.name },
+  { id: 'blank', kind: 'blank', engines: false, dir: BLANK_DIR, outDir: TEMPLATE_BLANK, rel: 'packages/create-substrat/template-blank', name: TEMPLATES.blank.name },
+];
 /**
  * The builder studio's project shape: the template's sources with the node dev server a build
  * keeps where a scaffold runs `substrat serve` (`apps/builder/project/README.md`). Compiled here
