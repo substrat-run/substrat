@@ -417,7 +417,8 @@ export interface PlatformSweepOptions {
    * K-69 (#3540), the intent drain's net: a scope the platform-intent phase leaves to the net, decided
    * from the listed scope before anything is read or called for it. True: the phase does not drain it
    * this pass, and counts it in `platformRequestNetLeft`. Unset (the default): every active scope is
-   * drained, as before.
+   * drained, as before. A scope left to the net stays a candidate of the storage gauge, which then
+   * reads it when it is due (at most once a `maxAgeMs`) instead of riding a drain: nothing else would.
    */
   platformRequestsLeftToNet?: (scope: Scope) => boolean;
   /**
@@ -984,7 +985,7 @@ export interface PlatformSweepReport {
 /**
  * How the storage-gauge phase samples (#1524). Every number here is a bound on DO requests.
  *
- * It samples every scope that holds a store (`STORED_SCOPE_STATUSES`), from two sources:
+ * It samples every scope that holds a store (`STORED_SCOPE_STATUSES`), from three sources:
  * - an ACTIVE scope only when an earlier phase of the same pass already reached it: the
  *   platform-intent drain when `drainPlatformRequestsFn` is set (on the hosted plane it is the
  *   phase that wakes the vertical's DO), the executor drain otherwise. An active scope nothing
@@ -993,6 +994,8 @@ export interface PlatformSweepReport {
  * - a NON-SERVING scope (suspended, archiving, archived) always. Nothing else wakes it, and it
  *   still holds its storage until reap, so it belongs on the bill. This is the one wake the
  *   gauge adds: at most once a day per such scope, inside the same batch.
+ * - an active scope the platform-intent phase left to the intent drain's net
+ *   (`platformRequestsLeftToNet`), the same way: no drain woke it, and no other phase would read it.
  * A provisioning scope has no store yet and is never read, and neither is one archived
  * straight from provisioning (`holdsStore`).
  */
@@ -1125,6 +1128,11 @@ export interface StorageGaugeSweepReport {
   reached: number;
   /** Non-serving scopes that hold a store (suspended, archiving, archived): read without a drain. */
   resting: number;
+  /**
+   * Active scopes the platform-intent phase left to the net (`platformRequestsLeftToNet`): read without a
+   * drain, as a resting scope is. Absent where no scope was left.
+   */
+  leftToNet?: number;
   /** Reached scopes never tried, or last tried at least `maxAgeMs` ago. */
   due: number;
   /** Due scopes left for a later pass because the batch was full. */
@@ -2182,6 +2190,8 @@ async function runPlatformSweepPass(
   // namespace is a placeholder, so the platform-intent drain is what reaches the vertical's DO
   // and is the phase that counts whenever it is configured.
   const reachedThisPass = new Map<string, Scope>();
+  // The scopes the intent phase left to the net: the gauge reads them when due, since no drain wakes them.
+  const leftThisPass = new Map<string, Scope>();
   const viaPlatformDrain = Boolean(options.drainPlatformRequestsFn);
 
   if (options.drainRetries !== false) {
@@ -2221,6 +2231,7 @@ async function runPlatformSweepPass(
       }
       if (leftToNet?.(s)) {
         report.platformRequestNetLeft! += 1;
+        leftThisPass.set(s.id, s);
         return;
       }
       try {
@@ -2248,7 +2259,7 @@ async function runPlatformSweepPass(
     typeof host.admin.recordScopeStorage === 'function' &&
     typeof host.admin.listScopeStorageAttempts === 'function'
   ) {
-    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes);
+    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, leftThisPass);
   }
 
   // -- provision reconcile (#1172, #1653) -------------------------------------
@@ -3930,10 +3941,13 @@ async function sweepStorageGauge(
   reachedThisPass: ReadonlyMap<string, Scope>,
   report: PlatformSweepReport,
   listScopes: ScopeReader,
+  /** Active scopes left to the intent drain's net this pass, read when due as a resting scope is. */
+  leftThisPass: ReadonlyMap<string, Scope> = new Map(),
 ): Promise<StorageGaugeSweepReport> {
   const out: StorageGaugeSweepReport = {
     reached: reachedThisPass.size,
     resting: 0,
+    ...(leftThisPass.size > 0 ? { leftToNet: leftThisPass.size } : {}),
     due: 0,
     deferred: 0,
     read: 0,
@@ -3954,7 +3968,11 @@ async function sweepStorageGauge(
         await listScopes({ status: STORED_SCOPE_STATUSES.filter((s) => s !== 'active') })
       ).filter(holdsStore);
       out.resting = resting.length;
-      const candidates = [...reachedThisPass.values(), ...resting.filter((s) => !reachedThisPass.has(s.id))];
+      const candidates = [
+        ...reachedThisPass.values(),
+        ...[...leftThisPass.values()].filter((s) => !reachedThisPass.has(s.id)),
+        ...resting.filter((s) => !reachedThisPass.has(s.id) && !leftThisPass.has(s.id)),
+      ];
       const tried = new Map(
         (await admin.listScopeStorageAttempts!(options.actor)).map((a) => [a.scopeId as string, a.attemptedAt]),
       );

@@ -122,6 +122,28 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     expect(report.storage).toMatchObject({ reached: 1, due: 1, read: 1, failed: 0, recorded: 1 });
   });
 
+  it('reads a scope the intent phase left to the net when it is due, though no drain woke it, and drains it not', async () => {
+    const [drainedHere, left, leftFresh] = [sid(), sid(), sid()];
+    const { host, recorded } = gaugeHost({ scopes: [drainedHere, left, leftFresh], tried: { [leftFresh]: ago(DAY / 2) } });
+    const r = reader();
+    const asked: string[] = [];
+    const report = await sweep(host, {
+      drainRetries: false,
+      drainPlatformRequestsFn: async (_t, s) => {
+        asked.push(s);
+        return drained;
+      },
+      platformRequestsLeftToNet: (s) => s.id !== drainedHere,
+      storageGauge: { read: r.read },
+    });
+    expect(asked).toEqual([drainedHere]);
+    expect(report.platformRequestNetLeft).toBe(2);
+    // The one left and due is read; the one left and read half a day ago waits its day, as any scope does.
+    expect(r.asked.sort()).toEqual([drainedHere, left].sort());
+    expect(recorded.map((x) => x.scopeId).sort()).toEqual([drainedHere, left].sort());
+    expect(report.storage).toMatchObject({ reached: 1, leftToNet: 2, due: 2, read: 2 });
+  });
+
   it('with no platform drain, reads what the executor drain reached, and nothing when neither ran', async () => {
     const [ok, failed] = [sid(), sid()];
     const a = gaugeHost({ scopes: [ok, failed] });

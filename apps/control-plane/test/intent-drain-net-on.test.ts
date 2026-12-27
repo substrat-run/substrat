@@ -106,21 +106,26 @@ async function pass(settings: Record<string, unknown>, pending: (s: string) => u
             return Response.json({ requests, next: null, pending: requests.length });
           }
           if (url.pathname === '/internal/undrained-events') return Response.json([]);
+          // The pass runs an intent its scope's wake never asked about, and settles what the handler decided.
+          if (url.pathname === '/internal/platform-requests/settle') return Response.json({ settled: true });
           return new Response('not here', { status: 404 });
         },
       }),
     },
   };
   const logged: unknown[] = [];
+  const errors: unknown[] = [];
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => void logged.push(args));
-  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void errors.push(args));
   await worker.scheduled({} as ScheduledController, b as never);
   vi.restoreAllMocks();
-  const line = logged.flatMap((args) => {
+  const lines = (from: unknown[]) => from.flatMap((args) => {
     const first = (args as unknown[])[0];
     return typeof first === 'string' && first.includes('"intent-drain-net"') ? [JSON.parse(first) as Record<string, unknown>] : [];
   });
-  return { asked: (s: string) => asked.get(s) ?? 0, mine: scopes.reduce((n, s) => n + (asked.get(s.id) ?? 0), 0), line };
+  return {
+    asked: (s: string) => asked.get(s) ?? 0, mine: scopes.reduce((n, s) => n + (asked.get(s.id) ?? 0), 0), line: lines(logged), errorLine: lines(errors),
+  };
 }
 
 describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
@@ -155,8 +160,17 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
   it('a scope with an old intent whose note was lost is not asked by the pass; a note, as its own wake leaves one, has it asked', async () => {
     const lost = scopes[0]!;
     const pending = (s: string) => (s === lost.id ? [oldIntent()] : []);
-    // `compare` walks it and finds the intent (what the net would have missed).
-    expect((await pass({ INTENT_DRAIN_NET: `compare:${app}` }, pending)).asked(lost.id)).toBe(1);
+    // `compare` walks it and finds the intent: what the net would have missed, and why. Its own wake never asked
+    // (no receipt), so it noted nothing. The miss is kept as evidence in the index, named with its tenant.
+    const day = new Date().toISOString().slice(0, 10);
+    const compared = await pass({ INTENT_DRAIN_NET: `compare:${app}` }, pending);
+    expect(compared.asked(lost.id)).toBe(1);
+    expect(compared.line).toEqual([expect.objectContaining({ mode: 'compare', missed: 1, missedScopes: [lost.id], missedWhy: { unwoken: 1, woke: 0, unchecked: 0 } })]);
+    const evidence = await index().evidence({ since: day });
+    expect(evidence.totals['intent-drain-net']).toEqual({ missed: 1, missedUnwoken: 1 });
+    expect(evidence.named.filter((n) => n.source === 'intent-drain-net')).toEqual([
+      expect.objectContaining({ tenantId: tenant, verdict: 'unwoken', indexedAt: 'absent', times: 1 }),
+    ]);
     // `on`, no row: the pass leaves it, this pass and the next. Only its own wake, or its next call, reaches it.
     for (let i = 0; i < 2; i++) expect((await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending)).asked(lost.id)).toBe(0);
     // Its wake's drain leaves the intent pending (a run that failed) and notes it: overdue past the hour, the next pass asks it.
@@ -174,7 +188,30 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
         return new Proxy(real, { get: (t, k) => (k === 'overdueScopes' ? async () => { throw new Error('index away'); } : Reflect.get(t, k)) });
       },
     };
-    expect((await pass({ INTENT_DRAIN_NET: `on:${app}`, TENANT_DUE_INDEX: unreadable })).mine).toBe(MANY);
+    const unread = await pass({ INTENT_DRAIN_NET: `on:${app}`, TENANT_DUE_INDEX: unreadable });
+    expect(unread.mine).toBe(MANY);
+    expect(unread.errorLine).toEqual([{ substrat: 'intent-drain-net', mode: 'on', fellBack: 'unread', walked: 'every scope' }]);
     expect((await pass({ INTENT_DRAIN_NET: `on:${app}`, PLATFORM_DRAIN_KICK: undefined })).mine).toBe(MANY);
+  });
+
+  it('walks every scope when the read stopped at its cap, since a scope past the cap is not listed', async () => {
+    const capped = {
+      idFromName: (n: string) => indexes.idFromName(n),
+      get: (id: DurableObjectId) => {
+        const real = indexes.get(id) as unknown as Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>;
+        return new Proxy(real, {
+          get: (t, k) => (k === 'overdueScopes' ? async (...a: unknown[]) => ({ ...(await t.overdueScopes!(...a)), capped: true }) : Reflect.get(t, k)),
+        });
+      },
+    };
+    const walked = await pass({ INTENT_DRAIN_NET: `on:${app}`, TENANT_DUE_INDEX: capped });
+    expect(walked.mine).toBe(MANY);
+    expect(walked.errorLine).toEqual([expect.objectContaining({ mode: 'on', fellBack: 'capped' })]);
+    expect(walked.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0, fellBack: 'capped' })]);
+  });
+
+  it("never leaves the issuer's scopes to the net: the pending read is how it is told its delivery mode", async () => {
+    const issuer = await pass({ INTENT_DRAIN_NET: `on:${app}`, AUTH_SERVER_MAIL_BROKER_APP: app });
+    expect(issuer.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: 0 })]);
   });
 });

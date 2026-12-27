@@ -13,6 +13,7 @@ import {
   intentDrainNetOf,
   intentDrainNetOn,
   intentDrainNetSelects,
+  walkedWakeOf,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   scopeDueOf,
@@ -252,6 +253,7 @@ describe('the pass’s comparison', () => {
   const HOLD = Date.parse('2026-12-26T09:00:00.000Z');
   const row = (scopeId: string, at: string, script = 's|v1') => ({ scopeId, tenantId: 't', script, oldestAt: Date.parse(at) });
   const walked = (over: Partial<ScopeDueWalked>): ScopeDueWalked => ({ tenantId: 't', script: 's|v1', due: null, ...over });
+  const wakeOf = (report: { unwoken?: number; overdue?: number }) => ((wake) => (wake ? { wake } : {}))(walkedWakeOf(report));
 
   it('counts what the index would have missed, rows the walk found empty or changed, and the scopes it did not reach', () => {
     const walk = new Map<string, ScopeDueWalked>([
@@ -261,8 +263,11 @@ describe('the pass’s comparison', () => {
       ['emptied', walked({ oldestListedAt: '2026-12-26T06:00:00.000Z', due: null })],
       // Indexed, and served by another script now.
       ['moved', walked({ script: 's2|v1', oldestListedAt: '2026-12-26T05:00:00.000Z', due: Date.parse('2026-12-26T05:00:00.000Z') })],
-      // Old work, and no row: missed.
-      ['missed', walked({ oldestListedAt: '2026-12-26T04:00:00.000Z', due: null })],
+      // Old work, and no row: missed. Why, from the pass's check of the drain (`walkedWakeOf`): no check ran; the
+      // scope's own wake never asked about it; its wake asked and it is still pending.
+      ['missed', walked({ oldestListedAt: '2026-12-26T04:00:00.000Z', due: null, ...wakeOf({}) })],
+      ['unwoken', walked({ oldestListedAt: '2026-12-26T04:10:00.000Z', due: null, ...wakeOf({ unwoken: 1, overdue: 1 }) })],
+      ['woke', walked({ oldestListedAt: '2026-12-26T04:20:00.000Z', due: Date.parse('2026-12-26T04:20:00.000Z'), ...wakeOf({ overdue: 1 }) })],
       // Young work, no row: nothing an index-driven net owes yet.
       ['young', walked({ oldestListedAt: '2026-12-26T09:30:00.000Z', due: Date.parse('2026-12-26T09:30:00.000Z') })],
       ['idle', walked({})],
@@ -274,8 +279,14 @@ describe('the pass’s comparison', () => {
       walk,
     });
     expect(cmp.line).toEqual({
-      mode: 'compare', rows: 4, capped: false, woke: 6, missed: 1, missedScopes: ['missed'], beyondCap: 0, staleRows: 1, outdated: 1, unreached: 1,
+      mode: 'compare', rows: 4, capped: false, woke: 8, missed: 3, missedScopes: ['missed', 'unwoken', 'woke'],
+      missedWhy: { unchecked: 1, unwoken: 1, woke: 1 }, beyondCap: 0, staleRows: 1, outdated: 1, unreached: 1,
     });
+    expect(cmp.missed).toEqual([
+      { tenantId: 't', scopeId: 'missed', oldestAt: Date.parse('2026-12-26T04:00:00.000Z'), why: 'unchecked' },
+      { tenantId: 't', scopeId: 'unwoken', oldestAt: Date.parse('2026-12-26T04:10:00.000Z'), why: 'unwoken' },
+      { tenantId: 't', scopeId: 'woke', oldestAt: Date.parse('2026-12-26T04:20:00.000Z'), why: 'woke' },
+    ]);
     expect(cmp.forward).toEqual([
       { ref: { tenantId: 't', scopeId: 'moved', script: 's2|v1' }, oldestAt: Date.parse('2026-12-26T05:00:00.000Z') },
       { ref: { tenantId: 't', scopeId: 'emptied', script: 's|v1' }, oldestAt: null },

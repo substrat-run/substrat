@@ -357,6 +357,7 @@ import {
   intentDrainNetCompare,
   intentDrainNetOf,
   intentDrainNetOn,
+  walkedWakeOf,
   intentDrainNetSelects,
   noteScopeDue,
   scopeDueOf,
@@ -2108,8 +2109,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * (`intent-drain-net`). The walk is unchanged: who is visited does not depend on it. Unset (the default)
    * notes, reads and logs nothing. `on:` then the same apps: they note as under `compare`, and the pass's
    * intent phase asks only the scopes of theirs the index lists overdue past the hour, so the walk neither
-   * reads nor calls the rest for their intents (`leftToNet` on the line). Undo: `compare:` or unset, and the
-   * next pass walks every scope again.
+   * reads nor calls the rest for their intents (`leftToNet` on the line). The issuer's scopes are never left.
+   * A read that failed or stopped at its cap walks every scope that pass and logs `fellBack`. Undo: `compare:`
+   * or unset, and the next pass walks every scope again.
    */
   INTENT_DRAIN_NET?: string;
   /**
@@ -5639,6 +5641,8 @@ async function compareIntentDrainNet(
   holdFromMs: number,
   /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
   leftToNet?: number,
+  /** `on` that walked every scope this pass, because the read stopped at its cap. */
+  fellBack?: 'capped',
 ): Promise<void> {
   const mode = net.state === 'selected' ? net.mode : 'compare';
   const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
@@ -5664,8 +5668,30 @@ async function compareIntentDrainNet(
       else gone += 1;
     }
   }
-  console.log(JSON.stringify({ substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld, ...(mode === 'on' ? { leftToNet: leftToNet ?? 0 } : {}) }));
+  console.log(JSON.stringify({
+    substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
+    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, ...(fellBack ? { fellBack } : {}) } : {}),
+  }));
+  // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
+  // overdue that the index did not list. Recorded only when there is one, so a pass that missed nothing
+  // writes nothing; the line above is the pass's own word that it compared at all.
+  const index = cmp.line.missed > 0 ? tenantDueIndexFor(env) : undefined;
+  if (index) {
+    await recordTenantDueEvidence(index, {
+      at: Date.now(),
+      source: INTENT_DRAIN_NET_EVIDENCE,
+      counts: {
+        missed: cmp.line.missed, missedUnwoken: cmp.line.missedWhy.unwoken, missedWoke: cmp.line.missedWhy.woke,
+        missedUnchecked: cmp.line.missedWhy.unchecked, beyondCap: cmp.line.beyondCap,
+      },
+      named: cmp.missed.map((m) => ({ tenantId: m.tenantId, verdict: m.why, dueAt: m.oldestAt, indexedAt: 'absent' as const })),
+    });
+  }
 }
+
+/** The tenant due evidence source the intent drain net's comparison records its misses under. */
+const INTENT_DRAIN_NET_EVIDENCE = 'intent-drain-net';
+
 
 /**
  * #3540: with the setting off (unset, or refused, as `on` is), the rows a setting left behind, cleared a few
@@ -8312,9 +8338,20 @@ export default {
       // read above lists it as overdue past the grace. The rest are its own wake's, as they are under `compare` until
       // the hour; the walk does not read or call them for their intents. No read (an index that failed): every scope
       // is walked, as under `compare`.
-      const intentNetDue = intentNetRead ? new Set(intentNetRead.scopes.map((r) => `${r.tenantId}/${r.scopeId}`)) : null;
-      const leftToNet = intentNetDue && intentNet.state === 'selected' && intentNet.mode === 'on'
-        ? (scope: Scope) => intentDrainNetOn(intentNet, scope.vertical) && !intentNetDue.has(`${scope.tenantId}/${scope.id}`)
+      // A read that stopped at its cap does not list every overdue scope, so it leaves nothing either. Both are
+      // said on every pass they happen, as an error: `on` that walks everything is `on` doing nothing.
+      // The issuer is never left: the pending read is how it is told its delivery mode, and its mail reserve is
+      // kicked from it (`issuerMailReserve`); it has no scope wake that would note its intents.
+      const intentNetOn = intentNet.state === 'selected' && intentNet.mode === 'on';
+      const intentNetFellBack = !intentNetOn ? undefined : intentNetRead === null ? 'unread' as const : intentNetRead.capped ? 'capped' as const : undefined;
+      if (intentNetFellBack) {
+        console.error(JSON.stringify({ substrat: 'intent-drain-net', mode: 'on', fellBack: intentNetFellBack, walked: 'every scope' }));
+      }
+      const intentNetDue = intentNetRead && !intentNetFellBack ? new Set(intentNetRead.scopes.map((r) => `${r.tenantId}/${r.scopeId}`)) : null;
+      const leftToNet = intentNetDue && intentNetOn
+        ? (scope: Scope) =>
+            intentDrainNetOn(intentNet, scope.vertical) && !isIssuerMailBrokerApp(env, scope.vertical) &&
+            !intentNetDue.has(`${scope.tenantId}/${scope.id}`)
         : undefined;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
@@ -8335,7 +8372,10 @@ export default {
         intentCheck?.add(r, s);
         retiredCheck?.add(r);
         if (intentNetWalk && r.script !== undefined && intentDrainNetSelects(intentNet, r.vertical)) {
-          intentNetWalk.set(s, { tenantId: t, script: r.script, ...(r.oldestListedAt ? { oldestListedAt: r.oldestListedAt } : {}), due: scopeDueOf(r) });
+          const wake = walkedWakeOf(r);
+          intentNetWalk.set(s, {
+            tenantId: t, script: r.script, ...(r.oldestListedAt ? { oldestListedAt: r.oldestListedAt } : {}), due: scopeDueOf(r), ...(wake ? { wake } : {}),
+          });
         }
         // The pass lists once, and an issuer hands over its waiting logouts a few at a time: after an app's
         // outage the rest would take a pass each few. The scope's object drains until none follow.
@@ -8508,7 +8548,7 @@ export default {
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
       if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft)
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft, intentNetFellBack === 'capped' ? 'capped' : undefined)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())

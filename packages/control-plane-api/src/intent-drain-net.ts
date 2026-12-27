@@ -210,6 +210,36 @@ export interface ScopeDueWalked {
   oldestListedAt?: string;
   /** {@link scopeDueOf} the walk's drain. */
   due: ScopeDue;
+  /**
+   * What the pass's K-69 check found in the scope, where it ran (`holdFrom` with the scope's wake read):
+   * `unwoken`, an intent its own wake has not asked about since it was requested, or never asked at all;
+   * `woke`, its wake asked and an intent older than the grace is still pending. Absent: no check ran.
+   */
+  wake?: 'unwoken' | 'woke';
+}
+
+/** Why the walk found an overdue intent in a scope the index did not list. */
+export type IntentDrainNetMissedWhy = 'unwoken' | 'woke' | 'unchecked';
+
+/** One scope a comparison found missed, for the evidence the index keeps. */
+export interface IntentDrainNetMissed {
+  tenantId: string;
+  scopeId: string;
+  /** Epoch ms of the oldest intent the walk listed there. */
+  oldestAt: number;
+  /**
+   * `unwoken`: the scope's own wake had not asked since the intent was requested, so it noted nothing (a
+   * lost alarm, or a version that does not wake itself). `woke`: it asked, and still no row was listed (the
+   * note was lost, or was not sent). `unchecked`: the pass ran no wake check, so it cannot tell.
+   */
+  why: IntentDrainNetMissedWhy;
+}
+
+/** The pass's check of one drain's report, as {@link ScopeDueWalked.wake}. */
+export function walkedWakeOf(report: { unwoken?: number; overdue?: number }): ScopeDueWalked['wake'] {
+  if ((report.unwoken ?? 0) > 0) return 'unwoken';
+  if ((report.overdue ?? 0) > 0) return 'woke';
+  return undefined;
 }
 
 /** The most scopes a comparison line names, of each kind. */
@@ -228,6 +258,8 @@ export interface IntentDrainNetComparison {
     /** Selected scopes where the walk found an intent older than the grace that no row read named: what an index-driven net would have left. */
     missed: number;
     missedScopes: string[];
+    /** `missed` by {@link IntentDrainNetMissed.why}; each zero is written, so a line always carries all three. */
+    missedWhy: Record<IntentDrainNetMissedWhy, number>;
     /** Like `missed`, but newer than the last row a capped read took, so the cap may be why. */
     beyondCap: number;
     /** Rows of scopes the walk found with nothing pending: an index-driven net would have woken them for nothing once. */
@@ -241,6 +273,8 @@ export interface IntentDrainNetComparison {
   forward: { ref: ScopeDueRef; oldestAt: number | null }[];
   /** Rows whose scope the walk did not reach, for the reader to check against the directory. */
   check: ScopeDueRow[];
+  /** The first {@link INTENT_DRAIN_NET_NAMED} of `missed`, with their tenants and reasons. */
+  missed: IntentDrainNetMissed[];
 }
 
 /**
@@ -260,10 +294,11 @@ export function intentDrainNetCompare(input: {
   const lastRowAt = input.rows.at(-1)?.oldestAt;
   const line: IntentDrainNetComparison['line'] = {
     mode: input.mode ?? 'compare', rows: input.rows.length, capped: input.capped, woke: input.walk.size,
-    missed: 0, missedScopes: [], beyondCap: 0, staleRows: 0, outdated: 0, unreached: 0,
+    missed: 0, missedScopes: [], missedWhy: { unwoken: 0, woke: 0, unchecked: 0 }, beyondCap: 0, staleRows: 0, outdated: 0, unreached: 0,
   };
   const forward: IntentDrainNetComparison['forward'] = [];
   const check: ScopeDueRow[] = [];
+  const missed: IntentDrainNetMissed[] = [];
   for (const row of input.rows) {
     const seen = input.walk.get(row.scopeId);
     if (!seen) {
@@ -286,7 +321,14 @@ export function intentDrainNetCompare(input: {
       continue;
     }
     line.missed += 1;
-    if (line.missedScopes.length < INTENT_DRAIN_NET_NAMED) line.missedScopes.push(scopeId);
+    // With no check the wake reads nothing: a check that ran and found neither is a scope whose intent
+    // is past the grace and was not counted as either, which reads as unchecked too.
+    const why: IntentDrainNetMissedWhy = seen.wake ?? 'unchecked';
+    line.missedWhy[why] += 1;
+    if (line.missedScopes.length < INTENT_DRAIN_NET_NAMED) {
+      line.missedScopes.push(scopeId);
+      missed.push({ tenantId: seen.tenantId, scopeId, oldestAt: at, why });
+    }
   }
-  return { line, forward, check };
+  return { line, forward, check, missed };
 }
