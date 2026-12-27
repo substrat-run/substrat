@@ -450,6 +450,11 @@ export interface ConnectionView {
   createdAt: string;
   /** Its sweep has had no success for a day while attempted; null or absent when it has. */
   failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null;
+  /**
+   * #4806: the provider ended the grant a consent round made for an app's own connector. The connection, the
+   * bindings and what was fetched stay; a new round for the same account, started in the app, renews it in place.
+   */
+  lapsed?: boolean;
 }
 
 /** One provider on the per-app Integrations tab: the form, whether the app's vertical
@@ -535,7 +540,8 @@ export interface AccountIntegration {
   connections: Array<
     ConnectionView & {
       vertical: string;
-      apps: Array<{ scopeId: string; name: string }>;
+      /** `hostname`: the app's own address, where a lapsed connection is connected again. */
+      apps: Array<{ scopeId: string; name: string; hostname?: string | null }>;
       /** #1232: the last day's sweep outcomes, newest first — the recent-runs strip. A connector
        *  sweep has no freshness evidence, so these rows carry no `observedAt`. */
       sweepRuns: Omit<SweepRunView, 'observedAt'>[];

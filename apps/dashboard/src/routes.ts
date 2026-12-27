@@ -133,6 +133,12 @@ const integrationConnection = z.object({
   failing: z.object({
     since: z.string(), attempts: z.number(), lastSuccessAt: z.string().nullable(), reason: z.string().nullable(),
   }).nullable().optional(),
+  /**
+   * #4806: the provider ended the grant of a connection made in the platform's consent round for an app's own
+   * connector, so it needs a new round for the same account, from the app. Decided here, from the reason the
+   * refresh records, so the screen matches no text of its own.
+   */
+  lapsed: z.boolean(),
 });
 /**
  * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
@@ -2049,7 +2055,8 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ providers: z.array(integrationProviderForm.extend({
       connections: z.array(integrationConnection.extend({
         vertical: z.string(),
-        apps: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+        // `hostname`: the app's own address, where a person goes to connect a lapsed connection again (#4806).
+        apps: z.array(z.object({ scopeId: z.string(), name: z.string(), hostname: z.string().nullable() })),
         sweepRuns: z.array(integrationSweepRun),
       })),
       connectTargets: z.array(z.object({ scopeId: z.string(), name: z.string(), vertical: z.string(), connected: z.boolean() })),

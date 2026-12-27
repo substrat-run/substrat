@@ -158,6 +158,8 @@ export function nextDependentErasureAt(now: string, attempts: number): string {
 export interface DependentScope {
   vertical: string;
   scopeId: ScopeId;
+  /** The app it takes its people from, when it is further down the chain than the erased app's own dependents. */
+  via?: string;
 }
 
 /**
@@ -211,7 +213,7 @@ export async function reachDependents(input: {
   const outcomes: DependentErasure[] = [];
   for (const dependent of input.dependents) {
     const attempts = (dependent.attempts ?? 0) + 1;
-    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId };
+    const at = { vertical: dependent.vertical, scopeId: dependent.scopeId, ...(dependent.via === undefined ? {} : { via: dependent.via }) };
     try {
       const removed = personErasure.parse(await input.erase(at, input.subjectId));
       outcomes.push({
