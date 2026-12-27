@@ -975,6 +975,23 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await askedFor(s)).toHaveLength(3);
   });
 
+  it('a failed pass whose onError hook throws still keeps its ask, its count and the alarm', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_THROW, t, s);
+    // `KICK_HOOK_THROWS` in test/worker.ts.
+    const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
+    (globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS] = true;
+    try {
+      await expect(() => (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events'])).rejects.toThrow('the hook threw');
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS];
+    }
+    const kept = await runInDurableObject(stub, async (_i, state) => ({ state: await state.storage.get<{ wants?: string[]; dirty: boolean; failures?: number }>('state'), alarm: await state.storage.getAlarm() }));
+    expect(kept.state).toMatchObject({ wants: ['events'], dirty: true, failures: 1 });
+    expect(kept.alarm).not.toBeNull();
+  });
+
   it('holds no authority: a kick naming a fork, a preview, or another tenant, runs no edge through the real pass', async () => {
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());

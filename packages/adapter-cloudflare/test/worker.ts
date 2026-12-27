@@ -1717,6 +1717,8 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
  * A coalescer whose pass records what it was asked for and then throws, until the log says
  * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
  */
+/** Set to make `KickThrowDO`'s `onError` hook throw too. */
+export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
   run: async (env, producer, wants) => {
@@ -1725,7 +1727,9 @@ export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
     if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
     await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
-  onError: () => undefined,
+  onError: () => {
+    if ((globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS]) throw new Error('the hook threw');
+  },
 });
 
 /**

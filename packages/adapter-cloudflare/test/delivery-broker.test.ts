@@ -194,6 +194,9 @@ describe('the broker on the Durable Object (K-74)', () => {
     const first = await throwOnce();
     expect(first.alarm).not.toBeNull();
     expect(first.alarm!).toBeGreaterThanOrEqual(first.before + BROKER_FAILED_PASS_RETRY_MS);
+    // A handoff meanwhile does not bring the retry forward.
+    await stub.invoke('test/emit-event', {});
+    expect(await runInDurableObject(broker, async (_i, state) => state.storage.getAlarm())).toBe(first.alarm);
     const second = await throwOnce();
     expect(second.alarm!).toBeGreaterThanOrEqual(second.before + 2 * BROKER_FAILED_PASS_RETRY_MS);
     // Evicted between tries: the count is in storage, so the next wait doubles again rather than start over.
@@ -202,9 +205,9 @@ describe('the broker on the Durable Object (K-74)', () => {
     const third = await throwOnce();
     expect(third.alarm!).toBeGreaterThanOrEqual(third.before + 4 * BROKER_FAILED_PASS_RETRY_MS);
     const kept = await runInDurableObject(broker, (_i, state) => state.storage.get(BROKER_FAILED_PASSES_KEY));
-    // The message is still due, and the next pass that runs through delivers it, reading and writing no count.
+    // Both messages are still due, and the next pass that runs through delivers them, reading and writing no count.
     await drive(t);
-    expect(test.received.length).toBe(received + 1);
+    expect(test.received.length).toBe(received + 2);
     expect(await runInDurableObject(broker, (_i, state) => state.storage.get(BROKER_FAILED_PASSES_KEY))).toEqual(kept);
     // A pass that throws after one that ran through starts again at the first wait: its count is one.
     await throwOnce();

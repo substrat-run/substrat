@@ -153,9 +153,9 @@ export function defineKickCoalescerDO<Env>(
   config: KickCoalescerConfig<Env>,
 ): new (ctx: DurableObjectState, env: Env) => DurableObject<Env> & KickCoalescerDo {
   const windowMs = config.windowMs ?? CROSS_VERTICAL_KICK_WINDOW_MS;
-  /** The window after a pass: `windowMs`, doubled for each pass in a row that threw, up to the cap. */
+  /** The window after a pass: `windowMs`, doubled for each pass in a row that threw, up to the cap, never below `windowMs`. */
   const windowAfter = (failures = 0): number =>
-    failures === 0 ? windowMs : Math.min(Math.max(windowMs, 1_000) * 2 ** failures, KICK_FAILED_PASS_MAX_MS);
+    failures === 0 ? windowMs : Math.max(windowMs, Math.min(Math.max(windowMs, 1_000) * 2 ** failures, KICK_FAILED_PASS_MAX_MS));
   return class KickCoalescerDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running. */
     #running: Promise<void> | null = null;
@@ -250,8 +250,7 @@ export function defineKickCoalescerDO<Env>(
             if (now) await this.ctx.storage.put('state', { ...now, wants: wantsUnion(now, more === true ? null : (more as readonly string[])), dirty: true });
           }
         } catch (err) {
-          config.onError?.(err, this.env);
-          // The pass's ask is not lost: dirty again with what it was asked for (beside what kicks asked
+          // The pass's ask is not lost, a hook that throws included: dirty again with what it was asked for (beside what kicks asked
           // meanwhile), so the alarm at the end of a longer window tries it again. What a stored return
           // (`later`) already comes back for is left to it, as before.
           const kept = wants === null ? null : [...wants].filter((w) => !left?.includes(w));
@@ -260,6 +259,7 @@ export function defineKickCoalescerDO<Env>(
             const now = await this.ctx.storage.get<KickState>('state');
             if (now) await this.ctx.storage.put('state', { ...now, wants: wantsUnion(now, kept), dirty: true, failures });
           }
+          config.onError?.(err, this.env);
         }
       })();
       try {

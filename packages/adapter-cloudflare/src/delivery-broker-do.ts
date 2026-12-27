@@ -287,6 +287,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private deliveryShipBlockedUntil = 0;
     /** When this instance last ran a pass through: a failure count stored before it belongs to an ended streak. */
     private lastPassThroughAt = 0;
+    /** The retry a pass that threw armed for, until a pass runs through; 0 when none is owed. */
+    private failedPassRetryAt = 0;
     /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
     private readonly brokerName: string | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
@@ -492,6 +494,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       } finally {
         if (ranThrough) {
           this.lastPassThroughAt = Date.now();
+          this.failedPassRetryAt = 0;
           await this.armFor();
         } else {
           // The pass's own throw is the one that leaves here: a count or an arm that throws too is only logged.
@@ -500,7 +503,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
             const kept = await this.ctx.storage.get<{ n: number; at: number }>(BROKER_FAILED_PASSES_KEY);
             const n = kept && at - kept.at <= 2 * BROKER_FAILED_PASS_MAX_MS && kept.at > this.lastPassThroughAt ? kept.n : 0;
             await this.ctx.storage.put(BROKER_FAILED_PASSES_KEY, { n: n + 1, at });
-            await this.armFor(at + Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** n, BROKER_FAILED_PASS_MAX_MS));
+            this.failedPassRetryAt = at + Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** n, BROKER_FAILED_PASS_MAX_MS);
+            await this.armFor(this.failedPassRetryAt);
           })().catch((err: unknown) => console.error('substrat: the broker could not re-arm after a pass that threw', err));
         }
       }
@@ -550,7 +554,10 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       if (runtime === 'facet') return;
       const next = this.nextWakeAt();
       if (next === null) return;
-      const at = notBefore === undefined ? next : Math.max(next, notBefore);
+      // After a pass that threw, no arm comes before its retry (a handoff meanwhile included): the pass
+      // covers all held work, and the next one would meet what threw. Kept in memory: after an eviction
+      // one handoff may arm early, once.
+      const at = Math.max(next, notBefore ?? 0, this.failedPassRetryAt);
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
