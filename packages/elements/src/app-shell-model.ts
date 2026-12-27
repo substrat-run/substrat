@@ -56,25 +56,50 @@ export function pathOf(location: { pathname: string; hash: string }): string {
   return raw.split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, '');
 }
 
-/** An item's own path, read the same way: `#/items`, `/items/` and `items` are all `items`. */
-const hrefPath = (href: string): string => href.replace(/^#/, '').split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, '');
+/** Where the page is. `origin` lets an item's absolute address on the same site match it. */
+export interface ShellLocation {
+  pathname: string;
+  hash: string;
+  origin?: string;
+}
+
+const trimPath = (raw: string): string => raw.split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, '');
 
 /**
- * The item that is the current page: the one named by `current`, else the one whose path is the
- * location's, else the longest whose path the location sits under (`items/42` is in `items`).
- * Items with an empty path match the empty location only. `undefined` when none fits.
+ * An item's own path, read the same way: `#/items`, `/items/` and `items` are all `items`. An
+ * absolute address counts only on the page's own origin (then it is read as its route); on another
+ * origin, or with no origin known, it names no page here, so `undefined`.
  */
-export function currentItem(items: readonly NavItem[], location: { pathname: string; hash: string }, current?: string): NavItem | undefined {
-  if (current) return items.find((item) => item.id === current);
-  const here = pathOf(location);
-  const exact = items.find((item) => hrefPath(item.href) === here);
-  if (exact) return exact;
-  let best: NavItem | undefined;
-  for (const item of items) {
-    const path = hrefPath(item.href);
-    if (path !== '' && here.startsWith(`${path}/`) && (!best || path.length > hrefPath(best.href).length)) best = item;
+function hrefPath(href: string, origin: string | undefined): string | undefined {
+  if (/^([a-z][a-z0-9+.-]*:)?\/\//i.test(href)) {
+    try {
+      const url = new URL(href, origin ?? 'https://base.invalid/');
+      if (origin === undefined || url.origin !== origin) return undefined;
+      return trimPath(url.hash.startsWith('#/') ? url.hash.slice(1) : url.pathname);
+    } catch {
+      return undefined;
+    }
   }
-  return best;
+  return trimPath(href.replace(/^#/, ''));
+}
+
+/**
+ * The item that is the current page: the one named by `current` (an empty id included), else the
+ * one whose path is the location's, else the longest whose path the location sits under
+ * (`items/42` is in `items`). Items with an empty path match the empty location only. `undefined`
+ * when none fits.
+ */
+export function currentItem(items: readonly NavItem[], location: ShellLocation, current?: string | null): NavItem | undefined {
+  if (current != null) return items.find((item) => item.id === current);
+  const here = pathOf(location);
+  const paths = items.map((item) => [item, hrefPath(item.href, location.origin)] as const);
+  const exact = paths.find(([, path]) => path === here);
+  if (exact) return exact[0];
+  let best: { item: NavItem; length: number } | undefined;
+  for (const [item, path] of paths) {
+    if (path !== undefined && path !== '' && here.startsWith(`${path}/`) && (!best || path.length > best.length)) best = { item, length: path.length };
+  }
+  return best?.item;
 }
 
 /** The items under their group headings, in the order the groups and items first appear. */

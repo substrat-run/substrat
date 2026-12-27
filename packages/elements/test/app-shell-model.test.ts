@@ -42,4 +42,22 @@ describe('the shell’s navigation', () => {
     expect(['#/items', '/people', 'items', 'https://example.com/x', '//example.com'].map(safeHref)).toEqual(['#/items', '/people', 'items', 'https://example.com/x', '//example.com']);
     expect(['javascript:alert(1)', ' JavaScript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'vbscript:x', 'mailto:a@b.c'].map(safeHref)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
+
+  it('matches an absolute address on the page’s own origin by its route, and never one on another origin', () => {
+    const origin = 'https://app.example';
+    const list: NavItem[] = [
+      { id: 'app', label: 'App', href: '/app' },
+      { id: 'orders', label: 'Orders', href: 'https://app.example/app/orders' },
+      { id: 'away', label: 'Away', href: 'https://other.example/app/reports' },
+    ];
+    expect(currentItem(list, { pathname: '/app/orders', hash: '', origin })?.id).toBe('orders');
+    expect(currentItem(list, { pathname: '/app/reports', hash: '', origin })?.id).toBe('app');
+    expect(currentItem(list, { pathname: '/app/orders', hash: '' })?.id).toBe('app');
+  });
+
+  it('honours an explicitly empty current id', () => {
+    const list: NavItem[] = [{ id: '', label: 'Home', href: '#/' }, { id: 'items', label: 'Items', href: '#/items' }];
+    expect(currentItem(list, at('#/items'), '')?.id).toBe('');
+    expect(currentItem(list, at('#/items'), undefined)?.id).toBe('items');
+  });
 });

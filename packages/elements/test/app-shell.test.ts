@@ -57,6 +57,14 @@ describe('<sub-app-shell>', () => {
     expect(root.querySelector('sub-user-menu')).not.toBeNull();
   });
 
+  it('follows the page’s view again after it is detached and attached', async () => {
+    const el = await shell();
+    el.remove();
+    document.body.append(el);
+    await inView(el, 'mobile');
+    expect(navs(el).map((n) => n.className)).toEqual(['drawer']);
+  });
+
   it('draws an item whose href would run script without a link', async () => {
     const el = await shell({ items: [{ id: 'a', label: 'Fine', href: '#/a' }, { id: 'b', label: 'Bad', href: 'javascript:alert(1)' }] });
     const link = (id: string) => el.shadowRoot!.querySelector(`nav a[data-item=${id}]`)!;

@@ -39,7 +39,7 @@ import '@awesome.me/webawesome/dist/components/page/page.js';
 import './user-menu.js';
 import { css, html, nothing } from 'lit';
 import type WaPage from '@awesome.me/webawesome/dist/components/page/page.js';
-import { APP_SHELL_LABELS, currentItem, groupItems, layoutOf, placementOf, safeHref, type AppShellLabels, type NavItem, type ShellLayout, type ShellView } from './app-shell-model.js';
+import { APP_SHELL_LABELS, currentItem, groupItems, layoutOf, placementOf, safeHref, type AppShellLabels, type NavItem, type ShellLayout, type ShellLocation, type ShellView } from './app-shell-model.js';
 import { LabelsController, registerLabels } from './internal/labels.js';
 import { langOf } from './internal/lang.js';
 import SubstratElement from './internal/substrat-element.js';
@@ -77,7 +77,7 @@ export class SubAppShell extends SubstratElement {
   declare view: ShellView;
   declare open: boolean;
   /** The location, read again when it changes, so the current item follows the page. */
-  declare here: { pathname: string; hash: string };
+  declare here: ShellLocation;
 
   readonly #translations = new LabelsController<AppShellLabels>(this, PREFIX, APP_SHELL_LABELS);
   #viewWatch: MutationObserver | undefined;
@@ -117,6 +117,8 @@ export class SubAppShell extends SubstratElement {
     addEventListener('hashchange', this.#onLocation);
     addEventListener('popstate', this.#onLocation);
     this.here = readLocation();
+    // Reattached after its first render: `firstUpdated` will not run again.
+    if (this.hasUpdated) this.#watchView();
   }
 
   disconnectedCallback(): void {
@@ -128,6 +130,11 @@ export class SubAppShell extends SubstratElement {
   }
 
   protected firstUpdated(): void {
+    this.#watchView();
+  }
+
+  #watchView(): void {
+    this.#viewWatch?.disconnect();
     const page = this.#page;
     if (!page) return;
     // `wa-page` decides narrow or wide from its own width and reflects it as `view`; the shell follows it.
@@ -365,8 +372,8 @@ export class SubAppShell extends SubstratElement {
   }
 }
 
-const readLocation = (): { pathname: string; hash: string } =>
-  typeof location === 'undefined' ? { pathname: '/', hash: '' } : { pathname: location.pathname, hash: location.hash };
+const readLocation = (): ShellLocation =>
+  typeof location === 'undefined' ? { pathname: '/', hash: '' } : { pathname: location.pathname, hash: location.hash, origin: location.origin };
 
 if (!customElements.get('sub-app-shell')) customElements.define('sub-app-shell', SubAppShell);
 
