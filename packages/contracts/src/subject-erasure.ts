@@ -327,12 +327,23 @@ export function erasureRemainderFields(answers: readonly { readonly remaining?: 
  * are kept and an address or text can be among them, and, when the receipt could not count the file events
  * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
  * pointed at them.
+ *
+ * `of: 'dependent'` is the same words on a dependent app's line of another scope's status: the receipt its reader
+ * holds is the master's, whose `remainingNotes` are about the master's scope, so the line points at the app's own
+ * erasure status, the same read at the app's scope, whose receipt carries the app's own.
  */
-export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] }): string {
+export function shredStatusNoteOf(
+  receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] },
+  of: 'scope' | 'dependent' = 'scope',
+): string {
   const notes = [
     'Done means that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
       'Some records are kept, and an address or text about the person can be among them' +
-      (receipt.remainingNotes && receipt.remainingNotes.length > 0 ? ": see the receipt's remainingNotes." : '.'),
+      (receipt.remainingNotes && receipt.remainingNotes.length > 0
+        ? of === 'dependent'
+          ? ": see remainingNotes on this app's own erasure status, the same status read at its scope (the line's scopeId)."
+          : ": see the receipt's remainingNotes."
+        : '.'),
   ];
   const events = receipt.remaining?.attachmentEvents;
   if (receipt.remaining === undefined) {
