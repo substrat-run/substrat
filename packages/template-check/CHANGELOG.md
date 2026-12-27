@@ -1,5 +1,16 @@
 # @substrat-run/template-check
 
+## 0.0.219
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [df8ed0d]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/adapter-sqlite@0.303.0
+  - @substrat-run/adapter-cloudflare@0.303.0
+  - @substrat-run/vertical-host@0.303.0
+
 ## 0.0.218
 
 ### Patch Changes

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
+import { archiveWindowNote } from '../lib/scope-list';
 import type { HostnameBinding, Scope, Tenant, TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
@@ -619,9 +620,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Archiving suspends the scope and starts its auto-reap clock (§4.4). It is{' '}
-            <strong>reversible</strong> — Restore brings it back and replays migrations on next
-            access — but the app goes offline until then.
+            Archiving suspends the scope (§4.4). It is <strong>reversible</strong> — Restore brings it back
+            and replays migrations on next access — but the app goes offline until then.{' '}
+            {archiveWindowNote(retention?.archivedScopeDays)}
           </p>
           {bound.length > 0 ? (
             <div
