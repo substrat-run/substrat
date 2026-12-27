@@ -48,7 +48,7 @@
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
  * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
-import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
+import { errorCodeOf, SCOPE_FACET_MOVE_VAR, substratError, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
   FacetMoveRunProgress,
   ScopeDumpChange,
@@ -484,8 +484,9 @@ export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
- *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
-export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
+ *  (from the object form, with the token its record names: `ScopeClassRecord.under`, and the last token it had
+ *  issued when it said so: `upTo`, absent from an object form older than the field). */
+export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number; upTo?: number };
 
 /**
  * Methods the object form answers first even for a scope a facet serves, never under a moved hint: an
@@ -540,7 +541,8 @@ export function servingScopeStub<T extends object>(
   const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
-    throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
+    // `unavailable`: nothing ran, and a door answers it as the platform's (503), so the caller makes it again.
+    throw substratError('unavailable', `scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
   };
   if (!supervised) {
     return new Proxy(
@@ -589,6 +591,17 @@ export function servingScopeStub<T extends object>(
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // Under the record's word: a facet loaded since under a later token (a rollback came back and another
+    // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
+    // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
+    // within the same one extra round as the hint's (`again`, which also carries `routeBack`), so a call
+    // makes at most two rounds. An object form that sends no `upTo` is followed as before.
+    if (answer.upTo !== undefined) {
+      const there = (await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall;
+      if ('served' in there) return there.served;
+      if (!again) return call(method, args, true);
+      return served(there, method);
+    }
     return supervisor()[method]!(...args);
   };
   return new Proxy(

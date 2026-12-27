@@ -421,6 +421,28 @@ describe('K-69 tenant due work', () => {
     expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
   });
 
+  it.each([['0', false], ['0x1e', false], ['1e21', false], ['1', true]])('archiving a scope with SCOPE_RETENTION_DAYS=%s arms retention work: %s', async (days, armed) => {
+    const { h, t, s } = await provision(false);
+    const items: TenantDueItem[] = [];
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, async (_instance, state) => {
+      const plane = new ControlPlaneDO(state, {
+        ...env,
+        SCOPE_RETENTION_DAYS: days,
+        TENANT_DUE_WORK: { idFromName: (name: string) => name, get: () => ({ ensure: async (_tenant: string, due: TenantDueItem[]) => { items.push(...due); } }) },
+      });
+      // The hand-over runs under waitUntil: keep each one's promise, and wait for them instead of a real pause.
+      const pending: Promise<unknown>[] = [];
+      const handOver = plane as unknown as { handOverTenantDueWork: (...args: unknown[]) => Promise<unknown> };
+      const original = handOver.handOverTenantDueWork.bind(plane);
+      handOver.handOverTenantDueWork = (...args) => { const run = original(...args); pending.push(run); return run; };
+      await plane.archiveScopeFamilyOrRefusal(t, s, ['active'], 'archive');
+      await Promise.all(pending);
+    });
+    expect((await h.admin.getScopeRecord(actor, t, s))?.status).toBe('archived');
+    expect(items.filter((i) => i.kind === 'retention').length).toBe(armed ? 1 : 0);
+  });
+
   it("removes a reaped tenant's own studio workspace after its reap, and keeps retrying a builder that cannot be reached (#4379)", async () => {
     const { h, t } = await provision(false);
     await h.admin.setTenantStatus(actor, t, 'deleting');

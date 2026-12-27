@@ -325,6 +325,7 @@ reap's admin-log entry (`after.backupRef`, `null` when none was taken — "nobod
 this up" is a fact the witness states, not one an operator infers). The ordering is the
 whole guarantee: a store that throws aborts the reap with the scope intact, answered as a
 `502` that says so rather than a bare 500.
+A reap takes the copy unless the body says `backup: false`; on a plane with no backup store it is refused (`501`), and `backup: false` is what reaps there. An archive that asks for its copy first refuses in its own words: it was not archived and still serves.
 
 Three decisions worth not re-litigating:
 
@@ -403,7 +404,9 @@ the default — keeps a living app's copies for good, the same opt-in posture as
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
-window allows removal on the next sweep. A null field means that window is unset. A null
+backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
+least: `0` reads as unset, since the sweep takes no copy first and a scope would be erased on the pass
+after it is archived. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep

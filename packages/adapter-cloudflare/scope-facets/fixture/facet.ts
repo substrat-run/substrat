@@ -15,7 +15,7 @@ let isolate: string | undefined;
 const Base = defineScopeFacet(MODULES, {}, { permissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number): Promise<SupervisedReply>;
 };
 
 export class ScopeFacet extends Base {
@@ -96,8 +96,8 @@ export class ScopeFacet extends Base {
     return out;
   }
 
-  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
-    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder);
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number): Promise<SupervisedReply> {
+    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder, upTo);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
     return claimed === undefined ? reply : { ...reply, tenant: claimed };
   }
