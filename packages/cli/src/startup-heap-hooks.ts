@@ -26,6 +26,11 @@ export const resolve: ResolveHook = async (spec, ctx, next) => {
 };
 
 export const load: LoadHook = async (url, ctx, next) => {
+  // A Text module, as the upload declares one (`text/plain`): workerd imports it as a string. The
+  // platform's host reads the app's data from one (`PLATFORM_HOST_DATA_MODULE`).
+  if (url.startsWith('file:') && url.endsWith('.txt')) {
+    return { format: 'module', source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))};`, shortCircuit: true };
+  }
   if (!url.startsWith('stub:')) return next(url, ctx);
   const source = [...(asked.get(url.slice(5)) ?? [])]
     .map((n) => (n === 'env' ? 'export const env = {};' : `export class ${n} { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }`))

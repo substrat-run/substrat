@@ -33,6 +33,18 @@ describe.skipIf(!existsSync(childPath))('the startup memory of a built worker', 
     expect(heavy).toBeLessThan(200);
   });
 
+  // The platform's host reads the app's data from a Text module beside it and builds the app from it at
+  // module scope, so what it builds is part of the measure.
+  it('imports a Text module beside the bundle as workerd does, as its string', async () => {
+    const path = bundle(`
+      import DATA from './data.txt';
+      const { n } = JSON.parse(DATA);
+      export const kept = Array.from({ length: n }, (_, i) => ({ i, at: [i] }));
+      export default {};`);
+    writeFileSync(join(path, '..', 'data.txt'), JSON.stringify({ n: 400_000 }));
+    await expect(measureStartupHeapMB(path, { childPath, timeoutMs: 20_000 })).resolves.toBeGreaterThan(20);
+  });
+
   it('answers no number for a bundle that throws, or that never finishes starting', async () => {
     await expect(measured(`throw new Error('no table');`)).rejects.toThrow(/did not import \(exit 1\).*no table/s);
     await expect(measured('for (;;);', 500)).rejects.toThrow('no answer in 0.5 s');
