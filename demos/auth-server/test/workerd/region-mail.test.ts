@@ -5,7 +5,7 @@
  */
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { ANN, ORIGIN, issuer } from './issuer-world.js';
+import { ANN, ORIGIN, cookieOf, issuer } from './issuer-world.js';
 
 const post = (path: string, body: unknown) =>
   new Request(`${ORIGIN}/api/auth${path}`, {
@@ -82,5 +82,26 @@ describe('mail in a region that offers none', () => {
       expect(account.status, route).toBe(200);
       expect(unknown, route).toEqual(account);
     }
+  });
+  it('a signed-in person resending to their own address is told when the send fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('unreachable'); });
+    const i = await issuer(false);
+    const signUp = await i.post('/sign-up/email', { email: 'own@reset.test', password: 'a-long-password-1', name: 'Own' });
+    expect(signUp.status, await signUp.clone().text()).toBe(200);
+    const cookie = cookieOf(signUp);
+    const out = await runInDurableObject(i.stub, async (object, state) => {
+      (object as unknown as { env: Record<string, unknown> }).env = { ...(object as unknown as { env: object }).env, SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' };
+      state.storage.sql.exec('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', 'email-provider', JSON.stringify({
+        provider: 'microsoft365', enabled: true, updatedAt: 1,
+        credential: { tenantId: 'tenant-1', clientId: 'client-1', senders: 'no-reply@reset.test', signInWith: 'client-secret', clientSecret: 'S3CRET' },
+      }));
+      const resend = (headers: Record<string, string>) => object.fetch(new Request(`${ORIGIN}/api/auth/send-verification-email`, {
+        method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'sec-fetch-mode': 'cors', ...headers }, body: JSON.stringify({ email: 'own@reset.test', callbackURL: '/' }),
+      }));
+      return { signedIn: (await resend({ cookie })).status, anonymous: (await resend({})).status };
+    });
+    // The anonymous request gets the same answer an unknown address would (200); the signed-in one is told the send failed.
+    expect(out.anonymous).toBe(200);
+    expect(out.signedIn).toBeGreaterThanOrEqual(400);
   });
 });
