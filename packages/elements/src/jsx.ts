@@ -5,3 +5,24 @@
  * package alone.
  */
 export type {} from '@awesome.me/webawesome/dist/custom-elements-jsx.d.ts';
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace JSX {
+    interface IntrinsicElements {
+      /** The app frame (`<sub-app-shell>`): `items` is a property, so set it through a ref in React 18. */
+      'sub-app-shell': {
+        layout?: 'side' | 'top';
+        current?: string;
+        brand?: string;
+        'mobile-breakpoint'?: string;
+        id?: string;
+        class?: string;
+        slot?: string;
+        children?: unknown;
+        ref?: unknown;
+        key?: unknown;
+      };
+    }
+  }
+}

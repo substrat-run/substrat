@@ -8,10 +8,12 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['app-shell', 'assistant', 'auth-gate', 'avatar', 'date-input', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
 
-/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, and `./entity-form` the date input and reference picker it draws. */
+/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./app-shell` draws the user menu, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
+  './app-shell': ['app-shell', 'avatar', 'user-menu'],
+  './app-shell-model': [],
   './assistant': ['assistant'],
   './assistant-model': [],
   './auth-gate': ['auth-gate'],
@@ -78,7 +80,7 @@ describe('subpaths', () => {
     expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([...elements].sort());
   });
 
-  it.each(['./assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
+  it.each(['./app-shell-model', './assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
     expect([...reach(path.slice(2))]).toEqual([path.slice(2)]);
   });
 

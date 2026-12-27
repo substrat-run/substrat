@@ -1,4 +1,4 @@
-/** The shell: theme, top bar, user menu and hash routing. Screens live in `screens.ts`. */
+/** The shell: theme, the app frame (header, navigation, user menu) and hash routing. Screens live in `screens.ts`. */
 import { connect, start } from '@substrat-run/app-client';
 import { queryStore } from '@substrat-run/app-client/query';
 import { html, render } from 'lit';
@@ -16,21 +16,15 @@ start(queryStore(connect(api)));
 
 const root = document.getElementById('root')!;
 
+/** What the frame's navigation lists: every screen not reached from another. */
+const items = screens.filter((s) => s.nav !== false).map((s) => ({ id: s.path, label: s.label, href: `#/${s.path}` }));
+
 function draw(): void {
   const path = location.hash.replace(/^#\/?/, '').split('?')[0];
   const current = screens.find((s) => s.path === path) ?? screens[0]!;
+  // The frame marks the current item from the location itself, and narrows into a menu button on a small screen.
   render(
-    html`
-      <header class="bar">
-        <nav>
-          ${screens.filter((s) => s.nav !== false).map(
-            (s) => html`<a href="#/${s.path}" aria-current=${s === current ? 'page' : 'false'}>${s.label}</a>`,
-          )}
-        </nav>
-        <sub-user-menu show="name"></sub-user-menu>
-      </header>
-      <main>${current.render()}</main>
-    `,
+    html`<sub-app-shell brand=${document.title} .items=${items}><div class="page">${current.render()}</div></sub-app-shell>`,
     root,
   );
 }
