@@ -224,10 +224,11 @@ it('a load that brings a stamp with its events, as an older adapter exports one,
   expect(executor().delivered).toEqual(old);
 });
 
-it('a load in pieces that brings a stamp drops it at its last step, and the next drain walks', async () => {
+it('a load in pieces that brings a stamp drops it and the mark at its last step, and the next drain walks', async () => {
   const s = await provisioned();
   const old = await inScope(s, (sql) => plantOld(sql, s, 3));
   await drain(s);
+  expect(await markOf(s)).not.toBeNull();
   const tables = await staleStampDump(s);
   const stub = scopeDo(s) as unknown as {
     stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
@@ -242,6 +243,7 @@ it('a load in pieces that brings a stamp drops it at its last step, and the next
   }
   expect(step.done).toBe(true);
   expect(await stampOf(s)).toBeNull();
+  expect(await markOf(s)).toBeNull();
   await drain(s);
   expect(executor().delivered).toEqual(old);
 });
