@@ -4,6 +4,9 @@ import { CONNECTOR_PROBE_PATH, CONNECTOR_SCRIPT_SIGNED_ROLES, CONNECTOR_SCRIPT_W
 import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER, signWireEnvelope, wireSigningKeyOf } from '@substrat-run/contracts/wire-signing';
 import { BOLAGSVERKET_SCRIPT, SIGNED_DOOR_ROLES, WIRE_STATE_HEADER, scriptWireDoor } from '../src/wire-door.js';
 
+const serve = vi.hoisted(() => vi.fn(async () => ({ status: 200, body: { ok: true } })));
+vi.mock('../src/remote.js', () => ({ serveBolagsverketCall: serve }));
+
 /**
  * The script's half of the signed door (docs/rfc/connector-scripts.md §3.5): what the script's own
  * configuration says it is, and what it lets through before anything runs.
@@ -19,7 +22,10 @@ beforeAll(async () => {
   key = await generateScopeStoreKeyPair();
   other = await generateScopeStoreKeyPair();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  serve.mockClear();
+});
 
 const now = () => Math.floor(Date.now() / 1000);
 const env = (state?: string, keys: string = key.publicKey) => ({ SUBSTRAT_WIRE_ROUTER_KEYS: keys, ...(state ? { SUBSTRAT_WIRE_STATE: state } : {}) });
@@ -92,5 +98,31 @@ describe("a connector script's signed door: the script (§3.5)", () => {
 
   it('admits what the script declares (a GET) in every state', async () => {
     expect(await door(env('signed-only'), PROBE, new Headers(), 'GET')).toEqual({ state: 'signed-only', refused: false });
+  });
+});
+
+describe("a connector script's signed door: through the script's own fetch", () => {
+  // tsconfig.test.json leaves the Worker entry out (its Request and Response are workerd's, not node's), so it is
+  // loaded through a specifier the compiler does not follow; vitest runs it, with remote.js mocked as above.
+  const entry = '../src/script.js';
+  type Answer = { status: number; headers: { get(name: string): string | null } };
+  const call = async (e: unknown): Promise<Answer> => {
+    const script = ((await import(entry)) as { default: { fetch(request: unknown, env?: unknown): Promise<Answer> } }).default;
+    return script.fetch(new Request(URL_OF, { method: 'POST', body: PROBE }), e);
+  };
+
+  it('signed-only answers an unsigned probe 401 with its state header, and calls nothing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answer = await call(env('signed-only'));
+    expect(answer.status).toBe(401);
+    expect(answer.headers.get(WIRE_STATE_HEADER)).toBe('signed-only');
+    expect(serve).not.toHaveBeenCalled();
+  });
+
+  it('legacy-only serves the call and answers with its state header', async () => {
+    const answer = await call(undefined);
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get(WIRE_STATE_HEADER)).toBe('legacy-only');
+    expect(serve).toHaveBeenCalledOnce();
   });
 });
