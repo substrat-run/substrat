@@ -21,6 +21,7 @@ import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from 
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState, StoreScriptQuietRecord } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
+import type { DueOwedErasure, OwedErasureAttempt } from './owed-erasure.js';
 import type {
   OnBehalfOf,
   ExportReadInput,
@@ -182,6 +183,7 @@ import type {
   SubjectShredReceipt,
   DependentErasure,
   OwedDependentErasure,
+  OwedErasureList,
   SubjectReadPage,
   SubjectReadRequest,
   SubjectAccessReceipt,
@@ -5254,14 +5256,17 @@ export interface HostAdmin {
     receipt: SubjectAccessReceipt,
   ): Promise<void>;
   /**
-   * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order.
-   * A page is at most 100. `cursor` is the last id the caller already has.
+   * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order. With `owed`, also
+   * those an erasure is still owed for at the scope (`_substrat_owed_erasures`: one may have redacted
+   * the scope before shredding the key, so it has no tombstone yet): what a load erases again
+   * (`shreddedSubjectsOf`). A page is at most 100. `cursor` is the last id the caller already has.
    */
   listShreddedSubjects(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     cursor?: string,
+    options?: { owed?: boolean },
   ): Promise<{ subjects: string[]; nextCursor: string | null }>;
   /**
    * #3464: whether this host's SecretBox holds the directory's key, read without writing: the
@@ -5272,6 +5277,14 @@ export interface HostAdmin {
   secretBoxCanaryPreflight(actor: PlatformActorId): Promise<SecretBoxCanaryPreflightReport>;
   /** Monotone directory fence against a carry from before subject erasure. */
   scopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
+  /**
+   * Move the scope's erasure epoch by one, whatever its fence: for an erasure that changed rows without a claim to move it
+   * (a dependent app's, a restore's re-run, a shred asked for with no fence). Called AFTER the rows have changed, and again by
+   * every retry, even when it finds nothing left to erase: a copy that read the epoch before the first page is then one
+   * behind, and a copy that reads it afterwards reads rows already clean. An extra bump costs a copy, never counts one.
+   * Answers the epoch now. A bind that read the old one is refused, which is what the epoch is for.
+   */
+  bumpScopeErasureEpoch(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<number>;
   /**
    * K-63 (#3624): keep what an erasure did at the apps that take their people from the erased
    * person's master, in one transaction. An `erased` outcome settles the dependent (its ledger row
@@ -5299,6 +5312,37 @@ export interface HostAdmin {
   ): Promise<void>;
   /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
   dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
+  /**
+   * Hold a subject erasure as owed BEFORE anything is erased (`owed-erasure.ts`), and answer the row
+   * as it stands: a new one, or the one already owed for the same tenant, scope and subject, with
+   * its attempts and first ask kept. `actors` are the keyed store actor ids the request's sign-ins
+   * gave, or null. Not audited: the erasure's receipt, or the owed try `recordOwedErasure` writes,
+   * is. Optional so a host without the ledger still compiles; the route then answers as it did.
+   */
+  holdOwedErasure?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjectId: string,
+    actors: readonly string[] | null,
+  ): Promise<DueOwedErasure>;
+  /**
+   * Record one try at an owed erasure, in one transaction with its admin row: `done` and `refused`
+   * settle it, `owed` keeps it one attempt on, with its next try. Writes a `subjectShredOwed` admin
+   * row for every try still owed and for a settle of a row tried before. Answers the row after, or
+   * null once settled.
+   */
+  recordOwedErasure?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjectId: string,
+    attempt: OwedErasureAttempt,
+  ): Promise<DueOwedErasure | null>;
+  /** The owed subject erasures due at `now`, the whole fleet's, oldest due first, at most `limit`. */
+  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number): Promise<DueOwedErasure[]>;
+  /** Everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest first. */
+  owedErasures?(actor: PlatformActorId, tenantId: TenantId): Promise<OwedErasureList>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.
    * The copy count fences a move that was recorded after the coordinator listed scripts;
    * ledger rows are append-only, so a changed count means that inventory is stale. */
@@ -7418,12 +7462,17 @@ export interface ScopeHost {
    * Same `PlatformActorId` and audit as `provisionScope`, and it inherits its
    * fail-closed tenant gate (the dump's own `tenantId`/`scopeId` are provenance, never
    * the authority — `input` says where the copy lands).
+   *
+   * A host with scope stores re-erases every tombstoned subject in the copy's store part before it
+   * serves, as `restoreScope` does (#2207, `replayStoreErasures`): the target's marks and the dump's
+   * source's. The result is that replay, or nothing when nothing was re-erased and nothing is missing. An
+   * incomplete replay is reported in it (`storeErasureIncomplete`) and in the admin row, never thrown.
    */
   importScope(
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<void>;
+  ): Promise<StoreErasureReplay | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of

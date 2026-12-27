@@ -108,6 +108,7 @@ function expiryKey(expiresAt: string, tenantId: string, scopeId: string, capture
  */
 const backupManifest = scopeDump.omit({ tables: true }).extend({
   format: z.literal('paged'),
+  erasureEpoch: z.number().int().nonnegative().optional(),
   stageId: z.string().min(1),
   entries: z.number().int().positive(),
   tables: z.number().int().nonnegative(),
@@ -137,7 +138,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
 
   return {
-    begin({ vertical, header, written: before = {}, expiresAt }) {
+    begin({ vertical, header, written: before = {}, expiresAt, erasureEpoch }) {
       const { tenantId, scopeId, capturedAt } = header;
       // K-79: the end is filed before the first entry, so no part of a copy that has one can outlive
       // it, a copy cut off half-way included. A marker that cannot be written fails the entry.
@@ -211,9 +212,9 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size += stage.sizes[seq]!;
             }
           }
-          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries });
+          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) });
           size += byteLength(body);
-          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}) };
+          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
           await fileEnd();
           await r2.put(backupKey(tenantId, scopeId, capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -227,6 +228,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size: String(size),
               ...(vertical ? { vertical } : {}),
               ...(expiresAt ? { expiresAt } : {}),
+              ...(erasureEpoch !== undefined ? { erasureEpoch: String(erasureEpoch) } : {}),
             },
           });
           return backup;
@@ -259,6 +261,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
             ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+            ...(meta.erasureEpoch !== undefined && /^\d+$/.test(meta.erasureEpoch) ? { erasureEpoch: Number(meta.erasureEpoch) } : {}),
           });
         }
         cursor = page.truncated ? page.cursor : undefined;
@@ -290,7 +293,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           },
         };
       }
-      const { format: _, stageId, entries, tables: __, storeEntries, ...header } = backupManifest.parse(raw);
+      const { format: _, stageId, entries, tables: __, storeEntries, erasureEpoch: ___, ...header } = backupManifest.parse(raw);
       const read = async (at: string, index: number): Promise<ScopeBackupEntry> => {
         const part = await r2.get(entryKey(tenantId, scopeId, capturedAt, at, index));
         if (!part) throw new Error(`backup ${capturedAt} of scope ${scopeId} is missing entry ${index} of ${at}`);

@@ -27,6 +27,7 @@ import {
   createR2BackupStore,
 } from '../src/index.js';
 import { pagedFromWhole } from './helpers/store-fakes.js';
+import { expectOwed } from './helpers/owed.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
@@ -679,7 +680,7 @@ describe('subject erasure (#37)', () => {
       expect(snap.status, 'snapshot').toBe(503);
       const who = ulid();
       const shred = await none.request(`/tenants/${t}/scopes/${scoped}/subjects/${who}/shred`, { method: 'POST', headers: auth });
-      expect(shred.status, 'shred').toBe(503);
+      await expectOwed(shred, 503);
       expect((await host.admin.listShreddedSubjects(staff, t, scoped)).subjects).not.toContain(who);
       const dump = await host.admin.exportScope(staff, t, scoped);
       const withStore = await none.request(`/tenants/${t}/scopes/${scoped}/restore`, {
@@ -715,7 +716,7 @@ describe('subject erasure (#37)', () => {
       expect((await backup([])).status).toBeLessThan(300);
       const who = ulid();
       const shred = await api(recording(fresh()), [graphDriver]).request(`/tenants/${t}/scopes/${scoped}/subjects/${who}/shred`, { method: 'POST', headers: auth });
-      expect(shred.status).toBe(503);
+      await expectOwed(shred, 503);
       const marks = await host.admin.listShreddedSubjects(staff, t, scoped);
       expect(marks.subjects).not.toContain(who);
     });
@@ -823,7 +824,7 @@ describe('subject erasure (#37)', () => {
     const shred = () => api.request(`/tenants/${t}/scopes/${scoped}/subjects/${who}/shred`, { method: 'POST', headers: auth });
 
     const raced = await shred();
-    expect(raced.status, await raced.clone().text()).toBe(412);
+    await expectOwed(raced, 412);
     expect(erased).toEqual([]); // no version had declared a store when the erasure read its reach
     expect(await opened()).toEqual(['private']);
     // The retry reads the released version, asks its store, and destroys the key.
