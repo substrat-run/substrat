@@ -21,7 +21,7 @@ const net = (fetchImpl: (r: Request) => Promise<Response>) => ({
       : fetchImpl(request);
   },
 });
-const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never, REGION_CLUSTER_ADDRESSES: 'none' });
+const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1' });
 
 it.each([
   ['https://models.example.com/v1/chat?q=1', null],
@@ -104,9 +104,9 @@ it('an app is handed the egress only behind the switch, carrying its own declare
   const unbound = await run({ REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(unbound.code.globalOutbound).toBeNull();
   expect(unbound.stub).not.toHaveBeenCalled();
-  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).reason)).toEqual(['REGION_CLUSTER_ADDRESSES is missing or malformed', 'EGRESS_NET is not bound']);
+  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).reason)).toEqual(['REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT', 'EGRESS_NET is not bound']);
   log.mockRestore();
-  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_CLUSTER_ADDRESSES: 'none', REGION_EGRESS_HOSTS: 'models.example.com' });
+  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1', REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
   expect(on.code.globalOutbound).toBeTruthy();
   expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
@@ -116,17 +116,24 @@ it('a binding that does not refuse loopback keeps the egress closed, and says so
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   const seen: string[] = [];
   const open = { fetch: async (r: Request | string) => (seen.push(String(r)), new Response('x')) } as never;
-  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open, REGION_CLUSTER_ADDRESSES: 'none' }).fetch(new Request('https://models.example.com/'));
+  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1' }).fetch(new Request('https://models.example.com/'));
   expect(response.status).toBe(503);
   expect(seen).not.toContain('https://models.example.com/'); // only probes went out, never the app's call
   expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).event)).toContain('region_egress_unavailable');
   log.mockRestore();
 });
 
-it.each([[undefined, null], ['', null], ['none', []], ['203.0.113.7', ['203.0.113.7']], [' 2001:db8::5 ,198.51.100.1', ['[2001:db8::5]', '198.51.100.1']], ['999.1.1.1', null], ['a.example.com', null], ['10.0.0.1,', null]])(
-  'the cluster address list %j reads as %j (missing or malformed closes the egress)',
-  (value, expected) => {
-    expect(clusterAddressesOf(value)).toEqual(expected);
+it.each([
+  [undefined, '1', null], ['', '1', null], ['none', '1', null], // there is no "none": a region always lists its nodes
+  ['203.0.113.7', '1', ['203.0.113.7']], [' 2001:db8::5 ,198.51.100.1', '2', ['[2001:db8::5]', '198.51.100.1']],
+  ['203.0.113.7', undefined, null], ['203.0.113.7', '0', null], ['203.0.113.7', '1.5', null], ['203.0.113.7', 'two', null],
+  ['203.0.113.7', '2', null], ['203.0.113.7,203.0.113.7', '2', null], // fewer entries than nodes, or the same one twice
+  ['10.0.0.1,10.0.0.2,203.0.113.7', '2', ['10.0.0.1', '10.0.0.2', '203.0.113.7']], // a node's private and public address: more entries than nodes is fine
+  ['999.1.1.1', '1', null], ['a.example.com', '1', null], ['10.0.0.1,', '1', null],
+])(
+  'the cluster address list %j for %j nodes reads as %j (missing, malformed or short closes the egress)',
+  (value, nodes, expected) => {
+    expect(clusterAddressesOf(value, nodes)).toEqual(expected);
   },
 );
 

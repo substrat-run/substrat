@@ -39,8 +39,9 @@ export function egressAllowOf(value: string | undefined): string[] {
 /** What a supervisor's env must carry for app egress: the app's own named network service. */
 export interface EgressEnv {
   EGRESS_NET?: Fetcher;
-  /** `REGION_CLUSTER_ADDRESSES`: see `clusterAddressesOf`. */
+  /** `REGION_CLUSTER_ADDRESSES` and `REGION_NODE_COUNT`: see `clusterAddressesOf`. */
   REGION_CLUSTER_ADDRESSES?: string;
+  REGION_NODE_COUNT?: string;
 }
 
 /** `null` when the call may leave, else the reason (never shown to the app beyond one sentence). */
@@ -62,19 +63,22 @@ const MUST_REFUSE = ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.0.1', '100.
   '[64:ff9b::a00:1]', '[64:ff9b:1::1]', '[2002:a00:1::]', '[::a00:1]', '[2001::1]', '198.18.0.1', '[::ffff:0:a00:1]'];
 
 /**
- * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): the
- * other nodes' public addresses count as public to workerd. A comma list of IP addresses, or `none` for a
- * region with no other node; absent, empty or with any entry that is not an address, it is null and the
- * egress stays closed.
+ * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): every node's
+ * private and public address, this node's own included (a node's public address is public to workerd). A comma
+ * list of IP addresses with at least as many distinct entries as the region has nodes (`REGION_NODE_COUNT`, a
+ * positive integer), so a list that is empty, cut short or written for fewer nodes is refused and never read as
+ * "none". Absent, malformed or short, it is null and the egress stays closed.
  */
-export function clusterAddressesOf(value: string | undefined): string[] | null {
+export function clusterAddressesOf(value: string | undefined, nodes: string | undefined): string[] | null {
   const text = (value ?? '').trim().toLowerCase();
-  if (text === 'none') return [];
-  if (!text) return null;
+  const count = Number(nodes);
+  if (!text || !/^[1-9]\d{0,3}$/.test((nodes ?? '').trim()) || !Number.isSafeInteger(count)) return null;
   const list = text.split(',').map((a) => a.trim());
   const v4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
   const v6 = /^[0-9a-f:.]+$/;
-  return list.every((a) => v4.test(a) || (a.includes(':') && v6.test(a))) ? list.map((a) => (a.includes(':') ? `[${a}]` : a)) : null;
+  if (!list.every((a) => v4.test(a) || (a.includes(':') && v6.test(a)))) return null;
+  if (new Set(list).size < count) return null;
+  return list.map((a) => (a.includes(':') ? `[${a}]` : a));
 }
 
 /**
@@ -119,10 +123,10 @@ export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
       line('failed');
       return answerProblem(502, 'The call could not be completed.');
     }
-    const cluster = clusterAddressesOf(this.env.REGION_CLUSTER_ADDRESSES);
+    const cluster = clusterAddressesOf(this.env.REGION_CLUSTER_ADDRESSES, this.env.REGION_NODE_COUNT);
     if (!cluster || !(await bindingRefusesRanges(net, cluster))) {
       line('failed');
-      console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: cluster ? 'EGRESS_NET allows an address that must stay shut' : 'REGION_CLUSTER_ADDRESSES is missing or malformed' }));
+      console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: cluster ? 'EGRESS_NET allows an address that must stay shut' : 'REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT' }));
       return answerProblem(503, 'The call could not be completed.');
     }
     // Never follow: a hop the app sees is judged here again as a new call. The Host is the URL's, never the app's.
@@ -153,8 +157,8 @@ export function regionEgressOutbound<T>(
     log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'EGRESS_NET is not bound' }));
     return null;
   }
-  if (!clusterAddressesOf(env.REGION_CLUSTER_ADDRESSES)) {
-    log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'REGION_CLUSTER_ADDRESSES is missing or malformed' }));
+  if (!clusterAddressesOf(env.REGION_CLUSTER_ADDRESSES, env.REGION_NODE_COUNT)) {
+    log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT' }));
     return null;
   }
   return entrypoint();

@@ -16,12 +16,12 @@ import { resolve } from 'node:path';
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
 /**
- * What the node reads from its own environment at start: the platform secret, its own id and the region's nodes' public
- * addresses. An unset name is null to the worker, not a refusal to start: without the secret it refuses
+ * What the node reads from its own environment at start: the platform secret, its own id and the region's nodes' addresses
+ * and how many nodes there are. An unset name is null to the worker, not a refusal to start: without the secret it refuses
  * (`region.ts`), without the addresses the egress stays closed (`clusterAddressesOf`), without its id the node
  * registers no build and is credited with nothing.
  */
-export const FROM_ENVIRONMENT = ['REGION_PLATFORM_SECRET', 'REGION_NODE_ID', 'REGION_CLUSTER_ADDRESSES'];
+export const FROM_ENVIRONMENT = ['REGION_PLATFORM_SECRET', 'REGION_NODE_ID', 'REGION_CLUSTER_ADDRESSES', 'REGION_NODE_COUNT'];
 
 const REGION_ID = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PRIVATE_RANGES = [[0x0a000000, 8], [0xac100000, 12], [0xc0a80000, 16]];
