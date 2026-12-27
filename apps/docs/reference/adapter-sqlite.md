@@ -59,17 +59,19 @@ await host.close();
 | `readSignals` · `readSignalLimits` | off | signals for reads (`GET /api/reads` as a socket): a commit that changed a watched read's tables tells its page. The notes are this process's, so a host run as several processes leaves it off and its pages poll |
 | `containerPasses` · `passRecords` | none · off | where the passes of a job placed in a container run (`localContainerPasses(...)` runs each in this process), and whether each pass leaves a record, read back with `jobPasses`. Omitted, a container-placed job runs through the handler `registerJob` gave it |
 
-More exist for tests and unusual deployments. Four have defaults of their own; the rest are off
+More exist for tests and unusual deployments. Five have defaults of their own; the rest are off
 unless given:
 
 - `scheduleClaimMs` is how long a caller's claim on one schedule's run lasts: callers that overlap on a
   scope run a due schedule once, and a run that hangs holds the claim no longer than this
   (`SCHEDULE_CLAIM_MS` by default). `beforeConnectionsEnd` is work done as a connection just before it
   ends (before a revoke, before a team is deleted, before a scope is archived), run outside any
-  transaction and bounded by `beforeConnectionsEndMs`; it never holds up or undoes the change.
-- `declaredRoles` and `declaredEntitlements` hand the host the role definitions and entitlements its
-  code declares, read in place of the stored ones while their `when()` answers true. They are for the
-  platform's own apps, not for a pushed app.
+  transaction and bounded by `beforeConnectionsEndMs` (`BEFORE_CONNECTIONS_END_MS` by default); it never holds up or undoes the change.
+- `declaredRoles` hands the host the role definitions its code declares. While its `when()` answers
+  true, a check inside a scope resolves a role against them and not against the stored definition; a
+  check at the tenant node, and every directory unit, still read the stored one.
+  `declaredEntitlements` does the same for a tenant's entitlements, and is for the platform's own apps
+  alone, not for a pushed app.
 
 - `streamIdleTimeoutMs` is how long a streamed connector response may go without a byte before it
   errors, 30 seconds by default (`STREAM_IDLE_TIMEOUT_MS`). `attachmentTextBounds` defaults to the

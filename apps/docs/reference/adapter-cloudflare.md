@@ -159,8 +159,9 @@ pnpm add @substrat-run/adapter-cloudflare
   behind it. The sweep is the pass's own: the attempt rows, the crash back-off, the per-connection
   budget and the operator's pause all hold. `defineTenantDueIndexDO` is one object per environment
   that keeps one row per tenant and one per connection (and the oldest pending intent per scope),
-  each noting when its alarm is next due. The `*/15` pass reads from it the ones overdue by more than
-  an hour, a page at a time, instead of walking every tenant and connection. A note is a hint: an
+  each noting when its alarm is next due. The `*/15` pass reads from it the tenants and connections
+  overdue by more than an hour, a page at a time, instead of walking every one; the scope rows are read
+  with their own bound (none for the intent drain, `SCOPE_WAKE_CHECK_GRACE_MS` for a wake check). A note is a hint: an
   object's alarm still decides when its work runs, and a lost note leaves the index behind its object
   while the pass's own handoff still covers it.
 - **An app's exit to the internet** — `defineEgressGate`, from the `@substrat-run/adapter-cloudflare/egress-gate`
