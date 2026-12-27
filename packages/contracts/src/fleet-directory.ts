@@ -26,7 +26,7 @@ export const fleetDirectoryKey = (regionId: string, secret: string) =>
 export const FLEET_HEALTH_PATH = '/internal/region-health';
 export const fleetHealthKey = (regionId: string, secret: string) =>
   controlKey('substrat/region-health/v1', regionId, secret);
-export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired']);
+export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired', 'incomplete', 'egress-closed']);
 /**
  * What a region's build can do, as the region itself answers a probe: `runs` is the intersection over every node of the region (a node
  * that has not said what it runs counts as running nothing), `version` the answering node's build, and `held` the nodes (three at most)

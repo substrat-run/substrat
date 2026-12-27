@@ -1605,6 +1605,7 @@ export interface ControlPlaneStub {
   }, audit?: AdminEntry): Promise<void>;
   listConnections(filter: {
     tenantId?: string;
+    connectionId?: string;
     vertical?: string;
     provider?: string;
     externalAccountRef?: string;
