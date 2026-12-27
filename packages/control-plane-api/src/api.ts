@@ -7183,11 +7183,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * first. Reads the connection's stored state alone. Not served where uploads are off.
    */
   app.get('/tenants/:tenantId/connections/:id/folders', async (c) => {
-    if (!options.sourceBindingModes) return refuse(c, 'not_found', 'no such route');
+    const modes = options.sourceBindingModes;
+    if (!modes) return refuse(c, 'not_found', 'no such route');
     return c.json(await listSourceBindingFolders(c.var.host, c.get('actor'), {
       tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
       connectionId: z.string().min(1).parse(c.req.param('id')),
-    }));
+    }, modes(c.var.host)));
   });
   app.put('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
     const modes = options.sourceBindingModes;

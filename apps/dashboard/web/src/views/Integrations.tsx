@@ -1947,8 +1947,8 @@ export function Integrations({ teamId }: { teamId: string }) {
                         </Button>
                       </div>
                       <HealthLine conn={c} />
-                      {/* #4315 (rfc §25): only an app-defined connector binds folders. */}
-                      {isVerticalConnectorProvider(p.provider) && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
+                      {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
+                      {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>
                   ))}

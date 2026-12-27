@@ -343,9 +343,18 @@ export const SOURCE_BINDING_FOLDERS_MAX = 200;
 export const sourceBindingFolder = z.object({ scopeId, boundAt: instant, mode: sourceBindingMode, setAt: instant.nullable() }).strict();
 export type SourceBindingFolder = z.infer<typeof sourceBindingFolder>;
 
-/** A connection's bound folders, at most {@link SOURCE_BINDING_FOLDERS_MAX}, and how many it has in all. */
+/**
+ * A connection's bound folders, at most {@link SOURCE_BINDING_FOLDERS_MAX}, and how many it has in all. `takesUploads`
+ * is false for a connector the app's serving version declares no platform-signed upload for (or one that could not be
+ * read): its folders have no mode to show, so none are listed.
+ */
 export const sourceBindingFolders = z
-  .object({ connectionId: z.string().min(1), folders: z.array(sourceBindingFolder).max(SOURCE_BINDING_FOLDERS_MAX), total: z.number().int().nonnegative() })
+  .object({
+    connectionId: z.string().min(1),
+    takesUploads: z.boolean(),
+    folders: z.array(sourceBindingFolder).max(SOURCE_BINDING_FOLDERS_MAX),
+    total: z.number().int().nonnegative(),
+  })
   .strict();
 export type SourceBindingFolders = z.infer<typeof sourceBindingFolders>;
 

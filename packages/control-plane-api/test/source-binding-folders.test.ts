@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
-  SOURCE_BINDING_FOLDERS_MAX,
   SOURCE_CREDENTIAL_GENERATION_KEY,
   connectionId,
   platformActorId,
@@ -13,11 +12,22 @@ import {
   sourceBindingModeKey,
   tenantId,
   verticalConnectorBindingKey,
+  verticalConnectorDeclaration,
   type ConnectionId,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { SERVICE_TOKEN_HEADER, createControlPlaneApi, mintTenantToken, raiseCredentialGeneration, tenantTokenAuth, type SourceBindingModeOptions } from '../src/index.js';
+import {
+  SERVICE_TOKEN_HEADER,
+  connectionTakesUploads,
+  createControlPlaneApi,
+  listSourceBindingFolders,
+  mintTenantToken,
+  raiseCredentialGeneration,
+  tenantTokenAuth,
+  verticalConnectorReadsOf,
+  type SourceBindingModeOptions,
+} from '../src/index.js';
 
 /**
  * #4315 (rfc §25): the list of a connection's bound folders, for the team's Integrations page. It answers each
@@ -36,8 +46,11 @@ describe("a connection's bound folders, over HTTP (rfc §25)", () => {
   let conn: ConnectionId;
   const scopes: ScopeId[] = [];
   const auth = { authenticate: async () => null, authenticateTenantService: tenantTokenAuth('tenant-secret', actor), tenantTokenSecret: 'tenant-secret' };
-  // The list reads none of the door's seams; a plane is given them only so the route is served, as where uploads are on.
-  const modes = { uploader: async () => ({ ok: false, why: 'unsupported' }), now: () => Date.now() } as unknown as SourceBindingModeOptions;
+  // The list reads one of the door's seams, whether the connector takes uploads; the others are given only so the
+  // route is served, as where uploads are on.
+  const modesTaking = (takes: boolean) =>
+    ({ uploader: async () => ({ ok: false, why: 'unsupported' }), now: () => Date.now(), takesUploads: async () => takes }) as unknown as SourceBindingModeOptions;
+  const modes = modesTaking(true);
 
   const bind = async (s: ScopeId, mode?: 'read' | 'read-write', generation?: number, c: ConnectionId = conn) => {
     const of = { tenantId: t };
@@ -75,6 +88,7 @@ describe("a connection's bound folders, over HTTP (rfc §25)", () => {
     // The whole body, so no field can carry the folder's name or an option beside the ones asserted.
     expect(await before.json()).toEqual({
       connectionId: conn,
+      takesUploads: true,
       folders: [
         { scopeId: scopes[0], boundAt: BOUND_AT, mode: 'read-write', setAt: SET_AT },
         { scopeId: scopes[1], boundAt: BOUND_AT, mode: 'read-write', setAt: SET_AT },
@@ -96,12 +110,47 @@ describe("a connection's bound folders, over HTTP (rfc §25)", () => {
     expect((await list(createControlPlaneApi({ host, ...auth }))).status).toBe(404);
   });
 
-  it(`answers at most ${SOURCE_BINDING_FOLDERS_MAX} folders and how many there are in all`, async () => {
-    // A connection of its own, so the folders planted here are read by no other test.
-    const many = connectionId.parse(ulid());
-    await host.admin.createConnection(actor, { id: many, tenantId: t, vertical: 'files-many', provider: 'acme.files', label: 'Many', secret: { token: 'v1' }, createdBy: 'P1' });
-    for (let i = 0; i < SOURCE_BINDING_FOLDERS_MAX + 2; i++) await bind(scopeId.parse(ulid()), undefined, undefined, many);
-    const body = (await (await list(undefined, t, many)).json()) as { folders: unknown[]; total: number };
-    expect([body.folders.length, body.total]).toEqual([SOURCE_BINDING_FOLDERS_MAX, SOURCE_BINDING_FOLDERS_MAX + 2]);
+  it('lists no folder for a connector that takes no uploads, whatever was stored for its folders', async () => {
+    const plane = createControlPlaneApi({ host, ...auth, sourceBindingModes: () => modesTaking(false) });
+    expect(await (await list(plane)).json()).toEqual({ connectionId: conn, takesUploads: false, folders: [], total: 0 });
+  });
+
+  it('answers at most the cap, sorted by scope, and how many folders there are in all', async () => {
+    // The cap is an option so the boundary is shown on the three folders already bound, not on 201 planted ones.
+    const body = await listSourceBindingFolders(host, actor, { tenantId: t, connectionId: conn }, { takesUploads: async () => true, max: 2 });
+    expect([body.folders.map((f) => f.scopeId), body.total]).toEqual([[scopes[0], scopes[1]], 3]);
+  });
+  it("takes a connector's uploads only where its serving version declares an upload and a signing presign", async () => {
+    const nowhere = { hosts: [] };
+    const signed = { as: 'sigv4' } as const;
+    const base = {
+      provider: 'acme.files', label: 'Files', description: '', grants: [], events: [], sweeps: false, binds: true, dispatches: false,
+      fields: [
+        { key: 'read', label: 'Read key', secret: true, sentTo: nowhere },
+        { key: 'id', label: 'Key id', secret: true, sentTo: nowhere, injectAs: signed },
+        { key: 'key', label: 'Key', secret: true, sentTo: nowhere, injectAs: signed },
+        { key: 'zone', label: 'Zone', secret: false },
+      ],
+    };
+    const presign = { scheme: 's3-sigv4', urlStyle: 'path', signing: { accessKeyId: 'id', secretAccessKey: 'key', region: 'zone' } };
+    const limits = { singlePutMaxBytes: 1 << 30, partMinBytes: 5 << 20, partMaxBytes: 1 << 30, maxParts: 100, maxObjectBytes: 1 << 30, uniformParts: false };
+    // A connector that binds folders and syncs them, with no upload, beside one that takes uploads.
+    const takes = async (slug: string, declaration: object) => {
+      const v = ulid();
+      await host.admin.registerVertical(actor, { slug, name: slug, source: 'cli' });
+      await host.admin.publishVersion(actor, {
+        id: v, verticalSlug: slug, version: `1.0.${v.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `${slug}-v`, manifestJson: JSON.stringify({ connectors: [verticalConnectorDeclaration.parse(declaration)] }),
+      });
+      await host.admin.setVerticalServing(actor, slug, { versionId: v, ref: `${slug}-serving`, doClasses: [], migrationTag: 'v1' });
+      const c = connectionId.parse(ulid());
+      await host.admin.createConnection(actor, { id: c, tenantId: t, vertical: slug, provider: 'acme.files', label: slug, secret: { token: 'v1' }, createdBy: 'P1' });
+      const connection = (await host.admin.listConnections(actor, { tenantId: t })).find((x) => x.id === c)!;
+      return connectionTakesUploads(verticalConnectorReadsOf(host, actor), connection);
+    };
+    expect([
+      await takes('files-sync', { ...base, presign }),
+      await takes('files-upload', { ...base, presign, upload: { limits, conditionalCreate: true } }),
+    ]).toEqual([false, true]);
   });
 });

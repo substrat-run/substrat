@@ -61,6 +61,7 @@ describe("the team page's list of a connection's folders (rfc §25)", () => {
   const conn = ulid();
   let asked: string[];
   let uploadsOn: boolean;
+  let takesUploads: boolean;
   let env: Record<string, unknown>;
 
   beforeEach(async () => {
@@ -70,6 +71,7 @@ describe("the team page's list of a connection's folders (rfc §25)", () => {
     for (const m of MODULES) host.registerModule(m);
     asked = [];
     uploadsOn = true;
+    takesUploads = true;
 
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
     const owner = principalId.parse(ulid());
@@ -110,8 +112,10 @@ describe("the team page's list of a connection's folders (rfc §25)", () => {
           if (path === `/tenants/${tenant}/connections` && method === 'GET') return Response.json([connection]);
           if (path === `/tenants/${tenant}/connections/${conn}/folders`) {
             if (!uploadsOn) return Response.json({ type: 'about:blank', title: 'not_found', status: 404, code: 'not_found', detail: 'no such route' }, { status: 404, headers: { 'content-type': 'application/problem+json' } });
+            if (!takesUploads) return Response.json({ connectionId: conn, takesUploads: false, folders: [], total: 0 });
             return Response.json({
               connectionId: conn,
+              takesUploads: true,
               folders: [folder(apps.first, 'read-write', '2026-12-02T00:00:00.000Z'), folder(apps.second, 'read', null), folder(preview, 'read', null)],
               total: 205,
             });
@@ -152,9 +156,12 @@ describe("the team page's list of a connection's folders (rfc §25)", () => {
     expect(text).not.toContain('Lindqvist');
   });
 
-  it('says where uploads are off, and answers 404 for an unknown connection or a provider that binds no folders', async () => {
+  it('says where uploads are off or the connector takes none, and answers 404 for an unknown connection or a provider that binds no folders', async () => {
+    const notOffered = { offered: false, folders: [], elsewhere: 0, beyond: 0 };
+    takesUploads = false;
+    expect(await (await call('owner')).json()).toEqual(notOffered);
     uploadsOn = false;
-    expect(await (await call('owner')).json()).toEqual({ offered: false, folders: [], elsewhere: 0, beyond: 0 });
+    expect(await (await call('owner')).json()).toEqual(notOffered);
     expect((await call('owner', PROVIDER, ulid())).status).toBe(404);
     expect((await call('owner', 'stripe')).status).toBe(404);
   });

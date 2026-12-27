@@ -27382,6 +27382,9 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "takesUploads": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

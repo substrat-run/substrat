@@ -372,6 +372,7 @@ import {
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
+  connectionTakesUploads,
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
@@ -3823,6 +3824,8 @@ function sourceBindingModesFor(env: Env, actor: PlatformActorId): SourceBindingM
     now: () => Date.now(),
     abortOpenUploads: (connection, scopeId) =>
       endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
+    // #4315 (rfc §25): the serving version's declaration, read once for the connection (no scope named).
+    takesUploads: (connection) => connectionTakesUploads(verticalConnectorReadsOf(hostFor(env), actor), connection),
   };
 }
 

@@ -46,7 +46,7 @@ export function ConnectionFolders({ teamId, provider, connection }: { teamId: st
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
           {err && <div style={{ color: 'var(--status-danger-fg)' }}>{err}</div>}
           {!view && !err && <div style={{ color: 'var(--text-tertiary)' }}>Loading…</div>}
-          {view && !view.offered && <div>Apps do not upload to this storage here, so every folder is read only.</div>}
+          {view && !view.offered && <div>Apps do not upload to this storage, so every folder is read only.</div>}
           {view && view.offered && (
             <>
               {view.folders.length === 0 ? (

@@ -950,6 +950,7 @@ export {
 } from './source-upload-s3.js';
 export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
+  connectionTakesUploads,
   listSourceBindingFolders,
   readSourceBindingMode,
   setSourceBindingMode,

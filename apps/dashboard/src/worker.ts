@@ -4188,7 +4188,8 @@ async function connectionFoldersIn(ctx: TeamContext, provider: string, wantedId:
   );
   if (!row) throw new HTTPException(404, { message: 'no such connection' });
   const list = await controlPlaneFor(c.env, node.tenantId, node.principal).connectionFolders(row.id);
-  if (!list) return { offered: false, folders: [], elsewhere: 0, beyond: 0 };
+  // Uploads off on the plane, or a connector the app's serving version declares no upload for: no mode to show.
+  if (!list || !list.takesUploads) return { offered: false, folders: [], elsewhere: 0, beyond: 0 };
   const names = new Map((await allApps(dash)).map((a) => [a.app_scope_id, a.name]));
   const folders = list.folders.flatMap((f) => {
     const name = names.get(f.scopeId);
@@ -4519,6 +4520,8 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
           sweepRuns: sweepByConnection.get(r.id) ?? [],
         })),
         connectTargets: targets,
+        // #4315 (rfc §25): the connector takes platform-signed uploads, so its folders have a mode to list.
+        takesUploads: spec.uploads === true,
       };
     }),
   };
