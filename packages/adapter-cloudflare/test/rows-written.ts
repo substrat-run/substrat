@@ -1,7 +1,8 @@
 /**
  * Rows written (and read), per table and per kind of object, as a Durable Object counts them: the SQL cursor's
  * `rowsWritten` (index entries and the rows a trigger writes included), plus one per key a
- * `storage.put`/`delete` writes into the object's key-value table (`_cf_KV`).
+ * `storage.put`/`delete` writes into the object's key-value table (`_cf_KV`), and one per `storage.kv.put`/`delete`
+ * (under the kind `kv`: that API does not say whose storage it is).
  *
  * Harness code for workerd suites. `countRowsWritten()` patches `SqlStorage.prototype.exec` and the
  * storage's `put`/`delete` once in the test isolate, which every Durable Object of the main worker
@@ -116,27 +117,14 @@ export function countRowsWritten(): RowsWritten {
         return original.apply(this, a);
       };
     }
-    // `storage.kv` (the synchronous key-value API) writes the same `_cf_KV` table and bills the same rows. The kv
-    // object does not name its storage, so the storage's `kv` getter notes which one handed it out.
-    const owners = new WeakMap<object, DurableObjectStorage>();
-    const kvGetter = Object.getOwnPropertyDescriptor(storageProto, 'kv');
-    if (kvGetter?.get) {
-      const get = kvGetter.get;
-      Object.defineProperty(storageProto, 'kv', {
-        ...kvGetter,
-        get(this: DurableObjectStorage) {
-          const kv = get.call(this) as object;
-          owners.set(kv, this);
-          return kv;
-        },
-      });
-    }
+    // `storage.kv` (the synchronous key-value API) writes the same `_cf_KV` table and bills the same rows. The kv object
+    // is an own property of each storage and names no owner, so its rows are counted under the kind `kv` rather than
+    // the object's: a budget reads them by table (`totalOf(report, 'table')`), or by the key `kv _cf_KV`.
     const kvProto = Object.getPrototypeOf(probeStorage().kv) as { put: (...a: unknown[]) => unknown; delete: (...a: unknown[]) => unknown };
     for (const method of ['put', 'delete'] as const) {
       const original = kvProto[method];
-      kvProto[method] = function (this: object, ...a: unknown[]) {
-        const owner = owners.get(this);
-        add(`${owner ? kindOf(s, owner.sql, exec) : 'other'} _cf_KV`, 1);
+      kvProto[method] = function (this: unknown, ...a: unknown[]) {
+        add('kv _cf_KV', 1);
         return original.apply(this, a);
       };
     }
