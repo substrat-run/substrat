@@ -36,6 +36,16 @@ import type {
   ScopeBackupScopeEntry,
   ScopeBackupStore,
 } from './backups.js';
+import { CopyUnverified } from './backups.js';
+
+/** The sha256 of a body as hex: written beside each entry when it is stored, and read against when the copy is read back. */
+async function digestOf(body: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** How many entries a read-back fetches at once: one page each, so this is the most it holds in memory. */
+const READ_BACK_PARALLEL = 4;
 
 /** The minimal slice of a worker `R2Bucket` binding this store relies on. */
 interface R2BucketLike {
@@ -47,7 +57,7 @@ interface R2BucketLike {
       customMetadata?: Record<string, string>;
     },
   ): Promise<unknown>;
-  get(key: string): Promise<{ text(): Promise<string> } | null>;
+  get(key: string): Promise<{ text(): Promise<string>; customMetadata?: Record<string, string> } | null>;
   /** R2 takes up to 1000 keys in one call. */
   delete(key: string | string[]): Promise<void>;
   list(options?: {
@@ -188,8 +198,9 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           const body = JSON.stringify(entry);
           await r2.put(entryKey(tenantId, scopeId, capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
-            // Retention dates every object of a backup by this, entries included.
-            customMetadata: { capturedAt },
+            // Retention dates every object of a backup by this, entries included. `sha256` is what the
+            // commit reads each entry back against, in this invocation or a later one of the copy job.
+            customMetadata: { capturedAt, sha256: await digestOf(body) },
           });
           const stage = stageOf(stageId);
           // An entry an earlier writer wrote is replaced in place; its size is taken as it was.
@@ -223,6 +234,24 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size += stage.sizes[seq]!;
             }
           }
+          // Before the manifest, so a copy that does not read back is never listed: every entry, read from
+          // the bucket and compared with the digest stored when it was put.
+          const readBack = [...Array.from({ length: entries }, (_, seq) => ({ at: stageId, seq })), ...storeEntries.flatMap((part) => Array.from({ length: part.entries }, (_, seq) => ({ at: part.stageId, seq })))];
+          for (let from = 0; from < readBack.length; from += READ_BACK_PARALLEL) {
+            await Promise.all(readBack.slice(from, from + READ_BACK_PARALLEL).map(async ({ at, seq }) => {
+              const key = entryKey(tenantId, scopeId, capturedAt, at, seq);
+              const part = await r2.get(key);
+              if (!part) throw new CopyUnverified(`entry ${seq} of ${at} is not in the store`);
+              const text = await part.text();
+              const stored = part.customMetadata?.sha256;
+              if (stored !== undefined && stored !== (await digestOf(text))) throw new CopyUnverified(`entry ${seq} of ${at} differs from what was written`);
+              try {
+                backupEntry.parse(JSON.parse(text));
+              } catch {
+                throw new CopyUnverified(`entry ${seq} of ${at} cannot be read`);
+              }
+            }));
+          }
           const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) });
           size += byteLength(body);
           const leftOut = (header.unreadableIndexes ?? []).map((u) => u.name).slice(0, 10);
@@ -244,6 +273,13 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               ...(erasureEpoch !== undefined ? { erasureEpoch: String(erasureEpoch) } : {}),
             },
           });
+          // The manifest too, since a copy is only a copy once it is listed. One that does not read back is
+          // taken out again (it is the object this call just wrote), so no later call counts it as one.
+          const stored = await r2.get(backupKey(tenantId, scopeId, capturedAt)).then((m) => m?.text(), () => undefined);
+          if (stored !== body) {
+            await r2.delete(backupKey(tenantId, scopeId, capturedAt)).catch(() => undefined);
+            throw new CopyUnverified('its manifest differs from what was written');
+          }
           return backup;
         },
       };

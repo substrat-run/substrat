@@ -172,6 +172,7 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['copy_unverified', 'The backup made before the delete did not read back as it was written, so the app was not deleted.'],
   ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
 

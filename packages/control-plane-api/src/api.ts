@@ -659,7 +659,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -2699,7 +2699,7 @@ const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: str
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
 class ReapBackupRefused extends ControlPlaneError {
   constructor(
-    readonly reason: 'backup_empty' | 'kept_copy',
+    readonly reason: 'backup_empty' | 'kept_copy' | 'copy_unverified',
     message: string,
   ) {
     super(409, message);
@@ -12896,6 +12896,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } catch (e) {
       await backup.discard();
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);
+      // #4698: a copy that did not read back is no copy. Nothing is kept of it, and the caller is told so before anything is wiped.
+      if (e instanceof CopyUnverified) throw new ReapBackupRefused('copy_unverified', `${e.message}. The copy was not kept, and nothing was deleted.`);
       throw e;
     }
   };

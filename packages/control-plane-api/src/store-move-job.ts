@@ -1,6 +1,7 @@
 import { STORE_STAGE_MAX_AGE_MS, type PlatformActorId, type ScopeBackup, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { CopyUnverified } from './backups.js';
 import type { ScopeBackupStore, ScopeBackupWritten, ScopeDumpHeader, StoredScopeBackup } from './backups.js';
 import type { PlatformScopeStores } from './platform-scope-stores.js';
 import { COPY_JOB_MAX_FAULTS, COPY_JOB_MAX_MS, COPY_JOB_STEP_MS, type CopyJobStatus } from './copy-job.js';
@@ -272,7 +273,7 @@ export async function advanceStoreMoveJob(
     }
     return { ...done, status: 'done', updatedAt: now() };
   } catch (e) {
-    const status = e instanceof ControlPlaneError ? e.status : 500;
+    const status = e instanceof ControlPlaneError ? e.status : e instanceof CopyUnverified ? 409 : 500;
     const message = e instanceof Error ? e.message : String(e);
     const transient = status === 0 || (status >= 500 && status !== 501);
     if (!transient) return failed(plan, status, message);

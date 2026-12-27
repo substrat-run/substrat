@@ -91,6 +91,17 @@ export interface StoredScopeBackup {
   storePage(store: Pick<ScopeBackupStoreEntries, 'stageId'>, seq: number): Promise<ScopeDumpPageTable[]>;
 }
 
+/**
+ * A copy that was written and did not read back as it was written (#4698): an entry missing, changed or
+ * unreadable, or a manifest unlike the one filed. Thrown by a store's `commit`; the copy is not kept.
+ */
+export class CopyUnverified extends Error {
+  constructor(readonly what: string) {
+    super(`the copy did not read back as it was written: ${what}`);
+    this.name = 'CopyUnverified';
+  }
+}
+
 /** Per stage id: the entries written in order from 0, and their bytes. */
 export type ScopeBackupWritten = Record<string, { entries: number; bytes: number }>;
 
