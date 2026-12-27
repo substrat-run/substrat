@@ -12758,7 +12758,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // fails on its own if the store is what is down.
     const standsIn = erasureEpoch !== undefined;
     const whole = store ? await wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch).catch((e: unknown) => {
-      if (standsIn) return null;
+      if (standsIn) {
+        console.error(JSON.stringify({ substrat: 'copy-read-back', scopeId: scope.id, reason: 'earlier-copy-unreadable' }));
+        return null;
+      }
       throw e;
     }) : null;
     if (whole && standsIn) {
@@ -12767,6 +12770,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget) return false;
         throw e;
       });
+      if (!ok) console.error(JSON.stringify({ substrat: 'copy-read-back', scopeId: scope.id, reason: 'earlier-copy-not-reused' }));
       if (!ok) return null;
     }
     return whole;

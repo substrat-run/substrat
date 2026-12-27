@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
+import { SCOPE_DUMP_PAGE_MAX_BYTES, platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { READ_BACK_MAX_ENTRIES, WORKER_SUBREQUESTS } from '../src/r2-backups.js';
 import { READ_BACK_STEP_ENTRIES } from '../src/store-move-job.js';
+import { STORE_REQUEST_BUDGET } from '../src/store-move.js';
 import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
@@ -130,6 +131,11 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     expect(WORKER_SUBREQUESTS).toBe(10_000);
     expect(READ_BACK_MAX_ENTRIES).toBe(3_000);
     expect(3 * READ_BACK_MAX_ENTRIES + 1_000).toBeLessThanOrEqual(WORKER_SUBREQUESTS);
+    // Why an app that deletes today still does: a request takes a store's pages only up to the budget (past it the copy job takes them),
+    // and a scope's own pages are at most its Durable Object's 10 GB in 4 MiB pages. Their sum is under the cap.
+    const scopePages = Math.floor((10 * 1024 ** 3) / SCOPE_DUMP_PAGE_MAX_BYTES);
+    expect(scopePages).toBe(2_560);
+    expect(scopePages + STORE_REQUEST_BUDGET.pages).toBeLessThanOrEqual(READ_BACK_MAX_ENTRIES);
     // A job step reads a few hundred, with none of the writes beside them.
     expect(READ_BACK_STEP_ENTRIES + 1_000).toBeLessThan(WORKER_SUBREQUESTS);
   });

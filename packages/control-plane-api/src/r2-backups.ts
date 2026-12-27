@@ -52,6 +52,7 @@ const READ_BACK_PARALLEL = 4;
  * paid plan, R2 calls counted (developers.cloudflare.com/workers/platform/limits, read 2026-12-27). An entry costs 3 in
  * one request, whatever its kind: the read of its page, its put, and its read-back. 1,000 are kept for everything else the
  * request does (the mark and header reads, the manifest, the end marker, the store moves' own calls).
+ * 10,000 is the plan's default (`limits.subrequests` is not pinned in a wrangler config), so a plan change moves it here.
  */
 export const WORKER_SUBREQUESTS = 10_000;
 export const READ_BACK_MAX_ENTRIES = Math.floor((WORKER_SUBREQUESTS - 1_000) / 3);
