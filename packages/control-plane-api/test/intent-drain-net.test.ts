@@ -321,6 +321,17 @@ describe('the pass’s comparison', () => {
     expect(cmp.check.map((r) => r.scopeId)).toEqual(['gone']);
   });
 
+  it('a scope holding only an unsettleable intent is neither outdated nor missed, listed at 0 or not yet listed', () => {
+    // What the walk's drain reports for it: nothing it could read a time from, and the row it cannot settle.
+    const stuck = walked({ due: scopeDueOf({ pending: 0, unsettleable: { count: 1 } }) });
+    expect(stuck.due).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+    for (const rows of [[row('stuck', new Date(SCOPE_DUE_UNSETTLEABLE_AT).toISOString())], []]) {
+      const cmp = intentDrainNetCompare({ rows, capped: false, holdFromMs: HOLD, walk: new Map([['stuck', stuck]]) });
+      expect(cmp.line).toMatchObject({ missed: 0, outdated: 0, staleRows: 0, unreached: 0 });
+      expect(cmp.forward).toEqual([]);
+    }
+  });
+
   it('says when its read stopped at the cap, and does not call a scope newer than the last row it took missed', () => {
     const walk = new Map<string, ScopeDueWalked>([
       ['older', walked({ oldestListedAt: '2026-12-26T03:00:00.000Z' })],
