@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z, type PlatformActorId } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from '../problem.js';
 import { provisionForm } from './plan.js';
-import type { Answer, RunView, SubmitInput, UndoInput, UndoSummary } from './runs.js';
+import type { Answer, KeptPassInput, KeptPassSummary, ListedRun, RemoveInput, RunView, SubmitInput, UndoInput, UndoSummary } from './runs.js';
 
 /** What the routes ask of a region's runs object; `RegionRunsDO` answers it. */
 export interface RegionRunsApi {
@@ -10,7 +10,9 @@ export interface RegionRunsApi {
   confirm(runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>>;
   cancel(runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>>;
   undo(runId: string, input: UndoInput): Promise<Answer<{ run: RunView; outcome: UndoSummary }>>;
-  runs(): Promise<RunView[]>;
+  removeRegion(runId: string, input: RemoveInput): Promise<Answer<{ run: RunView; outcome: UndoSummary }>>;
+  removeKept(runId: string, input: KeptPassInput): Promise<Answer<{ run: RunView; outcome: KeptPassSummary }>>;
+  runs(): Promise<ListedRun[]>;
 }
 
 export interface RegionRunRoutes {
@@ -28,7 +30,10 @@ const submitBody = z.object({ form: provisionForm, token, tokenExpiresAt: z.stri
 const undoBody = z.object({
   token, tokenExpiresAt: z.string().datetime(), deleteBucket: z.boolean().optional(), acceptUnaccounted: z.boolean().optional(), revokeAnyway: z.boolean().optional(),
 }).strict();
+const keptBody = z.object({ token, tokenExpiresAt: z.string().datetime() }).strict();
 const regionId = provisionForm.shape.regionId;
+/** A removal: the undo's fields, and the region's id typed again by the person. */
+const removeBody = undoBody.extend({ confirmRegion: z.string().min(1).max(64) }).strict();
 const runId = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 
 const answer = <T extends object>(a: Answer<T>, status = 200): Response =>
@@ -36,7 +41,8 @@ const answer = <T extends object>(a: Answer<T>, status = 200): Response =>
 
 /**
  * #4646: staff provision a region from the console. Submit prices the form and keeps a plan; Confirm
- * starts it; Cancel stops it; Undo stops a running run, then removes what it made. Rostered staff only, as the fleet
+ * starts it; Cancel stops it; Undo stops a running run, then removes what it made; Remove region takes a
+ * registered region out of the registry, then removes what its run made. Rostered staff only, as the fleet
  * registry is.
  */
 export function regionRunRoutes({ enabled, staff, runs, regions }: RegionRunRoutes) {
@@ -93,6 +99,24 @@ export function regionRunRoutes({ enabled, staff, runs, regions }: RegionRunRout
     const body = undoBody.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return refuse('validation_failed', `Check ${body.error.issues.map((i) => i.path.join('.') || 'request').join(', ')}.`);
     return answer(await c.var.runs(t.region).undo(t.run, { ...body.data, actor: c.var.actor }));
+  });
+
+  // A registered region out of the registry, then what its run made. A person's call, each time.
+  routes.post('/:region/:run/remove-region', async (c) => {
+    const t = target({ region: c.req.param('region'), run: c.req.param('run') });
+    if (!t) return refuse('validation_failed', 'Expected a region id and a run id.');
+    const body = removeBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return refuse('validation_failed', `Check ${body.error.issues.map((i) => i.path.join('.') || 'request').join(', ')}.`);
+    return answer(await c.var.runs(t.region).removeRegion(t.run, { ...body.data, actor: c.var.actor }));
+  });
+
+  // A later pass over what an undone run's undo kept: its bucket and storage, removed only once they hold nothing.
+  routes.post('/:region/:run/remove-kept', async (c) => {
+    const t = target({ region: c.req.param('region'), run: c.req.param('run') });
+    if (!t) return refuse('validation_failed', 'Expected a region id and a run id.');
+    const body = keptBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return refuse('validation_failed', `Check ${body.error.issues.map((i) => i.path.join('.') || 'request').join(', ')}.`);
+    return answer(await c.var.runs(t.region).removeKept(t.run, { ...body.data, actor: c.var.actor }));
   });
 
   return routes;

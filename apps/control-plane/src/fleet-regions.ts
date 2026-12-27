@@ -1,4 +1,4 @@
-import { credentialInsert, publicDeployment, regionCredential, type Envelope } from './region-credentials.js';
+import { credentialInsert, deployKeyElsewhere, deployKeyRefusal, publicDeployment, regionCredential, regionDeployKeyId, type Envelope } from './region-credentials.js';
 import { fleetRegionBuild } from '@substrat-run/contracts';
 import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
@@ -59,10 +59,18 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
  * provisioning run's register step (#4646) both write through here, so the two cannot part.
  */
 export async function insertRegion(
-  db: D1Database, bindings: object, input: FleetRegionSubmission, actor: PlatformActorId,
-): Promise<'inserted' | 'conflict' | 'unsealable'> {
+  db: D1Database, bindings: object, input: FleetRegionSubmission, actor: PlatformActorId, ownDeployKeyId?: string,
+): Promise<'inserted' | 'conflict' | 'unsealable' | { readonly refused: string }> {
   const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input;
   const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
+  // One deploy key per region: a deploy meant for one must never reach another's bucket. Checked before the
+  // insert, and again after it, since two registrations at once could both pass the first check. A run's
+  // retry that finds its own row has the after-insert rule run again, whichever check finds the other holder.
+  const publicKey = input.credentials?.publicKey;
+  if (publicKey) {
+    const before = await deployKeyElsewhere(db, bindings, id, publicKey);
+    if (before) return (await ownRow(db, bindings, input, ownDeployKeyId)) ? ((await firstHolderKeeps(db, bindings, id, publicKey)) ?? 'conflict') : { refused: deployKeyRefusal(before) };
+  }
   const inserts = await credentialInsert(db, bindings, input).catch(() => null);
   if (!inserts) return 'unsealable';
   try {
@@ -76,10 +84,47 @@ export async function insertRegion(
       ...nodes.map(node => db.prepare('INSERT INTO fleet_region_nodes (region_id, node_id) VALUES (?, ?)').bind(id, node)),
     ]);
   } catch (error) {
-    if (String(error).includes('UNIQUE constraint failed')) return 'conflict';
-    throw error;
+    if (!String(error).includes('UNIQUE constraint failed')) throw error;
+    // A run's retry over a row it wrote itself (the same id and bucket, and the deploy key it made) has
+    // the same after-insert rule run again: an attempt that wrote its rows and stopped before the rule must
+    // not keep a key another region held first. Any other row is someone else's and is never touched.
+    if (!publicKey || !(await ownRow(db, bindings, input, ownDeployKeyId))) return 'conflict';
+    return (await firstHolderKeeps(db, bindings, id, publicKey)) ?? 'conflict';
+  }
+  if (publicKey) {
+    const refused = await firstHolderKeeps(db, bindings, id, publicKey);
+    if (refused) return refused;
   }
   return 'inserted';
+}
+
+/**
+ * Whether the region row under this id is one a run wrote itself: the same bucket, and the deploy key id the
+ * run made at the provider. Only a run passes one; the staff route passes none, so no row is ever its own to
+ * take back.
+ */
+async function ownRow(db: D1Database, bindings: object, input: FleetRegionSubmission, ownDeployKeyId: string | undefined): Promise<boolean> {
+  if (ownDeployKeyId === undefined) return false;
+  const held = await regionDeployKeyId(db, bindings, input.id);
+  return held !== undefined && held.bucket === input.bucket && held.keyId === ownDeployKeyId;
+}
+
+/**
+ * After a region's rows are written: when another region holds the same deploy public key and was registered
+ * first (or cannot be read), the later region takes back only its own rows, by the rowid rule, and is refused.
+ */
+async function firstHolderKeeps(db: D1Database, bindings: object, id: string, publicKey: string): Promise<{ readonly refused: string } | undefined> {
+  const after = await deployKeyElsewhere(db, bindings, id, publicKey);
+  const mine = await db.prepare('SELECT rowid FROM fleet_regions WHERE id = ?').bind(id).first<{ rowid: number }>();
+  if (after && ('unreadable' in after || !mine || after.rowid < mine.rowid)) {
+    await db.batch([
+      db.prepare('DELETE FROM fleet_region_nodes WHERE region_id = ?').bind(id),
+      db.prepare('DELETE FROM fleet_region_credentials WHERE region_id = ?').bind(id),
+      db.prepare('DELETE FROM fleet_regions WHERE id = ?').bind(id),
+    ]);
+    return { refused: deployKeyRefusal(after) };
+  }
+  return undefined;
 }
 
 interface StaffRegistry {
@@ -119,6 +164,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     const inserted = await insertRegion(c.var.db, bindings, input.data, c.var.actor);
     if (inserted === 'unsealable') return refuseStatus(503, 'Regional credential encryption unavailable.');
     if (inserted === 'conflict') return refuse('conflict', 'Region, domain or bucket already registered.');
+    if (typeof inserted === 'object') return refuse('conflict', inserted.refused);
     const { db } = c.var;
     return c.json(await registry(db, bindings), 201);
   });
