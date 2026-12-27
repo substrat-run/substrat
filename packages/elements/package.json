@@ -33,6 +33,14 @@
       "types": "./dist/user-menu.d.ts",
       "default": "./dist/user-menu.js"
     },
+    "./activity": {
+      "types": "./dist/activity.d.ts",
+      "default": "./dist/activity.js"
+    },
+    "./activity-model": {
+      "types": "./dist/activity-model.d.ts",
+      "default": "./dist/activity-model.js"
+    },
     "./attachments": {
       "types": "./dist/attachments.d.ts",
       "default": "./dist/attachments.js"

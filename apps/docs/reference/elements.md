@@ -573,6 +573,57 @@ app.get('/api/contracts/:id/files', async (c) => {
 - **Words.** `labels` (a partial `AttachmentsLabels`) or `registerAttachmentsLabels('sv', {…})`.
 - `AttachmentsModel`, `previewOf`, `formatBytes` (`/attachments-model`) are its logic with no DOM.
 
+## `<sub-activity>`
+
+What happened to one record: its timeline, newest first, a page at a time — what happened, when, and by
+whom. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
+app's own operation, so the element takes that read as a function.
+
+Import `@substrat-run/elements/activity`. It is not exported from the package root and nothing in the
+root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone is
+192.5 KiB minified (46.6 KiB gzipped), Web Awesome's button, callout and skeleton included.
+
+```js
+const activity = document.querySelector('sub-activity');
+activity.heading = 'Activity';
+activity.types = { 'contract.signed': 'signed the contract', 'contract.renewed': 'renewed the contract' };
+activity.source = {
+  load: ({ cursor }) => api.get(`/api/contracts/${id}/activity`, { cursor }), // { entries, nextCursor }
+  resolveActor: (actor) => (typeof actor === 'string' ? people.get(actor)?.name : actor.system ? 'The scheduler' : undefined),
+};
+```
+
+The app's operation checks its own key first, then reads:
+
+```ts
+'contract/activity': async (ctx, input) => {
+  assertAllowed(await ctx.check('contract:read', { entityType: 'contract', entityId: input.contractId }));
+  const page = await readTimeline(ctx, { entityType: 'contract', entityId: input.contractId }, input);
+  return { entries: page.entries, nextCursor: page.nextCursor };
+},
+```
+
+`readHistory` also returns each event's payload, its authorization chain and any impersonation. What a
+person may learn from those is a disclosure decision, and this element does not draw them: the app
+puts what it chooses into a type's label.
+
+- **Who.** A name reaches the screen only through `resolveActor`. An entry with no actor, and an actor
+  `resolveActor` has no name for (or whose call fails), read the same, "Someone"; no actor and no id is in
+  the DOM, a title, an aria text or an event. To let a person see a record but not who did what, leave the
+  actor out of the entries the operation returns, behind its own check. A system or connection actor is
+  named only if `resolveActor` returns a word for it.
+- **What.** `types` gives each event type its words. A type with none reads "made a change", never the
+  raw type.
+- **Erased and unreadable entries** (`erased: true`, or the kernel's `decodeError`) are told as that, with
+  no actor and none of the error text.
+- **A 403 is a wall, not an empty list**; a failed read says so with a retry, and a failed later page keeps
+  the rows. Earlier pages come with "Show earlier" by `nextCursor`; an answer to an older read never
+  overwrites a newer one.
+- **Comments are not here.** The platform has no read for a record's comments, so the element has no
+  comment box.
+- **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.
+- `ActivityModel` (`/activity-model`) is its logic with no DOM.
+
 ## `<sub-kanban>`
 
 <ElementDemo name="kanban" />
@@ -825,6 +876,8 @@ import '@substrat-run/elements/user-menu';
 | `/filter-bar-model` | `FilterBarModel` and the query helpers behind the table's views, filters and search, with no element |
 | `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
+| `/activity` | `<sub-activity>` |
+| `/activity-model` | `ActivityModel`, the timeline page read and the actor naming behind it, with no element |
 | `/attachments` | `<sub-attachments>` |
 | `/attachments-model` | `AttachmentsModel`, the upload queue and the preview list behind it, with no element |
 | `/date-input` | `<sub-date-input>` |

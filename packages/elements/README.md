@@ -26,6 +26,10 @@ element's attributes or slots.
   search of a read, bound to a `TableQuery`; the table's own toolbar, usable beside a table or a board.
   It keeps no query: it draws the one it is given and sends the next (`sub-filter-change`) for whoever
   holds the state to apply. `FilterBarModel` is its logic with no DOM.
+- **`<sub-activity>`** (import `@substrat-run/elements/activity`, not the root) — one record's timeline,
+  newest first: what happened, when and by whom. The app's own read is a function; a name appears only
+  through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
+  with no DOM.
 - **`<sub-attachments>`** (import `@substrat-run/elements/attachments`, not the root) — one record's
   files: list, upload through a link the app mints, preview for a fixed list of safe types, remove.
   The app's list route and mint operation are given as functions; hiding a control is a courtesy and
