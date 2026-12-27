@@ -2298,6 +2298,8 @@ class WriteRevision {
   private readonly writes = new Map<string, boolean>();
   /** `writesOrNothing`, by statement text (bounded). */
   private readonly plainWrites = new Map<string, boolean>();
+  /** Transactions this handle has open (its own `transaction`/`transactionSync`): the writes inside them are one commit. */
+  private txDepth = 0;
   /**
    * Every write statement run through this handle since the object woke, in memory (#938, Codex
    * #2077 r4) — counted per STATEMENT, bookkeeping and suspended ones included, where the durable
@@ -2392,17 +2394,17 @@ class WriteRevision {
         const refused = this.refusal();
         if (refused) throw substratError('conflict', refused);
         if (!this.covered) {
-          if (!this.writesOrNothing(query)) this.bump();
+          if (this.txDepth === 0 || !this.writesOrNothing(query)) this.bump();
           else {
-            // One plain INSERT, UPDATE or DELETE: it has run to the end when `exec` returns, so the
-            // rows it wrote are known, and the revision moves only if it wrote any. The write and its
-            // bump are one transaction (nested in the caller's, if there is one), so a bump that cannot
-            // land takes the write with it, as when the bump came first.
-            return this.storage.transactionSync(() => {
-              const cursor = raw.exec(query, ...bindings);
-              if (cursor.rowsWritten > 0) this.bump();
-              return cursor;
-            });
+            // Inside this handle's own transaction, one plain INSERT, UPDATE or DELETE: it has run to the
+            // end when `exec` returns, so the rows it wrote are known, and the revision moves only if it
+            // wrote any. The bump is the next statement of the same turn, in the transaction that commits
+            // the write, so a bump that cannot land fails that transaction. Outside a transaction the
+            // revision moves before the write, as always: nothing there could take the write back. No
+            // savepoint either way, since one rolled back aborts a cursor still being read.
+            const cursor = raw.exec(query, ...bindings);
+            if (cursor.rowsWritten > 0) this.bump();
+            return cursor;
           }
         }
       }
@@ -2478,12 +2480,14 @@ class WriteRevision {
   transactionSync<T>(run: () => T): T {
     this.covered = false;
     const changes = this.schemaChanges;
+    this.txDepth++;
     try {
       return this.storage.transactionSync(run);
     } catch (err) {
       this.forgetRolledBackSchema(changes);
       throw err;
     } finally {
+      this.txDepth--;
       this.covered = false;
     }
   }
@@ -2492,12 +2496,14 @@ class WriteRevision {
   async transaction<T>(run: () => Promise<T>): Promise<T> {
     this.covered = false;
     const changes = this.schemaChanges;
+    this.txDepth++;
     try {
       return await this.storage.transaction(run);
     } catch (err) {
       this.forgetRolledBackSchema(changes);
       throw err;
     } finally {
+      this.txDepth--;
       this.covered = false;
     }
   }

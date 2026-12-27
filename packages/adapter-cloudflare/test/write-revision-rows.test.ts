@@ -33,16 +33,45 @@ async function moves(cases: Record<string, (h: Handle) => void>): Promise<Record
   });
 }
 
-it('moves for a write that wrote a row, and not for a plain write that wrote none', async () => {
+it('inside a transaction, moves for a write that wrote a row and not for a plain write that wrote none; outside one, moves for both', async () => {
+  const inTx = (run: (h: Handle) => void) => (h: Handle) => h.revision.transactionSync(() => run(h));
   expect(
     await moves({
-      'update of a row': (h) => h.sql.exec('UPDATE t_rev SET n = n + 1 WHERE id = 1'),
-      'update of no row': (h) => h.sql.exec('UPDATE t_rev SET n = 1 WHERE id = 99'),
-      'delete of no row': (h) => h.sql.exec('DELETE FROM t_rev WHERE id = 99'),
-      'insert that is ignored': (h) => h.sql.exec('INSERT OR IGNORE INTO t_rev VALUES (1, 5)'),
-      'insert': (h) => h.sql.exec('INSERT INTO t_rev VALUES (2, 0)'),
+      'update of a row': inTx((h) => h.sql.exec('UPDATE t_rev SET n = n + 1 WHERE id = 1')),
+      'update of no row': inTx((h) => h.sql.exec('UPDATE t_rev SET n = 1 WHERE id = 99')),
+      'delete of no row': inTx((h) => h.sql.exec('DELETE FROM t_rev WHERE id = 99')),
+      'insert that is ignored': inTx((h) => h.sql.exec('INSERT OR IGNORE INTO t_rev VALUES (1, 5)')),
+      insert: inTx((h) => h.sql.exec('INSERT INTO t_rev VALUES (2, 0)')),
+      // Nothing outside a transaction could take the write back if its bump failed, so the revision moves first.
+      'update of no row, outside': (h) => h.sql.exec('UPDATE t_rev SET n = 1 WHERE id = 99'),
     }),
-  ).toEqual({ 'update of a row': 1, 'update of no row': 0, 'delete of no row': 0, 'insert that is ignored': 0, insert: 1 });
+  ).toEqual({ 'update of a row': 1, 'update of no row': 0, 'delete of no row': 0, 'insert that is ignored': 0, insert: 1, 'update of no row, outside': 1 });
+});
+
+it('a write that fails and is caught does not abort a cursor still being read, in a transaction or outside one', async () => {
+  const stub = env.SCOPE.get(env.SCOPE.idFromName(scopeId.parse(ulid())));
+  const read = await runInDurableObject(stub, async (instance) => {
+    const h = instance as unknown as Handle;
+    h.sql.exec('CREATE TABLE t_cur (id INTEGER PRIMARY KEY)');
+    for (let i = 1; i <= 5; i++) h.sql.exec('INSERT INTO t_cur VALUES (?)', i);
+    await Promise.resolve();
+    const walk = () => {
+      const seen: number[] = [];
+      for (const row of h.sql.exec('SELECT id FROM t_cur ORDER BY id')) {
+        seen.push((row as { id: number }).id);
+        if (seen.length === 1) {
+          try {
+            h.sql.exec('INSERT INTO t_cur VALUES (1)'); // a duplicate key: fails, and is caught
+          } catch {
+            /* caught */
+          }
+        }
+      }
+      return seen.length;
+    };
+    return { outside: walk(), inside: h.revision.transactionSync(walk) };
+  });
+  expect(read).toEqual({ outside: 5, inside: 5 });
 });
 
 it('moves before a write whose rows are not known when it is run: RETURNING never read, DDL, several statements, a WITH', async () => {
