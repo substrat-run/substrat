@@ -29,11 +29,11 @@ describe('environmentScriptDeleteRefusal', () => {
     expect(environmentScriptDeleteRefusal({ ...clear, ...change } as Parameters<typeof environmentScriptDeleteRefusal>[0])).toContain(reason);
   });
 
-  it('is not held by a reaped scope or a done copy', () => {
+  it('is not held by a reaped scope, a done copy or a stranded one (#5537: only this call\'s own flag refuses)', () => {
     expect(environmentScriptDeleteRefusal({
       ...clear,
       scopes: [{ id: other, status: 'reaped', servingRef: ref }],
-      copies: [{ scopeId: other, scriptRef: ref, state: 'done' }],
+      copies: [{ scopeId: other, scriptRef: ref, state: 'done' }, { scopeId: other, scriptRef: ref, state: 'stranded' }],
     } as Parameters<typeof environmentScriptDeleteRefusal>[0])).toBeNull();
   });
 });

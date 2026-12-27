@@ -596,6 +596,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
   'STORE_SCRIPT_QUIET_DAYS',
+  // #5537: a copy-ledger entry whose storage could not be deleted, and the live test every reader shares.
+  'STRANDED_COPY_STATE',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -1260,6 +1262,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isFixedCadenceWork',
   'isHomeScopeCandidate',
   'isLifecycleWrite',
+  'isLiveCopyState',
   'isMediaTypeEssence',
   'isModuleErasureCounts',
   'isPeerInstanceOf',

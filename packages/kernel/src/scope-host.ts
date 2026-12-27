@@ -3738,7 +3738,7 @@ export interface HostAdmin {
   touchScopeScriptCopy(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, scriptRef: string, moveId: string): Promise<void>;
   listScopeScriptCopies(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
   /**
@@ -7131,7 +7131,8 @@ export interface ScopeScriptCopy {
   scopeId: ScopeId;
   scriptRef: string;
   moveId: string;
-  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done';
+  /** `stranded` (#5537): a copy a reap could not wipe, kept named; no live copy (`isLiveCopyState`). */
+  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done' | 'stranded';
   loadStamp: string | null;
   revision: string | null;
   role: ScopeCopyRole | null;

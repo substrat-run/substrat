@@ -320,7 +320,9 @@ import {
   type ScriptMajor,
   type NoticeVersionFacts,
   isExportBreakUnjudged,
+  isLiveCopyState,
   isPrimaryScope,
+  STRANDED_COPY_STATE,
   seatedEntitlementsOf,
   environmentOfPreviewSlug,
   promoteReviewDigest,
@@ -3587,6 +3589,9 @@ export const REVIEW_USAGE_READ_MAX = 500;
 // the pin check is what each entry rests on, and the sweep is what catches a second
 // tenant id riding along in a place the entry did not think about.
 type TenantPin = 'path' | 'query' | 'catalog' | 'body' | 'owner' | 'grantee';
+/** #5537: how many stranded copies the staff list answers in one page. */
+export const STRANDED_COPIES_PAGE = 200;
+
 const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] = [
   { method: 'GET', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
   { method: 'POST', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
@@ -12466,6 +12471,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ tenantId, scopeId, status: scope.status, copies });
   });
 
+  // #5537: the copies reaps could not wipe, still named in the ledger (state `stranded`), across the fleet.
+  // Staff only (on no tenant or builder allowlist). One page, oldest first: the fleet-wide ledger read has no
+  // cursor, so `truncated` says when there are more than the page holds.
+  app.get('/scope-copies/stranded', async (c) => {
+    const limit = STRANDED_COPIES_PAGE;
+    const rows = await c.var.admin.listScopeScriptCopies(c.get('actor'), { state: STRANDED_COPY_STATE, limit: limit + 1 });
+    const copies = rows.slice(0, limit).map(({ tenantId, scopeId, scriptRef, moveId }) => ({ tenantId, scopeId, scriptRef, moveId }));
+    return c.json({ copies, truncated: rows.length > limit });
+  });
+
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
   // tenant or builder allowlist), wherever a job can be (`storeMoveJobs`), whether or not the opt-in
   // still admits its tenant and app. It reads the job record
@@ -13283,7 +13298,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
     if (!options.resolveVerticalRef) {
-      if (currentRef || copies.some((copy) => copy.state !== 'done')) {
+      if (currentRef || copies.some((copy) => isLiveCopyState(copy.state))) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
       }
       return withDependents(await shredHere());
@@ -13292,10 +13307,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // it was provisioned), so erasure reaches that deployment too, as reap does (`reapScopeStorage`).
     const reached = currentRef ? undefined : await deploymentForScope(c, scope);
     const bySlug = reached?.client;
-    if (!currentRef && !bySlug && copies.every((copy) => copy.state === 'done')) {
+    if (!currentRef && !bySlug && !copies.some((copy) => isLiveCopyState(copy.state))) {
       return withDependents(await shredHere());
     }
-    const refs = new Set(copies.filter((copy) => copy.state !== 'done').map((copy) => copy.scriptRef));
+    // A stranded entry (#5537) belongs to a reaped scope, and its script cannot be reached: not asked.
+    const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
     if (currentRef) refs.add(currentRef);
     const redactions = [];
     for (const ref of refs) {
@@ -13714,7 +13730,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * #37: the scheduled pass's half. Tries each owed erasure due now, at most `limit`, as the route
    * does, and answers how many landed, how many settled without erasing, and how many are still owed.
    * A row settles only when its erasure lands, or when the directory no longer has the scope or has
-   * reaped it: nothing is left to erase there. Every other answer keeps it on its ladder. One
+   * reaped it: nothing an erasure can reach is left there (its reason names storage a reap stranded, #5537).
+   * Every other answer keeps it on its ladder. One
    * row's failure is logged and leaves it for a later pass; the rest are still tried.
    *
    * Two starters run it (the scheduled pass, and the tenant's alarm's `erasures` item, K-69), so each
@@ -13754,8 +13771,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (claimed === false) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
         if (!scope || scope.status === 'reaped') {
+          // #5537: a reap that could not wipe some of the scope's storage left it named in the ledger. Then the
+          // reason says so, rather than that nothing is left; the row settles either way, as no erasure reaches it.
+          const stranded = scope
+            ? (await admin.listScopeScriptCopies(input.actor, { tenantId: scope.tenantId, scopeId: scope.id, state: STRANDED_COPY_STATE, limit: 1 })).length > 0
+            : false;
+          const reason = stranded
+            ? `scope ${row.scopeId} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded; no erasure can reach it`
+            : `scope ${row.scopeId} is gone: nothing is left to erase there`;
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'refused', reason: `scope ${row.scopeId} is gone: nothing is left to erase there`, ...(claimed ? { claimed } : {}) });
+            { outcome: 'refused', reason, ...(claimed ? { claimed } : {}) });
           tally.settled += 1;
           continue;
         }

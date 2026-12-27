@@ -262,6 +262,8 @@ export {
   copyMoveConfirmParams,
   copyMoveLiveParams,
   scopeScriptCopyOf,
+  isLiveCopyState,
+  STRANDED_COPY_STATE,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {
