@@ -885,6 +885,7 @@ import {
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
+import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
@@ -1981,6 +1982,11 @@ const OWED_ERASURES_KEY = 'owed-erasures';
  * bookmark from before it is refused (`rewindToBookmark`), on every door into the scope.
  */
 const LAST_ERASURE_KEY = 'last-erasure-at';
+/**
+ * The time from which THIS object holds the scope, written by a move's last load step and by nothing else (`rewind-moved.ts`).
+ * In key-value storage, so no dump brings another object's value along; absent where the scope was never moved here.
+ */
+const HELD_SINCE_KEY = 'held-since';
 /**
  * #37: the subjects this scope redacted lately, one key each (`<prefix><at>:<subject>`), written in the erasure's own
  * transaction by a direct erasure and an owed pass alike, and kept `ERASURE_LOG_WINDOW_MS`. Every load owes them all
@@ -5126,10 +5132,13 @@ function scopeClass(
     }
 
     migrationBookmarks(limit = 20): { bookmark: string; takenAt: string; pending: string[] }[] {
+      // A moved scope lists only the points taken since it was moved here: the door refuses the rest.
+      const heldSince = this.ctx.storage.kv.get<string>(HELD_SINCE_KEY) ?? '';
       return this.sql
         .exec(
           `SELECT bookmark, taken_at, pending FROM _substrat_migration_bookmarks
-            ORDER BY taken_at DESC LIMIT ?`,
+            WHERE taken_at >= ? ORDER BY taken_at DESC LIMIT ?`,
+          heldSince,
           limit,
         )
         .toArray()
@@ -5162,6 +5171,11 @@ function scopeClass(
       const row = this.sql
         .exec('SELECT taken_at FROM _substrat_migration_bookmarks WHERE bookmark = ?', bookmark)
         .toArray()[0] as { taken_at: string } | undefined;
+      // A moved scope has no rewind points from before the move: the old storage's are not this object's, `force` or not.
+      const heldSince = this.ctx.storage.kv.get<string>(HELD_SINCE_KEY) ?? null;
+      if (rewindCrossesMove({ heldSince, takenAt: row?.taken_at ?? null, now: Date.now() })) {
+        throw new Error(`${REWIND_REFUSED}${rewindMovedRefusalText(heldSince!)}`);
+      }
       // #37: never across an erasure this scope made or owes, whoever calls and whatever `force` says.
       // A raw bookmark (no row, only `force` admits it) has no known time, so any erasure refuses it.
       if (
@@ -15127,7 +15141,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
             repair,
             directory,
             stageId,
@@ -15381,7 +15395,7 @@ function scopeClass(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
       { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText }: ImportDumpOptions,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -15389,6 +15403,8 @@ function scopeClass(
       // #2450: the staged rows are in, so the stage goes, with the load: a load refused or
       // rolled back after this keeps it, for a retry of the same commit.
       if (stageId !== undefined) this.dropStage();
+      // A move's last step: from now this object holds the scope, and the rewind points of the storage it came from are not its own.
+      if (movedPeerCap !== undefined) this.ctx.storage.kv.put(HELD_SINCE_KEY, new Date().toISOString());
       // #1738: a dump's `provisioned_for` names the scope (and tenant) it was captured from,
       // not this one, so it is never carried over. #2016: what stays is THIS store's own —
       // the platform's word when the load carries it (a copy into a fresh scope records its
@@ -16207,6 +16223,7 @@ function scopeClass(
               ...(state.provisionedFor !== undefined ? { provisionedFor: state.provisionedFor as TenantId } : {}),
               // Read off the step that closes, as the move asks every step the same: no stored state changes.
               ...(carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+              ...(movedPeerCap !== undefined ? { movedPeerCap } : {}),
             },
             undefined,
             undefined,
