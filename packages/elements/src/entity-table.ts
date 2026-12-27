@@ -982,8 +982,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
 
   async #openMenu(entry: RowEntry<T>, entries: MenuEntry<T>[], x: number, y: number) {
     await import('./row-menu.js');
-    const name = this.columns[0] ? cellText(this.columns[0], entry.row, new Date(), this.#l, this.#w).text : entry.key;
-    this.menu = { x, y, key: entry.key, row: entry.row, name, entries, index: this.#rowIndex(entry.key), selection: entries.some((n) => n.bulk) ? this.#selectionKey() : null };
+    // A menu of bulk actions is about the whole selection, and its question names the count, not the row it was opened on.
+    const bulk = entries.some((n) => n.bulk);
+    const name = bulk ? this.#w.selected(this.#model!.selectedRows.length) : this.columns[0] ? cellText(this.columns[0], entry.row, new Date(), this.#l, this.#w).text : entry.key;
+    this.menu = { x, y, key: entry.key, row: entry.row, name, entries, index: this.#rowIndex(entry.key), selection: bulk ? this.#selectionKey() : null };
   }
 
   /** A row's `<tr>`. Only a table that takes the keyboard marks its rows with their id; without one a row is found by its place. */

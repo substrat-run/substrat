@@ -300,3 +300,31 @@ describe('what the menu was opened on goes away', () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+describe('a menu of bulk actions is about the selection', () => {
+  it('names the count in its title and in the danger question, not the row it was opened on', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([{ ...remove(run), bulk: true }], { selectable: true, selection: ['1', '2'] });
+    await rightClick(el, rowOf(el, 0));
+    expect(menuOf(el)!.shadowRoot!.querySelector('[role=menu]')!.getAttribute('aria-label')).toBe('Actions for 2 selected');
+    items(el)[0]!.click();
+    await menuOf(el)!.updateComplete;
+    const alert = menuOf(el)!.shadowRoot!.querySelector('[role=alert]')!.textContent!;
+    expect(alert).toContain('Remove: 2 selected?');
+    expect(alert).not.toContain('Alpha');
+  });
+
+  it('runs once for a second click on the question’s confirm', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([remove(run)]);
+    await rightClick(el, rowOf(el, 0));
+    items(el)[0]!.click();
+    await menuOf(el)!.updateComplete;
+    const confirm = menuOf(el)!.shadowRoot!.querySelector<HTMLElement>('button.danger')!;
+    confirm.click();
+    confirm.click();
+    await flush();
+    await el.updateComplete;
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
