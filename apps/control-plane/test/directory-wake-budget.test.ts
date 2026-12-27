@@ -46,6 +46,8 @@ it('a directory holding live scopes writes no row when it wakes', async () => {
 it.each([
   ['the full index', 'CREATE UNIQUE INDEX scopes_tenant_slug ON scopes (tenant_id, slug)'],
   ['a partial index on another condition', "CREATE UNIQUE INDEX scopes_tenant_slug ON scopes (tenant_id, slug) WHERE status <> 'reaped'"],
+  // The wanted condition on other columns: it would refuse one slug in two tenants.
+  ['the wanted condition on the slug alone', "CREATE UNIQUE INDEX scopes_tenant_slug ON scopes (slug) WHERE status NOT IN ('archived', 'reaped')"],
   ['the index as the code before this built it', "CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) WHERE status NOT IN ('archived', 'reaped')"],
 ])('a directory holding %s gets the wanted one at its next construction, and writes nothing at the one after', async (_name, held) => {
   await warmControlPlane(env.CONTROL_PLANE);

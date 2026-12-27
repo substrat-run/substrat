@@ -4212,15 +4212,19 @@ export class ControlPlaneDO extends DurableObject {
     // one keep their directory row as a tombstone but release their name (§4.4), so a new
     // scope must be able to reclaim the slug while the tombstone survives — the same
     // predicate `provisionScope`'s slug pre-check uses. A full index would let the
-    // tombstone block the reuse the contract intends. DROP-then-create migrates a
-    // directory DO carrying any other definition across a deploy, and only that one: building the
-    // index writes an entry for every live scope, so the index as wanted is left as it is.
+    // tombstone block the reuse the contract intends. A directory DO carrying any other
+    // definition is migrated across a deploy, and only that one: building the index writes an
+    // entry for every live scope, so the index as wanted is left as it is. None at all (a fresh
+    // or restored directory, inside a restore's async transaction, which cannot hold
+    // `transactionSync`) is a plain CREATE; a held one that differs is DROP-then-CREATE in one
+    // `transactionSync`, as `ensureSweepRunsIntentKind` does, so a CREATE that fails leaves the
+    // old index in place rather than none.
     const slugIndex = this.sql
       .exec("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'scopes_tenant_slug'")
       .toArray()[0] as unknown as { sql: string } | undefined;
-    if (!sameSql(slugIndex?.sql, SCOPES_TENANT_SLUG_INDEX)) {
-      this.sql.exec('DROP INDEX IF EXISTS scopes_tenant_slug');
-      this.sql.exec(SCOPES_TENANT_SLUG_INDEX);
+    if (!slugIndex) this.sql.exec(SCOPES_TENANT_SLUG_INDEX);
+    else if (!sameSql(slugIndex.sql, SCOPES_TENANT_SLUG_INDEX)) {
+      this.rebuildAtomically(['DROP INDEX IF EXISTS scopes_tenant_slug', SCOPES_TENANT_SLUG_INDEX]);
     }
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug ON tenants (slug)');
     this.sql.exec(
