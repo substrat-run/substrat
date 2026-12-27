@@ -3,7 +3,7 @@ import { EncryptJWT, jwtDecrypt } from 'jose';
 import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_TTL_MS, fleetHealthKey, fleetDirectory, fleetDirectoryKey, type FleetDirectory,
 } from '@substrat-run/contracts';
-import { nodeAddressesIncomplete, type EgressEnv } from './region-egress.js';
+import { bindingRefusesRanges, clusterAddressesOfEnv, nodeAddressesIncomplete, REGION_EGRESS_ON, type EgressEnv } from './region-egress.js';
 import { answerProblem } from './worker.js';
 
 export interface DirectoryEnv {
@@ -82,6 +82,11 @@ export async function regionalEntries(env: DirectoryEnv) {
   return typeof snapshot === 'string' ? undefined : snapshot.entries;
 }
 
+async function egressClosed(env: EgressEnv & { REGION_EGRESS?: string }): Promise<boolean> {
+  const cluster = clusterAddressesOfEnv(env);
+  return env.REGION_EGRESS === REGION_EGRESS_ON && !!env.EGRESS_NET && !!cluster && !(await bindingRefusesRanges(env.EGRESS_NET, cluster));
+}
+
 // Answer only a fresh control-plane probe. An empty published directory is valid.
 export async function regionHealth(request: Request, env: DirectoryEnv & EgressEnv & { REGION_EGRESS?: string }): Promise<Response> {
   const { REGION_ID: id, REGION_PLATFORM_SECRET: secret } = env;
@@ -102,7 +107,9 @@ export async function regionHealth(request: Request, env: DirectoryEnv & EgressE
   if (typeof nonce !== 'string' || !nonce || nonce.length > 64) return answerProblem(403, 'Invalid regional probe.');
   const snapshot = await readDirectory(env);
   // A node that needs the region's addresses and lacks them is not ready: its apps would have no way out.
-  const state = typeof snapshot === 'string' ? snapshot : nodeAddressesIncomplete(env) ? 'incomplete' : 'ready';
+  // A node whose egress is on and whose network does not refuse every range that must stay shut, its own region's nodes
+  // included, answers no app call: it is not ready either, and says why (`bindingRefusesRanges` is what the egress asks).
+  const state = typeof snapshot === 'string' ? snapshot : nodeAddressesIncomplete(env) ? 'incomplete' : await egressClosed(env) ? 'egress-closed' : 'ready';
   const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
   return new Response(reply, { headers: { 'cache-control': 'no-store' } });

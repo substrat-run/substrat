@@ -308,6 +308,12 @@ it('answers incomplete, never ready, from a node that needs the region\'s addres
   expect(await stateOf({ REGION_EGRESS: 'on' })).toBe('incomplete');
   expect(await stateOf({ REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' })).toBe('ready');
   expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' }, null)).toBe('missing');
+  // The addresses are there, egress is on, and the network answers where it should refuse (a connect that is not "not allowed"):
+  // the node is not ready, and the state names it. A network that refuses every one is ready.
+  const net = (refuses: boolean) => ({ fetch: async () => { throw new Error(refuses ? 'Connection to the host is not allowed' : 'connect failed'); } });
+  const egress = { REGION_EGRESS: 'on', REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' };
+  expect(await stateOf({ ...egress, EGRESS_NET: net(false) })).toBe('egress-closed');
+  expect(await stateOf({ ...egress, EGRESS_NET: net(true) })).toBe('ready');
 });
 
 it('only stages the regional seat for its own installation and local issuer', async () => {

@@ -27,6 +27,7 @@ export const healthLabels = {
   missing: ['warning', 'No directory'],
   expired: ['danger', 'Directory expired'],
   incomplete: ['warning', 'The node does not know the other nodes’ addresses yet'],
+  'egress-closed': ['warning', 'The node’s network allows an address that must stay shut, so its apps have no way out'],
   unconfigured: ['warning', 'Secret missing'],
   unreachable: ['danger', 'No verified response'],
   failed: ['danger', 'Check failed'],

@@ -3,20 +3,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 // @ts-expect-error a script module with no types
-import { FROM_ENVIRONMENT, PRIVATE_RANGES, writeRegionNodeConfig } from '../scripts/region-node-config.mjs';
+import { FROM_ENVIRONMENT, PRIVATE_RANGES, writeNodeAddresses, writeRegionNodeConfig } from '../scripts/region-node-config.mjs';
 
 const dirs: string[] = [];
 const out = () => { const d = mkdtempSync(join(tmpdir(), 'region-node-config-')); dirs.push(d); return d; };
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const worker = new TextEncoder().encode('export default {}');
 
-it('writes the app one network of public addresses minus every private range, no internet service, and nothing of a region or a node', async () => {
+it('writes the app one network of public addresses whose deny list is the node\'s own file, no internet service, and nothing of a region or a node', async () => {
   const dir = out();
   const text = readFileSync(await writeRegionNodeConfig(worker, dir), 'utf8');
-  expect(text).toContain('name = "net-EGRESS_NET", network = (allow = ["public"], deny = [');
-  for (const range of PRIVATE_RANGES) expect(text).toContain(`"${range}"`);
-  for (const range of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) expect(text).toContain(`"${range}"`);
-  expect(text).toContain('"64:ff9b::/96"'); // the generator's fixed ranges stay
+  expect(text).toContain('using NodeDeny = import "node-deny.capnp";');
+  expect(text).toContain('name = "net-EGRESS_NET", network = (allow = ["public"], deny = NodeDeny.egressDeny, tlsOptions = (trustBrowserCas = true))');
+  expect(text).not.toMatch(/\d+\.\d+\.\d+\.\d+\/\d+/); // no range in the config: the file holds them
+  expect(readdirSync(dir)).not.toContain('node-deny.capnp'); // the node writes it when it learns the addresses
   expect(text).toContain('tlsOptions = (trustBrowserCas = true)');
   expect(text).toContain('( name = "internet", network = (allow = ["local"]) )'); // loopback only
   for (const name of ['REGION_ID', 'REGION_PLATFORM_SECRET', 'REGION_NODE_ID', 'REGION_CLUSTER_ADDRESSES', 'REGION_NODE_COUNT']) {
@@ -27,6 +27,13 @@ it('writes the app one network of public addresses minus every private range, no
   expect(readdirSync(dir)).not.toContain('var-REGION_ID.txt'); // the region's id is the node's environment, not this file
   expect(text).toContain('durableObjectStorage = (localDisk = "do-storage")');
   expect(text.match(/\d+\.\d+\.\d+\.\d+:\d+/g)).toEqual(['127.0.0.1:0', '127.0.0.1:0']); // only the placeholders the flags override
+});
+
+it('the node file denies every private range, the fixed forms and the node addresses, the same list the probe asks about', () => {
+  const dir = out();
+  writeNodeAddresses(dir, 2, '203.0.113.5,198.51.100.7,10.1.0.4,2606:4700::1');
+  const file = readFileSync(join(dir, 'node-deny.capnp'), 'utf8');
+  for (const range of [...PRIVATE_RANGES, '64:ff9b::/96', '2002::/16', '198.18.0.0/15', '203.0.113.5/32', '198.51.100.7/32', '10.1.0.4/32', '2606:4700::1/128']) expect(file).toContain(`"${range}"`);
 });
 
 it('is the same bytes for every region and every run: the bundle holds nothing about one', async () => {

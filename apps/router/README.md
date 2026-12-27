@@ -127,10 +127,17 @@ An app's facet has no outbound unless the region turns it on. With `REGION_EGRES
 entrypoint, which needs three things from the region's own config, and starts nothing without any of them:
 
 - `EGRESS_NET`: a named network service the entrypoint alone is bound to. It allows public addresses only and denies the
-  region's other nodes' addresses (a node's public address is public to workerd) and the forms of `public` that carry an
+  region's nodes' addresses (a node's public address is public to workerd) and the forms of `public` that carry an
   IPv4 address or are not a host (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`,
   `::/96`, SIIT `::ffff:0:0:0/96`, and `198.18.0.0/15`). `tools/local-env/capnp.mjs` writes it that way and refuses any `allow` but `public`; a
   node does not run NAT64 or DNS64, and if the region's network translates through its own NAT64 prefix, deny that prefix too. The supervisor's own network is not it.
+  The region node's config (`scripts/region-node-config.mjs`) is the same bytes for every region: its network imports its
+  deny list from `node-deny.capnp` beside it, which `writeNodeAddresses` writes on the node from the one list of the nodes'
+  addresses (the fixed forms, every private and reserved range, each node's address as a /32 or /128) and returns the same
+  list for `REGION_CLUSTER_ADDRESSES`, so the deny and the probe cannot differ. Without the file, or with one that does not
+  parse, workerd does not start. **Egress stays closed on the bundle alone**: until the node has the addresses and the file,
+  and workerd has been restarted on it (the file is read at start, so whoever replaces or adds a node rewrites it on every
+  node and restarts them), the node answers `incomplete` and an app has no way out.
 - `REGION_CLUSTER_ADDRESSES`: every node's private and public address, this node's own included, comma-separated, with at least `REGION_NODE_COUNT` distinct entries (the number of nodes of the region). Absent, malformed or short, the egress stays closed: there is no `none`. Before
   the first call the entrypoint asks `EGRESS_NET` for seventeen private, loopback, link-local, mapped and translated addresses and for each of
   these, on a port nothing listens on, and requires the runtime's own refusal every time; anything else closes the whole egress
