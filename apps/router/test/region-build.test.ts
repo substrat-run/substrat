@@ -97,4 +97,6 @@ it('a node that lacks one name but has another of equal count still holds the re
   // A claim that fits is passed on as it is.
   const small = { version: '1', runs: ['schedules'], runsBy: { schedules: ['a'] }, nodes: 1, registered: ['a'], held: [] };
   expect(clipped(small)).toEqual(small);
+  // A version over the schema's length is reported as unknown, never cut: a cut label could name another build.
+  expect(clipped({ ...small, version: 'v'.repeat(65), registered: Array.from({ length: 64 }, (_, i) => `node-${'x'.repeat(50)}${i}`), nodes: 64 }).version).toBe('unknown');
 });

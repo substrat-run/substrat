@@ -71,6 +71,10 @@ export async function registerNode(env: BuildEnv & EgressEnv & { REGION_EGRESS?:
   registered = true;
 }
 
+/** The longest version the claim's schema takes. A longer one is never cut (a cut label could name another build): it is reported as unknown. */
+const VERSION_MAX_CHARS = 64;
+const UNKNOWN_VERSION = 'unknown';
+
 /** The longest claim the region sends: a reply the control plane would refuse for its size turns the region's health into 'unreachable'. */
 const CLAIM_MAX_CHARS = 2500;
 
@@ -79,9 +83,7 @@ const CLAIM_MAX_CHARS = 2500;
  * saying nothing about who runs what (which credits nothing). Never more than was asked.
  */
 export function clipped(claim: FleetRegionBuild): FleetRegionBuild {
-  // The region's own build label, cut to the schema's length: not a label made from an id.
-  const label = claim.version.slice(0, 64);
-  const none: FleetRegionBuild = { version: label, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
+  const none: FleetRegionBuild = { version: claim.version.length <= VERSION_MAX_CHARS ? claim.version : UNKNOWN_VERSION, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
   for (const attempt of [claim, { ...claim, held: [] }, none]) {
     const parsed = fleetRegionBuild.safeParse(attempt);
     if (parsed.success && JSON.stringify(parsed.data).length <= CLAIM_MAX_CHARS) return parsed.data;
@@ -91,7 +93,7 @@ export function clipped(claim: FleetRegionBuild): FleetRegionBuild {
 
 /** What the region's build runs, for a probe's answer: nothing, whenever the node cannot say who it is or reach the record. */
 export async function regionBuild(env: BuildEnv & EgressEnv & { REGION_EGRESS?: string }): Promise<FleetRegionBuild> {
-  const none: FleetRegionBuild = { version: REGION_VERSION, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
+  const none: FleetRegionBuild = { version: REGION_VERSION.length <= VERSION_MAX_CHARS ? REGION_VERSION : UNKNOWN_VERSION, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
   if (!env.REGION_NODE_ID || !env.BUILDS) return none;
   const now = Date.now();
   const keep = env.REGION_BUILD_KEEP_MS === undefined ? REGION_BUILD_KEEP_MS : Number(env.REGION_BUILD_KEEP_MS) || 0;
