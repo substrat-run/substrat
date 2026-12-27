@@ -325,7 +325,7 @@ export const COPY_SETTLE_GUARD_SQL = `(state <> 'done' OR ? = 'done') AND state 
  */
 export const COPY_STRAND_INSERT_SQL = `
   INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state, stranded_class, last_attempt_at)
-  VALUES (?, ?, ?, 'stranded:5537', 'stranded', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  VALUES (?, ?, ?, '${STRANDED_MOVE_ID}', 'stranded', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT (tenant_id, scope_id, script_ref, move_id) DO NOTHING`;
 
 /** A ledger row as both adapters read it. */

@@ -431,7 +431,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandScopeScriptCopies } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -12621,14 +12621,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await fenceStores();
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
     // as stranded storage, as `reapScopeScriptCopies` records its own.
-    // #5537: and, where the client names its script, a stranded entry for it in the copy ledger.
+    // #5537: and, where the client names its script, a stranded entry for it in the copy ledger. A script already
+    // recorded stranded for the scope (the drain above, or a reap tried again) is not asked or recorded again.
     const viaDeployment = async (): Promise<boolean> => {
       const client = await verticalForScope(c, scope);
+      const ref = client?.scriptRef;
+      const copies = ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
+      if (ref && strandedOnly(copies, ref)) return true;
       const stranded = await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
-        const ref = client?.scriptRef;
         await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
-        if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, []);
+        if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
       }
       return stranded;
     };
