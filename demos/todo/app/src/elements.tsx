@@ -42,7 +42,7 @@ import {
   type TableSource,
   type TableView,
 } from '@substrat-run/elements';
-import type {} from '@substrat-run/elements/jsx';
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
 import '@substrat-run/elements';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/themes/base.css';
@@ -54,29 +54,8 @@ import './appearance.js';
 
 declare module 'react' {
   namespace JSX {
-    interface IntrinsicElements {
-      'sub-entity-table': React.DetailedHTMLProps<React.HTMLAttributes<SubEntityTable>, SubEntityTable> & {
-        label?: string;
-        empty?: string;
-        'forbidden-text'?: string;
-        'search-label'?: string;
-        selectable?: boolean;
-        density?: 'comfortable' | 'compact';
-        paging?: 'pages' | 'more';
-        'page-size'?: number;
-        'column-picker'?: boolean;
-        'layout-key'?: string;
-      };
-      'sub-user-menu': React.DetailedHTMLProps<React.HTMLAttributes<SubUserMenu>, SubUserMenu> & {
-        show?: 'avatar' | 'name' | 'email';
-      };
-      'sub-auth-gate': React.DetailedHTMLProps<React.HTMLAttributes<SubAuthGate>, SubAuthGate> & {
-        mode?: 'redirect' | 'landing';
-        layout?: 'card' | 'split';
-        heading?: string;
-        tagline?: string;
-      };
-    }
+    // The elements' own types, named once; the host attributes are React's.
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
   }
 }
 
@@ -188,7 +167,7 @@ const LIST_ACTIONS: RowAction<List>[] = [
   { id: 'restore', label: 'Restore', views: ['trash'], bulk: true, run: (l) => api.restoreList({ listId: l.id }) },
   { id: 'trash', label: 'Trash', tone: 'danger', views: ['active', 'archived'], bulk: true, run: (l) => api.trashList({ listId: l.id }) },
   // Deliberately not a bulk action: "delete for good" is said about one list at a time.
-  { id: 'delete', label: 'Delete for good', tone: 'danger', views: ['trash'], run: (l) => api.deleteList({ listId: l.id }) },
+  { id: 'delete', label: 'Delete for good', tone: 'danger', confirm: true, views: ['trash'], run: (l) => api.deleteList({ listId: l.id }) },
 ];
 
 export function ListsTable() {

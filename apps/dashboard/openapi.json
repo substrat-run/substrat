@@ -10545,6 +10545,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -10557,7 +10560,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     },
@@ -13096,6 +13100,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -13108,7 +13115,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     },
@@ -13685,6 +13693,9 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "lapsed": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
@@ -13697,7 +13708,8 @@
                                   "lastOkAt",
                                   "lastError",
                                   "lastErrorAt",
-                                  "createdAt"
+                                  "createdAt",
+                                  "lapsed"
                                 ],
                                 "additionalProperties": false
                               },
@@ -13827,6 +13839,9 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "lapsed": {
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -13839,7 +13854,8 @@
                                 "lastOkAt",
                                 "lastError",
                                 "lastErrorAt",
-                                "createdAt"
+                                "createdAt",
+                                "lapsed"
                               ],
                               "additionalProperties": false
                             }
@@ -24379,6 +24395,9 @@
                               }
                             ]
                           },
+                          "lapsed": {
+                            "type": "boolean"
+                          },
                           "provider": {
                             "type": "string"
                           },
@@ -24397,6 +24416,7 @@
                           "lastError",
                           "lastErrorAt",
                           "createdAt",
+                          "lapsed",
                           "provider",
                           "providerName"
                         ],
@@ -27384,6 +27404,9 @@
                                     }
                                   ]
                                 },
+                                "lapsed": {
+                                  "type": "boolean"
+                                },
                                 "vertical": {
                                   "type": "string"
                                 },
@@ -27397,11 +27420,22 @@
                                       },
                                       "name": {
                                         "type": "string"
+                                      },
+                                      "hostname": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       }
                                     },
                                     "required": [
                                       "scopeId",
-                                      "name"
+                                      "name",
+                                      "hostname"
                                     ],
                                     "additionalProperties": false
                                   }
@@ -27463,6 +27497,7 @@
                                 "lastError",
                                 "lastErrorAt",
                                 "createdAt",
+                                "lapsed",
                                 "vertical",
                                 "apps",
                                 "sweepRuns"
@@ -38186,6 +38221,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -38198,7 +38236,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     }
@@ -38522,6 +38561,9 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "lapsed": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -38534,7 +38576,8 @@
                         "lastOkAt",
                         "lastError",
                         "lastErrorAt",
-                        "createdAt"
+                        "createdAt",
+                        "lapsed"
                       ],
                       "additionalProperties": false
                     }

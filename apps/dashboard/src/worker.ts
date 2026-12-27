@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -3773,6 +3773,8 @@ const connectionView = (r: {
   lastError: r.lastError,
   lastErrorAt: r.lastErrorAt,
   createdAt: r.createdAt,
+  // #4806: a lapse records exactly this reason and leaves the row in `error` (refreshConnectorOAuth).
+  lapsed: r.status === 'error' && r.lastError === CONNECTOR_OAUTH_LAPSED_REASON,
 });
 
 const providerForm = (spec: ProviderSpec, env: Env) => ({
@@ -4570,7 +4572,7 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
           // #3201: a scope's own connection is that one app's, not every app of its vertical's.
           apps: apps
             .filter((a) => a.vertical_slug === r.vertical && servesApp(r, a.app_scope_id))
-            .map((a) => ({ scopeId: a.app_scope_id, name: a.name })),
+            .map((a) => ({ scopeId: a.app_scope_id, name: a.name, hostname: a.hostname ?? null })),
           sweepRuns: sweepByConnection.get(r.id) ?? [],
         })),
         connectTargets: targets,

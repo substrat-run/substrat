@@ -1822,6 +1822,11 @@ the platform's audit records and the scope's own records):
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
    everywhere' … That's a real Article 17 scenario. Don't promise it"*
    (the agent's own verdict in agent-loop run 008).
+   A file event (below, limit 11) on a record whose entity declares several subject columns is
+   classified to the first that holds a value, in declaration order, and to nobody else. An event
+   classified to one person can carry another's id: a staff member who uploads to a customer's record
+   is named in that customer's event (`createdBy`, `mintedBy`, `revokedBy`), and the id stays after
+   the staff member's own erasure.
 2. **An entity that declares no subject link is not reached.** A module's own table is
    reached when its entity declares `erasure` (K-46). One with `erasable` fields and no
    `erasure` is named in every receipt's `unreachedEntities` and warned on by `lint:model`,
@@ -1902,7 +1907,11 @@ the platform's audit records and the scope's own records):
    in the clear before sealing was set, payloads sit in the lake unsealed: an event drained
    before its subject was erased keeps its payload there, and nothing here removes it. A
    control plane with no wrapping key ships nothing for a batch carrying personal data, never
-   the clear payload. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
+   the clear payload: its events wait in the outbox, which prunes only a row the lake has taken
+   (`outbox-prune.ts`), so nothing is lost, and the drain's error says to give the host its wrapping
+   key or turn sealing off on purpose. Since the file events and a named run's end are classified
+   (limits 8 and 11), a host that ships to the lake needs the key, or sealing off on purpose, for them
+   too. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
    `actor` and `authorization` are pseudonymous ids and stay in the clear, as they do in a
    backup. The lake gateway returns no payload either way.
 7. **An intent that carries PII outside a classified event is not reached, with one
@@ -1925,7 +1934,10 @@ the platform's audit records and the scope's own records):
    no declared subject; the embedded-envelope walk still reaches their classified event
    copies. External output without either link cannot be assigned to a person reliably,
    so it is not erased by guessing from free text. Hosts handling one person's external
-   data should declare the subject when starting the run.
+   data should declare the subject when starting the run. A run's end (`job.run-ended`, with its
+   error text and result) is classified to the run's declared subject, else to the person who started
+   a process (`started_by`, never an app). A job an operation starts with `ctx.jobs.start` records
+   neither, so its end stays `none`, in the outbox and in the lake.
 9. **Free text that names a person without their id or a link is not reached.** The four
    free-text columns above, and a queued `sweep-runs` entry's error, are redacted when they
    follow a tombstoned intent or contain the subject's id. A sentence that gives only the
@@ -1945,22 +1957,38 @@ the platform's audit records and the scope's own records):
     or run `VACUUM`, so nothing here forces it. The spine's own redaction has always had the
     same residue. A copy of the file taken in that window holds it; limit 4 is the bound on
     the live one.
-11. **Attachment text is not reached, nor the events about a file.** An attachment carries no
-    subject, so neither its bytes nor its extracted-text index (#1575) is in an erasure. The events
-    the kernel writes about a file (`attachment.added` and `attachment.removed`, an upload link
-    minted, redeemed or revoked, and a download link minted or revoked) are classified `none`, so the
-    redaction leaves them as written. One about a file keeps its name, size, content hash and uploader
-    and the record it is on; one about a link keeps the record and the link's minter or revoker, and an
-    upload link the file name it was minted for, if one was given. The receipt counts them
+11. **Attachment text is not reached, and a file event the person is not the subject of is kept.** An
+    attachment carries no subject, so neither its bytes nor its extracted-text index (#1575) is in an
+    erasure. The events the kernel writes about a file (`attachment.added` and `attachment.removed`, an
+    upload link minted, redeemed or revoked, and a download link minted or revoked) are classified as
+    they are written (`file-event-subject.ts`): to the record's first named subject, read in the same
+    transaction (a subject column that does not hold an id, such as an address, is skipped; an id is
+    taken as a person's, so a subject column must name a person). Else a removal follows its upload's `attachment.added`, sought from the file's
+    `createdAt` less a minute in the outbox's entity index over at most 256 of the record's events: its
+    subject, else its actor when a person, else `none`. Never the person removing the file, who stands
+    only in the actor, and never the payload's uploader id, which can be a connection's. A removal whose
+    upload cannot be found that way (outside the bound, pruned, or emptied by an earlier erasure) names
+    nobody and keeps its file name. Any other file event goes to the person its own payload names (the
+    uploader of an added file, the minter of a minted or redeemed link, the revoker of a revoked one)
+    when that person made the call, else `none` (a connection, the system, a capability, another app).
+    A classified one is emptied with its person and sealed in the lake. One classified `none`, one classified to someone else, and
+    one written before classification keep what they hold: a file's name, size, content hash and
+    uploader and the record it is on; a link's record and its minter or revoker, and an upload link the
+    file name it was minted for, if one was given. A consumer handed one erased before its delivery gets
+    no payload, and a strict parse dead-letters that delivery alone. A file event written after its
+    person's erasure, such as a file removed from their record later, is classified to them like any
+    other, and nothing empties it: its payload, the file's name included, stays in the scope, while the
+    lake gets it as `null`, the person's key being destroyed. A second erasure of the same person
+    empties it, as it empties every event classified to them that still holds a payload. The receipt counts the kept ones
     (`remaining.attachmentEvents`): those on a record the erasure reached and those naming the person
-    as uploader, minter or revoker, over the events the scope still holds, so neither an event the
-    scope no longer keeps nor a copy of one outside it is in the count, nor one that does not name the
-    person on a `custom` or `unreached` record type, which has no subject match to read. The events
-    stay, so a later erasure, or one of a restored copy, counts them again, less those about a record
-    an earlier erasure deleted that do not name the person, since nothing left ties that record to
-    them. The count is made by the app's own
-    runtime, so an app pushed before it existed answers without one: its receipt says so, and so
-    does the `note` the erasure's status read puts beside `done` and `done-here` (limit 15).
+    as uploader, minter or revoker, over the events the scope still holds, and never one classified to
+    the person, which the erasure empties. So neither an event the scope no longer keeps nor a copy of
+    one outside it is in the count, nor one that does not name the person on a `custom` or `unreached`
+    record type, which has no subject match to read. The events stay, so a later erasure, or one of a
+    restored copy, counts them again, less those about a record an earlier erasure deleted that do not
+    name the person, since nothing left ties that record to them. The count is made by the app's own
+    runtime, so an app pushed before it existed answers without one: its receipt says so, and so does
+    the `note` the erasure's status read puts beside `done` and `done-here` (limit 15).
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a
