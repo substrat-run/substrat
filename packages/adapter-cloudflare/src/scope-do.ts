@@ -7207,6 +7207,9 @@ function scopeClass(
       if (info?.isRetry === true && runtime === 'object') await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       // Erasures a load left owing come first: until they are done no wake's work runs, and nothing
       // restored leaves (a drain, a delivery, a move's page). A failure tries again on a later wake.
+      // Not deferred by a move's held calls: a move's every entry on its source runs this pass first
+      // (`holdOwedErasureEntries`), so a source it holds owes nothing; were one owed, its writes move the revision
+      // the move's final batch read, and the wipe is refused as for any late write (`scope-facet-move.ts`).
       if (this.owedErasures) {
         try {
           // Not held to the gap: the alarm is the retry, on its own back-off. A chain past the hold of
@@ -7224,6 +7227,8 @@ function scopeClass(
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
+      // Before the held-calls deferral below, on purpose: the move is what holds the calls, and inside `unlessHeld`
+      // it would count as a call inside, which its own `holdCalls` waits for until the bound (`call-door.ts`).
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
       try {
