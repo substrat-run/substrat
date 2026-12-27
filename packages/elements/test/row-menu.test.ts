@@ -382,3 +382,29 @@ describe('what the menu was opened on goes away', () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+describe('RowAction.confirm: a question closes when what it was about goes away', () => {
+  it('closes when a read drops its row, and runs nothing', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([editWith(run, { confirm: true })], { contextMenu: false });
+    button(el, 0, 'Edit').click();
+    await settle(el);
+    expect(asker(el)).not.toBeNull();
+    el.source = { read: async () => ({ entries: [ROWS[1]!], next: null, total: 1 }), follow: async () => ({ entries: [], next: null, total: 0 }) };
+    await settle(el);
+    expect(asker(el)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('closes a bulk question when the selection changes', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([editWith(run, { bulk: true, confirm: true })], { contextMenu: false, selectable: true, selection: ['1', '2'] });
+    [...el.shadowRoot!.querySelectorAll<HTMLElement>('.bulk wa-button')].find((b) => b.textContent!.includes('Edit'))!.click();
+    await settle(el);
+    expect(asker(el)).not.toBeNull();
+    el.selection = ['1'];
+    await settle(el);
+    expect(asker(el)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
