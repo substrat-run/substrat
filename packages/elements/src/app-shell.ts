@@ -236,7 +236,9 @@ export class SubAppShell extends SubstratElement {
     nav.side {
       padding: var(--wa-space-m);
       box-sizing: border-box;
-      min-height: 100%;
+    }
+    /* The line and the ground belong to the page's menu column, which is as tall as the window, not to the list inside it. */
+    wa-page::part(menu) {
       border-inline-end: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-surface-border);
       background: var(--wa-color-surface-default);
     }
