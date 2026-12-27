@@ -332,6 +332,7 @@ import {
   studioInstallConfirmation,
   supportGrantInput,
   supportReadInput,
+  subjectReadPageCount,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -16760,7 +16761,7 @@ export class SqliteScopeHost implements ScopeHost {
           'readSubject',
           { tenantId, scopeId },
           { subjectId },
-          read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0),
+          subjectReadPageCount(read),
         );
         return read;
       },

@@ -174,8 +174,6 @@ function unreachedOf(plans: readonly ModuleErasurePlan[]): Pick<SubjectReadPage,
   return { unreachedEntities, hookEntities };
 }
 
-const FILE_TYPES_SQL = FILE_EVENT_TYPES.map((t) => `'${t}'`).join(', ');
-
 /** The entity a file event's record is an instance of, when it is declared with a single-column key. */
 function keyedEntityOf(entities: ReturnType<typeof readableEntities>, entityType: string) {
   return entities.find(({ entity }) => entity.entityType === entityType && entity.primaryKey?.length === 1)?.entity;
@@ -292,7 +290,9 @@ function fileFactsOf(type: string, payload: Record<string, unknown>) {
 
 /**
  * (b) The file events that name the subject as uploader, minter or revoker and are not keyed to them,
- * on a record that is not theirs (one that is, (a) lists). No index finds them: the id is in the
+ * on a record not matched to them (one that is, (a) lists): a record whose row is gone, or whose entity
+ * has no single-column key, cannot be matched, so it is listed here. An event whose payload an erasure
+ * emptied no longer names anybody and is not found, also when it was keyed to another person. No index finds them: the id is in the
  * payload. So the scope's file events are walked type by type on `_substrat_outbox_type_at (type,
  * occurred_at)`, oldest first, at most `scanRows` rows a page whatever they hold, and matched outside
  * the read. That index is what keeps this walk a seek: dropping it turns every page into a scan of the

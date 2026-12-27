@@ -54,7 +54,9 @@ export const subjectRecordFileEvent = subjectEvent.extend({ via: z.literal('reco
 
 /**
  * A file event that names the subject (as the file's uploader, or a link's minter or revoker) on a
- * record that is not theirs, and is not keyed to them. Only the subject's own act and the file's own
+ * record not matched to them, and is not keyed to them. A record is not matched when it is another
+ * person's, when its row is gone, or when its entity has no single-column key to match it by; in each
+ * case it is treated as another person's (`onAnotherRecord`). Only the subject's own act and the file's own
  * facts: the event, its time, the subject's part in it, the file, and the record's TYPE. Never the
  * other record's id, its row, its other files or who else acted on it.
  */
@@ -79,7 +81,7 @@ export const subjectNamedFileEvent = z.object({
   piiClass,
   /**
    * `file-name`: the file name is data the subject gave, and it can also name the person whose record
-   * it is on. Staff judge it before the package reaches the subject (Art. 15(4)).
+   * it is on. The controller judges it before the package reaches the subject (Art. 15(4)).
    */
   review: z.literal('file-name').optional(),
 });
@@ -106,8 +108,12 @@ export const subjectScan = z.object({
 });
 export type SubjectScan = z.infer<typeof subjectScan>;
 
-/** The rows one bounded walk reads at most on a page, unless the host is given another number. */
-export const SUBJECT_SCAN_ROWS_DEFAULT = 500;
+/**
+ * The rows one bounded walk reads at most on a page, unless the host is given another number. Measured
+ * in workerd: a page of 2000 file events takes a few milliseconds, so the cost of a walk is its pages
+ * (each a round trip and an access-log row), not its reads.
+ */
+export const SUBJECT_SCAN_ROWS_DEFAULT = 2000;
 
 /**
  * One page of `readSubject`. Each source is walked in turn, the events first, then each declared
@@ -127,7 +133,7 @@ export const subjectReadPage = z.object({
   hookEntities: z.array(unreachedEntity),
   /**
    * File events that are the subject's and not keyed to them: on their records (`via: 'record'`), or
-   * naming them on a record that is not theirs (`via: 'named'`). Read after the records. Absent from a
+   * naming them on a record not matched to them (`via: 'named'`). Read after the records. Absent from a
    * page an older kernel produced, which did not read them.
    */
   fileEvents: z.array(subjectFileEvent).optional(),
@@ -136,6 +142,18 @@ export const subjectReadPage = z.object({
   nextCursor: z.string().min(1).nullable(),
 });
 export type SubjectReadPage = z.infer<typeof subjectReadPage>;
+
+/** What a page carries to the package: its events, its rows and its file events. The access log counts these. */
+export function subjectReadPageCount(page: SubjectReadPage): number {
+  return page.events.length + page.records.reduce((n, r) => n + r.rows.length, 0) + (page.fileEvents?.length ?? 0);
+}
+
+/**
+ * Where a bounded walk stopped when a request's limit on walk pages was reached: the walk, and the
+ * record type or the event type and time it had reached. What lies past it was not searched.
+ */
+export const subjectNotSearched = subjectScan.pick({ source: true, reached: true, reachedAt: true });
+export type SubjectNotSearched = z.infer<typeof subjectNotSearched>;
 
 /** What a caller may ask of one page: where to resume, and how many items at most. */
 export interface SubjectReadRequest {
@@ -192,6 +210,8 @@ export const subjectAccessReceipt = z.object({
   stores: z.array(z.object({ binding: z.string().min(1), rows: z.number().int().nonnegative() })),
   unreachedEntities: z.array(unreachedEntity),
   hookEntities: z.array(unreachedEntity),
+  /** Where the bounded walks stopped, when the request's limit on walk pages was reached. Absent: they ran to the end. */
+  notSearched: z.array(subjectNotSearched).optional(),
   recipients: z.literal('not-available'),
 });
 export type SubjectAccessReceipt = z.infer<typeof subjectAccessReceipt>;

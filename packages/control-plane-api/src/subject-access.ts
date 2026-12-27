@@ -14,27 +14,28 @@
  * revoked (`attachment.createdBy`, `mintedBy`, `revokedBy`), and a colleague named there is masked
  * with the same token as their actor, or the payload would give back the id the envelope masks.
  *
- * **Files on another person's record.** A file event that names the subject on a record that is not
- * theirs reaches the package as the read gives it: their act, the file's facts and the record's type,
+ * **Files on a record not matched to the subject.** A file event that names the subject on a record
+ * not matched to them (another person's, or one whose row is gone or that has no single-column key)
+ * reaches the package as the read gives it: their act, the file's facts and the record's type,
  * never its id. Its file name is marked `review: 'file-name'`, for the controller to judge before the
  * package is handed over (Art. 15(4)).
+ *
+ * **What the walks did not search.** The file walks read every file event of the scope, and a request
+ * reads them only up to its limit on walk pages. When that limit stops it, the package is still
+ * returned, and it says which walk stopped, at which record type or event type and time
+ * (`notSearched`), in the package, its HTML page and the receipt.
  */
 import {
-  ATTACHMENT_ADDED,
-  ATTACHMENT_DOWNLOAD_LINK_MINTED,
-  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
-  ATTACHMENT_REMOVED,
-  ATTACHMENT_UPLOAD_LINK_MINTED,
-  ATTACHMENT_UPLOAD_LINK_REDEEMED,
-  ATTACHMENT_UPLOAD_LINK_REVOKED,
   type Actor,
   type SubjectAccessReceipt,
   type SubjectEvent,
   type SubjectFileEvent,
+  type SubjectNotSearched,
   type SubjectReadPage,
   type SubjectRecords,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
+import { FILE_EVENT_TYPES } from '@substrat-run/kernel';
 import { createPseudonymizer, type Pseudonymizer } from './pseudonymize.js';
 
 export const SUBJECT_ACCESS_KIND = 'substrat.subject-access/v1';
@@ -122,6 +123,8 @@ export interface SubjectAccessPackage {
   storage: typeof SUBJECT_ACCESS_STORAGE;
   recipients: { status: 'not-available'; reason: string };
   unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS };
+  /** Where the file walks stopped when the request's limit on walk pages was reached, in words. Absent: they ran to the end. */
+  notSearched?: (SubjectNotSearched & { text: string })[];
 }
 
 export interface SubjectAccessInput {
@@ -133,6 +136,8 @@ export interface SubjectAccessInput {
   generatedAt: string;
   reference: string;
   pages: readonly SubjectReadPage[];
+  /** Where the walks stopped, when the route stopped them at its limit (`notSearchedOf` the last page). */
+  notSearched?: readonly SubjectNotSearched[];
   /** One per package, so tokens do not join across packages. */
   salt: string;
 }
@@ -179,15 +184,36 @@ function actorOf(actor: Actor, subjectId: string, mask: Pseudonymizer): PackageA
   return { kind: 'app' };
 }
 
-const FILE_EVENT_TYPES = new Set<string>([
-  ATTACHMENT_ADDED,
-  ATTACHMENT_REMOVED,
-  ATTACHMENT_UPLOAD_LINK_MINTED,
-  ATTACHMENT_UPLOAD_LINK_REDEEMED,
-  ATTACHMENT_UPLOAD_LINK_REVOKED,
-  ATTACHMENT_DOWNLOAD_LINK_MINTED,
-  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
-]);
+const FILE_TYPES = new Set<string>(FILE_EVENT_TYPES);
+
+/**
+ * What the walks had not searched when a read stopped after `page`: the walk still open on it, at the
+ * type (and time) it reached, and, when that was the walk over the person's records, the whole walk
+ * over the file events that name them. Empty when the page's walks ran to the end.
+ */
+export function notSearchedOf(page: SubjectReadPage): SubjectNotSearched[] {
+  const open = (page.scans ?? []).find((s) => !s.done);
+  if (!open) return [];
+  const at = { source: open.source, ...(open.reached ? { reached: open.reached } : {}), ...(open.reachedAt ? { reachedAt: open.reachedAt } : {}) };
+  return open.source === 'record-files' ? [at, { source: 'named-files', reached: FILE_EVENT_TYPES[0]! }] : [at];
+}
+
+/** One stop as the package says it to the person and the controller. */
+function notSearchedText(n: SubjectNotSearched): string {
+  if (n.source === 'record-files') {
+    return n.reached
+      ? `File events on your records were not searched from the records of type ${n.reached} on.`
+      : 'File events on your records were not searched.';
+  }
+  const from = n.reached ? FILE_EVENT_TYPES.indexOf(n.reached as (typeof FILE_EVENT_TYPES)[number]) : 0;
+  const first = FILE_EVENT_TYPES[Math.max(from, 0)]!;
+  const rest = FILE_EVENT_TYPES.slice(Math.max(from, 0) + 1);
+  const head = n.reachedAt ? `${first} events recorded after ${n.reachedAt}` : `${first} events`;
+  return (
+    `File events that name you on a record not matched to you were not searched: ${head}` +
+    (rest.length ? `, and all ${rest.join(', ')} events.` : '.')
+  );
+}
 
 /**
  * The people a file event's payload names, where it names them: the file's uploader, a link's minter
@@ -195,7 +221,7 @@ const FILE_EVENT_TYPES = new Set<string>([
  * names no person and is left alone.
  */
 function filePeopleOf(type: string, payload: unknown): { at: Record<string, unknown>; key: string; id: string }[] {
-  if (!FILE_EVENT_TYPES.has(type) || payload === null || typeof payload !== 'object') return [];
+  if (!FILE_TYPES.has(type) || payload === null || typeof payload !== 'object') return [];
   const p = payload as Record<string, unknown>;
   const places: [Record<string, unknown> | undefined, string][] = [
     [p['attachment'] as Record<string, unknown> | undefined, 'createdBy'],
@@ -309,6 +335,7 @@ export async function assembleSubjectAccess(
     storage: SUBJECT_ACCESS_STORAGE,
     recipients: { status: 'not-available', reason: 'the disclosure register is not built' },
     unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS },
+    ...(input.notSearched?.length ? { notSearched: input.notSearched.map((n) => ({ ...n, text: notSearchedText(n) })) } : {}),
   };
   const receipt: SubjectAccessReceipt = {
     subjectId,
@@ -324,6 +351,7 @@ export async function assembleSubjectAccess(
     stores: [],
     unreachedEntities: folded.unreachedEntities,
     hookEntities: folded.hookEntities,
+    ...(input.notSearched?.length ? { notSearched: [...input.notSearched] } : {}),
     recipients: 'not-available',
   };
   return { package: pkg, receipt };
@@ -362,7 +390,7 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
       e.via === 'record'
         ? `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entity.entityType)}</td>` +
           `<td>${cell(e.actor.kind)}</td><td>${e.erased ? '<em>erased</em>' : cell(e.payload)}</td></tr>`
-        : `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entityType)} (not your record)</td>` +
+        : `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entityType)} (a record not matched to you)</td>` +
           `<td>${cell(`you, as ${e.role}`)}</td><td>${cell(e.file)}</td></tr>`,
     )
     .join('');
@@ -388,7 +416,7 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
     pkg.fileEvents.length
       ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th></tr></thead><tbody>${fileRows}</tbody></table>`
       : '<p>No file events beyond those above.</p>'
-  }
+  }${(pkg.notSearched ?? []).map((n) => `<p><strong>Not searched.</strong> ${escapeHtml(n.text)}</p>`).join('')}
 <h2>Categories of data</h2><p>${escapeHtml(pkg.categories.entities.map((c) => `${c.entityType}: ${c.fields.join(', ')}`).join('; ') || 'No records.')}</p>
 <p>Events: ${escapeHtml(pkg.categories.events.join(', ') || 'none')}.</p>
 <h2>Where copies are kept</h2><ul>${storage}</ul>

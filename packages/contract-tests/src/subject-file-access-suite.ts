@@ -3,8 +3,8 @@
  * `subject-access.ts`, sources (a) and (b)), on every adapter:
  *
  * - (a) a file event on one of the person's records that is keyed to someone else, read whole;
- * - (b) a file event naming the person as uploader or minter on a record that is not theirs: the
- *   person's own act, the file's facts and the record's TYPE, never the record's id or its people.
+ * - (b) a file event naming the person as uploader or minter on a record not matched to them (another
+ *   person's, or one whose row is gone or whose entity has no single-column key): the person's own act, the file's facts and the record's TYPE, never the record's id or its people.
  *
  * And the other side of (b): the person whose record it is reads the event as their own, keyed to
  * them, with the uploader's id as the payload recorded it (the package masks it, control-plane-api).

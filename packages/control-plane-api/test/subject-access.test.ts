@@ -252,6 +252,68 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(receipt.fileEvents).toBe(2);
     const html = renderSubjectAccessHtml(pkg);
     expect(html).toContain('<h2>Files</h2>');
-    expect(html).toContain('udoc (not your record)');
+    expect(html).toContain('udoc (a record not matched to you)');
+  });
+});
+
+describe('the subject access package when the walks reach their limit (D-74)', () => {
+  it("returns the package with the person's own data and says in words what the walks did not search", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cp-access-walks-'));
+    // Two rows a walk page, two walk pages a request, two carried pages: all small.
+    const host = new SqliteScopeHost({ dir, subjectScanRows: 2 });
+    const staff = platformActorId.parse(ulid());
+    const colleague = principalId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const who = dataSubjectId.parse(ulid());
+    const other = dataSubjectId.parse(ulid());
+    host.registerModule({
+      manifest: moduleManifest.parse({
+        id: '@test/notes', version: '1.0.0', kernelContract: '^0.0.1', permissions: [],
+        events: { emits: [{ type: 'notes.said', schemaVersion: 1 }], consumes: [] },
+        migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' }, entitlementKey: 'notes',
+        ...manifestEntities(defineEntities({}), {}),
+      }),
+      migrations: [],
+      ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
+        'notes/say': ((ctx, input: { subject: string }) => {
+          ctx.emit({ type: 'notes.said', schemaVersion: 1, entity: { entityType: 'note', entityId: input.subject }, piiClass: 'direct',
+            subjectId: dataSubjectId.parse(input.subject), payload: { said: 'their words' } });
+        }) as OperationHandler<never, unknown>,
+      }),
+    });
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: `walks-${t.toLowerCase()}`, name: 'Walks' });
+      await host.admin.grantEntitlement(staff, t, 'notes');
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'notes' });
+      await host.admin.activateScope(staff, t, s);
+      await (await host.getScope(colleague, t, s)).invoke('notes/say', { subject: who });
+      // Ten files someone else uploaded: more than two walk pages of two rows each.
+      const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown } } } }).runtime(t, s).db;
+      const plant = db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
+        VALUES (?, 'attachment.added', 1, ?, ?, ?, '{"system":"kernel"}', 'file', ?, 'direct', ?, ?)`);
+      for (let i = 0; i < 10; i++) {
+        plant.run(ulid(), `2026-12-01T00:00:0${i}.000Z`, t, s, `f${i}`, other, JSON.stringify({ attachment: { id: ulid(), filename: 'x.pdf', createdBy: other } }));
+      }
+      const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), subjectAccess: { maxPages: 2, walkPages: 2 } });
+      const res = await app.request(`/tenants/${t}/scopes/${s}/subjects/${who}/access`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+        body: JSON.stringify({ reference: 'DSAR-9', requesterVerified: true }),
+      });
+      expect(res.status).toBe(200);
+      const answer = (await res.json()) as { package: SubjectAccessPackage; receipt: SubjectAccessReceipt; html: string };
+      expect(answer.package.events.map((e) => e.payload)).toEqual([{ said: 'their words' }]);
+      expect(answer.package.notSearched).toEqual([
+        {
+          source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z',
+          text: expect.stringContaining('attachment.added events recorded after 2026-12-01T00:00:03.000Z'),
+        },
+      ]);
+      expect(answer.receipt.notSearched).toEqual([{ source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z' }]);
+      expect(answer.html).toContain(answer.package.notSearched[0]!.text);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
