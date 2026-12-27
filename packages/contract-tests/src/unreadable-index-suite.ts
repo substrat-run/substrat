@@ -105,6 +105,15 @@ export function unreadableIndexContractSuite(
       }
     }, 30_000);
 
+    it('leaves a real table out of no walk: one named like an index shadow stays, with its rows', async () => {
+      const s = await scopeWith([`CREATE TABLE app_idx_content (n TEXT)`, `INSERT INTO app_idx_content VALUES ('mine')`, ...STRANDED_INDEX]);
+      const dump = await host.admin.exportScope(staff, t, s);
+      expect(appTables(dump.tables.map((x) => x.name))).toEqual(['app_idx_content', 'rb_notes']);
+      expect(dump.tables.find((x) => x.name === 'app_idx_content')!.rows).toEqual([['mine']]);
+      const copy = await host.snapshotScope(staff, t, s);
+      expect(appTables((await host.admin.listScopeTables(staff, t, copy)).map((x) => x.name))).toEqual(['app_idx_content', 'rb_notes']);
+    }, 30_000);
+
     it('still fails the export of an index whose content table is there but cannot be read through it', async () => {
       // The table is held, so this is not a leftover: a column the index reads was dropped from it.
       const s = await scopeWith([

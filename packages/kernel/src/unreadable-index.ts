@@ -77,7 +77,8 @@ export function unreadableIndexes(
       const module = VIRTUAL_TABLE.exec(t.sql!)![1]!.toLowerCase();
       const name = t.name.toLowerCase();
       leaveOut.add(name);
-      for (const suffix of VIRTUAL_TABLE_SHADOW_SUFFIXES[module] ?? []) leaveOut.add(`${name}_${suffix}`);
+      // An index with external content keeps no `_content` of its own, so that name is a real table's if it is held.
+      for (const suffix of VIRTUAL_TABLE_SHADOW_SUFFIXES[module] ?? []) if (suffix !== 'content') leaveOut.add(`${name}_${suffix}`);
     }
   }
   return { unreadable, leaveOut };
