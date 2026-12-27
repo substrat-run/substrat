@@ -6670,6 +6670,8 @@ export function scopeHostContractSuite(
         expect((await host.admin.openConnection(t1, 'owned', 'planima', undefined, a))?.secret).toEqual({ token: 'a' });
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: b })).map((c) => c.label)).toEqual(['b']);
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: null })).map((c) => c.label)).toEqual(['tenant']);
+        // What a call made for a scope may use, in one read: its own and the tenant's, never another scope's.
+        expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeOrTenant: a })).map((c) => c.label).sort()).toEqual(['a', 'tenant']);
       });
     });
 
