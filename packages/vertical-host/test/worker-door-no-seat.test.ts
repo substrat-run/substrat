@@ -107,8 +107,8 @@ const jar = (res: Response): string =>
     .join('; ');
 
 /** One sign-in round-trip, from the app's login route to its callback, as `who`. */
-async function signIn(app: Hono<{ Bindings: object }>, who: Record<string, unknown>): Promise<Response> {
-  const login = await app.request('https://app.example.test/api/auth/login?returnTo=/board', {}, {}, ctx);
+async function signIn(app: Hono<{ Bindings: object }>, who: Record<string, unknown>, returnTo = '/board'): Promise<Response> {
+  const login = await app.request(`https://app.example.test/api/auth/login?returnTo=${encodeURIComponent(returnTo)}`, {}, {}, ctx);
   const authorize = new URL(login.headers.get('location')!);
   claims = { ...who, nonce: authorize.searchParams.get('nonce') };
   return app.request(
@@ -143,6 +143,14 @@ describe('a sign-in that binds nobody here', () => {
     expect([res.status, res.headers.get('location')]).toEqual([302, '/board']);
   });
 
+  // A claim or invite link is redeemed by the page after the sign-in, so nobody is bound yet at
+  // the callback: the person must get back to that page, which is how an installer with another
+  // address claims the seat at all.
+  it.each(['/?claim=s3cret', '/?invite=s3cret'])('a sign-in made to redeem a link (%s) returns to its page', async (returnTo) => {
+    const res = await signIn(served(), elsewhere, returnTo);
+    expect([res.status, res.headers.get('location')]).toEqual([302, returnTo]);
+  });
+
   it('an app that handles it itself opts out, and the callback returns to its page', async () => {
     const res = await signIn(served({ noAccessPage: false }), elsewhere);
     expect([res.status, res.headers.get('location')]).toEqual([302, '/board']);
@@ -154,7 +162,7 @@ describe('a sign-in that binds nobody here', () => {
     [
       'with unbound',
       { unbound: true as const },
-      { status: 'no-access', principal: null, display: 'Ann Team', email: 'ann@team.example', ownerSeatUnclaimed: true, ownerAddressReserved: true },
+      { status: 'no-access', principal: null, display: 'Ann Team', email: 'ann@team.example', ownerSeatUnclaimed: true, firstSignInOpen: false, ownerAddressReserved: true },
     ],
   ])('/api/me for that signed-in person, %s', async (_label, opts, answer) => {
     const app = served({ ...opts, noAccessPage: false });

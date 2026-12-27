@@ -1125,6 +1125,12 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   };
 
   /**
+   * The parameters a link's token rides on in the page a sign-in returns to: an owner claim and a
+   * member invite (`ownerClaimPath`, `invitePath`), and `token`, which an app's own link pages use.
+   */
+  const LINK_PARAMS = ['claim', 'invite', 'token'] as const;
+
+  /**
    * The login callback's redirect, or the no-access page in its place (`noAccessPage`). The
    * session the callback just set is resolved the way any later request resolves it, so the
    * owner's claim by address, an invite and open sign-up all bind here first, and only a person
@@ -1134,6 +1140,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    */
   const landing = async (env: E, req: Request, res: Response): Promise<Response> => {
     try {
+      // A sign-in made to redeem a link (`/?claim=`, `/?invite=`) binds nobody until the page it
+      // returns to redeems the token, so it goes back there as before.
+      const back = new URL(res.headers.get('location') ?? '/', req.url);
+      if (LINK_PARAMS.some((name) => back.searchParams.has(name))) return res;
       const set = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
       const fresh = set.map((c) => c.split(';', 1)[0]!).filter((pair) => !pair.endsWith('='));
       if (fresh.length === 0) return res;
@@ -1148,7 +1158,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         {
           display,
           ...(email ? { email } : {}),
-          ...(seat.state === 'unclaimed' ? { seat: seat.addressReserved ? ('reserved' as const) : ('unclaimed' as const) } : {}),
+          ...(seat.state === 'unclaimed'
+            ? { seat: seat.addressReserved ? ('reserved' as const) : seat.firstSignIn?.open ? ('open' as const) : ('unclaimed' as const) }
+            : {}),
           returnTo: returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/',
         },
         set,

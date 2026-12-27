@@ -94,7 +94,10 @@ export function parseSessionState(body: unknown): Exclude<SessionState, { phase:
       const picture = text(b.picture);
       if (email) visitor.email = email;
       if (picture) visitor.picture = picture;
-      if (b.ownerSeatUnclaimed === true) visitor.seat = b.ownerAddressReserved === true ? 'reserved' : 'unclaimed';
+      // An open first-sign-in window is not "claimed from the dashboard": the sign-in failed for its own reason.
+      if (b.ownerSeatUnclaimed === true && (b.ownerAddressReserved === true || b.firstSignInOpen !== true)) {
+        visitor.seat = b.ownerAddressReserved === true ? 'reserved' : 'unclaimed';
+      }
       return { phase: 'no-access', visitor };
     }
   }

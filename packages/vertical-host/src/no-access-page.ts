@@ -16,8 +16,11 @@
 export interface NoAccessPageInput {
   display: string;
   email?: string;
-  /** `reserved`: the unclaimed seat waits for one verified address; `unclaimed`: only a claim link seats it. */
-  seat?: 'reserved' | 'unclaimed';
+  /**
+   * `reserved`: the unclaimed seat waits for one verified address; `open`: a first sign-in still
+   * claims it, with an address the issuer verified; `unclaimed`: only a claim link seats it.
+   */
+  seat?: 'reserved' | 'open' | 'unclaimed';
   /** The page the sign-in began on, already a same-origin path. */
   returnTo: string;
 }
@@ -35,7 +38,9 @@ export function noAccessPage(input: NoAccessPageInput, cookies: readonly string[
   const advice =
     input.seat === 'reserved'
       ? 'This app’s owner seat is reserved for the address this app was installed with. Sign in with the account that has that address.'
-      : input.seat === 'unclaimed'
+      : input.seat === 'open'
+        ? 'This app has no owner yet, and a first sign-in claims it only with an address the sign-in service has verified. Verify this address there, or sign in with an account whose address is verified.'
+        : input.seat === 'unclaimed'
         ? 'This app has no owner yet. Its owner claims it by opening it from the dashboard.'
         : 'Ask the app’s owner to invite this address, or use another account.';
   const body = `<!doctype html>

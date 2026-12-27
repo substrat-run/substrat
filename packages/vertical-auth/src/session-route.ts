@@ -38,7 +38,8 @@
  *     `email` are their own, as above, and say nothing of the tenant a 401 did not.
  * `needs-setup` keeps its place before both for a visitor with no session. A signed-in person on an
  * unclaimed seat — one whose issuer verified another address than the one the seat is reserved
- * for — is `no-access` with `ownerSeatUnclaimed: true` (and `ownerAddressReserved` as above):
+ * for — is `no-access` with `ownerSeatUnclaimed: true` (and `firstSignInOpen`,
+ * `ownerAddressReserved` as above):
  * answered `needs-setup`, a page took them for signed out and sent them to sign in again, which
  * the issuer's own session answered by signing them straight back in. Without `unbound` the route
  * answers as it always has.
@@ -108,6 +109,8 @@ export interface NoAccessAnswer {
    * claimed rather than asking for an invite. `ownerAddressReserved` as in `needs-setup`.
    */
   ownerSeatUnclaimed?: true;
+  /** With `ownerSeatUnclaimed`, as in `needs-setup`. */
+  firstSignInOpen?: boolean;
   ownerAddressReserved?: true;
 }
 
@@ -157,6 +160,7 @@ export function mountSession<E extends object, N extends { tenantId: TenantId; s
           display,
           ...(email ? { email } : {}),
           ownerSeatUnclaimed: true,
+          firstSignInOpen: seat.firstSignIn?.open ?? false,
           ...(seat.addressReserved ? { ownerAddressReserved: true as const } : {}),
         };
         return c.json({ ...own, ...answer });

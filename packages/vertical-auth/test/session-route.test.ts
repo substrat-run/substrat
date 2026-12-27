@@ -124,6 +124,7 @@ describe('mountSession', () => {
         display: 'Ada Lovelace',
         email: 'ada@example.com',
         ownerSeatUnclaimed: true,
+        firstSignInOpen: false,
         ownerAddressReserved: true,
       });
     });
