@@ -29,6 +29,13 @@ import type {
   ConnectionCheckoutResult,
   ConnectionSyncResult,
   MailInAddress,
+  SourceItemPresignRequest,
+  SourceItemPresignResult,
+  SourceItemProcessRequest,
+  SourceItemProcessResult,
+  SourceUploadRelayRequest,
+  SourceUploadRelayResult,
+  SourceUploadStep,
   OwnConnectionSummary,
   connectionCheckoutRequest,
   z,
@@ -180,6 +187,16 @@ export interface RoutesFacetPlatform<E extends RoutesFacetEnv> {
   requestCheckout(c: C<E>, request: Omit<z.input<typeof connectionCheckoutRequest>, 'tenantId' | 'scopeId'>): Promise<ConnectionCheckoutResult>;
   listConnectLinks(c: C<E>, request: Omit<ConnectLinkListRelayRequest, 'tenantId' | 'scopeId'>): Promise<ConnectLinkListRelayResult>;
   mailInAddress(c: C<E>): Promise<MailInAddress | null>;
+  /** A short-lived read link for a proof the app's operation minted (`presignSourceItem`). */
+  presignSourceItem(c: C<E>, request: Omit<SourceItemPresignRequest, 'tenantId' | 'scopeId'>): Promise<SourceItemPresignResult>;
+  /** A task run on one item at the customer's storage (`processSourceItem`). */
+  processSourceItem(c: C<E>, request: Omit<SourceItemProcessRequest, 'tenantId' | 'scopeId'>): Promise<SourceItemProcessResult>;
+  /** One step of an upload straight to the customer's storage (`uploadSourceItem`): the steps' control calls only, never the file. */
+  uploadSourceItem<S extends SourceUploadStep>(
+    c: C<E>,
+    step: S,
+    request: Omit<SourceUploadRelayRequest<S>, 'tenantId' | 'scopeId'>,
+  ): Promise<SourceUploadRelayResult<S>>;
 }
 
 /** What a routes module is handed in a routes facet. */
@@ -260,7 +277,12 @@ export function routesThrough<E extends RoutesFacetEnv>(options: RoutesThroughOp
     storeCall: (c, storeCall) => call(c, 'storeCall', [storeCall]),
     peerAs: (c, vertical, operation, input, peerOptions) => call(c, 'peerAs', [vertical, operation, input, peerOptions]),
     platform: Object.fromEntries(
-      ROUTES_PLATFORM_CALLS.map((name) => [name, (c: C<E>, input?: unknown) => platformThrough(call, c, name, input)]),
+      ROUTES_PLATFORM_CALLS.map((name) => [
+        name,
+        name === 'uploadSourceItem'
+          ? (c: C<E>, step: string, input?: object) => platformThrough(call, c, name, { ...input, step })
+          : (c: C<E>, input?: unknown) => platformThrough(call, c, name, input),
+      ]),
     ) as unknown as RoutesFacetPlatform<E>,
     caller: async (c) => valueOf(await handle(c.env).caller(facts(c))),
     subject: async (c) => valueOf(await handle(c.env).subject(facts(c))),
