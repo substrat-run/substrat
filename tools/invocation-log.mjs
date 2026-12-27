@@ -53,6 +53,8 @@ import { packageJson } from '../packages/create-substrat/project-files.js';
 /** Where verticals live. The template is not a workspace member, so it is named directly. */
 const ROOTS = ['demos', 'engines', 'apps'];
 const TEMPLATE = 'packages/create-substrat/template';
+/** The blank template (`--template blank`, #4590). */
+const TEMPLATE_BLANK = 'packages/create-substrat/template-blank';
 
 /** A top-level Hono app, however it is typed. */
 const CONSTRUCTS_APP = /^const app = new Hono\b/m;
@@ -107,8 +109,10 @@ function verticals() {
     }
   }
   // The template's package.json is written by create-substrat, so its deployed entry is read there.
-  const template = join(TEMPLATE, deployedEntryOf(TEMPLATE, JSON.parse(packageJson('template')).substrat));
-  if (existsSync(template)) found.push({ dir: TEMPLATE, entry: template });
+  for (const [dir, kind] of [[TEMPLATE, 'sample'], [TEMPLATE_BLANK, 'blank']]) {
+    const template = join(dir, deployedEntryOf(dir, JSON.parse(packageJson('template', kind)).substrat));
+    if (existsSync(template)) found.push({ dir, entry: template });
+  }
   // The builder studio's project entry (#3524), the generic worker every build is laid down with.
   return found;
 }

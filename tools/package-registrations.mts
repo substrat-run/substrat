@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ReplayModule } from '../packages/kernel/dist/index.js';
 import { baseCommit } from './export-schema-diff.mts';
-import { syncTemplate } from './template-sync.mjs';
+import { templates } from './template-sync.mjs';
 
 export type Registration = ReplayModule & { manifest: { id: string } };
 
@@ -67,7 +67,7 @@ export async function registrations(tool: string, { template = true } = {}): Pro
     const mod = (await import(pathToFileURL(dist).href)) as Record<string, unknown>;
     loaded.push({ label: `engines/${name}`, entry: 'src/index.ts', modules: Object.values(mod).filter(isRegistration) });
   }
-  if (template) await load('template', syncTemplate(), TEMPLATE_PERMISSIONS_ENTRY);
+  if (template) for (const t of templates()) await load(t.id === 'sample' ? 'template' : `template-${t.id}`, t.dir, TEMPLATE_PERMISSIONS_ENTRY);
   const isEngine = (label: string): boolean => label.startsWith('engines/');
   const engineModules = new Set(loaded.filter((p) => isEngine(p.label)).flatMap((p) => p.modules.map((m) => m.manifest.id)));
   return loaded.map((p) => ({ ...p, own: isEngine(p.label) ? p.modules : p.modules.filter((m) => !engineModules.has(m.manifest.id)) }));

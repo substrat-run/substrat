@@ -1,0 +1,27 @@
+{
+  "entities": {
+    "note": {
+      "table": "app_notes",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "created_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

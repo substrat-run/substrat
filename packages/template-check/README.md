@@ -21,6 +21,15 @@ owns the `workspace:*` links instead, and the template's sources are copied in.
 TypeScript resolves modules from the importing file's own directory, so a symlink or
 an `include` pointing back at the template would resolve nothing.
 
+## The blank template
+
+`--template blank` (#4590, `packages/create-substrat/template-blank`) is materialized beside the
+sample in `blank/` (gitignored, a program of its own: `tsc -p blank/tsconfig.json`, `tsc -p
+blank/tsconfig.worker.json`, `vitest -c vitest.blank.config.ts`), and `tools/template-sync.mjs`'s
+`templates()` lists both for every tool that reads the template (`lint:entry`, `lint:model`,
+`lint:permissions`, the layer rules, the worker lints, `lint:host-permissions`,
+`lint:invocation-log`, `lint:schedule-sweeper`). A new tool that names the template names the list.
+
 ## The two questions, and which one runs when
 
 | | packages from | asks | runs |

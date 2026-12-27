@@ -70,11 +70,29 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { PACKAGE_MANAGER, TEST_RUNNER, TSCONFIG, VITEST_CONFIG } from '../packages/create-substrat/project-files.js';
+import { BLANK_SHARED, PACKAGE_MANAGER, TEMPLATES, packageJson, TEST_RUNNER, TSCONFIG, VITEST_CONFIG } from '../packages/create-substrat/project-files.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TEMPLATE = join(ROOT, 'packages', 'create-substrat', 'template');
+const TEMPLATE = join(ROOT, 'packages', 'create-substrat', TEMPLATES.sample.dir);
+const TEMPLATE_BLANK = join(ROOT, 'packages', 'create-substrat', TEMPLATES.blank.dir);
 export const CHECK_DIR = join(ROOT, 'packages', 'template-check');
+/** The blank template (`--template blank`, #4590), materialized beside the sample as a third program of the same member. */
+export const BLANK_DIR = join(CHECK_DIR, 'blank');
+
+/**
+ * Every template `npm create substrat` writes, as the tools that read one see it: where its files
+ * are in the repository (`outDir`, where a re-emitted artifact is written back), where the
+ * materialized copy is that `@substrat-run/*` resolves from (`dir`), the name its files are written
+ * for, and the kind `packageJson(name, kind)` is called with. A tool that reads the template reads
+ * this list and loops, so it cannot cover the sample and forget the blank. Syncs both first.
+ */
+export function templates() {
+  syncTemplate();
+  return [
+    { id: 'sample', kind: 'sample', dir: CHECK_DIR, outDir: TEMPLATE, rel: 'packages/create-substrat/template', name: TEMPLATES.sample.name },
+    { id: 'blank', kind: 'blank', dir: BLANK_DIR, outDir: TEMPLATE_BLANK, rel: 'packages/create-substrat/template-blank', name: TEMPLATES.blank.name },
+  ];
+}
 /**
  * The builder studio's project shape: the template's sources with the node dev server a build
  * keeps where a scaffold runs `substrat serve` (`apps/builder/project/README.md`). Compiled here
@@ -129,10 +147,33 @@ export function syncTemplate() {
   // The build's node program: its sources with the node dev server a scaffold no longer has
   // (`src/server.ts`, #3378), less the worker entry and what is typed against it, as a scaffold's.
   writeFileSync(join(BUILDER_DIR, 'tsconfig.json'), builderTsconfig());
+
+  // The blank template: its own sources and tests, the sample's pattern-limit wiring it shares, and the
+  // same three configs, compiled and tested as a program of its own.
+  rmSync(BLANK_DIR, { recursive: true, force: true });
+  for (const [file, bytes] of blankFiles()) {
+    mkdirSync(dirname(join(BLANK_DIR, file)), { recursive: true });
+    writeFileSync(join(BLANK_DIR, file), bytes);
+  }
   assertSameTestRunner();
   assertSamePackageManager();
 
   return CHECK_DIR;
+}
+
+/** What the blank template is made of, by its path in the materialized copy. */
+function blankFiles() {
+  const files = new Map([
+    ...filesUnder(join(TEMPLATE_BLANK, 'src'), 'src/'),
+    ...filesUnder(join(TEMPLATE_BLANK, 'test'), 'test/'),
+    ['tsconfig.worker.json', readFileSync(join(TEMPLATE, 'tsconfig.worker.json'))],
+    ['tsconfig.json', Buffer.from(TSCONFIG)],
+    ['vitest.config.ts', Buffer.from(VITEST_CONFIG)],
+    // What the layer rules read to find the vertical, as a scaffold's own is: the one `create-substrat` writes.
+    ['package.json', Buffer.from(packageJson(TEMPLATES.blank.name, 'blank'))],
+  ]);
+  for (const file of BLANK_SHARED) files.set(file, readFileSync(join(TEMPLATE, file)));
+  return files;
 }
 
 function builderTsconfig() {
@@ -174,6 +215,8 @@ function upToDate() {
     const path = join(CHECK_DIR, file);
     if (existsSync(path)) have.set(file, readFileSync(path));
   }
+  for (const [file, bytes] of blankFiles()) want.set(`blank/${file}`, bytes);
+  for (const [file, bytes] of filesUnder(BLANK_DIR, 'blank/')) have.set(file, bytes);
   if (have.size !== want.size) return false;
   for (const [file, bytes] of want) if (!have.get(file)?.equals(bytes)) return false;
   return true;

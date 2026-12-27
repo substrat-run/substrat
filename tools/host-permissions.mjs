@@ -42,6 +42,8 @@ const ROOT = repoRoot(import.meta.url);
 const ROOTS = ['demos', 'apps'];
 /** Not a workspace member, and its package.json is written by `create-substrat`: named directly. */
 const TEMPLATE = 'packages/create-substrat/template';
+/** The blank template (`--template blank`, #4590): its package.json is written the same way. */
+const TEMPLATE_BLANK = 'packages/create-substrat/template-blank';
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'test', 'tests', '__tests__', '.wrangler', '.builder', 'app', 'web']);
 const HOSTS = new Set(['SqliteScopeHost', 'CloudflareScopeHost']);
 const ALLOW = /host-permissions-allow:\s*(\S.*)$/m;
@@ -136,7 +138,7 @@ function* sources(dir) {
   }
 }
 
-const packages = [...new Set([...ROOTS.flatMap((r) => [...declaringPackages(join(ROOT, r))]), join(ROOT, TEMPLATE)])];
+const packages = [...new Set([...ROOTS.flatMap((r) => [...declaringPackages(join(ROOT, r))]), join(ROOT, TEMPLATE), join(ROOT, TEMPLATE_BLANK)])];
 const offences = [];
 let constructions = 0;
 for (const pkg of packages) {

@@ -53,8 +53,8 @@ import { pathToFileURL } from 'node:url';
 import { repoRoot, toPosix } from './repo-path.mjs';
 import { declaredOwnerGrants } from './reserved-keys.mts';
 import { PermissionsEmitError, renderPermissionsMd, type PermissionsInput } from '../packages/model-emit/src/permissions-md.ts';
-import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
-import { syncTemplate } from './template-sync.mjs';
+import { packageJson } from '../packages/create-substrat/project-files.js';
+import { templates } from './template-sync.mjs';
 
 /** The part of the surface this tool reads itself: the exported events, for the model.json check. */
 interface VerticalModule {
@@ -229,10 +229,11 @@ if (projectDir !== undefined) {
 
   if (verticals.length === 0) cannot(`no package under demos/ or apps/ declares substrat.permissions.`);
 
-  // The scaffold template, read from the package.json `create-substrat` writes for it.
-  const template = 'packages/create-substrat/template';
-  const pkgJson = JSON.parse(packageJson(TEMPLATE_NAME)) as { name: string; substrat: { permissions: string } };
-  verticals.push({ rel: template, dir: syncTemplate(), outDir: join(root, template), entry: pkgJson.substrat.permissions, pkg: pkgJson.name, ownerGrants: [] });
+  // Each scaffold template, read from the package.json `create-substrat` writes for it (the blank one too, #4590).
+  for (const t of templates()) {
+    const pkgJson = JSON.parse(packageJson(t.name, t.kind)) as { name: string; substrat: { permissions: string } };
+    verticals.push({ rel: t.rel, dir: t.dir, outDir: join(root, t.rel), entry: pkgJson.substrat.permissions, pkg: pkgJson.name, ownerGrants: [] });
+  }
 }
 
 const drifted: string[] = [];

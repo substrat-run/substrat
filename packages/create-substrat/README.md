@@ -5,6 +5,7 @@ Scaffold a [Substrat](https://substrat.net) app.
 ```sh
 npm create substrat <dir>
 npm create substrat .        # scaffold into the current directory
+npm create substrat <dir> -- --template blank   # no sample app (see below)
 ```
 
 **Full documentation: https://substrat.net/reference/create-substrat**
@@ -32,6 +33,18 @@ cd <dir> && pnpm install
 #   Claude Code:       /substrat
 #   Cursor / opencode: the new-vertical command
 ```
+
+## A blank start
+
+`--template blank` writes the same project without the sample: one module named after the app, one
+permission (`app:use`), one role (`owner`), one entity (`note`) with its table, two operations and a
+scenario, and no engine. It is the sample less the sample, not a second flavour: the instruction layer
+(`AGENTS.md`, the playbook, the editor commands) is the same copy, and still speaks of the sample's
+bike shop as its worked example, which a blank project does not carry. It passes the three gates a
+scaffold ships with, and a PR to this repository is held to the same checks for both: compiled and
+tested against the workspace (`packages/template-check`), `lint:entry`, `lint:model`,
+`lint:permissions` and the layer rules. A change to `template/` that the blank also reads
+(`test/setup.ts`, `test/sql-limits.test.ts`, `tsconfig.worker.json`) reaches both.
 
 ## Don't add `zod`
 

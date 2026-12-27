@@ -17,7 +17,7 @@ import {
   loadConfig,
   formatViolations,
 } from '../packages/boundary-lint/dist/index.js';
-import { syncTemplate } from './template-sync.mjs';
+import { BLANK_DIR, syncTemplate } from './template-sync.mjs';
 import { repoRoot } from './repo-path.mjs';
 
 const root = repoRoot(import.meta.url);
@@ -70,6 +70,10 @@ if (engines.length === 0) {
 }
 
 report('create-substrat template', lint(templateRoot), 'packages/create-substrat/template');
+
+// The blank template (`--template blank`, #4590), linted as its own standalone vertical the same way.
+// It composes no engine, so nothing here says it resolved; what says it scanned is its own files.
+report('create-substrat blank template', lint(BLANK_DIR), 'packages/create-substrat/template-blank');
 
 if (failed) process.exit(1);
 console.log(
