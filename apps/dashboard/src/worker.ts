@@ -42,6 +42,7 @@ import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanc
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type OutsideClientsView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
@@ -5455,6 +5456,8 @@ async function retryAppIn(
   const appRow = await appByScopeId(dash, failedScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
+  // A deletion that did not finish is finished by Delete: a retry would tear the app down and install a new one.
+  if (appRow.provision_result === DELETE_UNFINISHED) throw new HTTPException(409, { message: 'this app is being deleted: press Delete to finish it' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Retry normally tears down the old scope. A CLI install may have finished it
   // since the page loaded, even if nobody has refreshed the Apps list yet.
