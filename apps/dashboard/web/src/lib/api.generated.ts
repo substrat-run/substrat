@@ -780,6 +780,13 @@ export interface DashboardClient {
   connectGithub(): Promise<{ url: string }>;
 
   /**
+   * Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names
+   *
+   * `GET /integrations/{provider}/connections/{connectionId}/folders` — `dashboard/connection-folders`
+   */
+  connectionFolders(input: { provider: string; connectionId: string }): Promise<{ offered: boolean; folders: ({ scopeId: string; name: string; mode: string; setAt: string | null; boundAt: string })[]; elsewhere: number; beyond: number }>;
+
+  /**
    * The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with
    *
    * `GET /integrations/connections/{connectionId}/shares` — `dashboard/connection-shares`
@@ -1435,7 +1442,7 @@ export interface DashboardClient {
    *
    * `GET /integrations` — `dashboard/list-team-integrations`
    */
-  listTeamIntegrations(): Promise<{ providers: ({ provider: string; name: string; description: string; monogram: string; fields: { key: string; label: string; secret: boolean; placeholder?: string; optional?: boolean; toggle?: boolean; choices?: { value: string; label: string; hint?: string; heldWhen?: string[] }[]; showWhen?: { field: string; values: string[] }; requiredWhen?: string[]; input?: "date"; file?: { accept: string } }[]; connectFlow: "redirect" | null; multiAccount: boolean; sendsMail: boolean; takesPayments: boolean; connections: ({ id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null; lapsed: boolean; vertical: string; apps: ({ scopeId: string; name: string; hostname: string | null })[]; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[] })[]; connectTargets: { scopeId: string; name: string; vertical: string; connected: boolean }[] })[]; syncCheckFailed?: boolean }>;
+  listTeamIntegrations(): Promise<{ providers: ({ provider: string; name: string; description: string; monogram: string; fields: { key: string; label: string; secret: boolean; placeholder?: string; optional?: boolean; toggle?: boolean; choices?: { value: string; label: string; hint?: string; heldWhen?: string[] }[]; showWhen?: { field: string; values: string[] }; requiredWhen?: string[]; input?: "date"; file?: { accept: string } }[]; connectFlow: "redirect" | null; multiAccount: boolean; sendsMail: boolean; takesPayments: boolean; connections: ({ id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null; lapsed: boolean; vertical: string; apps: ({ scopeId: string; name: string; hostname: string | null })[]; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[] })[]; connectTargets: { scopeId: string; name: string; vertical: string; connected: boolean }[]; takesUploads?: boolean })[]; syncCheckFailed?: boolean }>;
 
   /**
    * One page of this team's events across all its apps from the event lake, newest first. `since` is required, and the window from it may span at most 31 days, ending at `until` or the platform's clock, whichever is earlier: a read without `until` should ask for a little under 31 days, or pin `until` while paging
@@ -1988,6 +1995,8 @@ export const reads = {
   appTraceSampling: read("dashboard/app-trace-sampling", "appTraceSampling"),
   /** Lifecycle move volumes for this team's installed apps */
   businessVolumes: read("dashboard/business-volumes", "businessVolumes"),
+  /** Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names */
+  connectionFolders: read("dashboard/connection-folders", "connectionFolders"),
   /** The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with */
   connectionShares: read("dashboard/connection-shares", "connectionShares"),
   /** Connector calls for this team on Pulse's time axis */
@@ -2321,6 +2330,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}`, "POST", omit(input, ["scopeId","provider"]), undefined),
     connectGithub: () =>
       send("/github/connect", "POST", undefined, undefined),
+    connectionFolders: (input: Args) =>
+      send(`/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/folders`, "GET", undefined, omit(input, ["provider","connectionId"])),
     connectionShares: (input: Args) =>
       send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/shares`, "GET", undefined, omit(input, ["connectionId"])),
     connectorCalls: (input: Args) =>

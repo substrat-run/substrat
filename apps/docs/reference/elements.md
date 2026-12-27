@@ -21,6 +21,44 @@ This page is the reference. [Building screens](/elements/) is where to start, wi
 [framework use](/elements/frameworks), [theming](/elements/theming) and
 [Web Awesome's controls](/elements/web-awesome).
 
+## `<sub-app-shell>`
+
+The frame of an app: a header with the app's name and [`<sub-user-menu>`](#sub-user-menu), the
+navigation, and the page. Built on Web Awesome's `wa-page`, which owns the layout and the drawer.
+Import `@substrat-run/elements/app-shell`: the shell is not part of the package root, because
+`wa-page` and `wa-drawer` come with it and the root import cannot be tree-shaken.
+
+```html
+<sub-app-shell brand="Orders" id="shell">
+  <h1>Items</h1>
+</sub-app-shell>
+<script type="module">
+  document.getElementById('shell').items = [
+    { id: 'items', label: 'Items', href: '#/items' },
+    { id: 'people', label: 'People', href: '#/people', group: 'Admin' },
+  ];
+</script>
+```
+
+- `items` (a property) is the navigation: `id`, `label`, `href` (a hash, a path, an http(s), mail or phone address; any other, such as `javascript:`, is drawn without a link) and an optional `group` that lists
+  items under a heading. `layout` is `side` (a sidebar, the default) or `top` (the items in the
+  header). Below `mobile-breakpoint` (`768px`) either becomes a menu button that opens the items in
+  a drawer.
+- The current item is the one whose `href` is the page's location (the hash a router writes, else
+  the path), or the nearest one it sits under: `#/items/42` is in `#/items`. `current` names it
+  instead. It carries `aria-current="page"`.
+- Slots, each with a default: the page (inside `<main>`), `brand`, `actions` (beside the user menu)
+  and `user-menu` (default `<sub-user-menu show="name">`; slot an empty `<span>` to draw none).
+- `sub-navigate` is sent when an item is chosen, with `detail.item`; the link still goes.
+- **Keyboard and screen reader.** The header, the navigation (named) and the page are landmarks. The first Tab stop is a link past the header to the page. The
+  menu button says what it does, and its drawer closes on Escape; choosing an item closes it and
+  puts focus on the page.
+- **Words.** "Main" (the navigation's name), "Open menu", "Close menu" and "Skip to content" are
+  `labels`, a partial `AppShellLabels`, resolved like the user menu's. `registerAppShellLabels('sv',
+  {…})` registers them for a language.
+- `currentItem`, `groupItems`, `placementOf` and `safeHref` are its logic with no DOM, and
+  `import '@substrat-run/elements/app-shell-model'` imports no element, only the shared link rule. Neither is exported from the package root.
+
 ## `<sub-user-menu>`
 
 <ElementDemo name="user-menu" />
@@ -985,6 +1023,8 @@ import '@substrat-run/elements/user-menu';
 |---|---|
 | `/assistant` | `<sub-assistant>` |
 | `/assistant-model` | `AssistantModel` and its helpers, with no element |
+| `/app-shell` | `<sub-app-shell>`, and the `<sub-user-menu>` and `<sub-avatar>` it draws |
+| `/app-shell-model` | The shell's navigation helpers (`currentItem`, `groupItems`, `placementOf`) and the link rule (`safeHref`), with no element |
 | `/avatar` | `<sub-avatar>` |
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |

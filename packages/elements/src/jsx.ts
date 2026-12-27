@@ -26,6 +26,7 @@ import type { LitElement } from 'lit';
  */
 export type SubstratElementModules = [
   typeof import('./activity.js'),
+  typeof import('./app-shell.js'),
   typeof import('./assistant.js'),
   typeof import('./attachments.js'),
   typeof import('./auth-gate.js'),

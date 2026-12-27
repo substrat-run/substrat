@@ -213,6 +213,8 @@ import {
   environmentRecordedConnectorIn,
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
+  nextDependentErasureAt,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_LIST_SQL,
   OWED_ERASURES_DDL,
@@ -515,6 +517,7 @@ import {
 import {
   clearSwitchOwedIn,
   forgetSwitchesIn,
+  claimDependentErasureIn,
   holdDependentErasuresIn,
   recordDependentErasuresIn,
   restoreSwitchRecordIn,
@@ -9025,13 +9028,17 @@ export class ControlPlaneDO extends DurableObject {
    */
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntryInput): void | Promise<void> {
     if (outcomes.length === 0) return;
+    // K-69: an outcome still owed arms the tenant's `erasures` item at its next try, once the ledger has it.
+    const owedAt = outcomes.filter((o) => o.outcome === 'outstanding').map((o) => nextDependentErasureAt(audit.at, o.attempts)).sort()[0];
     if (this.switchesCutOver(tenantId)) {
-      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } }).then(() => undefined);
+      return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } })
+        .then(() => { if (owedAt) this.armOwedErasures(tenantId, owedAt); });
     }
     this.writeAndAudit(() => {
       recordDependentErasuresIn(this.switchStore(), tenantId, subjectId, outcomes, audit.at);
       return true;
     }, audit);
+    if (owedAt) this.armOwedErasures(tenantId, owedAt);
   }
 
   /**
@@ -9040,21 +9047,46 @@ export class ControlPlaneDO extends DurableObject {
    */
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): void | Promise<void> {
     const now = new Date().toISOString();
+    // K-69: the request asks each door itself straight after; the item is armed for the try after that, so a
+    // request that dies before its outcomes are kept is retried from the tenant's alarm, not only the pass.
+    const retryAt = nextDependentErasureAt(now, 1);
     if (this.switchesCutOver(tenantId)) {
-      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now }).then(() => undefined);
+      return this.switchFirst(tenantId, { kind: 'holdErasures', subjectId, dependents: [...dependents], now })
+        .then(() => this.armOwedErasures(tenantId, retryAt));
     }
     holdDependentErasuresIn(this.switchStore(), tenantId, subjectId, dependents, now);
+    this.armOwedErasures(tenantId, retryAt);
   }
 
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's: from this copy. */
-  dueDependentErasures(now: string, limit: number): OwedDependentErasure[] {
-    return this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit).toArray().map((r) => ({
+  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, the whole fleet's or one tenant's: from this copy. */
+  dueDependentErasures(now: string, limit: number, tenantId?: string): OwedDependentErasure[] {
+    const rows = tenantId === undefined
+      ? this.sql.exec(DEPENDENT_ERASURE_DUE_SQL, now, limit)
+      : this.sql.exec(DEPENDENT_ERASURE_DUE_OF_SQL, tenantId, now, limit);
+    return rows.toArray().map((r) => ({
       tenantId: r.tenant_id as OwedDependentErasure['tenantId'],
       subjectId: r.subject_id as string,
       scopeId: r.scope_id as OwedDependentErasure['scopeId'],
       vertical: r.vertical as string,
       attempts: r.attempts as number,
+      nextAt: r.next_at as string,
     }));
+  }
+
+  /**
+   * K-63 with K-69: claim a due owed dependent erasure for one try, where the tenant's ledger is written: its
+   * own object once cut over (an object that predates the claim answers none, and the claim throws, leaving
+   * the row for a later run), this directory otherwise.
+   */
+  claimDependentErasure(tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): boolean | Promise<boolean> {
+    if (this.switchesCutOver(tenantId)) {
+      return this.directoryCutover!.tupleWrite<SwitchOpResult>(tenantId, { kind: 'switch', op: { kind: 'claimErasure', subjectId, scopeId, readNextAt, until } })
+        .then((r) => {
+          if (typeof r?.claimed !== 'boolean') throw new Error(`tenant object did not claim a dependent erasure for ${tenantId}: it predates the claim`);
+          return r.claimed;
+        });
+    }
+    return claimDependentErasureIn(this.switchStore(), tenantId, subjectId, scopeId, readNextAt, until);
   }
 
   /**
