@@ -63,14 +63,14 @@ describe('what the reading means and does not', () => {
   });
 
   it("names the apps a module's peers name, and a protocol capability no contract as written stands for", () => {
-    const current = { modules: [{ peers: ['todo', 'crm'] }, { peers: ['todo'] }], requires: ['oidc-issuer', 'scrive'], platformContracts: {} };
+    const current = { modules: [{ peerApps: ['todo', 'crm'] }, { peerApps: ['todo'] }], requires: ['oidc-issuer', 'scrive'], platformContracts: {} };
     expect(oldSpellingsOf(current)).toEqual([
       { spelling: 'peers', detail: "'todo', 'crm'" },
       { spelling: 'capabilities', detail: "'oidc-issuer' in requires" },
     ]);
     expect(oldSpellingsUnreadOf(current)).toEqual([]);
     // The same capability written as the contract, and modules naming no peer: nothing.
-    expect(oldSpellingsOf({ modules: [{ peers: [] }], provides: ['oidc-issuer'], platformContracts: { offers: ['@substrat/oidc-issuer@1'] } })).toEqual([]);
+    expect(oldSpellingsOf({ modules: [{ peerApps: [] }], provides: ['oidc-issuer'], platformContracts: { offers: ['@substrat/oidc-issuer@1'] } })).toEqual([]);
   });
 
   it('says, per version, what a CLI from before the record did not send, and covers everything else', () => {

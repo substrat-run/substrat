@@ -200,8 +200,8 @@ export interface OldSpellingInput {
         readonly delegations?: readonly { readonly actor?: string | undefined; readonly contract?: string | undefined }[] | undefined;
       }
     | undefined;
-  /** Each module's `peers`, by app (`deployModuleDeclaration.peers`); a module without the field is from an older CLI. */
-  readonly modules?: readonly { readonly peers?: readonly string[] | undefined }[] | undefined;
+  /** Each module's `peers`, by app (`deployModuleDeclaration.peerApps`); a module without the field is from an older CLI. */
+  readonly modules?: readonly { readonly peerApps?: readonly string[] | undefined }[] | undefined;
   /** The capabilities that run, with the platform protocol contracts folded in. */
   readonly provides?: readonly string[] | undefined;
   readonly requires?: readonly string[] | undefined;
@@ -245,13 +245,13 @@ function protocolCapabilitiesWrittenOld(capabilities: readonly string[] | undefi
 
 /**
  * Which of the spellings {@link oldSpellingsOf} reads a stored manifest cannot answer for, because the CLI
- * that pushed it did not record them: `peers` when a module carries no `peers` field (or no module list was
+ * that pushed it did not record them: `peers` when a module carries no `peerApps` field (or no module list was
  * sent), `capabilities` when a protocol capability runs and the contracts as written were not sent. Empty
  * for a version a current CLI pushed.
  */
 export function oldSpellingsUnreadOf(manifest: OldSpellingInput): ('peers' | 'capabilities')[] {
   const unread: ('peers' | 'capabilities')[] = [];
-  if (!manifest.modules || manifest.modules.some((m) => m.peers === undefined)) unread.push('peers');
+  if (!manifest.modules || manifest.modules.some((m) => m.peerApps === undefined)) unread.push('peers');
   const protocol = [...(manifest.provides ?? []), ...(manifest.requires ?? [])].some((c) => PROTOCOL_CAPABILITIES.has(c));
   if (protocol && !manifest.platformContracts) unread.push('capabilities');
   return unread;
@@ -282,7 +282,7 @@ export function oldSpellingsOf(manifest: OldSpellingInput): OldSpelling[] {
   }
   const actors = [...new Set((manifest.registry?.delegations ?? []).flatMap((d) => (d.actor ? [d.actor] : [])))];
   if (actors.length > 0) found.push({ spelling: 'delegations', detail: actors.map((a) => `'${a}'`).join(', ') });
-  const peers = [...new Set((manifest.modules ?? []).flatMap((m) => m.peers ?? []))];
+  const peers = [...new Set((manifest.modules ?? []).flatMap((m) => m.peerApps ?? []))];
   if (peers.length > 0) found.push({ spelling: 'peers', detail: peers.map((a) => `'${a}'`).join(', ') });
   if (manifest.platformContracts) {
     const old = [

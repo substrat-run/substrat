@@ -34,7 +34,7 @@ describe('the wording', () => {
     expect(refusal).toContain('events.uses');
     expect(oldSpellingRefusal({})).toBeNull();
     // A module's peers and a protocol capability are read and named, never refused by the switch.
-    expect(oldSpellingRefusal({ modules: [{ peers: ['todo'] }], requires: ['oidc-issuer'], platformContracts: {} })).toBeNull();
+    expect(oldSpellingRefusal({ modules: [{ peerApps: ['todo'] }], requires: ['oidc-issuer'], platformContracts: {} })).toBeNull();
   });
 
   it('suggests no dependency for a people master no call names, and says why, as the CLI does', () => {
@@ -139,13 +139,13 @@ describe('the read', () => {
     });
   const mod = (extra: object) => ({ id: '@acme/desk', permissions: [], ...extra });
   const manifests: Record<string, string> = {
-    old: stored({ calls: ['todo'], people: { master: 'todo' }, modules: [mod({ peers: [] })] }),
+    old: stored({ calls: ['todo'], people: { master: 'todo' }, modules: [mod({ peerApps: [] })] }),
     clean: stored({
-      calls: ['todo'], dependencies: [{ app: 'todo' }], modules: [mod({ peers: [] })],
+      calls: ['todo'], dependencies: [{ app: 'todo' }], modules: [mod({ peerApps: [] })],
       requires: ['oidc-issuer'], platformContracts: { uses: ['@substrat/oidc-issuer@1'] },
     }),
     // The serving side's peers and a capability still written the old way, from a current CLI.
-    serving: stored({ modules: [mod({ peers: ['todo'] })], requires: ['oidc-issuer'], platformContracts: {} }),
+    serving: stored({ modules: [mod({ peerApps: ['todo'] })], requires: ['oidc-issuer'], platformContracts: {} }),
     // A CLI from before the record: neither can be told for it.
     legacy: stored({ modules: [mod({})], requires: ['oidc-issuer'] }),
   };

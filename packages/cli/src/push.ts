@@ -811,7 +811,7 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
       })),
       // D-89 (Q5): the apps the module names in `peers`, by slug, so the read of the old spellings can see
       // them. Sent on every module, empty when it names none: an absent field is what marks an older CLI.
-      peers: [...new Set((manifest.peers ?? []).map((p) => p.vertical))],
+      peerApps: [...new Set((manifest.peers ?? []).map((p) => p.vertical))],
     })),
     envSpec: spec,
     // #1232: the same import that yields the permission surface already holds every

@@ -129,8 +129,8 @@ it('push records the apps each module names in peers, and the platform contracts
     ] };`,
   );
   expect(result.status, result.stderr).toBe(0);
-  const manifest = result.manifests[0] as { modules: { id: string; peers?: unknown }[]; requires?: unknown; platformContracts?: unknown };
-  expect(manifest.modules.map((m) => [m.id, m.peers])).toEqual([['@acme/board', ['todo']], ['@acme/tags', []]]);
+  const manifest = result.manifests[0] as { modules: { id: string; peerApps?: unknown }[]; requires?: unknown; platformContracts?: unknown };
+  expect(manifest.modules.map((m) => [m.id, m.peerApps])).toEqual([['@acme/board', ['todo']], ['@acme/tags', []]]);
   expect(manifest.requires).toEqual(['oidc-issuer']);
   expect(manifest.platformContracts).toEqual({ uses: ['@substrat/oidc-issuer@1'] });
 });

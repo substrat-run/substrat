@@ -1897,13 +1897,13 @@ export const deployModuleDeclaration = z.object({
    */
   offers: z.array(offerSpec).optional(),
   /**
-   * D-89 (Q5): the apps the module names in its `peers`, slugs only, so the read of which running versions
+   * D-89 (Q5): the apps the module names in its `peers`, slugs only (a field of its own name, since a module manifest's `peers` holds objects), so the read of which running versions
    * still write a spelling the one dependency replaces (`oldSpellingsOf`) can see them: a deploy manifest
    * carries no `peers` of its own. Nothing is admitted or seated from it; the scope host reads `peers` from
    * the modules it registers, as before. A current CLI sends it on every module, empty when the module names
    * no peer; absent means a CLI that predates it, and the read says it cannot tell for that version.
    */
-  peers: z.array(verticalSlug).optional(),
+  peerApps: z.array(verticalSlug).optional(),
 });
 export type DeployModuleDeclaration = z.infer<typeof deployModuleDeclaration>;
 
