@@ -5,8 +5,9 @@ import {
 } from '@substrat-run/contracts';
 import { bindingRefusesRanges, clusterAddressesOfEnv, nodeAddressesIncomplete, REGION_EGRESS_ON, type EgressEnv } from './region-egress.js';
 import { answerProblem } from './worker.js';
+import { regionBuild, type BuildEnv } from './region-build.js';
 
-export interface DirectoryEnv {
+export interface DirectoryEnv extends BuildEnv {
   REGION_ID?: string;
   REGION_PLATFORM_SECRET?: string;
   /** Bound on celld. Without it (workerd) the snapshot lives in the publisher's own storage and is read from there. */
@@ -113,7 +114,7 @@ export async function regionHealth(request: Request, env: DirectoryEnv & EgressE
   // A node whose egress is on and whose network does not refuse every range that must stay shut, its own region's nodes
   // included, answers no app call: it is not ready either, and says why (`bindingRefusesRanges` is what the egress asks).
   const state = typeof snapshot === 'string' ? snapshot : nodeAddressesIncomplete(env) ? 'incomplete' : await egressClosed(env) ? 'egress-closed' : 'ready';
-  const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+  const reply = await new EncryptJWT({ state, build: await regionBuild(env) }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
   return new Response(reply, { headers: { 'cache-control': 'no-store' } });
 }
