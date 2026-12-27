@@ -198,6 +198,9 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
   // The run that holds the calls evicted between any two steps of its last stage: nobody releases the
   // hold, which the source ends at its bound, so the held write runs once, where the scope is served
   // then. The scope's next wake continues the move, and a rollback brings every write back.
+  // Decided by order, not by time: the hold is far longer than any step, and the test ends it itself
+  // where the bound would, after the eviction (and, in the first attempt, before its late write), so a
+  // slow runner cannot land a held write before the seal and turn the eviction into a refused seal.
   it.each(crashPoints)('with its calls held, loses and doubles nothing when its run is evicted %s, and rolls back whole', async (_label, step, recorded) => {
     const { t, s } = await existingScope();
     const from = side(e.OBJECT_SCOPE, s);
@@ -217,25 +220,36 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
       },
       async holdCalls(id, ms) {
         const out = await from.holdCalls!(id, ms);
+        if (out.held) holdId = id;
         held.push(touch(t, s, 'a').then(() => 'applied'));
         return out;
       },
       async wipeCarried(scope, stamp, away, opts) {
-        if (seals++ === 0) await touch(t, s, 'late');
+        if (seals++ === 0) {
+          await endHold();
+          await touch(t, s, 'late');
+        }
         return from.wipeCarried(scope, stamp, away, opts);
       },
+    };
+    let holdId: string | null = null;
+    // Where the source's bound would end the hold: the held write then goes on.
+    const endHold = async () => {
+      if (holdId !== null) await from.releaseCalls!(holdId);
+      holdId = null;
     };
     // Evicted only in the attempt that holds: the first is copied again once its write lands.
     const run = evictedAfter(busy, side(e.SCOPE, s), (c) => attempts >= 2 && step(c), recorded);
     let copy: FacetMoveCopyProgress | undefined;
     await expect(
       copyAndSeal({
-        scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', maxBytes: 512, loadPieceRows: 3, holdCallsMs: 300,
+        scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', maxBytes: 512, loadPieceRows: 3, holdCallsMs: 5_000,
         beforeAttempt: async () => void attempts++,
         onProgress: run.record((p) => (copy = p)),
       }),
     ).rejects.toThrow('evicted');
     expect(run.state.reached).toBe(true);
+    await endHold();
 
     // a 3 (and once more while held, if the hold began), b 1, late 1, c 1, d 1.
     expect(await Promise.all(held)).toEqual(held.map(() => 'applied'));
