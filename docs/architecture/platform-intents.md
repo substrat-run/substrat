@@ -327,7 +327,10 @@ Five additions to the general mechanism, each usable by later kinds:
   that, mail with `clearOnSettle` (a link or a code) that names no `expiresAt`, and mail from a tenant's own
   address keep the ten attempts. A mail with `expiresAt` (#5488, at most 48 hours ahead, judged by
   `requestEmail`) waits for the quota as any mail does, and is refused (`email.refused`) once that time has
-  passed, whatever kept it, so a link or code is never sent late.
+  passed, whatever kept it, so a link or code is never sent late. The time is read when the row is picked up and again right before the
+  send. The link or code stays in the waiting request until the mail is sent or the time passes, and a settle
+  clears it either way. The platform must be on this version before an app sets the field: an older one refuses
+  the whole mail as invalid, for good.
 - **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
   control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
   and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the

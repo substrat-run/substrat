@@ -93,7 +93,8 @@ export const sendEmailRequest = z
      * whatever kept it. Without it nothing changes: a link or code mail keeps its ten attempts, about three hours.
      * `requestEmail` refuses an instant that has passed or is more than `EMAIL_VALIDITY_MAX_MS` ahead.
      *
-     * A platform older than this field refuses the whole mail as invalid: set it once the platform you run on has it.
+     * The link or code stays in the waiting request until the mail is sent or this time passes; a settle clears it either way.
+     * A platform older than this field refuses the whole mail as invalid, for good: set it once the platform you run on has it.
      */
     expiresAt: instant.optional(),
     /** Fields beyond the message that a settle clears as well. Only with `clearOnSettle`. */

@@ -170,12 +170,16 @@ describe('send-email as a transactional platform intent (#2102)', () => {
 
     const sent: Sent[] = [];
     let clock = options.aligned ? new Date() : new Date('2026-10-07T12:00:00.000Z');
+    const hooks: { beforeSend?: () => void } = {};
     const senders = {
       platform: async (): Promise<{ messageId?: string }> => ({ messageId: `cf-${sent.length}` }),
       tenant: async (): Promise<{ messageId?: string }> => ({}),
     };
     const deps: SendEmailDeps = {
-      mayEmail: async (vertical) => vertical === 'mailer',
+      mayEmail: async (vertical) => {
+        hooks.beforeSend?.();
+        return vertical === 'mailer';
+      },
       sendAsPlatform: async (mail) => {
         const out = await senders.platform();
         sent.push({ as: 'platform', to: mail.to });
@@ -233,6 +237,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
       }));
     const intent = async (id: string) => (await host!.listPlatformRequestHistory(t, s)).find((r) => r.id === id)!;
     return {
+      hooks,
       stub,
       t,
       s,
@@ -440,14 +445,21 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     }
     expect(await w.intent(plain)).toMatchObject({ status: 'failed' });
     expect(await w.intent(code)).toMatchObject({ status: 'pending', attempts: 1 });
+    // The link or code stays in the waiting request, which is where the platform reads it from, until it is over.
+    expect(JSON.stringify((await w.intent(code)).payload)).toContain(MAIL.html);
     // The one valid for 15 hours passes while the quota is still spent: given up, not sent.
     w.advance(5 * 3_600_000);
     expect(await w.drain()).toMatchObject({ pending: 1, failed: 1 });
     expect(await w.intent(late)).toMatchObject({ status: 'failed', lastError: expect.stringContaining('only valid until') });
     expect((await w.deliveries()).find((d) => d.request === late)).toMatchObject({ type: EMAIL_REFUSED });
+    // Over by a passed validity: the message is gone from the request, and only who and how it ended stays.
+    expect(JSON.stringify((await w.intent(late)).payload)).not.toContain(MAIL.html);
+    expect(JSON.stringify((await w.intent(late)).payload)).toContain('bo@example.com');
     w.senders.platform = open;
     expect(await w.drain()).toMatchObject({ done: 1 });
     expect(w.sent.map((m) => m.to)).toEqual(['ada@example.com']);
+    // Over by being sent: cleared the same way.
+    expect(JSON.stringify((await w.intent(code)).payload)).not.toContain(MAIL.html);
     expect(calls).toBeGreaterThan(0);
   });
 
@@ -463,6 +475,17 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     expect(await w.drain()).toMatchObject({ failed: 3 });
     expect(w.sent).toEqual([]);
     for (const id of ids) expect(await w.intent(id)).toMatchObject({ status: 'failed', attempts: 1 });
+  });
+
+  it('checks the validity again right before the send: a mail that passes while its checks are awaited is not sent', async () => {
+    const w = await world({ aligned: true });
+    const soon = new Date(w.advance(0).getTime() + 3_600_000).toISOString();
+    const id = await w.stub.invoke<string>('mailer/send', { ...MAIL, clearOnSettle: true, expiresAt: soon });
+    w.hooks.beforeSend = () => w.advance(2 * 3_600_000); // the time passes between picking the row up and the send
+    w.advance(60_000);
+    expect(await w.drain()).toMatchObject({ failed: 1 });
+    expect(w.sent).toEqual([]);
+    expect(await w.intent(id)).toMatchObject({ status: 'failed', lastError: expect.stringContaining('only valid until') });
   });
 
   it('refuses, in the operation, a validity that has passed or is more than 48 hours away; exactly 48 hours is allowed, and none is today\'s mail', async () => {

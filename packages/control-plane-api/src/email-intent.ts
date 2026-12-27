@@ -170,13 +170,17 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
     }
     const sendAsAddress = reach === 'own' ? deps.sendAsOwn! : deps.sendAsTenant;
 
-    // #5488: a mail that says how long it is valid is given up once that has passed, whatever kept it waiting.
-    if (mail.expiresAt !== undefined && now().getTime() >= Date.parse(mail.expiresAt)) {
-      return over(request, EMAIL_REFUSED, about, sender, attempts, {
-        error: `not sent: it was only valid until ${mail.expiresAt}, which has passed`,
-        failure: { origin: 'platform', code: 'precondition_failed', permission: null },
-      });
-    }
+    // #5488: a mail that says how long it is valid is given up once that has passed, whatever kept it waiting. Asked
+    // when the row is picked up and again right before the send, since the checks between them are awaited.
+    const lapsed = () =>
+      mail.expiresAt === undefined || now().getTime() < Date.parse(mail.expiresAt)
+        ? null
+        : over(request, EMAIL_REFUSED, about, sender, attempts, {
+            error: `not sent: it was only valid until ${mail.expiresAt}, which has passed`,
+            failure: { origin: 'platform', code: 'precondition_failed', permission: null },
+          });
+    const expiredAtPickup = lapsed();
+    if (expiredAtPickup) return expiredAtPickup;
     const waitUntil = retryAtOf(request);
     if (waitUntil !== null && waitUntil > now().getTime()) return { status: 'deferred' };
     const key = mail.from === undefined ? 'platform' : `tenant:${mail.from.toLowerCase()}`;
@@ -194,6 +198,9 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
         failure: { origin: 'platform', code: 'permission_denied', permission: null },
       });
     }
+
+    const expiredAtSend = lapsed();
+    if (expiredAtSend) return expiredAtSend;
 
     let sent: EmailSent;
     try {
