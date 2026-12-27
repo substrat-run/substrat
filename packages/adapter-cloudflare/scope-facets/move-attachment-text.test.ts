@@ -308,6 +308,37 @@ describe('attachment text follows the rounds, out of the window', () => {
     expect(await search(e.SCOPE, t, s, 'zebrafish')).toEqual([]);
   });
 
+  it('takes the text again into the next attempt when an erasure owed under the hold ends the capture', async () => {
+    const { t, s, ids } = await scopeWithAttachments();
+    const before = await objectFormText(s);
+    const from = bound(side(e.OBJECT_SCOPE, s));
+    const to = bound(side(e.SCOPE, s));
+    const { calls } = watched(from, to);
+    const hold = from.holdCalls!.bind(from);
+    let holds = 0;
+    from.holdCalls = async (...args) => {
+      const out = await hold(...args);
+      // What a load landing mid-move leaves, run by the source's alarm with the calls held: it ends every capture.
+      if (holds++ === 0) {
+        await runInDurableObject(objectStub(s), async (instance) => {
+          (instance as unknown as { oweErasures(subjects: string[], stage: undefined): void }).oweErasures(['person-x'], undefined);
+          await (instance as unknown as { alarm(): Promise<void> }).alarm();
+        });
+      }
+      return out;
+    };
+    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to, toClass: 'supervised', holdCallsMs: 5_000 });
+    expect(sealed.attempt).toBe(2);
+    // The first attempt's load took the text before its hold; the next one, into a new stage, takes it again.
+    const firstRelease = calls.indexOf('release');
+    expect(calls.slice(0, calls.indexOf('hold'))).toContain('load takes');
+    expect(calls.slice(firstRelease + 1)).toContain('load takes');
+    expect(calls).not.toContain('window takes');
+    await setClass(s, 'supervised');
+    expect(await sideText(e.SCOPE, s)).toEqual(textOf(before.text));
+    expect(await search(e.SCOPE, t, s, 'zebrafish')).toEqual(ids);
+  });
+
   it('takes the text the same way on a rollback, into the object form, its index finding the new text and not the old', async () => {
     const { t, s, ids } = await scopeWithAttachments();
     const fourth = await untextedAttachment(s);
