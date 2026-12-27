@@ -4235,6 +4235,13 @@ export interface HostAdmin {
    */
   servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
   /**
+   * `servingPayersDue` with who pays for each: one pair per tenant of `tenantIds` whose payer a check is due
+   * for, in the payer order `servingPayersDue` answers (the longest unchecked first, one never checked before
+   * any other), so a caller can weigh each payer by its tenants' cost. Reads only, the same rows. An id no
+   * tenant has is left out. Optional: a caller without it walks `servingPayersDue`'s order.
+   */
+  servingPayersDueOf?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<{ tenantId: TenantId; payer: TenantId }[]>;
+  /**
    * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
    * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.

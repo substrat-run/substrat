@@ -1050,6 +1050,7 @@ export interface ControlPlaneStub {
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): Promise<{ tenantId: string; payer: string }[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
@@ -12925,6 +12926,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
         (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
+      servingPayersDueOf: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDueOf(tenantIds, notBefore)).map((r) => ({ tenantId: r.tenantId as TenantId, payer: r.payer as TenantId })),
       recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       setBackgroundPause: async (actor, tenantId, until: string | null) => {
         // D-88: as setServingHold, on the pause's column.
