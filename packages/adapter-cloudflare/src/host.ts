@@ -2714,6 +2714,8 @@ interface ScopeStubRpc {
   wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
   /** Track B: wipe the unserved copy a rollback left in the object form, never one the facet's seal hands the scope to. */
   wipeObjectCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
+  /** Track B: start the timer on a copy left here unserved, which wipes it once the window has passed. */
+  noteKeptCopy(): Promise<void>;
   /** Track B: record a rollback's copy so far, under its claim's token. */
   noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<{ noted: true } | { refused: 'superseded' }>;
   /** Track B: the copy a rollback whose run stopped recorded, for the next rollback to continue. */
@@ -16190,6 +16192,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach. Through
       // a stub of its own, as the claim's release is: `to` may be the one that saw the object reset.
       if (definiteMoveFailure(err)) await this.objectFormStub(scopeId).wipeObjectCopy().catch(() => undefined);
+      // A copy kept for a rollback nothing may run again: its timer starts, and wipes it once the window has
+      // passed with no rollback come back for it. A lost answer here leaves it to the object's next wake.
+      else await this.objectFormStub(scopeId).noteKeptCopy().catch(() => undefined);
       throw err;
     }
   }

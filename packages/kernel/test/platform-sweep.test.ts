@@ -89,6 +89,28 @@ function tally(r: {
   return { deferred: 0, unsupported: { count: 0, scopeIds: [] }, ...r };
 }
 
+
+/**
+ * K-69 (#3540): `host` with a storage gauge that tried every scope a moment ago, so none is due for the intent
+ * drain net's daily canary and the filter leaves what it names.
+ */
+function withFreshGauge(host: ScopeHost) {
+  const admin = host.admin as unknown as Record<string, unknown> & { listScopes: (a: unknown) => Promise<{ id: string; tenantId: string }[]> };
+  return {
+    host: {
+      ...host,
+      admin: {
+        ...admin,
+        listScopeStorageAttempts: async (a: unknown) =>
+          (await admin.listScopes(a)).map((x) => ({ tenantId: x.tenantId, scopeId: x.id, attemptedAt: new Date().toISOString(), error: null })),
+        recordScopeStorage: async () => ({ recorded: 0 }),
+        pruneScopeStorage: async () => 0,
+      },
+    } as unknown as ScopeHost,
+    storageGauge: { read: async () => 0 },
+  };
+}
+
 describe('runPlatformSweep · provision reconcile (#1172)', () => {
   type FakeScope = {
     id: ReturnType<typeof sid>;
@@ -1853,6 +1875,30 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       expect(report.errors).toEqual([]);
     });
 
+    it('drains a scope left to the net once, after its schedules enqueued requests; one that enqueued none is not drained', async () => {
+      const c = redrainCase();
+      const g = withFreshGauge(c.host);
+      const report = await runPlatformSweep(g.host, opts({
+        drainPlatformRequestsFn: c.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: g.storageGauge,
+      }));
+      expect(report.platformRequestNetLeft).toBe(2);
+      // The intent phase drains neither; the schedule phase drains `sending` once, with nothing to skip.
+      expect(c.timeline.filter((e) => e.startsWith('drain:'))).toEqual(['drain:sending']);
+      expect(c.timeline.indexOf('drain:sending')).toBeGreaterThan(c.timeline.indexOf('run:sending'));
+      expect(c.drainOpts).toEqual([{}]);
+      expect(report.platformRequestNetDrainedAfterSchedules).toBe(1);
+      expect(report.errors).toEqual([]);
+
+      // Its deployment does not hold it: named as the intent phase's first drain would name it, never an error.
+      const held = redrainCase({ sending: [new ScopeNotHeld('the scope is not held here')] });
+      const gh = withFreshGauge(held.host);
+      const notHeld = await runPlatformSweep(gh.host, opts({
+        drainPlatformRequestsFn: held.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: gh.storageGauge,
+      }));
+      expect(notHeld.platformRequestNotHeld).toEqual([{ tenantId: T, scopeId: held.sending }]);
+      expect(notHeld.errors.filter((e) => e.kind === 'platform-request')).toEqual([]);
+    });
+
     it('a pass whose schedules enqueue nothing drains each scope once, and reports no count (the twin)', async () => {
       const c = redrainCase({}, 0);
       const report = await runPlatformSweep(c.host, opts({ drainPlatformRequestsFn: c.drainPlatformRequestsFn }));
@@ -2772,6 +2818,26 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(await marked({ forkedFrom: sid(), expiresAt })).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
     expect(await marked({ forkedFrom: sid(), expiresAt: null })).toEqual([{ tenantId: T, scopeId: scope }]);
     expect(await marked({ forkedFrom: null, expiresAt })).toEqual([{ tenantId: T, scopeId: scope }]);
+  });
+
+  it('a scope left to the intent net that its deployment does not hold is still named, by the lake phase (#4140)', async () => {
+    const scope = sid();
+    const expiresAt = '2027-01-01T00:00:00.000Z';
+    const h = eventHost(scope, () => { throw new ScopeNotHeld('the scope is not held here'); }, { forkedFrom: sid(), expiresAt });
+    let asked = 0;
+    const g = withFreshGauge(h.host);
+    const report = await runPlatformSweep(g.host, {
+      actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, storageGauge: g.storageGauge,
+      drainPlatformRequestsFn: async () => {
+        asked += 1;
+        throw new ScopeNotHeld('the scope is not held here');
+      },
+      platformRequestsLeftToNet: () => true,
+    });
+    // The intent phase never asked it, so it names nothing; the lake phase, which visits every scope, does.
+    expect(asked).toBe(0);
+    expect(report.platformRequestNotHeld).toBeUndefined();
+    expect(report.eventDrain!.notHeld).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
   });
 
   it('a held scope that fails for another reason is still an error (#2544)', async () => {

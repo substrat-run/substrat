@@ -137,6 +137,7 @@ export * from './supervisor-signed-relay.js';
 export * from './scope-facet-move.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';
+export * from './edge-headers.js';
 export * from './relay-caller.js';
 export * from './errors.js';
 export * from './rate-limit.js';

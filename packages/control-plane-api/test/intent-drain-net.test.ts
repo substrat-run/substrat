@@ -11,10 +11,14 @@ import {
   drainScopePlatformRequests,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
+  walkedWakeOf,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
   scopeDueOf,
+  scopeDueLate,
+  SCOPE_DUE_UNSETTLEABLE_AT,
   scopeScriptKey,
   unreachedRowFate,
   type PlatformRequestHandler,
@@ -25,7 +29,7 @@ import {
 } from '../src/index.js';
 
 describe('INTENT_DRAIN_NET', () => {
-  it('selects with compare only, refuses on and anything malformed, and selects none unset', () => {
+  it('selects with compare or on, refuses anything malformed, and selects none unset', () => {
     expect(intentDrainNetOf(undefined)).toEqual({ state: 'none' });
     expect(intentDrainNetOf('  ')).toEqual({ state: 'none' });
     expect(intentDrainNetOf('compare:all')).toEqual({ state: 'selected', mode: 'compare', apps: 'all' });
@@ -34,11 +38,19 @@ describe('INTENT_DRAIN_NET', () => {
     expect(intentDrainNetSelects(named, 'ticket0')).toBe(true);
     expect(intentDrainNetSelects(named, 'manyfold')).toBe(false);
     expect(intentDrainNetSelects(named, null)).toBe(false);
-    // The switch's own words where the apps go are refused, as `VERTICAL_SWEEP_NET` refuses its own.
-    for (const bad of ['on:all', 'compare', 'all', 'compare:', 'compare:compare', 'compare:on', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
+    expect(intentDrainNetOn(named, 'ticket0')).toBe(false);
+    // `on` notes as `compare` does, and asks only the scopes the index lists, for the apps it names.
+    const on = intentDrainNetOf('on: ticket0');
+    expect(on).toMatchObject({ state: 'selected', mode: 'on' });
+    expect([intentDrainNetSelects(on, 'ticket0'), intentDrainNetOn(on, 'ticket0'), intentDrainNetOn(on, 'manyfold')]).toEqual([true, true, false]);
+    // The switch's own words where the apps go are refused, as `VERTICAL_SWEEP_NET` refuses its own. `off` has no apps
+    // and selects nothing, as it did before `on` existed.
+    for (const bad of ['off', 'compare', 'all', 'compare:', 'on:', 'compare:compare', 'compare:on', 'on:off', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
       expect(intentDrainNetOf(bad), String(bad)).toMatchObject({ state: 'refused' });
     }
-    expect(intentDrainNetSelects(intentDrainNetOf('on:all'), 'ticket0')).toBe(false);
+    // `on` names apps: `all` would leave an app whose version may note nothing. `compare:all` stays.
+    expect(intentDrainNetOf('on:all')).toEqual({ state: 'refused', reason: expect.stringContaining('`on:all` is refused') });
+    expect(intentDrainNetOf('compare:all')).toMatchObject({ state: 'selected', mode: 'compare', apps: 'all' });
   });
 });
 
@@ -135,6 +147,28 @@ describe('the note one drain asks for', () => {
     expect(scopeDueOf({ pending: 0, unreachable: true })).toBeUndefined();
     expect(scopeDueOf({ pending: 0, more: true })).toBeUndefined();
     expect(scopeDueOf({ pending: 1 })).toBeUndefined();
+  });
+
+  it('notes a scope holding an unsettleable intent as due since ever, so a net that asks only listed scopes still reports it', () => {
+    expect(scopeDueOf({ pending: 0, unsettleable: { count: 1 } })).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+    expect(scopeDueOf({ pending: 1, oldestPendingAt: '2026-12-26T08:00:00.000Z', unsettleable: { count: 1 } })).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+  });
+
+  it('sees a miss from the scope’s side: an intent past the grace that its last note did not cover', async () => {
+    const HOLD = Date.parse('2026-12-26T09:00:00.000Z');
+    const at = (iso: string) => Date.parse(iso);
+    const store = (noted?: number) => ({
+      get: async <T>(k: string) => (k === SCOPE_DUE_NOTED_KEY && noted !== undefined ? ({ oldestAt: noted, script: 's|v1' } as T) : undefined),
+    });
+    // No note: the index never listed it.
+    expect(await scopeDueLate(store(), '2026-12-26T07:00:00.000Z', HOLD)).toEqual({ listedAt: at('2026-12-26T07:00:00.000Z'), indexedAt: 'absent' });
+    // A note for a later intent: the index listed it later than it was due.
+    expect(await scopeDueLate(store(at('2026-12-26T08:00:00.000Z')), '2026-12-26T07:00:00.000Z', HOLD))
+      .toEqual({ listedAt: at('2026-12-26T07:00:00.000Z'), indexedAt: at('2026-12-26T08:00:00.000Z') });
+    // Covered by its note, young, or nothing listed: not late.
+    expect(await scopeDueLate(store(at('2026-12-26T07:00:00.000Z')), '2026-12-26T07:00:00.000Z', HOLD)).toBeNull();
+    expect(await scopeDueLate(store(), '2026-12-26T09:30:00.000Z', HOLD)).toBeNull();
+    expect(await scopeDueLate(store(), undefined, HOLD)).toBeNull();
   });
 
   it('names the script by serving ref and bound version, so a move changes it', () => {
@@ -246,6 +280,7 @@ describe('the pass’s comparison', () => {
   const HOLD = Date.parse('2026-12-26T09:00:00.000Z');
   const row = (scopeId: string, at: string, script = 's|v1') => ({ scopeId, tenantId: 't', script, oldestAt: Date.parse(at) });
   const walked = (over: Partial<ScopeDueWalked>): ScopeDueWalked => ({ tenantId: 't', script: 's|v1', due: null, ...over });
+  const wakeOf = (report: { unwoken?: number; overdue?: number }) => ((wake) => (wake ? { wake } : {}))(walkedWakeOf(report));
 
   it('counts what the index would have missed, rows the walk found empty or changed, and the scopes it did not reach', () => {
     const walk = new Map<string, ScopeDueWalked>([
@@ -255,8 +290,11 @@ describe('the pass’s comparison', () => {
       ['emptied', walked({ oldestListedAt: '2026-12-26T06:00:00.000Z', due: null })],
       // Indexed, and served by another script now.
       ['moved', walked({ script: 's2|v1', oldestListedAt: '2026-12-26T05:00:00.000Z', due: Date.parse('2026-12-26T05:00:00.000Z') })],
-      // Old work, and no row: missed.
-      ['missed', walked({ oldestListedAt: '2026-12-26T04:00:00.000Z', due: null })],
+      // Old work, and no row: missed. Why, from the pass's check of the drain (`walkedWakeOf`): no check ran; the
+      // scope's own wake never asked about it; its wake asked and it is still pending.
+      ['missed', walked({ oldestListedAt: '2026-12-26T04:00:00.000Z', due: null, ...wakeOf({}) })],
+      ['unwoken', walked({ oldestListedAt: '2026-12-26T04:10:00.000Z', due: null, ...wakeOf({ unwoken: 1, overdue: 1 }) })],
+      ['woke', walked({ oldestListedAt: '2026-12-26T04:20:00.000Z', due: Date.parse('2026-12-26T04:20:00.000Z'), ...wakeOf({ overdue: 1 }) })],
       // Young work, no row: nothing an index-driven net owes yet.
       ['young', walked({ oldestListedAt: '2026-12-26T09:30:00.000Z', due: Date.parse('2026-12-26T09:30:00.000Z') })],
       ['idle', walked({})],
@@ -268,13 +306,30 @@ describe('the pass’s comparison', () => {
       walk,
     });
     expect(cmp.line).toEqual({
-      mode: 'compare', rows: 4, capped: false, woke: 6, missed: 1, missedScopes: ['missed'], beyondCap: 0, staleRows: 1, outdated: 1, unreached: 1,
+      mode: 'compare', rows: 4, capped: false, woke: 8, missed: 3, missedScopes: ['missed', 'unwoken', 'woke'],
+      missedWhy: { unchecked: 1, unwoken: 1, woke: 1 }, beyondCap: 0, staleRows: 1, outdated: 1, unreached: 1,
     });
+    expect(cmp.missed).toEqual([
+      { tenantId: 't', scopeId: 'missed', oldestAt: Date.parse('2026-12-26T04:00:00.000Z'), why: 'unchecked' },
+      { tenantId: 't', scopeId: 'unwoken', oldestAt: Date.parse('2026-12-26T04:10:00.000Z'), why: 'unwoken' },
+      { tenantId: 't', scopeId: 'woke', oldestAt: Date.parse('2026-12-26T04:20:00.000Z'), why: 'woke' },
+    ]);
     expect(cmp.forward).toEqual([
       { ref: { tenantId: 't', scopeId: 'moved', script: 's2|v1' }, oldestAt: Date.parse('2026-12-26T05:00:00.000Z') },
       { ref: { tenantId: 't', scopeId: 'emptied', script: 's|v1' }, oldestAt: null },
     ]);
     expect(cmp.check.map((r) => r.scopeId)).toEqual(['gone']);
+  });
+
+  it('a scope holding only an unsettleable intent is neither outdated nor missed, listed at 0 or not yet listed', () => {
+    // What the walk's drain reports for it: nothing it could read a time from, and the row it cannot settle.
+    const stuck = walked({ due: scopeDueOf({ pending: 0, unsettleable: { count: 1 } }) });
+    expect(stuck.due).toBe(SCOPE_DUE_UNSETTLEABLE_AT);
+    for (const rows of [[row('stuck', new Date(SCOPE_DUE_UNSETTLEABLE_AT).toISOString())], []]) {
+      const cmp = intentDrainNetCompare({ rows, capped: false, holdFromMs: HOLD, walk: new Map([['stuck', stuck]]) });
+      expect(cmp.line).toMatchObject({ missed: 0, outdated: 0, staleRows: 0, unreached: 0 });
+      expect(cmp.forward).toEqual([]);
+    }
   });
 
   it('says when its read stopped at the cap, and does not call a scope newer than the last row it took missed', () => {

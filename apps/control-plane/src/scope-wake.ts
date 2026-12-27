@@ -33,7 +33,8 @@
  * The pass's walk is unchanged in this phase. The due index it would be replaced by is noted and
  * compared behind `INTENT_DRAIN_NET=compare` (#3540, `intent-drain-net.ts` in control-plane-api): each
  * selected scope's drain object notes its oldest pending intent, and the pass logs what a read of the
- * index would have found beside its walk. Replacing the walk (`on`) waits on that comparison.
+ * index would have found beside its walk. `on` replaces the walk's intent half for the apps it names: the pass
+ * asks only the scopes the index lists overdue past the grace (`platformRequestsLeftToNet`).
  */
 
 /**
