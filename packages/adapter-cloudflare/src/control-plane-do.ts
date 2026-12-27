@@ -445,6 +445,13 @@ const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
+/**
+ * The slug index as this code wants it, the whole statement: partial, so a tombstoned scope releases its
+ * name (§4.4). Written as `sqlite_master` keeps it (no IF NOT EXISTS), so the one in place is compared
+ * with it text for text, and any other definition, a later change to this one included, is rebuilt once.
+ */
+const SCOPES_TENANT_SLUG_INDEX = "CREATE UNIQUE INDEX scopes_tenant_slug ON scopes (tenant_id, slug) WHERE status NOT IN ('archived', 'reaped')";
+const sameSql = (a: string | undefined, b: string): boolean => a !== undefined && a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -4208,13 +4215,20 @@ export class ControlPlaneDO extends DurableObject {
     // one keep their directory row as a tombstone but release their name (§4.4), so a new
     // scope must be able to reclaim the slug while the tombstone survives — the same
     // predicate `provisionScope`'s slug pre-check uses. A full index would let the
-    // tombstone block the reuse the contract intends. DROP-then-create migrates a
-    // directory DO carrying the old full index across a deploy.
-    this.sql.exec('DROP INDEX IF EXISTS scopes_tenant_slug');
-    this.sql.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) " +
-        "WHERE status NOT IN ('archived', 'reaped')",
-    );
+    // tombstone block the reuse the contract intends. A directory DO carrying any other
+    // definition is migrated across a deploy, and only that one: building the index writes an
+    // entry for every live scope, so the index as wanted is left as it is. None at all (a fresh
+    // or restored directory, inside a restore's async transaction, which cannot hold
+    // `transactionSync`) is a plain CREATE; a held one that differs is DROP-then-CREATE in one
+    // `transactionSync`, as `ensureSweepRunsIntentKind` does, so a CREATE that fails leaves the
+    // old index in place rather than none.
+    const slugIndex = this.sql
+      .exec("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'scopes_tenant_slug'")
+      .toArray()[0] as unknown as { sql: string } | undefined;
+    if (!slugIndex) this.sql.exec(SCOPES_TENANT_SLUG_INDEX);
+    else if (!sameSql(slugIndex.sql, SCOPES_TENANT_SLUG_INDEX)) {
+      this.rebuildAtomically(['DROP INDEX IF EXISTS scopes_tenant_slug', SCOPES_TENANT_SLUG_INDEX]);
+    }
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug ON tenants (slug)');
     this.sql.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',

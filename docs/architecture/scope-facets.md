@@ -109,16 +109,64 @@ A facet's write and the alarm that must follow it live in two databases, the fac
 supervisor's, so they cannot commit together. The supervisor arms first:
 
 1. Count the call in flight.
-2. Arm the alarm for no later than `now + prearmMs` (30 s by default), and `sync()` it to disk.
+2. Arm the alarm for no later than `now + prearmMs` (30 s by default), and `sync()` it to disk. An
+   alarm already due by then is left as it is: the calls behind the first in that window write no
+   alarm. They still wait for `sync()`, which writes nothing: the alarm they found may be one this
+   object set and has not made durable yet.
 3. Call the facet.
-4. When no call is in flight any more, move the alarm to what the facets' replies asked for, or
-   delete it. While another call is still in flight, the alarm may only move earlier.
+4. Move the alarm earlier if the facet's reply asked for an earlier wake. Only the alarm's own run
+   moves it later or deletes it, once it has run the work due, and only when no call is in flight.
+   Two exceptions, each only when no other call is in the facet and no wake is wanted. A call that
+   finds no scope (the facet answers no tenant: never provisioned, or reaped, whose deletion clears
+   the tenant it held) committed nothing a wake is owed for, so it takes back the alarm it wrote
+   itself, and never one it found standing: that one costs a single wake that finds nothing and arms
+   nothing. A completed deletion (`destroyStorage` returned) leaves nothing to wake, so it drops
+   whatever alarm stands; a deletion that fails drops nothing.
 
 A reset at any point after step 2 leaves an armed alarm. A call that fails, or that never replied,
-leaves the pre-arm standing (`want = now + prearmMs`). The alarm handler re-arms before it forwards,
-so an alarm that dies halfway is run again. The cost of the order is an early alarm that finds
-nothing due, never a lost one. The suite resets the object with a call in flight and checks that the
-alarm is still armed and reaches the facet when it runs.
+leaves the pre-arm standing (`want = now + prearmMs`). The cost of the order is an early alarm that
+finds nothing due, never a lost one. The suite resets the object with a call in flight and checks
+that the alarm is still armed and reaches the facet when it runs.
+
+A call that commits nothing skips steps 1, 2 and 4 (`SUPERVISED_READS`: the admission, the lifecycle,
+the door states and the other reads a sweeper's visit makes). Such a call is sent unarmed only to a
+warm facet, one that has answered a call since it started. A facet that has just started answers an
+unarmed call `cold` and runs nothing, and the supervisor arms and sends it again, so a new release's
+migrations run under a pre-arm. What the start itself writes before it can answer is unprotected and
+needs no wake: the spine's tables and columns, made if missing, and a capture no move holds, dropped.
+That is schema, never due work: a load's settle, a schedule made due and a cleared copy mark are all
+written inside a call. Older facet code, which never says it
+is warm, is armed for every call. `scope-facets/alarm-writes.test.ts` holds each listed read to
+leaving the facet's storage unchanged, and a committing visit plus the wake its pre-arm sets to
+writing, per table, no more rows in the facet than the same visit writes in the object form (the wake
+behind it writes none).
+
+The alarm handler's first run arms nothing: if the object resets inside it, the runtime runs it
+again. A retry (`isRetry`) arms before it forwards, as every run did before. The alarm set inside a
+retry survives that retry's own reset, and the runtime runs it as a new alarm whose retries start
+over, so a scope that resets inside its alarm again and again is never left to the runtime's cap of
+six retries. The suite resets the object inside its alarm eight times in a row and checks that it
+still wakes by itself.
+
+A call in flight is covered by the alarm that stood when it began. Should that alarm run before the
+call settles, its settle finds no alarm with a call in flight and arms one `prearmMs` out, so a reset
+before the call's own settle still wakes what the call committed. The suite runs the alarm mid-call,
+resets the object and checks that the facet is woken with no sweeper's visit. An idle pass never
+meets the case, and writes no alarm for it.
+
+A pre-arm that stays would otherwise read as the scope's alarm to a pass judging a lost one (K-69):
+the supervisor keeps, in memory, the pre-arm it last wrote and the alarm it found then, folds in
+the wakes that pre-arm covers, and hands that to the facet as `alarmAt` while the alarm is still
+that pre-arm. A reset forgets it, which can hide a lost alarm until the next visit and never
+reports one that is not lost.
+
+A sweeper's visit of 11 to 14 calls writes the alarm at most twice: its first call that may commit
+arms it, and the wake that follows settles it. A visit of reads alone writes it never. The price is
+that wake, up to `prearmMs` after the first call that may commit, which may find nothing due.
+
+The scope's other users share the one alarm by the same rule: the earliest due wins, and nobody
+moves it later but the alarm's own run, after it has done its work. Facet code never sets the alarm;
+it asks for a time through its reply (`wakeAt`).
 
 ## 4. Live reads through the supervisor
 
@@ -237,11 +285,28 @@ holds only where the environment can push one, and only where it is chosen: in T
 may build a supervised release for a pilot app with the default left off (owner decision 2026-12-21). A project from `npm create substrat` declares
 nothing, since it may be pushed to a plane without the switch.
 
-**Moving an existing scope (RFC §6.6, K-69), switched off.** A scope of an app whose script registers
-executors (connector events) is not moved into a facet yet. A facet hands its executor retries and first
-attempts to no alarm: the supervisor forwards neither `SUBSTRAT_EXECUTOR_FIRST_DUE` nor a drain from its
-alarm, so the pass keeps making them, and the sweeper's net can never leave such a scope (scheduler.md §3.3).
-That holds until a facet's alarm takes them as the object form's does. In an app that runs both classes the
+**Moving an existing scope (RFC §6.6, K-69), switched off.** A facet's executor retries, first attempts and
+freshness checks run from its supervisor's alarm, as the object form's run from its own: the supervisor
+forwards `SUBSTRAT_EXECUTOR_FIRST_DUE` with its other switches, and the facet's alarm asks the sweeper the
+supervisor reaches to run them (`ScopeAlarmWork`), which says what it took, so the sweeper's net can leave
+a facet scope as it leaves an object (scheduler.md §3.3). A facet takes any of it only behind
+`SUBSTRAT_EXECUTOR_FIRST_DUE`: with that off, its retries and checks stay the pass's whatever the cadence
+switch says. Its own store holds it as the object form's does (a copy, a store carried away, a reaped one);
+the served note is the object form's alone, and the sweeper keeps its roster and lifecycle gates. A move carries the alarm's record both ways, a
+first attempt it holds among it, and the side that serves makes it once.
+
+Before any scope moves into a facet in production, two things must hold:
+
+- **The supervisor's alarm writes are bounded.** The supervisor sets its alarm before every call it
+  forwards and settles it after, two alarm writes a call. One idle visit of the sweeper is fourteen calls,
+  so 28 alarm writes beside the facet's own rows (which equal the object form's), about 20 000 a day per
+  idle facet scope without the net and about 2 000 with it, where the object form writes none; every
+  ordinary call pays the same two. The budget in `scope-facets/first-due.test.ts` holds today's figures.
+- **A move pins the supervisor's tenant.** Today only an invocation pins it, and until it is pinned the
+  supervisor refuses the facet's calls to the sweeper, so a scope that is idle when it moves runs no
+  purge, schedule, retry or first attempt until something calls it.
+
+In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
 (`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
