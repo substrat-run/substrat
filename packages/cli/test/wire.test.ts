@@ -774,6 +774,18 @@ describe('the source submission', () => {
       ]);
     });
 
+    it('says once that SUBSTRAT_ASYNC_BUILD=0 no longer holds the push open, and still asks for the accepted build', async () => {
+      process.env.SUBSTRAT_ASYNC_BUILD = '0';
+      try {
+        plane(accepted(), json({ state: 'published', buildId: 'b1', release }));
+        await settled(() => uploadSource(target, source()));
+      } finally {
+        delete process.env.SUBSTRAT_ASYNC_BUILD;
+      }
+      expect(out.filter((l) => l.includes('SUBSTRAT_ASYNC_BUILD'))).toEqual([expect.stringContaining('no longer builds for')]);
+      expect(seen[0]!.headers).toHaveProperty('prefer', 'respond-async');
+    });
+
     it('says what the platform answered when a push is refused for waiting (426)', async () => {
       plane(json({ type: 'about:blank', title: 'Upgrade Required', status: 426, detail: 'this push asked to wait on the platform build, which is no longer served' }, 426));
       await expect(uploadSource(target, source())).rejects.toThrow(/no longer served/);

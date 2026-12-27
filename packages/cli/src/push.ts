@@ -3119,6 +3119,9 @@ async function sendSource(
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
   // body whole reads it in any order, and ignores the header.
   const { snapshot, ...scalars } = input;
+  if (/^(0|false|no)$/i.test((process.env.SUBSTRAT_ASYNC_BUILD ?? '').trim())) {
+    (opts.log ?? console.log)('SUBSTRAT_ASYNC_BUILD is set to hold the push open, which the platform no longer builds for: this push asks for an accepted build and follows it. Unset it.');
+  }
   const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
   // D-66: every push asks for an accepted build: the platform answers 202 at once and the push
   // follows it. A push that did not ask is refused with a 426 naming this.
