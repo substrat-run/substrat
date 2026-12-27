@@ -56,7 +56,7 @@ element's attributes or slots.
   on the fields they name, says a 403 is a wall, and on a 412 offers the latest while keeping what was
   typed. A create sends every field and empties for the next; an edit sends only what changed.
   `EntityFormModel` is its logic with no DOM.
-- **`<sub-app-shell>`** — the frame of an app, on Web Awesome's `wa-page`: a header with the app's
+- **`<sub-app-shell>`** (import `@substrat-run/elements/app-shell`; not in the root import, which would bring `wa-page` and `wa-drawer` along) — the frame of an app, on Web Awesome's `wa-page`: a header with the app's
   name and `<sub-user-menu>`, the navigation (`items`: `id`, `label`, `href`, optional `group`) as a
   sidebar or, with `layout="top"`, in the header, and the page inside `<main>`. On a narrow screen the
   navigation is a menu button that opens it in a drawer. The current item follows the location and

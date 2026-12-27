@@ -15,6 +15,20 @@ export interface NavItem {
   group?: string;
 }
 
+/**
+ * A link's destination, or `undefined` when it is not one the shell will draw: a hash, a path or an
+ * http(s) address. `javascript:`, `data:` and the like would run on a click, so those items render
+ * without a `href`.
+ */
+export function safeHref(href: string): string | undefined {
+  try {
+    const { protocol } = new URL(href, 'https://base.invalid/');
+    return protocol === 'http:' || protocol === 'https:' ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `side`: a sidebar on a wide screen. `top`: the items in the header. Both collapse into a drawer on a narrow one. */
 export type ShellLayout = 'side' | 'top';
 

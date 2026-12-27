@@ -25,6 +25,8 @@ This page is the reference. [Building screens](/elements/) is where to start, wi
 
 The frame of an app: a header with the app's name and [`<sub-user-menu>`](#sub-user-menu), the
 navigation, and the page. Built on Web Awesome's `wa-page`, which owns the layout and the drawer.
+Import `@substrat-run/elements/app-shell`: the shell is not part of the package root, because
+`wa-page` and `wa-drawer` come with it and the root import cannot be tree-shaken.
 
 ```html
 <sub-app-shell brand="Orders" id="shell">
@@ -38,7 +40,7 @@ navigation, and the page. Built on Web Awesome's `wa-page`, which owns the layou
 </script>
 ```
 
-- `items` (a property) is the navigation: `id`, `label`, `href`, and an optional `group` that lists
+- `items` (a property) is the navigation: `id`, `label`, `href` (a hash, a path or an http(s) address; any other, such as `javascript:`, is drawn without a link) and an optional `group` that lists
   items under a heading. `layout` is `side` (a sidebar, the default) or `top` (the items in the
   header). Below `mobile-breakpoint` (`768px`) either becomes a menu button that opens the items in
   a drawer.
@@ -54,7 +56,7 @@ navigation, and the page. Built on Web Awesome's `wa-page`, which owns the layou
 - **Words.** "Main" (the navigation's name), "Open menu", "Close menu" and "Skip to content" are
   `labels`, a partial `AppShellLabels`, resolved like the user menu's. `registerAppShellLabels('sv',
   {…})` registers them for a language.
-- `currentItem`, `groupItems` and `placementOf` are its logic with no DOM, and
+- `currentItem`, `groupItems`, `placementOf` and `safeHref` are its logic with no DOM, and
   `import '@substrat-run/elements/app-shell-model'` imports nothing else.
 
 ## `<sub-user-menu>`

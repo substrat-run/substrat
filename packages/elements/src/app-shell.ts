@@ -39,7 +39,7 @@ import '@awesome.me/webawesome/dist/components/page/page.js';
 import './user-menu.js';
 import { css, html, nothing } from 'lit';
 import type WaPage from '@awesome.me/webawesome/dist/components/page/page.js';
-import { APP_SHELL_LABELS, currentItem, groupItems, layoutOf, placementOf, type AppShellLabels, type NavItem, type ShellLayout, type ShellView } from './app-shell-model.js';
+import { APP_SHELL_LABELS, currentItem, groupItems, layoutOf, placementOf, safeHref, type AppShellLabels, type NavItem, type ShellLayout, type ShellView } from './app-shell-model.js';
 import { LabelsController, registerLabels } from './internal/labels.js';
 import { langOf } from './internal/lang.js';
 import SubstratElement from './internal/substrat-element.js';
@@ -317,7 +317,7 @@ export class SubAppShell extends SubstratElement {
       const headingId = `group-${i}`;
       return html`${group ? html`<p class="group" id=${headingId}>${group}</p>` : nothing}<ul aria-labelledby=${group ? headingId : nothing}>
           ${items.map(
-            (item) => html`<li><a href=${item.href} data-item=${item.id} aria-current=${item === current ? 'page' : nothing}>${item.label}</a></li>`,
+            (item) => html`<li><a href=${safeHref(item.href) ?? nothing} data-item=${item.id} aria-current=${item === current ? 'page' : nothing}>${item.label}</a></li>`,
           )}
         </ul>`;
     });

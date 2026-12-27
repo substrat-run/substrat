@@ -57,6 +57,13 @@ describe('<sub-app-shell>', () => {
     expect(root.querySelector('sub-user-menu')).not.toBeNull();
   });
 
+  it('draws an item whose href would run script without a link', async () => {
+    const el = await shell({ items: [{ id: 'a', label: 'Fine', href: '#/a' }, { id: 'b', label: 'Bad', href: 'javascript:alert(1)' }] });
+    const link = (id: string) => el.shadowRoot!.querySelector(`nav a[data-item=${id}]`)!;
+    expect(link('a').getAttribute('href')).toBe('#/a');
+    expect(link('b').hasAttribute('href')).toBe(false);
+  });
+
   it('follows the page when the location changes, and an explicit current wins', async () => {
     const el = await shell();
     location.hash = '#/items';

@@ -3,6 +3,7 @@ import { connect, start } from '@substrat-run/app-client';
 import { queryStore } from '@substrat-run/app-client/query';
 import { html, render } from 'lit';
 import '@substrat-run/elements';
+import '@substrat-run/elements/app-shell';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/themes/base.css';
 import '@substrat-run/elements/themes/native.css';
@@ -24,7 +25,7 @@ function draw(): void {
   const current = screens.find((s) => s.path === path) ?? screens[0]!;
   // The frame is told which screen is current (the home screen is shown at an empty path), and narrows into a menu button on a small screen.
   render(
-    html`<sub-app-shell brand=${document.title} current=${current.path} .items=${items}><div class="page">${current.render()}</div></sub-app-shell>`,
+    html`<sub-app-shell layout="top" brand=${document.title} current=${current.path} .items=${items}><div class="page">${current.render()}</div></sub-app-shell>`,
     root,
   );
 }

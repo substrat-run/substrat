@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentItem, groupItems, layoutOf, pathOf, placementOf, type NavItem } from '../src/app-shell-model.js';
+import { currentItem, groupItems, layoutOf, pathOf, placementOf, safeHref, type NavItem } from '../src/app-shell-model.js';
 
 const items: NavItem[] = [
   { id: 'home', label: 'Home', href: '#/' },
@@ -36,5 +36,10 @@ describe('the shell’s navigation', () => {
       ['Work', ['items', 'item-new']],
       ['Admin', ['people']],
     ]);
+  });
+
+  it('draws only a hash, a path or an http(s) address as a link', () => {
+    expect(['#/items', '/people', 'items', 'https://example.com/x', '//example.com'].map(safeHref)).toEqual(['#/items', '/people', 'items', 'https://example.com/x', '//example.com']);
+    expect(['javascript:alert(1)', ' JavaScript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'vbscript:x', 'mailto:a@b.c'].map(safeHref)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });

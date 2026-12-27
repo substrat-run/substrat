@@ -145,7 +145,6 @@ export {
   type Values,
 } from './entity-form-model.js';
 export { SubAvatar, type AvatarShow } from './avatar.js';
-export { SubAppShell, registerAppShellLabels } from './app-shell.js';
 export {
   APP_SHELL_LABELS,
   SHELL_LAYOUTS,
@@ -154,6 +153,7 @@ export {
   layoutOf,
   pathOf,
   placementOf,
+  safeHref,
   type AppShellLabels,
   type NavItem,
   type NavPlacement,
