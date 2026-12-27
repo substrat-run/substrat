@@ -1048,8 +1048,12 @@ and past a week the pass's errors carry it to the staff digest. The way out is t
 the capture (`DIRECTORY_LAKE_CAPTURE`), let its backfill finish, or repair the lake stream;
 the following passes then prune what both copies hold. A host with no lake keeps the file
 store's confirmation alone, unless its directory still captures for a lake or holds rows
-queued for one: that is a lost binding, so it keeps every row as `lake-not-bound` until the
-binding is restored or the capture is switched off (`DIRECTORY_LAKE_CAPTURE=off`).
+queued for one: that is a lost binding, so it keeps every row as `lake-not-bound`. Capture
+is switched on only by the pass's lake phase, which runs only where the stream is bound, so
+a host that never had a lake never meets this. The way out is the binding: restored, the next
+passes ship the queue and prune again. To retire a lake, keep it bound with
+`DIRECTORY_LAKE_CAPTURE=off` until the phase has removed the capture and drained the queue,
+then unbind it.
 
 The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
 and where they landed, and `pruneAccessLog` records how many were then deleted — both with
