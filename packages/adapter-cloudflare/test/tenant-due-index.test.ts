@@ -139,6 +139,21 @@ describe('the tenant due index (K-69 safety net)', () => {
     expect(await index.noteScope(r, 10, null)).toBe('cleared');
     const after = tallyOf();
     expect({ scope_due: (after.scope_due ?? 0) - (noted.scope_due ?? 0) }).toEqual({ scope_due: 1 });
+    // The same millisecond: a read of the note at 20, then a newer note at 20 with another oldest, which
+    // writes over the row. The clear decided from the read carries the oldest it read, so it is refused and
+    // the newer note stands, writing nothing; one decided from the newer note's read removes it, writing one.
+    await index.noteScope(r, 20, NOW - 3 * HOUR);
+    await index.noteScope(r, 20, NOW - 2 * HOUR);
+    const tied = tallyOf();
+    expect(await index.noteScope(r, 20, null, NOW - 3 * HOUR)).toBe('stale');
+    expect(tallyOf()).toEqual(tied);
+    expect(await index.noteScope(r, 20, null, NOW - 2 * HOUR)).toBe('cleared');
+    expect({ scope_due: (tallyOf().scope_due ?? 0) - (tied.scope_due ?? 0) }).toEqual({ scope_due: 1 });
+    // The same millisecond and the same oldest, under another script (a re-pin): the clear read the old script, and is refused.
+    await index.noteScope(r, 30, NOW - 3 * HOUR);
+    await index.noteScope({ ...r, script: 'serve-b|v2' }, 30, NOW - 3 * HOUR);
+    expect(await index.noteScope(r, 30, null, NOW - 3 * HOUR)).toBe('stale');
+    expect(await index.noteScope({ ...r, script: 'serve-b|v2' }, 30, null, NOW - 3 * HOUR)).toBe('cleared');
   });
 
   it('keeps the newest note whatever order notes arrive in, and a reset object replaces what it held', async () => {

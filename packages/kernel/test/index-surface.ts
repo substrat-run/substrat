@@ -200,6 +200,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_LAKE_DDL',
   'DIRECTORY_LAKE_PROJECTED',
   'DIRECTORY_LAKE_PROJECTION_VERSION',
+  // #3481: the failure logs' text the lake never gets, named in the prune's refusal (control-plane-api).
+  'DIRECTORY_LAKE_UNSHIPPED_TEXT',
   // K-70: the window a history read splits at (control-plane-api) and the prune cuts at.
   'DIRECTORY_LAKE_WINDOW_DAYS',
   // #3139: download links, the table both adapters build and the lookup they redeem through.
@@ -237,8 +239,16 @@ export const INDEX_VALUE_EXPORTS = [
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
+  // A directory restore carries the key tombstones across the replace; both adapters read them.
+  'HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL',
   // #4828 (1): the connection revocations a directory restore carries across the replace.
   'HELD_CONNECTION_REVOCATIONS_SQL',
+  // #37: the owed subject erasures a directory restore carries across the replace, beside the key tombstones.
+  'HELD_DEPENDENT_ERASURES_SQL',
+  'HELD_OWED_ERASURES_SQL',
+  // A directory restore raises every scope's erasure epoch past the copy's and its own, never lowers it.
+  'HELD_SCOPE_EPOCHS_SQL',
+  'HELD_SUBJECT_KEY_TOMBSTONES_SQL',
   // #2993: scope types on a host — the type a provision fixes and the modules it runs; both adapters read them.
   'HOME_SCOPE_TYPE',
   'IDEMPOTENCY_DDL',
@@ -482,6 +492,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_LIMIT_MAX',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'REQUIREMENTS_OF_QUERY',
+  // #37: a rewind across a subject erasure is refused; how far before a bookmark an erasure still counts.
+  'REWIND_ERASURE_MARGIN_MS',
   // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
   'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
@@ -1619,6 +1631,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reapTenantThroughScopes',
   // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
   'reapplyConnectionRevocations',
+  // A directory restore writes again the key tombstones it is about to replace; both adapters run it.
+  'reapplyKeyTombstones',
   'reassertActionOf',
   'reassertEntry',
   'reassertOffRow',
@@ -1792,6 +1806,10 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',
+  // #37: the rewind's two judges (the control plane's, the scope's own) and the sentence they refuse with.
+  'rewindCrossesErasure',
+  'rewindErasureRefusal',
+  'rewindErasureRefusalText',
   'roleNotOnScopeType',
   'rowCountTable',
   'rowSequencesOf',

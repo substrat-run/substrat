@@ -25,7 +25,8 @@ const result = await build({
   entryPoints: [resolve(root, config.main)], bundle: true, minify: true, write: false,
   format: 'esm', platform: 'neutral', conditions: ['workerd', 'worker', 'import'],
   mainFields: ['module', 'main'], external: ['cloudflare:*', 'node:*'],
-  define: { __REGION_RELEASES__: JSON.stringify(modules) },
+  // The build's name: the router package's version and the commit it was built from, so a node's claim tells builds apart.
+  define: { __REGION_RELEASES__: JSON.stringify(modules), __REGION_VERSION__: JSON.stringify(`${JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version}+${(process.env.GITHUB_SHA ?? 'local').slice(0, 12)}`) },
 });
 const source = result.outputFiles[0].text;
 const objects = config.durable_objects.bindings;

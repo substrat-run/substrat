@@ -30,8 +30,27 @@ import { ACCESS_LOG_LAKE_KEEP, ADMIN_LOG_LAKE_KEEP } from './directory-lake-keep
  */
 export const DIRECTORY_LAKE_PROJECTION_VERSION = 1;
 
-/** The data sets whose lake row is a projection, and so whose lake copy is not the whole record. */
-export const DIRECTORY_LAKE_PROJECTED = ['admin_log', 'access_log'] as const;
+/**
+ * The free-text columns of the two failure logs, which never leave the directory (#3481, step 5): an
+ * operation's failure message and its upstream reference, and a sweep run's error. They quote whatever an
+ * upstream, a module or a person wrote, and the lake is a copy no erasure reaches. The capture triggers do
+ * not copy them (`notShipped` in `DIRECTORY_LAKE_DATASETS`), and `projectDirectoryLakeRow` drops them from a
+ * row queued before that, so a row an older trigger queued, or one a rolled-back version queues, ships
+ * without them too. Every other column ships: ids, the operation and stage, the code and the fingerprint
+ * (`opsFailureFingerprint`, built from the operation, stage and code, never from the text), the times.
+ */
+export const DIRECTORY_LAKE_UNSHIPPED_TEXT = {
+  ops_failures: ['message', 'reference'],
+  sweep_runs: ['error'],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * The data sets whose lake row is a projection, and so whose lake copy is not the whole record: the
+ * admin and access logs (their JSON columns, kept per action and per method) and the two failure logs
+ * (their text, `DIRECTORY_LAKE_UNSHIPPED_TEXT`). The directory keeps the whole row of each, and is pruned
+ * of one on the strength of its lake copy only where an owner decided it (the access log, 2026-12-08).
+ */
+export const DIRECTORY_LAKE_PROJECTED = ['admin_log', 'access_log', 'ops_failures', 'sweep_runs'] as const;
 
 /** The paths of one JSON column a projection keeps. */
 export type LakeKeep = readonly string[];
@@ -127,9 +146,18 @@ const hasOwn = <T extends object>(table: T, key: string): key is Extract<keyof T
 
 /**
  * A captured row (the JSON object text the trigger wrote, or a backfill page's) as the lake may hold
- * it. Data sets other than `DIRECTORY_LAKE_PROJECTED` pass through unchanged.
+ * it. Data sets other than `DIRECTORY_LAKE_PROJECTED` pass through unchanged; the two failure logs lose their text.
  */
 export function projectDirectoryLakeRow(dataset: string, rowText: string): string {
+  if (dataset === 'ops_failures' || dataset === 'sweep_runs') {
+    // The text is left out whether or not this row holds it: a row the trigger queued since has none,
+    // and one queued before has it. `_lake.dropped` names the columns either way, so a reader of the lake
+    // can tell an absent column from a lost one.
+    const row = JSON.parse(rowText) as Record<string, unknown>;
+    for (const column of DIRECTORY_LAKE_UNSHIPPED_TEXT[dataset]) delete row[column];
+    row['_lake'] = { projection: DIRECTORY_LAKE_PROJECTION_VERSION, dropped: [...DIRECTORY_LAKE_UNSHIPPED_TEXT[dataset]] };
+    return JSON.stringify(row);
+  }
   if (dataset !== 'admin_log' && dataset !== 'access_log') return rowText;
   const row = JSON.parse(rowText) as Record<string, unknown>;
   const dropped: string[] = [];

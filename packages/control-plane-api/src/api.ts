@@ -14915,9 +14915,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     try {
       const vertical = await verticalForScope(c, scope);
+      // #37: what the host judges a rewind across an erasure by: the bookmark's recorded time, read
+      // where the scope's data lives (null when it cannot be read: any erasure then refuses), and the
+      // copy taken before the promote, which its refusal names as the way out.
+      const bookmarkTakenAt = await (vertical
+        ? vertical.migrationBookmarks(scopeId)
+        : c.var.admin.scopeMigrationBookmarks(actor, tenantId, scopeId)
+      ).then((marks) => marks.find((m) => m.bookmark === bookmark)?.takenAt ?? null, () => null);
+      const promoteCopy = options.scopeBackups
+        ? await options.scopeBackups.list({ tenantId, scopeId }).then(
+            (copies) => {
+              const before = copies
+                .filter((b) => b.tables > 0 && (bookmarkTakenAt === null || b.capturedAt <= bookmarkTakenAt))
+                .sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+              return before ? { capturedAt: before.capturedAt } : null;
+            },
+            () => undefined,
+          )
+        : undefined;
       const result = await c.var.admin.rewindScope(actor, tenantId, scopeId, bookmark, {
         force,
         localApply: !vertical,
+        bookmarkTakenAt,
+        ...(promoteCopy !== undefined ? { promoteCopy } : {}),
       });
       const answer = vertical ? await vertical.rewindScope(scopeId, bookmark, { force, tenantId }) : result;
       // #1674: a rewind takes the scope's grants back to the bookmark, and with them any

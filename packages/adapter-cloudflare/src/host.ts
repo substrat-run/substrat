@@ -409,6 +409,7 @@ import {
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { rewindErasureRefusal } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
@@ -12753,6 +12754,21 @@ export class CloudflareScopeHost implements ScopeHost {
       rewindScope: async (actor, tenantId, scopeId, bookmark, opts) => {
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
         if (!scope) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        // #37: never across a subject erasure, local or delegated, forced or not. Before the audit:
+        // a refusal here changes nothing. The scope object judges its own mark too, on every door.
+        const takenAt =
+          opts?.bookmarkTakenAt !== undefined
+            ? opts.bookmarkTakenAt
+            : opts?.localApply === false
+              ? null
+              : await this.migrationBookmarksLocal(scopeId).then(
+                  (marks) => marks.find((m) => m.bookmark === bookmark)?.takenAt ?? null,
+                  () => null,
+                );
+        const crossing = await rewindErasureRefusal({
+          admin: this.admin, actor, tenantId, scopeId, takenAt, copy: opts?.promoteCopy,
+        });
+        if (crossing) throw crossing;
         // Audit FIRST: a destructive rewind that fails halfway must still be on the
         // record — the entry names the intent; the DO's refusals name the outcome.
         await this.recordAdmin(actor, 'rewindScope', { tenantId, scopeId }, null, {

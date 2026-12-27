@@ -1,4 +1,5 @@
 import { credentialInsert, publicDeployment, regionCredential, type Envelope } from './region-credentials.js';
+import { fleetRegionBuild } from '@substrat-run/contracts';
 import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
@@ -7,15 +8,22 @@ import {
   type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
-import { regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
+import { regionNodeDifference, regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 
 type Region = FleetRegistry['regions'][number];
 type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
   (Envelope | { key_version: null; wrapped_key: null; ciphertext: null });
 type Placement = FleetRegistry['placements'][number];
 
+function reportOf(row: { build: string | null; answered_at: string | null; accepted_pass_at: string | null } | undefined, expected: string[]) {
+  if (!row) return null;
+  const parsed = row.build ? fleetRegionBuild.safeParse(JSON.parse(row.build)) : undefined;
+  const build = parsed?.success ? parsed.data : null;
+  return { build, answeredAt: row.answered_at, acceptedPassAt: row.accepted_pass_at, ...(build ? { nodeDifference: regionNodeDifference(expected, build.registered) } : {}) };
+}
+
 async function registry(db: D1Database, bindings: object): Promise<FleetRegistry> {
-  const [regions, nodes, placements, held] = await db.batch([
+  const [regions, nodes, placements, held, statuses] = await db.batch([
     db.prepare(`SELECT id, provider, zone, bucket, bucket_region AS bucketRegion, endpoint,
       base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef,
       key_version, wrapped_key, ciphertext
@@ -25,7 +33,8 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
       FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
     db.prepare(`SELECT tenant_id, vertical_slug, scope_id, serving_release, held_release, held_reasons, held_at FROM fleet_region_releases
       WHERE held_release IS NOT NULL ORDER BY held_at, scope_id`),
-  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>, D1Result<{ tenant_id: string; vertical_slug: string; scope_id: string; serving_release: string | null; held_release: string; held_reasons: string; held_at: string }>];
+    db.prepare('SELECT region_id, build, answered_at, accepted_pass_at FROM fleet_region_status'),
+  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>, D1Result<{ tenant_id: string; vertical_slug: string; scope_id: string; serving_release: string | null; held_release: string; held_reasons: string; held_at: string }>, D1Result<{ region_id: string; build: string | null; answered_at: string | null; accepted_pass_at: string | null }>];
   return {
     regions: await Promise.all(regions.results.map(async ({ key_version, wrapped_key, ciphertext, ...r }) => {
       const envelope = key_version === null ? null : { key_version, wrapped_key, ciphertext };
@@ -33,6 +42,7 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
         ...r, ...(envelope ? { encrypted: true } : {}),
         deployment: await publicDeployment(bindings, r, envelope),
         nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
+        report: reportOf(statuses.results.find(row => row.region_id === r.id), nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId)),
       };
     })),
     placements: placements.results.map((p) => {
@@ -136,7 +146,7 @@ export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manif
     // An app whose release uses what regions do not support yet is not placed: it would run half there.
     const release = await releaseOf(actor, tenantId, scopeId);
     // An installation no name routes yet has no release to judge; the directory judges each one it publishes.
-    const unsupported = release ? await regionUnsupportedOfRelease({ manifestOf }, vertical, release) : [];
+    const unsupported = release ? await regionUnsupportedOfRelease({ manifestOf }, vertical, release, await regionRunsOf(db, regionId)) : [];
     if (unsupported.length) return refuse('conflict', regionUnsupportedSentence(unsupported));
     // A tenant's first placement pins the region. Test the pin in the same transaction
     // as the app insert, even when two operators race to place different apps.

@@ -4,8 +4,9 @@ import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_TTL_MS, fleetHealthKey, fleetDirectory, fleetDirectoryKey, type FleetDirectory,
 } from '@substrat-run/contracts';
 import { answerProblem } from './worker.js';
+import { regionBuild, type BuildEnv } from './region-build.js';
 
-export interface DirectoryEnv {
+export interface DirectoryEnv extends BuildEnv {
   REGION_ID?: string;
   REGION_PLATFORM_SECRET?: string;
   /** Bound on celld. Without it (workerd) the snapshot lives in the publisher's own storage and is read from there. */
@@ -99,7 +100,7 @@ export async function regionHealth(request: Request, env: DirectoryEnv): Promise
   if (typeof nonce !== 'string' || !nonce || nonce.length > 64) return answerProblem(403, 'Invalid regional probe.');
   const snapshot = await readDirectory(env);
   const state = typeof snapshot === 'string' ? snapshot : 'ready';
-  const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+  const reply = await new EncryptJWT({ state, build: await regionBuild(env) }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
   return new Response(reply, { headers: { 'cache-control': 'no-store' } });
 }
