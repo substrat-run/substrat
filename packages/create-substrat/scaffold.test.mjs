@@ -88,7 +88,8 @@ test('every template scaffolds an app whose door shows a sign-in with no seat, a
       assert.match(door, /unbound: true/, template);
       assert.doesNotMatch(door, /^\s*noAccessPage\s*:/m, template); // an option line, not the comment that explains it
       assert.equal(JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).substrat.entry.door, 'src/door.ts', template);
-      const entry = readFileSync(join(project, 'src', 'worker.generated.ts'), 'utf8');
+      // Read as LF: a Windows checkout holds the template, and so the scaffold, with CRLF.
+      const entry = lf(readFileSync(join(project, 'src', 'worker.generated.ts'), 'utf8'));
       assert.match(entry, /import \{ DOOR \} from '\.\/door\.js';/, template);
       assert.match(entry, /workerDoor<Env>\(\{\n  \.\.\.\(DOOR satisfies EntryDoor\),/, template);
       assert.doesNotMatch(entry, /noAccessPage/, template);
