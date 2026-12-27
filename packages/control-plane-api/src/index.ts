@@ -75,7 +75,10 @@ export {
   connectCredentialDrainHandler,
   connectCredentialExpiry,
 } from './connect-credential.js';
-export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
+export type { ConnectCredentialAnswer, ConnectCredentialDeps, ConnectCredentialStored, ConnectCredentialUploadQuestion } from './connect-credential.js';
+export { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_BOUND_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD } from './connect-credential.js';
+export { GENERATION_UNREADABLE, raiseCredentialGeneration } from './credential-generation.js';
+// #4315: a person's upload choice for a scope's bound folder, asked for by writing, made on the platform's page.
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {
@@ -224,6 +227,28 @@ export {
   STALE_INTENT_MARGIN_MS,
   type StaleIntentsFiled,
 } from './stale-intents.js';
+// K-69 (#3540): the intent drain's net, noted in the tenant due index, and the pass's comparison with it.
+export {
+  INTENT_DRAIN_NET_NAMED,
+  INTENT_DRAIN_NET_SETTING,
+  intentDrainNetCompare,
+  intentDrainNetOf,
+  intentDrainNetSelects,
+  noteScopeDue,
+  SCOPE_DUE_NOTED_KEY,
+  SCOPE_DUE_NOTE_TIMEOUT_MS,
+  scopeDueOf,
+  scopeScriptKey,
+  unreachedRowFate,
+  type IntentDrainNet,
+  type IntentDrainNetComparison,
+  type ScopeDue,
+  type ScopeDueIndex,
+  type ScopeDueRef,
+  type ScopeDueRow,
+  type ScopeDueStore,
+  type ScopeDueWalked,
+} from './intent-drain-net.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
@@ -503,6 +528,19 @@ export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sw
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export type { AppSelection } from './app-selection.js';
+export {
+  LAKE_CUTOFF_SKEW_MS,
+  LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_SETTING,
+  LakePassNetTally,
+  lakePassNetOf,
+  lakePassNetSelects,
+  lakePassWouldSkip,
+  lakePruneDifference,
+  type LakePassNet,
+  type LakePassNetVisit,
+  type LakePruneDifference,
+} from './lake-pass-net.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,

@@ -367,6 +367,14 @@ Three decisions worth not re-litigating:
   sweep has not judged yet and a `retained` one, which a reap also wipes; and a store that was
   provisioned and never got the old rows, which has its migrations and so looks like any unused
   app. The retention sweep takes no backup, so neither check is in its way.
+- **An archive may ask for its copy first** (`POST …/archive` with `{ "backup": true }`): the copy is
+  taken and checked while the scope still serves, and one that cannot be taken (no store, a copy that
+  does not hold the data, an app too large for one request's budget, a pinned jurisdiction) refuses the
+  archive with the scope as it was. The dashboard's delete and bulk retire and the console's retire send
+  it. The reap still takes its final copy after the archive, when nothing can be written. The reap's
+  copy is not a job today, so an app past one request's budget cannot be retired by those paths. The
+  staff way is explicit: a plain archive (the console's Archive, which sends no body), the copy taken as
+  a job (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
@@ -1692,8 +1700,11 @@ restore → keep serving), which is what turns this from a claim into a procedur
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
    that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
-   prune or a deploy is changing a table under the copy every night: do not leave the switch on. The production
-   switch stays with the owner.
+   prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
+   leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
+   within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table
+   in one transaction, which is not shown to be safe for a large directory. The production switch stays with
+   the owner.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
    It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
    (today's are) cannot be served this way; read its manifest and pages from the bucket

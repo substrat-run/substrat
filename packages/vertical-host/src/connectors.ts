@@ -24,6 +24,7 @@ import {
   CONNECTOR_CALL_PATH,
   CONNECTOR_PROBE_PATH,
   connectorBindResult,
+  SOURCE_BINDING_LABEL_MAX,
   connectorCallFailureOf,
   connectorCallRequest,
   connectorCallResponse,
@@ -100,6 +101,12 @@ export interface ConnectorDefinition {
   probe(ctx: ConnectionContext): Promise<ConnectionProbeInput>;
   /** Validate and normalise a binding's options before the platform stores them. */
   bind?(ctx: ScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * #4315: what a person reads as where a binding points ("the folder"), in this connector's own words, from
+   * the options `bind` normalised. The platform shows it on its own pages (the upload choice); without it they
+   * show the options themselves. Plain text, at most 200 characters (longer is cut). No call, no secret.
+   */
+  bindLabel?(options: Readonly<Record<string, unknown>>): string | undefined;
   /** The poll floor, once per bound scope. */
   sweep?(ctx: ScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
   /**
@@ -689,7 +696,11 @@ async function runRole(
 
   switch (req.role) {
     case 'bind':
-      if (def.bind) return connectorBindResult.parse({ options: await def.bind(ctx, req.options) });
+      if (def.bind) {
+        const options = await def.bind(ctx, req.options);
+        const label = def.bindLabel?.(options)?.trim().slice(0, SOURCE_BINDING_LABEL_MAX);
+        return connectorBindResult.parse({ options, ...(label ? { label } : {}) });
+      }
       if (Object.keys(req.options).length > 0) throw new ConnectorRefusal(`${req.provider}: this connector takes no binding options`);
       return { options: {} };
     case 'sweep': {

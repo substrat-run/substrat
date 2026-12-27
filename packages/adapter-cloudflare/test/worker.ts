@@ -21,6 +21,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
+  searchMod,
   brokenMod,
   causedByMod,
   contractTestModules,
@@ -541,6 +542,8 @@ export class PurgeDueScopeDO extends PurgeDueBase {
     });
   }
 }
+/** A scope whose module declares a searchable, so it owns a derived search index (migration-proof.test.ts). */
+export const SearchProofScopeDO = defineScopeDO([searchMod], {});
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
@@ -1281,7 +1284,8 @@ export class MeteredRegistryDO extends DirectoryRegistryDO {
 }
 export class MeteredControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: unknown) {
-    super(ctx, withPlatformRecorder(env));
+    // A short access-pair window (platform-access-pairs.test.ts); production's is a minute.
+    super(ctx, { ...withPlatformRecorder(env), PLATFORM_ACCESS_PAIRS_WINDOW_MS: '40' });
   }
 }
 
@@ -1315,7 +1319,8 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
   }
 }
 /**
- * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill, the comparison AND the
+ * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill (removing what the directory
+ * no longer holds, `DIRECTORY_REFILL_REMOVE`), the comparison AND the
  * cut-over on (inert until a suite flips a tenant, directory-cutover.test.ts),
  * with pages of two rows, a few pages a pass and no pause, so a suite sees a fill or a comparison
  * span pages, tables and passes. The backfill's retry and the comparison's interval are an hour, so a
@@ -1323,7 +1328,7 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
  */
 export class BackfillControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_REFILL_REMOVE: 'on', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
   }
   protected override directoryBackfillLimits() {
     return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };

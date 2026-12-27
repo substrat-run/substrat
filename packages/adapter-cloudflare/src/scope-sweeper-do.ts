@@ -13,6 +13,7 @@ import type {
   ScheduleTick,
   FreshnessRegistration,
   FreshnessReport,
+  OutboxSubscriber,
 } from '@substrat-run/kernel';
 
 /**
@@ -223,6 +224,12 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  * directory read on a CP-less host (#461); none of it needs a platform actor.
  */
 export interface ScopeSweepHost {
+  /**
+   * #3540: the executors this deployment registers, which a scope's own alarm judges its outbox prune
+   * with (the scope names only its consumers). A host older than it has none, and the alarm then judges
+   * nothing.
+   */
+  outboxExecutorSubscribers?(): readonly OutboxSubscriber[];
   /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
   drainDue(
     tenantId: TenantId,
@@ -737,11 +744,10 @@ export function defineScopeSweeperDO<Env>(
                   error: e.error,
                 });
               }
-              for (const run of r.runs ?? []) {
-                passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
-              }
+              const { entries, unreasoned } = scheduleRunEntries(r, passAt as SweepRunsPayload['entries'][number]['at']);
+              passRuns.push(...entries);
               // A schedule not due writes no row; this is the one signal that the pass reached the scope.
-              if (pulseOp === null && (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length) {
+              if (pulseOp === null && (unreasoned || (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length)) {
                 pulseOp = reg.schedules[0]?.operation ?? null;
               }
             } catch (err) {
@@ -891,27 +897,58 @@ const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
 const cadenceDueByAlarm = (env: unknown): boolean =>
   (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
 
+/** What a skipped run's entry says, by the reason the host gave (`ScheduleSkipReason`). */
+const SKIP_LABELS = {
+  'switched-off': 'switched off or held on this scope',
+  lifecycle: "held by the scope's lifecycle",
+  deferred: 'deferred: the platform-request queue is full',
+} as const;
+
 /**
- * One schedule outcome as the sweep-run entry the pass reports. A `skipped` run that reaches here is
- * never "not due" (the host reports none): it is a schedule switched off, held by the scope's
- * lifecycle, or deferred, and the entry says which, so the control plane keeps it.
+ * One schedule outcome as the sweep-run entry the pass reports, or null for a skipped run with no reason
+ * to give. A skipped run says why, each by its own `reason`; a host that predates it is read by its
+ * report's flags, the queue named only when the report says a purge was deferred. A skip no reason
+ * covers is a schedule not due, which a host from before #5243 still reported: no entry, as the
+ * kernel's own sweep has it, and the pulse answers that the pass reached the scope.
  */
 function scheduleRunEntry(
   run: NonNullable<ScheduleRunReport['runs']>[number],
+  idle: boolean,
   r: ScheduleRunReport,
   at: SweepRunsPayload['entries'][number]['at'],
-): SweepRunsPayload['entries'][number] {
-  const error =
-    run.outcome === 'failed'
-      ? (r.errors.find((e) => e.operation === run.operation)?.error ?? null)
-      : run.outcome === 'skipped'
-        ? r.switchedOff
-          ? 'switched off or held on this scope'
-          : r.lifecycleHeld
-            ? "held by the scope's lifecycle"
-            : 'deferred: the platform-request queue is full'
-        : undefined;
-  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }) };
+): SweepRunsPayload['entries'][number] | null {
+  let error: string | null | undefined;
+  if (run.outcome === 'failed') error = r.errors.find((e) => e.operation === run.operation)?.error ?? null;
+  else if (run.outcome === 'skipped') {
+    const reason = run.reason ?? (r.switchedOff ? 'switched-off' : r.lifecycleHeld ? 'lifecycle' : r.deferred ? 'deferred' : undefined);
+    if (reason === undefined) return null;
+    error = SKIP_LABELS[reason];
+  }
+  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }), ...(idle ? { idle: true as const } : {}) };
+}
+
+/**
+ * Every run of one host report as the entries the pass files, in the report's order, and whether a run
+ * gave no entry (a skip with no reason). `idleRuns` names positions in this same `runs`: the host writes
+ * both on one object in one loop, pushing a run's position just before the run (`runDueSchedules` on
+ * both hosts), and the report reaches here as that object, uncopied, with nothing filtering, sorting or
+ * cutting `runs` between. A run is marked idle only when its position is listed AND it went ok, so a
+ * missing field, an index out of range or one naming a failed or skipped run marks nothing, and the run
+ * is filed as it always was. A host from before `idleRuns` sends none: every run is filed.
+ */
+export function scheduleRunEntries(
+  r: ScheduleRunReport,
+  at: SweepRunsPayload['entries'][number]['at'],
+): { entries: SweepRunsPayload['entries']; unreasoned: boolean } {
+  const idle = new Set(Array.isArray(r.idleRuns) ? r.idleRuns : []);
+  const entries: SweepRunsPayload['entries'] = [];
+  let unreasoned = false;
+  for (const [i, run] of (r.runs ?? []).entries()) {
+    const entry = scheduleRunEntry(run, run.outcome === 'ok' && idle.has(i), r, at);
+    if (entry) entries.push(entry);
+    else unreasoned = true;
+  }
+  return { entries, unreasoned };
 }
 
 /**
@@ -1003,7 +1040,7 @@ export async function runScopeDueWork(
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;
       if (r.platformRequests) needsPlatformDrain = true;
-      for (const run of r.runs ?? []) passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
+      passRuns.push(...scheduleRunEntries(r, passAt as SweepRunsPayload['entries'][number]['at']).entries);
     } catch {
       answer.failed += 1;
     }

@@ -78,7 +78,7 @@ export function ReleaseNoticeCard({
           <MonoTag>{retirement.version}</MonoTag>
           <Pill kind="danger">{shortDate(retirement.retiresAt)}</Pill>
           <span style={text}>
-            The platform stops serving this version on {shortDate(retirement.retiresAt)}. Its publisher has been shown the same
+            This version is scheduled to be retired on {shortDate(retirement.retiresAt)}. Its publisher has been shown the same
             date.
           </span>
         </div>

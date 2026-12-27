@@ -144,6 +144,36 @@ const WIPE_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['reap_started', 'An earlier delete stopped partway, and no complete backup of the data is stored, so what is left was kept.'],
 ]);
 
+/**
+ * An archive the plane refused because the copy asked for first could not be taken. Nothing was
+ * changed: the app is still serving, with its names and its record.
+ */
+export function keptServingRefusal(e: unknown): string | null {
+  if (!(e instanceof ControlPlaneError)) return null;
+  const why = e.status === 501 ? SERVING_REFUSALS.get('backup_failed') : SERVING_REFUSALS.get(problemReasonOf(e.body));
+  return why ? `${why} Nothing was changed: the app is still running. Try again later, or contact Substrat support.` : null;
+}
+
+/**
+ * What a team reads when the archive that asks for a copy first did not answer ok, and the cause is not
+ * a named refusal (a timeout, a 5xx, a network error). The archive may still have happened, so the scope
+ * is read again before the words are chosen, and they are true whichever it was.
+ */
+export async function archiveNotOkText(cp: Pick<TenantNarrowedControlPlane, 'scopeStatus'>, scopeId: ScopeId): Promise<string> {
+  const status = await cp.scopeStatus(scopeId, { strict: true }).then((s) => s?.status ?? null, () => null);
+  if (status === 'archived' || status === 'reaped') {
+    return 'The delete did not finish: the app was taken offline, and its data is kept. It is still on your list. Delete it again to finish.';
+  }
+  if (status !== null) return 'The delete did not start: the app is still running and nothing was changed. Try again later, or contact Substrat support.';
+  return 'The delete may or may not have started, and nothing was removed from your list. Check the app, then delete it again.';
+}
+
+const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
+  ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
+  ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
+  ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+]);
+
 /** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
 export const wipeRefusal = (e: ControlPlaneError, scopeId: string): string => {
   const reason = problemReasonOf(e.body);
@@ -774,8 +804,8 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * closed) and, unlike suspend, it releases the scope's slug so the name can be reused.
    * The record is retained (audit history), archived not erased.
    */
-  archiveScope(scopeId: ScopeId): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`);
+  archiveScope(scopeId: ScopeId, opts?: { backup?: boolean }): Promise<void> {
+    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/archive`, opts);
   }
 
   /**
@@ -817,6 +847,19 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       throw e;
     });
     return new Map(plugins.map((p) => [p.scopeId, p.hostScopeId]));
+  }
+
+  /**
+   * The tenant's plugin installs short of reaped, bound to a host or not, archived ones included: what a
+   * delete's export prompt judges by, since their data goes with them (D-84). A plane that predates the
+   * list answers the bound plugins alone, and one without the read (404) answers none.
+   */
+  async pluginInstalls(): Promise<Set<string>> {
+    const body = await this.call<{ plugins: { scopeId: string }[]; installs?: string[] }>(`/tenants/${this.tenantId}/plugin-hosts`).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { plugins: [], installs: [] };
+      throw e;
+    });
+    return new Set(body.installs ?? body.plugins.map((p) => p.scopeId));
   }
 
   /**

@@ -4269,6 +4269,12 @@ describe('control-plane API', () => {
 
       expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
 
+      // A copy stored not whole: the note never tells a person to turn the switch off.
+      await put('2026-12-25T00:00:00.000Z', { whole: false, problems: ['tenants lost 1 row(s)'], tables: [{ table: 'tenants', kind: 'append-only', expected: 2, read: 1 }] });
+      const notWhole = await read();
+      expect(notWhole.verdict).toBe('not-whole');
+      expect(notWhole.note).toContain('Leave the switch as it is and report the copy');
+      expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
 
@@ -4902,6 +4908,53 @@ describe('control-plane API — vertical registry', () => {
   it('refuses a version whose body slug contradicts the path', async () => {
     const res = await json('/verticals/other/versions', 'POST', version(ulid()));
     expect(res.status).toBe(400);
+  });
+
+  it("publishes a deployment ref only in the form derived for that app and version", async () => {
+    await host.admin.registerVertical(staff, { slug: 'pubref', name: 'Pub Ref', source: 'cli', ownerTenant: null });
+    const pub = (id: string, over: Record<string, unknown>) => json('/verticals/pubref/versions', 'POST', version(id, { verticalSlug: 'pubref', ...over }));
+    const own = ulid();
+    expect((await pub(own, { deploymentRef: `pubref-${own.toLowerCase()}` })).status).toBe(201);
+    const id = ulid();
+    for (const [what, over] of [
+      ["another app's name", { deploymentRef: `other-${id.toLowerCase()}` }],
+      ["another version's name", { deploymentRef: `pubref-${own.toLowerCase()}` }],
+      ['a name with no version', { deploymentRef: 'pubref' }],
+      ['an id that is not a ULID', { id: 'v-1', deploymentRef: 'pubref-v-1' }],
+    ] as const) {
+      const res = await pub(id, over);
+      expect(res.status, what).toBe(400);
+      expect(await res.json(), what).toMatchObject({ code: 'validation_failed' });
+    }
+  });
+
+  it("derives the ref from the app's resolved slug: under a workspace pin, the bare path names '<workspace>/<app>'", async () => {
+    await host.admin.registerVertical(staff, { slug: 'acme/pinned', name: 'Pinned', source: 'cli', ownerTenant: t1 });
+    const pinned = (id: string, deploymentRef: string) =>
+      app.request('/verticals/pinned/versions', {
+        method: 'POST', headers: { ...auth, 'x-substrat-tenant': 'acme' },
+        body: JSON.stringify(version(id, { verticalSlug: 'pinned', deploymentRef })),
+      });
+    const id = ulid();
+    // The name derived from the resolved slug is accepted; the bare path's own stem is not.
+    expect((await pinned(id, `acme-pinned-${id.toLowerCase()}`)).status).toBe(201);
+    const other = ulid();
+    expect((await pinned(other, `pinned-${other.toLowerCase()}`)).status).toBe(400);
+  });
+
+  it("serves no version whose stored deployment ref is not the derived name: a preview over it is refused", async () => {
+    // The host stores what it is given; serving judges the stored ref.
+    await host.admin.registerVertical(staff, { slug: 'staleref', name: 'Stale Ref', source: 'cli', ownerTenant: t1 });
+    const id = ulid();
+    await host.admin.publishVersion(staff, { ...version(id, { verticalSlug: 'staleref' }), deploymentRef: `other-${ulid().toLowerCase()}` } as never);
+    const papp = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run', 'global.substrat.run'],
+    });
+    const res = await papp.request('/verticals/staleref/previews', {
+      method: 'POST', headers: auth, body: JSON.stringify({ tag: 'stale-ref', versionId: id, empty: true }),
+    });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toMatch(/deployment ref is not the name derived/);
   });
 
   it('refuses to publish under an unregistered vertical (404)', async () => {

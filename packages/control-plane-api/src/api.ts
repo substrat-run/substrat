@@ -399,6 +399,7 @@ import {
   namedAppsOf,
   offeringInstallsIn,
   pluginHostsOf,
+  pluginInstallsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -503,6 +504,7 @@ import {
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
+  deploymentRefProblem,
   environmentServingRefFor,
   majorServingRefFor,
   stableDeploymentRefFor,
@@ -11616,7 +11618,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
   app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+    // `installs`: every plugin install short of reaped, bound or not, which is what a delete's export prompt reads.
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    return c.json({ plugins: await pluginHostsOf(deps, tenantId), installs: await pluginInstallsOf(deps, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {
@@ -11669,6 +11673,44 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
+      }
+      // A retirement asks for its copy BEFORE the app goes offline: `{ backup: true }` takes and checks the
+      // copy while the scope still serves, and a copy that cannot be taken refuses the archive with the
+      // scope exactly as it was. Nothing is lost between this copy and the wipe: the archive stops every
+      // write, and the reap takes its final copy after it. An archive that asks for nothing is unchanged.
+      // Anything but `backup: true` (a body that is not an object, a non-boolean) is an archive as it always was.
+      // An empty body is a plain archive. A body that is not JSON is refused, never read as "no copy asked":
+      // a client that meant `backup: true` must not archive without one because its body was garbled.
+      let copyFirst = false;
+      if (action === 'archive') {
+        const text = (await c.req.text()).trim();
+        if (text !== '') {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return refuseStatus(c, 400, 'the archive body is not JSON: nothing was archived');
+          }
+          copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
+        }
+      }
+      if (copyFirst) {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
+          // As the reap does: a copy asked for and no store to put it in is a refusal, never a silent skip.
+          if (!options.scopeBackups) return refuseStatus(c, 501, 'no backup target configured');
+          try {
+            await backupScope(c, tenantId, rec);
+          } catch (e) {
+            if (e instanceof ControlPlaneError) {
+              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
+            }
+            return refuseStatus(c, 502, 'backup failed — the scope was NOT archived and is still serving; retry', {
+              detail: e instanceof Error ? e.message : String(e),
+              reason: 'backup_failed',
+            });
+          }
+        }
       }
       // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
       // After the transition, so an archive never waits on an auth-server; a failure is answered, and
@@ -12994,7 +13036,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : 'whole';
     const note = {
       whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
-      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on it: leave the switch off and report the copy.',
+      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
     }[verdict];
@@ -15703,6 +15745,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     input.verticalSlug = slug;
+    const refProblem = deploymentRefProblem(slug, input.id, input.deploymentRef);
+    if (refProblem) return refuse(c, 'validation_failed', refProblem);
     let sentRegistry: unknown;
     let publishedManifest: StoredDeployManifest | undefined;
     let scopeStores: readonly ScopeStoreNeed[] = [];
