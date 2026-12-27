@@ -483,7 +483,7 @@ goes first, strictly: the plugin's own data waits until it answers. `door-missin
 plugin's deployment runs no people door (it was pushed before the door existed, or its version
 wires none). Such a plugin cannot let the person in again, since its people come from the other
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
-the erasure is still let in until its kept answer runs out (the people TTL, five minutes at most),
+the erasure is still let in until its kept answer runs out (the people TTL, 300 seconds at most),
 so the data is erased once more on the next try, which comes after that window, and once more when
 a version with the door first answers. That last round runs at the next scheduled try after the
 door answers, which may be up to a day later; by then the data has been erased twice, the second
@@ -504,7 +504,11 @@ other, and an uninstalled one, which holds nothing, is passed through to the app
 further app whose door knew no login and no seat under the person's id, and whose own erasure found
 nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
 id of its own, and the reason on the line says so. The erasure's status names such an app under
-`stillOwed.unconfirmed` and is never `done` while it does, though nothing is retried for it.
+`stillOwed.unconfirmed` and is never `done` while it does, though nothing is retried for it. The
+walk takes the person's id to be the same down the chain, so `not-found` is not proof that the app
+holds nothing about the person: only that it holds nothing under that id. An erasure with such a
+line stays `done-here` for good, even where the person truly never reached that app, so a caller
+waiting for `done` should read `unconfirmed` rather than wait.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
