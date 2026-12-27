@@ -35,7 +35,7 @@ import {
  * never the folder's name or a binding option, which come from what the app supplied.
  */
 const actor = platformActorId.parse(ulid());
-const FOLDER = 'clients/Lindqvist Bygg AB';
+const FOLDER = 'clients/Acme Placeholder Client';
 const BOUND_AT = '2026-12-01T00:00:00.000Z';
 const SET_AT = '2026-12-02T00:00:00.000Z';
 

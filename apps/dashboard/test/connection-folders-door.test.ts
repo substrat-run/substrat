@@ -42,7 +42,7 @@ const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
 
 const VERTICAL = 'acme/files';
 const PROVIDER = 'acme.files';
-const FOLDER = 'clients/Lindqvist Bygg AB';
+const FOLDER = 'clients/Acme Placeholder Client';
 const staff = platformActorId.parse(ulid());
 
 /**
@@ -153,7 +153,7 @@ describe("the team page's list of a connection's folders (rfc §25)", () => {
       elsewhere: 1,
       beyond: 202,
     });
-    expect(text).not.toContain('Lindqvist');
+    expect(text).not.toContain('Acme Placeholder');
   });
 
   it('says where uploads are off or the connector takes none, and answers 404 for an unknown connection or a provider that binds no folders', async () => {
