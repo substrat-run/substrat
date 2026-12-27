@@ -42,10 +42,11 @@ uses. The tenant needs the `protocol` and `environment-signing` entitlements.
    `substrat preview create --tag sandbox --ttl none`, then `substrat environment add sandbox`.
 4. **Give it connections of its own:** `substrat environment effects sandbox own-connections`.
 5. **Give it a Scrive account of its own**, the environment's: in the dashboard, the environment's Settings →
-   Integrations, connect Scrive with a **sandbox** account that is not the tenant's. (The tenant may hold a
-   Scrive account of its own, the one an install uses: the environment never reaches it.)
+   Integrations, connect Scrive with a **sandbox** account that is not the tenant's. Run this fixture only where
+   the tenant holds **no** Scrive account of its own: the install is sent through the tenant's account, and this
+   app cannot tell an install from an environment.
 6. **Press, in a browser, at the environment's preview address** (sign in there first): **Ask** once, then
-   **Read** (press again while it reads `pending`).
+   **Read** (press again while it reads `pending`). Never press Ask at the install's address: it would use the tenant's account. Run it only in the environment, and where the tenant has no Scrive account of its own.
 
 ## What should show
 

@@ -289,5 +289,10 @@ describe("environment-signing fixture: one signing request lands in the environm
     // A drift check: the fixture's source is what the page presses, and it names the invented signer once.
     expect(SIGNER_EMAIL).toBe('signer@example.invalid');
     expect(readFileSync(join(fixtureDir, 'public/index.html'), 'utf8')).toContain(SIGNER_EMAIL);
+    // The app cannot tell an install from an environment, and an install sends through the tenant's account:
+    // both places a person reads say never to press Ask there.
+    for (const file of ['public/index.html', 'README.md']) {
+      expect(readFileSync(join(fixtureDir, file), 'utf8').replace(/&#39;/g, "'")).toContain("Never press Ask at the install's address: it would use the tenant's account.");
+    }
   });
 });
