@@ -192,16 +192,16 @@ export function categoriesOf(data: ChartData): string[] {
   return all;
 }
 
-/**
- * Whether the data can be drawn: it names no category twice in a series, has a value somewhere, and is
- * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for.
- */
 /** The limits in force: a number that is not a finite count (a non-numeric attribute reads NaN) is the default, and series never pass six. */
 export function limitsOf(limits: Partial<ChartLimits> = DEFAULT_LIMITS): ChartLimits {
   const count = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
   return { series: Math.min(count(limits.series, DEFAULT_LIMITS.series), MAX_SERIES), points: count(limits.points, DEFAULT_LIMITS.points) };
 }
 
+/**
+ * Whether the data can be drawn: it names no category twice in a series, has a value somewhere, and is
+ * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for.
+ */
 export function drawable(data: ChartData, rawLimits: Partial<ChartLimits> = DEFAULT_LIMITS): Drawable {
   const limits = limitsOf(rawLimits);
   const duplicate = duplicateOf(data);
