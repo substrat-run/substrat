@@ -434,8 +434,8 @@ detail.related = [{ id: 'lines', label: 'Lines', columns: lineColumns, source: (
 
 - `fields` take the table's `kind`s (`text`, `number`, `money`, `date`, `datetime`, `relative`, `badge`,
   `boolean`, `code`) and `value`, `tones`, `currency`; `group` lists fields under a heading. A field's
-  `href` makes the value a link, and only a hash, a path or an http(s) address is drawn as one:
-  `javascript:`, `data:` and the like render as plain text. It is the rule the app shell's items follow.
+  `href` makes the value a link, and only a hash, a path, or a web, mail or phone address is drawn as one:
+  `javascript:`, `data:` and the like render as plain text. A table cell's `href` follows the same rule.
 - `load` is the read, called again after an action and by `reload()`; `record` shows one already read.
 - **States.** Still loading, not found (404), not allowed (403) and failed (anything else, with the
   server's message and *Try again*) are four different things on screen. A failed re-read over a record

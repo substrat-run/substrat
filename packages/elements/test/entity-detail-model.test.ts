@@ -52,8 +52,8 @@ describe('a detail’s pairs', () => {
 
   it('link only where the one safe-href rule allows, and not from a blank value', () => {
     const link = (site: string, record: Partial<Order> = {}) => detailPairs(fields, { ...order, ...record, site }, now)[4]!.href;
-    expect([link('#/sites/1'), link('/sites/1'), link('https://example.com/x')]).toEqual(['#/sites/1', '/sites/1', 'https://example.com/x']);
-    expect([link('javascript:alert(1)'), link(' JavaScript:alert(1)'), link('data:text/html,x')]).toEqual([null, null, null]);
+    expect([link('#/sites/1'), link('/sites/1'), link('https://example.com/x'), link('mailto:a@b.c'), link('tel:+4612345')]).toEqual(['#/sites/1', '/sites/1', 'https://example.com/x', 'mailto:a@b.c', 'tel:+4612345']);
+    expect([link('javascript:alert(1)'), link(' JavaScript:alert(1)'), link('data:text/html,x'), link('vbscript:x')]).toEqual([null, null, null, null]);
     expect(safeHref('javascript:alert(1)')).toBeUndefined();
     expect(detailPairs([{ key: 'x', label: 'X', href: () => '/x' }], { x: '' }, now)[0]!.href).toBeNull();
   });
