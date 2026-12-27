@@ -9,6 +9,9 @@ export const APPS = ['todo', 'tock'];
 /** The person each app's proof signs in as: the first of the cast its own `personas.ts` declares. */
 export const PERSON_OF = { todo: 'dev|ada', tock: 'dev|ines' };
 
+/** Who each app's issuer page lists, for `status`. */
+export const PEOPLE = { todo: 'ada, bjorn, cleo', tock: 'ines, tomas, wren, petra' };
+
 /** The addresses the router listens on: loopback in both families, because `*.localhost` resolves to `::1` on some systems and `127.0.0.1` on others. Never all addresses. */
 export const routerSockets = (port) => [`127.0.0.1:${port}`, `[::1]:${port}`];
 

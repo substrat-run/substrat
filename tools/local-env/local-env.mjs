@@ -27,7 +27,7 @@ const TODO = join(ROOT, 'demos', 'todo');
 /** The scratch copy of an app the environment runs; gitignored build output (`.workerd-uploaded/`). */
 const projectOf = (app = 'todo') => join(ROOT, 'demos', app, '.workerd-uploaded', 'local-env');
 
-import { APPS, routerSockets, writeRouterConfig } from './apps.mjs';
+import { APPS, PEOPLE, routerSockets, writeRouterConfig } from './apps.mjs';
 import { CONFIG, ISSUER } from './config.mjs';
 import { assertHome, childEnv, isOurs, writeMarker } from './safety.mjs';
 const WORKERD_VERSION = '1.20261217.1';
@@ -232,7 +232,8 @@ function status() {
   const running = alive(s.keeper, keeperTag());
   const lines = [`environment: ${running ? 'running' : 'stopped'}  (data: ${CONFIG.home})`];
   if (running) {
-    lines.push(`sign-in:     ${ISSUER}  (people: ada, bjorn, cleo)`);
+    const served = readJson(P.control, {}).apps ?? [];
+    lines.push(`sign-in:     ${ISSUER}  (people: ${served.length > 0 ? served.map((a) => `${a}: ${PEOPLE[a]}`).join('; ') : PEOPLE.todo})`);
     for (const [n, node] of Object.entries(s.nodes ?? {})) {
       const up = alive(node.pid, nodeTag(n));
       lines.push(`node ${n}:      ${up ? `pid ${node.pid}, ${rssMb(node.pid)} MB of ${CONFIG.memMb}` : 'down'}  http://127.0.0.1:${CONFIG.nodes[n].public}${node.cluster ? `  cluster 127.0.0.1:${CONFIG.nodes[n].cluster}` : ''}`);

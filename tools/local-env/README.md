@@ -12,6 +12,10 @@ workerd's wrangler front end has no Worker Loader binding (`capnp.mjs`).
 pnpm install --filter '@substrat-run/demo-todo...'      # once; gives the pinned workerd
 pnpm --filter '@substrat-run/demo-todo...' --filter '@substrat-run/dev-issuer...' --filter '@substrat-run/cli...' build
 
+# for `start --apps todo,tock` (below) the same two lines, with Tock and the router's packages added:
+pnpm install --filter '@substrat-run/demo-todo...' --filter '@substrat-run/demo-tock...' --filter '@substrat-run/router...'
+pnpm --filter '@substrat-run/demo-todo...' --filter '@substrat-run/demo-tock...' --filter '@substrat-run/dev-issuer...' --filter '@substrat-run/cli...' build
+
 pnpm local-env start            # one workerd node on :8941, the issuer on :8940
 pnpm local-env status
 pnpm local-env prove            # exits non-zero on the first thing it cannot show
