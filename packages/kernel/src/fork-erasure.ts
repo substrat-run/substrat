@@ -22,13 +22,23 @@ export const FORK_NOT_SEARCHED_NOTE =
 /** The admin actions whose `after` names a scope's `forkedFrom`, read for a scope whose row is gone. */
 export const FORKED_FROM_ACTIONS = ['provisionScope', 'deleteSnapshot'] as const;
 
-/** A scope's `forkedFrom` from the admin rows written about it, or null when none names one. */
-export function forkedFromOfRows(rows: readonly Pick<AdminLogEntry, 'after'>[]): string | null {
+/**
+ * Every `forkedFrom` the admin rows written about a scope name, in row order, each once (#5537). No writer changes a
+ * scope's `forkedFrom` once its row is made, but a row re-created under the same id (provisioned again) may name
+ * another, so a walk that must not miss a copy follows them all.
+ */
+export function forkedFromsOfRows(rows: readonly Pick<AdminLogEntry, 'after'>[]): string[] {
+  const named = new Set<string>();
   for (const row of rows) {
     const from = (row.after as { forkedFrom?: unknown } | null)?.forkedFrom;
-    if (typeof from === 'string' && from.length > 0) return from;
+    if (typeof from === 'string' && from.length > 0) named.add(from);
   }
-  return null;
+  return [...named];
+}
+
+/** A scope's `forkedFrom` from the admin rows written about it (the first row naming one), or null when none names one. */
+export function forkedFromOfRows(rows: readonly Pick<AdminLogEntry, 'after'>[]): string | null {
+  return forkedFromsOfRows(rows)[0] ?? null;
 }
 
 /** One directory row as the walk reads it. */

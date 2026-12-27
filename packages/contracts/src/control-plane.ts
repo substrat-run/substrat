@@ -703,11 +703,14 @@ export const subjectShredReceipt = z.object({
   /** `forks` in words: what was not searched, and each fork still owed. Absent on a receipt minted before it. */
   forkNotes: z.array(z.string()).optional(),
   /**
-   * #5537: copies of the scope (its `forkedFrom` chain reaches it) that were removed with some of their storage
-   * left, because the script holding it could not delete it (`strandedCopy`). The person may still be in them, and
-   * no erasure can reach them: nothing erased there. Absent when there is none.
+   * #5537: copies of the scope (a `forkedFrom` any of their rows names leads to it) that were removed with some of
+   * their storage left, because the script holding it could not delete it (`strandedCopy`), whenever they were made
+   * and whatever was erased in them. The person may still be in them, and no erasure can reach them. Absent when
+   * there is none.
    */
   stranded: z.array(strandedCopy).optional(),
+  /** #5537: such copies could not all be read or followed back, so whether one holds the person is not known. */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -807,12 +810,16 @@ export const subjectShredStillOwed = z.object({
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
   notReachedUnread: z.string().min(1).optional(),
   /**
-   * #5537: the removed copies of the scope whose storage was left (`strandedCopy`), which the erasure did not reach
-   * and nothing retries. Judged when the status is read. The status is never `done` while one is named. Absent when
-   * there is none.
+   * #5537: the removed copies of the scope whose storage was left (`strandedCopy`), as on the receipt, which the
+   * erasure did not reach and nothing retries. Judged when the status is read. The status is never `done` while one
+   * is named, so an erasure that read `done` before reads not done once such a copy is found. Absent when there is none.
    */
   stranded: z.array(strandedCopy).optional(),
-  /** #5537: the stranded copies could not be read, so the status cannot tell whether one holds the person; never `done` while present. */
+  /**
+   * #5537: such copies could not all be read or followed back (a read failed, too many, an origin nothing records,
+   * a chain past the limit or the read budget), so the status cannot tell whether one holds the person; never `done`
+   * while present.
+   */
   strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;

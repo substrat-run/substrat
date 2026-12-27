@@ -525,14 +525,19 @@ line stays `done-here` for good, even where the person truly never reached that 
 waiting for `done` should read `unconfirmed` rather than wait.
 
 A copy of the scope that was removed while the deployment holding its storage could not delete it
-keeps that storage, and no erasure reaches it. The receipt names each such copy under `stranded`,
-with its reason, and the status read names them under `stillOwed.stranded`. The status is never
-`done` while it names one, or while it could not read them to tell (`stillOwed.strandedUnread`). A
-copy made after the erasure is not named, and neither is one the person was erased from before it
-was removed. A copy is found however many copies down it was made, and one whose line back cannot
-be followed to its start is counted under `strandedUnread` rather than taken for unrelated. The
-pass that retries owed erasures holds nothing for such a copy, since nothing can reach it, so the
-status stays `done-here` while it costs nothing to keep.
+keeps part of what it held, and no erasure reaches it. The receipt names each such copy under
+`stranded`, and the status read names them under `stillOwed.stranded`. A copy counts when any
+record of where it came from leads back to the erased scope, however many copies down, and it is
+named whenever it was made and whatever was erased in it: neither its id nor its records say when
+its data was taken. Where that cannot be told (a read fails, a copy's origin is not recorded, the
+line back is longer than the walk follows), both say so under `strandedUnread`, never nothing. The
+status is never `done` while either is present.
+
+That has a price, chosen on purpose: an erasure can read as not done for a person who was never in
+that copy, and an erasure that read `done` before can read not done once such a copy is found, until
+that storage is dealt with. A false alarm is preferred to a hidden one, and such copies are expected
+to be few. The pass that retries owed erasures holds nothing for them, since nothing can reach them,
+so keeping them costs nothing while they wait.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →

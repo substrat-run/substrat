@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -27,12 +28,30 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
   let duringRedaction: ((s: string) => Promise<void>) | undefined;
   let app: ReturnType<typeof createControlPlaneApi>;
 
-  const scope = async (forkedFrom?: ScopeId) => {
+  const scope = async (forkedFrom?: ScopeId, tenant: typeof t = t) => {
     const id = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: slug, ...(forkedFrom ? { forkedFrom, forkedAt: new Date().toISOString() } : {}) });
-    await host.admin.activateScope(staff, t, id);
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, ...(forkedFrom ? { forkedFrom, forkedAt: new Date().toISOString() } : {}) });
+    await host.admin.activateScope(staff, tenant, id);
     return id;
   };
+  /**
+   * #5537: a removed copy whose storage was left: under the fixed move id, as a reap writes it, or under a real move
+   * (the script a move left, written as the ledger holds it, since the copy's row is gone).
+   */
+  const strand = async (s: ScopeId, opts: { tenant?: typeof t; move?: string } = {}) => {
+    const tenant = opts.tenant ?? t;
+    if (!opts.move) {
+      expect(await host.admin.settleScopeScriptCopy(staff, tenant, s, `${slug}-old`, STRANDED_MOVE_ID, 'stranded')).toBe(true);
+      return;
+    }
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(tenant, s, `${slug}-moved-from`, opts.move);
+    } finally {
+      db.close();
+    }
+  };
+  const strandedReason = 'a copy of this scope was removed and part of what it held could not be deleted; the person may still be in it';
   const owedList = async () => (await (await app.request(`/tenants/${t}/erasures/owed`, { headers: auth })).json()) as OwedErasureList;
 
   beforeAll(async () => {
@@ -132,38 +151,70 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
   });
 
   // #5537: a copy removed with storage left may still hold the person, and no erasure reaches it.
-  it('names a removed copy whose storage was left on the receipt and the status, never done; not one erased first or made after', async () => {
+  it('names every removed copy whose storage was left, however it was made and whatever was erased in it, and is never done', async () => {
     const target = await scope();
-    const strand = async (s: ScopeId) => {
-      expect(await host.admin.settleScopeScriptCopy(staff, t, s, `${slug}-old`, STRANDED_MOVE_ID, 'stranded')).toBe(true);
-    };
     // Two levels down, both copies removed: the chain is read from what the removals recorded.
     const middle = await scope(target);
     const below = await scope(middle);
     await host.deleteSnapshot(staff, t, below);
     await host.deleteSnapshot(staff, t, middle);
     await strand(below);
-    // A copy live when the person is erased: erased there, removed and stranded after.
+    // A copy live when the person is erased, erased there too, then moved and removed with the old script left: that
+    // script holds the copy as at the move, which no erasure at the copy reached.
     const erasedFirst = await scope(target);
+    // A copy whose directory row names another parent while an earlier row of it named this scope (an id provisioned
+    // again): any row that leads here counts.
+    const elsewhere = await scope();
+    const twice = await scope(elsewhere);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, 'provisionScope', ?, ?, ?, ?)")
+        .run(ulid(), staff, t, twice, JSON.stringify({ forkedFrom: target }), '2020-01-01T00:00:00.000Z');
+    } finally {
+      db.close();
+    }
+    await strand(twice);
     const subject = dataSubjectId.parse(ulid());
-    // In words a person reads: the copy is in its own field, never in the words.
-    const reason = 'a copy of this scope was removed, but some of its storage could not be wiped and is recorded as stranded; ' +
-      'the person may still be in it, and no erasure can reach it';
 
     const res = await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
     expect(res.status, await res.clone().text()).toBe(200);
-    expect(((await res.json()) as SubjectShredReceipt).stranded).toEqual([{ scopeId: below, reason }]);
+    // In words a person reads: the copy is in its own field, never in the words.
+    const receipt = (await res.json()) as SubjectShredReceipt;
+    expect(receipt.stranded).toEqual([below, twice].sort().map((scopeId) => ({ scopeId, reason: strandedReason })));
+    expect(receipt).not.toHaveProperty('strandedUnread');
+    expect(redacted).toContain(erasedFirst);
     await host.deleteSnapshot(staff, t, erasedFirst);
-    await strand(erasedFirst);
-    // A copy made after the erasure holds nothing of the person from before it.
-    await new Promise((r) => setTimeout(r, 5));
+    await strand(erasedFirst, { move: ulid() });
+    // A copy made after the erasure: its id and rows do not say when its data was taken (a load from an older copy),
+    // so it is named too.
     const later = await scope(target);
     await host.deleteSnapshot(staff, t, later);
     await strand(later);
 
     const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
-    expect(status).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: below, reason }] } });
+    expect(status).toMatchObject({
+      state: 'done-here',
+      stillOwed: { stranded: [below, twice, erasedFirst, later].sort().map((scopeId) => ({ scopeId, reason: strandedReason })) },
+    });
     expect(status).not.toHaveProperty('stillOwed.strandedUnread');
+  });
+
+  it('says a copy further down than the walk follows is not known, on the receipt and the status, never that there is none (#5537)', async () => {
+    const t2 = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t2, slug: `forks-deep-${t2.toLowerCase()}`, name: 'Forks deep' });
+    const target = await scope(undefined, t2);
+    let at = target;
+    for (let i = 0; i < 65; i += 1) at = await scope(at, t2);
+    await host.deleteSnapshot(staff, t2, at);
+    await strand(at, { tenant: t2 });
+    const subject = dataSubjectId.parse(ulid());
+    const res = await app.request(`/tenants/${t2}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const receipt = (await res.json()) as SubjectShredReceipt;
+    expect(receipt).toMatchObject({ strandedUnread: expect.stringContaining('could not be read') });
+    expect(receipt).not.toHaveProperty('stranded');
+    const status = (await (await app.request(`/tenants/${t2}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({ state: 'done-here', stillOwed: { strandedUnread: expect.stringContaining('could not be read') } });
   });
 
   it('holds the forks before the erased scope, so a hold that fails there leaves the forks owed and nothing erased', async () => {
@@ -299,9 +350,12 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     // with its storage left, before the person is erased: where its line leads cannot be read.
     const ofUnknown = await scope(scopeId.parse(ulid()));
     await host.deleteSnapshot(staff, t, ofUnknown);
-    expect(await host.admin.settleScopeScriptCopy(staff, t, ofUnknown, `${slug}-old`, STRANDED_MOVE_ID, 'stranded')).toBe(true);
+    await strand(ofUnknown);
     const subject = dataSubjectId.parse(ulid());
-    expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+    const res = await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status).toBe(200);
+    // The receipt says so too: read on its own, it never reads as none.
+    expect(await res.json()).toMatchObject({ strandedUnread: expect.stringContaining('could not be read') });
     const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
     expect(status).toMatchObject({ state: 'done-here', stillOwed: { strandedUnread: expect.stringContaining('could not be read') } });
     expect(status).not.toHaveProperty('stillOwed.stranded');

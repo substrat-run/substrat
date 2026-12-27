@@ -1165,6 +1165,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #37: the walk from an erased scope to its forks, through a deleted copy between.
   'forkNotesOf',
   'forkedFromOfRows',
+  // #5537: every parent a scope's rows name, for the walk from a stranded copy.
+  'forkedFromsOfRows',
   'forksReaching',
   'frozenClock',
   'generateSealingKeyPair',
