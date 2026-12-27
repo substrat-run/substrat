@@ -1115,6 +1115,9 @@ import {
   type PageParams,
   isSearchIndexTable,
   rowCountTable,
+  unreadableIndexes,
+  unreadableIndexLogLine,
+  type UnreadableIndex,
   searchIndexMigrations,
   searchIndexPlans,
   searchLimit,
@@ -2936,13 +2939,43 @@ function scopeTablesOf(db: Database.Database): ScopeTable[] {
   const count = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
   const tombstones = (name: string) =>
     (db.prepare(`SELECT name FROM pragma_table_info(?)`).all(name) as { name: string }[]).some((c) => c.name === 'revoked_at');
-  return names.map((name) => ({
-    name,
-    rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
-    system: isSystemTable(name),
-    // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`; the Cloudflare adapter's twin).
-    ...(tombstones(name) ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) } : {}),
-  }));
+  // A text index whose content table is gone fails every read of it; it is named, and counted by
+  // the documents it indexed, instead of failing the listing of every other table.
+  const unreadable = new Map(unreadableIndexesOf(db).unreadable.map((u) => [u.name, u]));
+  return names.map((name) => {
+    const broken = unreadable.get(name);
+    if (broken) {
+      const docsize = `${name}_docsize`;
+      return { name, rowCount: known.has(docsize) ? count(`SELECT COUNT(*) AS c FROM "${docsize}"`) : 0, system: isSystemTable(name), unreadable: broken.error };
+    }
+    return {
+      name,
+      rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
+      system: isSystemTable(name),
+      // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`; the Cloudflare adapter's twin).
+      ...(tombstones(name) ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) } : {}),
+    };
+  });
+}
+
+/** Each (scope file, index) pair already logged, so a scope read again and again says it once. */
+const unreadableLogged = new Set<string>();
+
+/**
+ * The text indexes in `db` that read their rows from a table they cannot read, and every table a
+ * walk leaves out with them (`unreadableIndexes`), each logged once. A row read, not a count: a
+ * dump reads rows.
+ */
+function unreadableIndexesOf(db: Database.Database): { unreadable: UnreadableIndex[]; leaveOut: Set<string> } {
+  const tables = db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table'`).all() as { name: string; sql: string | null }[];
+  const found = unreadableIndexes(tables, (name) => db.prepare(`SELECT * FROM "${name}" LIMIT 1`).all());
+  for (const index of found.unreadable) {
+    const key = `${db.name}\u0000${index.name}`;
+    if (unreadableLogged.has(key)) continue;
+    unreadableLogged.add(key);
+    console.warn(unreadableIndexLogLine(index));
+  }
+  return found;
 }
 
 function scopeTablePageOf(db: Database.Database, input: ReadScopeTableInput): ScopeTablePage {
@@ -6039,7 +6072,7 @@ export class SqliteScopeHost implements ScopeHost {
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reapplied ?? {}), ...replay },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reapplied ?? {}), ...replay },
     );
     return replay;
   }
@@ -6284,6 +6317,8 @@ export class SqliteScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
+        ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         moduleObjects: dumpObjectsAudit(objects),
         ...replay,
       },
@@ -16465,9 +16500,15 @@ export class SqliteScopeHost implements ScopeHost {
             )
             .all() as { name: string; sql: string }[]
         ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name));
+        // An app's own text index whose content table is gone is left out with its shadow tables
+        // and named: its rows are that table's, so nothing is lost, and every other table is
+        // still read in full. Any other table that cannot be read fails the export below.
+        const { unreadable, leaveOut } = unreadableIndexesOf(db);
+        const carried = defs.filter(({ name }) => !leaveOut.has(name.toLowerCase()));
+        const leftOut = unreadable.filter(({ name }) => !isSearchIndexTable(name));
         // #2820: each module table's own indexes and triggers ride with it; a spine table has none.
         const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[]);
-        const tables: ScopeDumpTable[] = defs.map(({ name, sql }) => {
+        const tables: ScopeDumpTable[] = carried.map(({ name, sql }) => {
           // `.raw(true)` gives positional rows; cells stay as-is (blobs are Buffers, not
           // nulled as in a UI read) so the dump is byte-faithful. The name is from the live
           // schema, never user input, so the quoted identifier is safe.
@@ -16486,7 +16527,7 @@ export class SqliteScopeHost implements ScopeHost {
         });
         this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
-        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores };
+        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(leftOut.length ? { unreadableIndexes: leftOut } : {}) };
       },
       // -- directory disaster recovery (#40) ----------------------------------
       // The self-hosted half of the same story. A self-host has no DO point-in-time
@@ -17481,6 +17522,7 @@ export class SqliteScopeHost implements ScopeHost {
         const where: string[] = [];
         const params: SqlValue[] = [];
         if (f.tenantId) (where.push('tenant_id = ?'), params.push(f.tenantId));
+        if (f.connectionId !== undefined) (where.push('id = ?'), params.push(f.connectionId));
         if (f.vertical) (where.push('vertical = ?'), params.push(f.vertical));
         if (f.provider) (where.push('provider = ?'), params.push(f.provider));
         if (f.externalAccountRef) (where.push('external_account_ref = ?'), params.push(f.externalAccountRef));
