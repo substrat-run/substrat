@@ -407,7 +407,7 @@ bounded by key destruction — this window is the cost/hygiene bound, not the pr
 backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
 least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
 takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
-one is taken. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
+one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep

@@ -170,6 +170,26 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
   });
 
+  it('a copy the backup window would delete before the reap\'s 30 days are out is not the copy a retention reap needs', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `win-${t.slice(-8).toLowerCase()}`, name: 'Window Co' });
+    const app = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: app });
+    await host.admin.activateScope(staff, t, app);
+    await host.admin.archiveScope(staff, t, app);
+    const backups = { endAll: async () => undefined, list: async () => [{ capturedAt: new Date(Date.now() + 1000).toISOString() }], get: async () => ({ entries: 0 }) as never };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+    // The age prune deletes it at 10 days, so the 30 days a reap gives it would not be had.
+    // With the window under the reap's 30 days no copy can count, and staff are told that reason in those words.
+    const short = reapRetainedScope({ ...deps, scopeBackupDays: 10 } as never, t, app);
+    await expect(short).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    await expect(short).rejects.toThrow(/copies are kept 10 days \(SCOPE_BACKUP_RETENTION_DAYS\) and 30 are needed.*until that setting is 30 or more, or unset/);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
+    await reapRetainedScope({ ...deps, scopeBackupDays: 31 } as never, t, app);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
+  });
+
   it('a retention reap of an app and its child checks every copy first, so the child is not reaped while the parent waits', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const t = tenantId.parse(ulid());

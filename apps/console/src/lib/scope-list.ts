@@ -187,8 +187,10 @@ export function backupRetention(retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
   if (days === undefined) return 'Backup retention is unknown.';
   if (days === null) return 'No age limit is set for a living scope’s backups. A deleted scope’s go within 30 days.';
-  if (days === 0) return 'The next sweep can remove this backup.';
-  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.`;
+  // A reap keeps a scope's copies 30 days (K-84), so a retention reap can rest only on a copy this window leaves that long.
+  const short = days < 30 ? ' Copies are kept less than the 30 days a retention reap needs, so no archived scope is erased by the archive window until this is 30 or more, or unset.' : '';
+  if (days === 0) return `The next sweep can remove this backup.${short}`;
+  return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.${short}`;
 }
 
 /** A copy's own expiry can precede the platform-wide pruning window. */

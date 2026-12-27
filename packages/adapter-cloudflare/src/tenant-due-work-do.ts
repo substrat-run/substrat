@@ -75,6 +75,9 @@ export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
   generation: number;
   /** The last `fresh` handoff that met this row: one later than a run's own `generation` outranks its retry. */
   freshAs?: { generation: number; dueAt: number };
+  /** Held answers in a row for `heldReason`, which a run reads to tell how long it has been refused. Failed retries do not count. */
+  heldRuns?: number;
+  heldReason?: string;
 }
 
 /**
@@ -82,11 +85,19 @@ export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
  * - `done`: finished, or no longer due at all: drop the row. A reap that becomes due again is handed
  *   over again by the pass;
  * - `{ at }`: look again then (not due yet, or more to do);
- * - `{ at, held: true }`: refused on purpose until then, and not to be pulled earlier by the pass handing the
- *   same item over again (a standing back-off, as a failed run has, which only a fresh handoff ends);
+ * - `{ at, held: reason }`: refused on purpose until then, and not to be pulled earlier by the pass handing the
+ *   same item over again (a standing back-off, as a failed run has, which only a fresh handoff ends). The row
+ *   counts the held answers in a row for one reason (`heldRuns`, `heldReason`, restarted by another reason or by any
+ *   other answer), so a run can tell how long it has been refused for that reason; a failed retry leaves the count alone;
  * - `retry`: it failed; look again after the back-off. A throw reads the same.
  */
-export type TenantDueRun = 'done' | 'retry' | { at: number; held?: true };
+export type TenantDueRun = 'done' | 'retry' | { at: number; held?: string };
+
+/** A row after a held answer: standing back-off (one attempt, so a non-fresh hand-over keeps its time) and the count of held answers for this reason. */
+function heldRow(current: TenantDueRow, row: TenantDueRow, at: number, reason: string): TenantDueRow {
+  const runs = row.heldReason === reason ? (row.heldRuns ?? 0) : 0;
+  return { ...current, attempts: 1, nextAt: Math.max(at, Date.now() + MIN_GAP_MS), heldReason: reason, heldRuns: runs + 1 };
+}
 
 /** What the pass's check found for the items it handed one object. */
 export interface TenantDueCheck {
@@ -381,7 +392,9 @@ export function defineTenantDueWorkDO<Env>(
           // handoff's `freshAs` is read only by a run already in flight, so it needs no write either.
           if (nextAt !== row.nextAt || attempts !== row.attempts || this.#inFlight.has(key)) {
             const generation = row.generation + 1;
-            await this.ctx.storage.put(key, { ...row, nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
+            // A fresh handoff ends the hold, and the count of held answers with it: the wait it starts is counted anew.
+            const { heldRuns: _runs, heldReason: _reason, ...unheld } = row;
+            await this.ctx.storage.put(key, { ...(fresh ? unheld : row), nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
           }
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
@@ -501,20 +514,29 @@ export function defineTenantDueWorkDO<Env>(
             if (!current) return;
             if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
               // The work changed under the run, so its failure is not the new work's: no back-off.
-              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
+              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'retry') {
               const attempts = row.attempts + 1;
               await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
+            } else if (typeof run === 'object' && run.held !== undefined && !(current.freshAs && current.freshAs.generation > row.generation)) {
+              // Held, and the hand-over that met the run in flight was not fresh: the refusal stands, as it would have between runs.
+              await this.ctx.storage.put(key, heldRow(current, row, run.at, run.held));
             } else if (current.generation !== row.generation) {
               // The new handoff may have arrived after the directory read that produced this result.
-              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
+              const { heldRuns: _runs, heldReason: _reason, ...unheld } = current;
+              await this.ctx.storage.put(key, { ...unheld, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
             } else if (run === 'done') {
               await this.ctx.storage.delete(key);
               // The day this alarm began, never later than the day the run read: a run that crosses
               // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
               if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
             } else {
-              await this.ctx.storage.put(key, { ...current, attempts: run.held ? 1 : 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+              if (run.held !== undefined) await this.ctx.storage.put(key, heldRow(current, row, run.at, run.held));
+              else {
+                const { heldRuns: _runs, heldReason: _reason, ...rest } = current;
+                await this.ctx.storage.put(key, { ...rest, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+              }
             }
           });
         } finally {

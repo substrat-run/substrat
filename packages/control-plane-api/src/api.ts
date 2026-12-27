@@ -2613,13 +2613,18 @@ export async function wholeCopySinceArchive(
   until?: string,
   /** An earlier try of a reap marked the scope's stores (or `until` is that mark): its ended copy may be the only one left. */
   marked = until !== undefined,
+  /**
+   * `SCOPE_BACKUP_RETENTION_DAYS`, when set: the age prune deletes a copy at that age whatever end a reap gave it, so
+   * a copy counts only if it is still there 30 days on (`capturedAt` + the window reaches past `now` + 30 days).
+   */
+  pruneAfterDays?: number,
 ): Promise<ScopeBackup | null> {
   const since = scope.archivedAt;
   if (!since) return null;
   const key = { tenantId, scopeId: scope.id };
   // A copy with an end of its own stands only while it would outlast the end a reap gives (30 days; K-79, K-84).
   const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
-  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts) && (pruneAfterDays === undefined || Date.parse(b.capturedAt) + pruneAfterDays * 86_400_000 >= Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
   const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
   if (!newest || !held) return null;
   if (scope.verticalVersionId === null) return newest;

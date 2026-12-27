@@ -307,6 +307,7 @@ import {
   type LakeQueryEngine,
   createR2BackupStore,
   wholeCopySinceArchive,
+  DELETED_SCOPE_BACKUP_TTL_MS,
   type ScopeBackupStore,
   createR2DirectoryBackupStore,
   removeScopeEndingBackups,
@@ -5341,6 +5342,8 @@ function retainedReapDepsFor(
     ...(resolveVersion ? { resolveVersion } : {}),
     sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env),
     ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
+    // The age prune deletes a copy at this age whatever end a reap gave it, so the retention check counts one only if it outlasts the reap's 30 days.
+    ...(retentionWindowDays(env.SCOPE_BACKUP_RETENTION_DAYS) === undefined ? {} : { scopeBackupDays: retentionWindowDays(env.SCOPE_BACKUP_RETENTION_DAYS)! }),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
   };
@@ -5960,8 +5963,14 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         if (!(e instanceof RetentionNeedsCopy)) throw e;
         // Staff see it as one failure class, and it is asked again tomorrow, held there against the pass handing it
         // over again: no copy is taken here, so a scope waiting for one costs a listing and one record a day.
-        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: e.reason === 'no_store' ? 'no-store' : 'no-copy', tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch(() => undefined);
-        return { at: nowMs + 24 * 3_600_000, held: true };
+        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: { no_store: 'no-store', backup_window: 'backup-window', no_copy: 'no-copy' }[e.reason], tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch((err) => console.error('retention: the failure record for a scope waiting for a copy could not be written', { tenantId: t, scopeId: s, err }));
+        // Once per unbroken wait: on the eighth ask (seven held answers in a row for want of a copy, counted by the due-work row's `heldRuns`, which failed retries do not move), a record of
+        // its own kind, which the staff digest mails beside the daily one, so the wait reaches somebody who reads the mail and not only
+        // whoever opens the Ops failures view. A fresh handoff that ends the hold starts the count again.
+        if (row.heldReason === 'no-copy' && row.heldRuns === RETENTION_WAITING_AFTER_ASKS) {
+          await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-waiting', stage: 'seven-days', tenantId: t, scopeId: s, code: 'internal', message: `scope ${s} has been refused ${row.heldRuns} days running for want of a copy: ${e.message}` }).catch((err) => console.error('retention: the seven-day record for a scope waiting for a copy could not be written', { tenantId: t, scopeId: s, err }));
+        }
+        return { at: nowMs + 24 * 3_600_000, held: 'no-copy' };
       }
     }
     return 'done';
@@ -6018,17 +6027,22 @@ export async function reapExpiredSnapshot(
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
 
+/** The held answers in a row after which a waiting scope files its one extra record (`scope.retention-waiting`). */
+const RETENTION_WAITING_AFTER_ASKS = 7;
+
 /**
  * A scope past its retention that no whole copy taken since its archive holds, or that this platform has no store
  * to hold one in: left archived, with its data. A window is not an approval to skip the copy; a person's reap
  * with `backup: false` is.
  */
 export class RetentionNeedsCopy extends Error {
-  constructor(readonly scopeId: ScopeId, readonly reason: 'no_copy' | 'no_store' = 'no_copy') {
+  constructor(readonly scopeId: ScopeId, readonly reason: 'no_copy' | 'no_store' | 'backup_window' = 'no_copy', backupDays?: number) {
     super(
       reason === 'no_store'
         ? `scope ${scopeId} is past its retention but this platform has no backup store to hold a copy, so it was NOT reaped; bind one, or reap it by hand with backup=false`
-        : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`,
+        : reason === 'backup_window'
+          ? `scope ${scopeId} is past its retention but copies are kept ${backupDays} days (SCOPE_BACKUP_RETENTION_DAYS) and ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} are needed, so no copy can outlast the reap: it was NOT reaped and will not be by the window until that setting is ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} or more, or unset; or reap it by hand with backup=false`
+          : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`,
     );
     this.name = 'RetentionNeedsCopy';
   }
@@ -6042,7 +6056,7 @@ export class RetentionNeedsCopy extends Error {
  * tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
  */
 async function requireRetentionCopies(
-  deps: { host: Pick<ScopeHost, 'admin'>; backups?: Pick<ScopeBackupStore, 'list' | 'get'> },
+  deps: { host: Pick<ScopeHost, 'admin'>; backups?: Pick<ScopeBackupStore, 'list' | 'get'>; scopeBackupDays?: number },
   tenantId: TenantId,
   scopeId: ScopeId,
   opts: { whileTenantDeleting?: boolean },
@@ -6058,7 +6072,9 @@ async function requireRetentionCopies(
   // A reap that wiped a scope with no stores to mark, ended its copies and failed leaves it unmarked with only ended copies: the
   // retention check refuses it daily, recorded for staff, until they finish it by hand (a person's reap goes on, as the route's does).
   const marked = (await deps.host.admin.scopeStoresFencedAt(SWEEP_ACTOR, tenantId, scopeId)) !== null;
-  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked))) throw new RetentionNeedsCopy(scopeId);
+  // An age prune at `SCOPE_BACKUP_RETENTION_DAYS` deletes a copy whatever end the reap gave it: under the reap's 30 days no copy can count.
+  if (deps.scopeBackupDays !== undefined && deps.scopeBackupDays * 86_400_000 < DELETED_SCOPE_BACKUP_TTL_MS - 60_000) throw new RetentionNeedsCopy(scopeId, 'backup_window', deps.scopeBackupDays);
+  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked, deps.scopeBackupDays))) throw new RetentionNeedsCopy(scopeId);
 }
 
 /**

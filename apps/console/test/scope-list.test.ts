@@ -118,6 +118,9 @@ describe('scope backups and retention', () => {
     expect(backupRetention(zero)).toMatch(/next sweep/);
     expect(backupRetention(unset)).toMatch(/No age limit/);
     expect(backupRetention(null)).toMatch(/unknown/);
+    expect(backupRetention({ ...zero, scopeBackupDays: 10 } as never)).toMatch(/Copies are kept less than the 30 days a retention reap needs/);
+    expect(backupRetention({ ...zero, scopeBackupDays: 30 } as never)).not.toMatch(/30 days a retention reap needs/);
+    expect(backupRetention(zero)).toMatch(/Copies are kept less than the 30 days/);
     expect(backupExpiry(copy, zero)).toBe('Next sweep');
     expect(backupExpiry(copy, unset)).toBe('No expiry set');
     expect(backupExpiry(copy, null)).toBe('Unknown');
