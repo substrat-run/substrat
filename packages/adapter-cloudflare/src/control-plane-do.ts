@@ -2388,6 +2388,8 @@ export const CATCH_UP_STAMP_STEP = 500;
 const CATCH_UP_STATEMENTS = [...ALL_ADMIN_RECORD_CATCH_UPS, ...adminRecordCatchUpsAfter(0)].join('\n');
 interface CatchUpStamp {
   statements: string;
+  /** The directory's epoch when it was written (`lifecycleEpoch`), which every restore since #2020 mints anew. */
+  epoch: number;
   rowid: number;
   id: string;
 }
@@ -3853,13 +3855,14 @@ export class ControlPlaneDO extends DurableObject {
   /**
    * The rowid every admin row at or below which the records are caught up with, or null where the whole
    * log must be read: no stamp, a stamp from code whose catch-ups differ from these (a deploy that changes
-   * one reads the whole log once), or a stamp whose row is not the one it named (the log was replaced).
-   * A restore and an import clear it in their unit (`loadDump`); a rewind of this object's storage takes
-   * the stamp back with the rows it describes.
+   * one reads the whole log once), a stamp from another epoch (a restore, by this code or by code older
+   * than the stamp, mints a new one), or a stamp whose row is not the one it named (the log was replaced).
+   * A restore and an import also clear it in their unit (`loadDump`); a rewind of this object's storage
+   * takes the stamp back with the rows it describes.
    */
   private catchUpStampAfter(): number | null {
     const stamp = this.ctx.storage.kv.get<CatchUpStamp>(CATCH_UP_STAMP_KEY);
-    if (!stamp || stamp.statements !== CATCH_UP_STATEMENTS || !Number.isSafeInteger(stamp.rowid)) return null;
+    if (!stamp || stamp.statements !== CATCH_UP_STATEMENTS || stamp.epoch !== this.lifecycleEpoch() || !Number.isSafeInteger(stamp.rowid)) return null;
     const row = this.sql.exec('SELECT id FROM _substrat_admin_log WHERE rowid = ?', stamp.rowid).toArray()[0] as { id: string } | undefined;
     return row?.id === stamp.id ? stamp.rowid : null;
   }
@@ -3872,7 +3875,7 @@ export class ControlPlaneDO extends DurableObject {
     const newest = this.sql.exec('SELECT rowid AS rowid, id FROM _substrat_admin_log ORDER BY rowid DESC LIMIT 1').toArray()[0] as { rowid: number; id: string } | undefined;
     if (!newest) return;
     if (after !== null && newest.rowid - after <= CATCH_UP_STAMP_STEP) return;
-    this.ctx.storage.kv.put<CatchUpStamp>(CATCH_UP_STAMP_KEY, { statements: CATCH_UP_STATEMENTS, rowid: newest.rowid, id: newest.id });
+    this.ctx.storage.kv.put<CatchUpStamp>(CATCH_UP_STAMP_KEY, { statements: CATCH_UP_STATEMENTS, epoch: this.lifecycleEpoch(), rowid: newest.rowid, id: newest.id });
   }
 
   /**

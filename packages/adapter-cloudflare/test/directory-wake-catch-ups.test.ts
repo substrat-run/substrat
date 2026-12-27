@@ -18,7 +18,7 @@ const RECEIPTS_PER_SCOPE = 20;
  */
 const ROWS_READ_PER_NEW_ROW = 20;
 
-type Stamp = { statements: string; rowid: number; id: string };
+type Stamp = { statements: string; epoch: number; rowid: number; id: string };
 
 /** The rows the catch-ups (the statements over the admin log's records) read in one construction. */
 async function construct(state: DurableObjectState): Promise<{ catchUpRowsRead: number }> {
@@ -88,12 +88,17 @@ it('a wake catches up only the rows after the stamp, and moves it only past a st
 it.each([
   ['a stamp written by other catch-ups', (s: Stamp) => ({ ...s, statements: `${s.statements} ` })],
   ['a stamp whose row the log holds under another id', (s: Stamp) => ({ ...s, id: 'not-the-row' })],
+  // A restore by code that did not know the stamp leaves it, and mints a new epoch, as every restore since #2020 does.
+  ['a stamp from before a restore that left it', (s: Stamp, sql: SqlStorage) => {
+    sql.exec("INSERT OR REPLACE INTO lifecycle_revisions (subject, revision) VALUES ('directory:epoch', ?)", Math.max(s.epoch + 1, Date.now()));
+    return s;
+  }],
 ])('%s makes the next wake read the whole log', async (_name, change) => {
   await warmControlPlane(env.CONTROL_PLANE);
   await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`catch-up-stamp-${crypto.randomUUID()}`)), async (_i, state) => {
     receipts(state.storage.sql, 1, SCOPES * RECEIPTS_PER_SCOPE);
     await construct(state);
-    state.storage.kv.put(CATCH_UP_STAMP_KEY, change(state.storage.kv.get<Stamp>(CATCH_UP_STAMP_KEY)!));
+    state.storage.kv.put(CATCH_UP_STAMP_KEY, change(state.storage.kv.get<Stamp>(CATCH_UP_STAMP_KEY)!, state.storage.sql));
     expect((await construct(state)).catchUpRowsRead).toBeGreaterThan(SCOPES * RECEIPTS_PER_SCOPE);
   });
 });
