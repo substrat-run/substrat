@@ -1045,6 +1045,8 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
 /** K-69: how long a step of the alarm that threw waits before it asks again: the wake's own back-off cap. */
 const ALARM_RECOVERY_MS = 15 * 60_000;
+/** K-69: the alarm prune that could not judge is asked again after this, well inside its day. */
+const OUTBOX_PRUNE_RECOVERY_MS = 60 * 60_000;
 
 /**
  * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it
@@ -4811,10 +4813,12 @@ function scopeClass(
      * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      let armed = false;
       try {
         const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
-        const scope = scopeIdOf.safeParse(this.ctx.id.name);
         if (!state || !scope.success) return;
+        armed = true;
         const now = Date.now();
         if (now < state.armedFor) {
           await this.armOutboxPrune(state.armedFor);
@@ -4841,8 +4845,15 @@ function scopeClass(
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
         await this.armOutboxPrune(next.armedFor);
       } catch (err) {
-        // Never thrown into the shared alarm: the next compare visit sees it overdue.
-        console.error('substrat: the alarm prune could not judge', err);
+        // Never thrown into the shared alarm. Asked again within the day, not left to the next compare visit.
+        console.error('substrat: the alarm prune could not judge', { scopeId: scope.success ? scope.data : undefined, err });
+        if (armed) {
+          try {
+            await this.armOutboxPrune(Date.now() + OUTBOX_PRUNE_RECOVERY_MS);
+          } catch (again) {
+            console.error('substrat: the alarm prune could not be armed again', again);
+          }
+        }
       }
     }
 

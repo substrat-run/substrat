@@ -67,6 +67,17 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(await alarmOf(stub)).toBe(kept!.due);
     expect(logged('delivery handoff retry failed')?.[1]).toMatchObject({ tenantId: t, scopeId: s });
   });
+
+  it('A4: the alarm prune, when it cannot judge, is asked again within the day', async () => {
+    const { s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    await failing(stub, 'alarmPruneSubscribers');
+    const before = Date.now();
+    await runAlarm(stub, (state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 1, ranAt: Date.now() - DAY }));
+    const at = await alarmOf(stub);
+    expect(at).toBeGreaterThan(before);
+    expect(at).toBeLessThan(before + DAY);
+    expect(logged('the alarm prune could not judge')?.[1]).toMatchObject({ scopeId: s });
+  });
 });
 
 describe('a healthy alarm', () => {
