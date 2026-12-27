@@ -56,6 +56,7 @@ describe('oldBuildPaths', () => {
     expect(row!.holds.map((m) => [m.path, m.from])).toEqual([
       ['drain', 'manifest'],
       ['unwoken', 'packages'],
+      ['reconcile', 'packages'],
       ['sweeper', 'packages'],
       ['old-spelling', 'manifest'],
       ['shared-credential', 'capability-record'],
@@ -85,7 +86,7 @@ describe('oldBuildPaths', () => {
       readers({ versions: { bare: version('bare', '2026-06-01T00:00:00Z') }, manifests: { bare: '{not json' }, verdicts: { bare: 'unreadable' } }),
     );
     expect(result.versions[0]!.holds).toEqual([]);
-    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'sweeper', 'old-spelling', 'shared-credential', 'envelope-v1', 'peer-write']);
+    expect(result.versions[0]!.unknown.map((m) => m.path)).toEqual(['drain', 'unwoken', 'reconcile', 'sweeper', 'old-spelling', 'shared-credential', 'envelope-v1', 'peer-write']);
     expect(result.clear).toBe(false);
   });
 
@@ -136,6 +137,33 @@ describe('oldBuildPaths', () => {
       }),
     );
     expect(result.byPath['peer-write'].apps).toEqual(['acme/todo']);
+  });
+
+  it('holds the reconcile until a build asks again after an ask that gave up, and a purge-only version’s sweeper until purges run from the alarm', async () => {
+    const purgeOnly = manifest({ schedules: [{ moduleId: 'm', operation: 'm/purge', cadence: { everyMinutes: 60 }, purge: { entityType: 'task' } }] });
+    const builds = { a: '0.213.0', b: '0.221.0', c: '0.229.0' } as const;
+    const result = await oldBuildPaths(
+      Object.keys(builds).map((id) => scope({ vertical: `app-${id}`, verticalVersionId: id })),
+      new Map(),
+      readers({
+        versions: Object.fromEntries(Object.entries(builds).map(([id, b]) => [id, version(id, '2026-09-01T00:00:00Z', b)])),
+        manifests: { a: purgeOnly, b: purgeOnly, c: purgeOnly },
+        records: { 'script-a': record(2, []), 'script-b': record(2, []), 'script-c': record(2, []) },
+      }),
+    );
+    const marks = Object.fromEntries(result.versions.map((v) => [v.versionId, v.holds.map((m) => `${m.path}: ${m.why}`)]));
+    expect(marks).toEqual({
+      a: [
+        'unwoken: built on 0.213.0, before its scopes wake themselves (0.215.0)',
+        'reconcile: built on 0.213.0, before its scopes ask for their reconcile after a promote (0.214.0)',
+        'sweeper: built on 0.213.0: its event-due schedules run from the scope’s own alarm only in a build on 0.222.0',
+      ],
+      b: [
+        'reconcile: built on 0.221.0, before its scopes ask again after an ask that gave up (0.229.0)',
+        'sweeper: built on 0.221.0: its event-due schedules run from the scope’s own alarm only in a build on 0.222.0',
+      ],
+      c: [],
+    });
   });
 
   it('groups a scope on a serving script under the version that script serves, with that script', async () => {

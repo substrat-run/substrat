@@ -518,7 +518,7 @@ describe('the read of which apps hold back which old path, to staff alone', () =
     const res = await SELF.fetch(url, { headers: { [DEV_ACTOR_HEADER]: ulid() } });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { byPath: Record<string, unknown>; versions: unknown[]; notRecorded: string[]; clear: boolean };
-    expect(Object.keys(body.byPath)).toEqual(['drain', 'unwoken', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling']);
+    expect(Object.keys(body.byPath)).toEqual(['drain', 'unwoken', 'reconcile', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling']);
     expect(Array.isArray(body.versions)).toBe(true);
     expect(body.notRecorded.length).toBeGreaterThan(0);
   });

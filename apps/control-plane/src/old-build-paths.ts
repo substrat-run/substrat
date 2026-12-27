@@ -10,9 +10,13 @@
  *   `platformBrokerSweepHandOff`), so this read and the census cannot disagree about a version.
  * - `unwoken`: the pass draining intents of a scope that does not wake itself (K-69). Ended by a build on
  *   0.215.0; seen only from the build's reported packages.
+ * - `reconcile`: the batched pass reconciling an install after a promote (K-69). A build on 0.214.0 asks
+ *   for its reconcile on its next wake, and one on 0.229.0 asks again after an ask that gave up; seen only
+ *   from the build's reported packages.
  * - `sweeper`: a scope sweeper as the runner of the version's schedules (K-69). Work due by event runs
- *   from the scope's own alarm in a build on 0.222.0, a fixed cadence in a build on 0.261.0. Read from
- *   the declared `schedules` and the build's packages; a version with no schedules needs none.
+ *   from the scope's own alarm in a build on 0.222.0, purges among it, a fixed cadence in a build on
+ *   0.261.0. Read from the declared `schedules` and the build's packages; a version with no schedules
+ *   needs none.
  * - `peer-write`: a synchronous call into this app that may write (D-90). A call may be held to the
  *   target's queries only when the target was built on 0.261.0, which marks them; read for each app a
  *   running version calls. Whether a caller's calls write is traffic, never a version's record: that
@@ -48,9 +52,9 @@ import {
   type VerticalVersion,
 } from '@substrat-run/contracts';
 
-export type OldPath = 'drain' | 'unwoken' | 'sweeper' | 'peer-write' | 'shared-credential' | 'envelope-v1' | 'old-spelling';
+export type OldPath = 'drain' | 'unwoken' | 'reconcile' | 'sweeper' | 'peer-write' | 'shared-credential' | 'envelope-v1' | 'old-spelling';
 
-export const OLD_PATHS: readonly OldPath[] = ['drain', 'unwoken', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling'];
+export const OLD_PATHS: readonly OldPath[] = ['drain', 'unwoken', 'reconcile', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling'];
 
 /** Where the platform read a path's state. */
 export type OldPathSource = 'manifest' | 'packages' | 'capability-record';
@@ -112,6 +116,8 @@ export interface OldBuildReaders {
 /** The release each path's new half first shipped in. */
 export const OLD_PATH_ENDS = {
   unwoken: '0.215.0',
+  reconcileAsk: '0.214.0',
+  reconcileReask: '0.229.0',
   eventDue: '0.222.0',
   cadenceDue: '0.261.0',
   peerQueries: '0.261.0',
@@ -119,6 +125,7 @@ export const OLD_PATH_ENDS = {
 
 export const OLD_BUILD_NOT_RECORDED: readonly string[] = [
   'Whether a caller app writes through its synchronous calls into another app: traffic only, read by GET /observability/peer-calls.',
+  'Whether a running script was uploaded with SUBSTRAT_PURGE_DUE=event (bound on every upload and serve since release 0.259.0), which work due by event and purges need to run from the scope’s own alarm: no record keeps an upload’s bindings.',
   'Whether a running script was uploaded with SUBSTRAT_CADENCE_DUE=alarm (bound on every upload and serve since release 0.270.0): no record keeps an upload’s bindings.',
   'Whether a capability record is current: POST /wire-auth/readiness judges it against the fleet walk.',
   'The packages a build reported are a hint, and absent for a push from an older client or a raw API push.',
@@ -178,14 +185,19 @@ function versionMarks(verdict: BrokerRetirementVerdict, build: string | null, ma
   if (build === null) unknown.push({ path: 'unwoken', why: 'the build reported no packages', from: 'packages' });
   else if (!atLeast(build, OLD_PATH_ENDS.unwoken)) holds.push({ path: 'unwoken', why: `built on ${build}, before its scopes wake themselves (${OLD_PATH_ENDS.unwoken})`, from: 'packages' });
 
+  if (build === null) unknown.push({ path: 'reconcile', why: 'the build reported no packages', from: 'packages' });
+  else if (!atLeast(build, OLD_PATH_ENDS.reconcileAsk)) holds.push({ path: 'reconcile', why: `built on ${build}, before its scopes ask for their reconcile after a promote (${OLD_PATH_ENDS.reconcileAsk})`, from: 'packages' });
+  else if (!atLeast(build, OLD_PATH_ENDS.reconcileReask)) holds.push({ path: 'reconcile', why: `built on ${build}, before its scopes ask again after an ask that gave up (${OLD_PATH_ENDS.reconcileReask})`, from: 'packages' });
+
   if (!manifestRead) {
     unknown.push({ path: 'sweeper', why: 'the running version’s manifest cannot be read', from: 'manifest' });
     unknown.push({ path: 'old-spelling', why: 'the running version’s manifest cannot be read', from: 'manifest' });
     return { holds, unknown };
   }
-  const schedules = (manifest?.schedules ?? []).filter((s) => !s.purge);
+  // A purge schedule is due by its trashed rows: work due by event, from the scope's alarm with the rest.
+  const schedules = manifest?.schedules ?? [];
   if (schedules.length > 0) {
-    const cadence = schedules.some((s) => s.due !== 'event');
+    const cadence = schedules.some((s) => !s.purge && s.due !== 'event');
     const floor = cadence ? OLD_PATH_ENDS.cadenceDue : OLD_PATH_ENDS.eventDue;
     if (build === null) unknown.push({ path: 'sweeper', why: 'it declares schedules, and the build reported no packages', from: 'packages' });
     else if (!atLeast(build, floor)) {
