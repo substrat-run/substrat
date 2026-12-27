@@ -13,21 +13,22 @@
  *    transaction that writes the event. A file about a person's record is theirs, whoever uploaded it.
  *    A column holding something other than a person's id (an address, say) is skipped, and when none
  *    holds one the next rule decides.
- * 2. **For a removal, the person its upload was classified to**: the file's `attachment.added` on the
- *    same record, sought in a bounded window of the outbox's entity index (`uploadSubjectOf`). So a
- *    file on a customer's record stays the customer's when the record is deleted before the file is.
- * 3. **The person the event's own payload names**: the uploader of an added or removed file
+ * 2. **For a removal, its upload's event**: the file's `attachment.added` on the same record, sought
+ *    in a bounded window of the outbox's entity index (`uploadSubjectOf`). Its subject, else its actor
+ *    when a person, else nobody; nobody too when it is not found. So a file on a customer's record
+ *    stays the customer's when the record is deleted before the file is. Never the remover, who stands
+ *    only in the envelope's actor, and never the payload's `createdBy`, which cannot tell a person from
+ *    a connection.
+ * 3. **For any other file event, the person its own payload names**: the uploader of an added file
  *    (`attachment.createdBy`), the minter of a minted or redeemed link (`mintedBy`), the revoker of a
- *    revoked one (`revokedBy`). Nothing else is looked up. Written by a call, it counts only when it is
- *    the person who made the call (a principal, staff included), so a connection's or a capability's
- *    id is never taken for a person. A removal names its file's uploader, never the remover (who stands
- *    only in the envelope's actor), and the call that removes it cannot vouch for that: it counts when
- *    it is an id.
+ *    revoked one (`revokedBy`). Nothing else is looked up. It counts only when it is the person who
+ *    made the call (a principal, staff included), so a connection's or a capability's id is never
+ *    taken for a person.
  * 4. Otherwise `none`: a connection, a module acting as the system or for a consumer, a capability or
  *    another app.
  *
  * Each event is classified at its own moment: a removal after its record is deleted finds no record
- * subject and goes on to rules 2 and 3. A record whose subject read fails (its table not migrated yet) names
+ * subject and goes on to rule 2. A record whose subject read fails (its table not migrated yet) names
  * nobody; the read never fails the write the event belongs to.
  *
  * One subject per event (kernel-design §13.1, limit 1): a record whose entity declares several subject
@@ -99,11 +100,15 @@ export const UPLOAD_SEEK_MARGIN_MS = 60_000;
 export const UPLOAD_SEEK_ROWS = 256;
 
 /**
- * The person a removed file's upload was classified to: its `attachment.added` event on the same
- * record, sought in the outbox's entity index from the id floor of the file's `createdAt` less the
- * margin, ascending, over at most `UPLOAD_SEEK_ROWS` of the record's events (from the record's first
- * when `createdAt` is not a time). Null on a miss, when the upload was classified to nobody, and when
- * its payload is gone (an erasure emptied it, so it no longer names the file).
+ * Whose a removed file's upload was: its `attachment.added` event on the same record, sought in the
+ * outbox's entity index from the id floor of the file's `createdAt` less the margin, ascending. At most
+ * `UPLOAD_SEEK_ROWS` of the record's events are read, whatever they are, and the type and the file are
+ * matched outside the read, so a record with nothing to find still costs the cap (from the record's
+ * first event when `createdAt` is not a time). Found: the upload's subject, else its actor when that is
+ * a person (an upload from before file events were classified), else nobody (a connection, a capability,
+ * the system or another app). Not found: nobody, also when an erasure emptied the upload's payload,
+ * which then no longer names the file. The payload's `createdBy` is never read: it can be a
+ * connection's or a capability's id, and the payload cannot tell.
  */
 function uploadSubjectOf(src: FileEventSubjectSource, event: DomainEventInput): string | null {
   const file = (event.payload as { attachment?: { id?: unknown; createdAt?: unknown } } | null)?.attachment;
@@ -111,25 +116,39 @@ function uploadSubjectOf(src: FileEventSubjectSource, event: DomainEventInput): 
   const at = typeof file.createdAt === 'string' ? Date.parse(file.createdAt) : NaN;
   const floor = Number.isFinite(at) ? ulidFloor(Math.max(0, at - UPLOAD_SEEK_MARGIN_MS)) : '';
   try {
-    const rows = src.sql.query<{ type: string; pii_class: string; subject_id: string | null; file: string | null }>(
-      `SELECT type, pii_class, subject_id, json_extract(payload, '$.attachment.id') AS file
+    const rows = src.sql.query<{ type: string; pii_class: string; subject_id: string | null; actor: string | null; file: string | null }>(
+      `SELECT type, pii_class, subject_id, actor, json_extract(payload, '$.attachment.id') AS file
          FROM _substrat_outbox
         WHERE entity_type = ? AND entity_id = ? AND id >= ?
         ORDER BY id LIMIT ?`,
       [event.entity.entityType, event.entity.entityId, floor, UPLOAD_SEEK_ROWS],
     );
     const added = rows.find((r) => r.type === ATTACHMENT_ADDED && r.file === file.id);
-    return added && added.pii_class !== 'none' ? added.subject_id : null;
+    if (!added) return null;
+    if (added.pii_class !== 'none') return added.subject_id;
+    return personActorOf(added.actor);
   } catch {
     return null;
   }
 }
 
-/** The person a file event's own payload names: its file's uploader, or its link's minter or revoker. */
+/** The stored actor when it is a person: a principal is its bare id, every other actor an object. */
+function personActorOf(stored: string | null): string | null {
+  if (stored === null) return null;
+  let value: unknown = stored;
+  try {
+    value = JSON.parse(stored);
+  } catch {
+    // stored bare rather than as JSON text: read as it is
+  }
+  return typeof value === 'string' && dataSubjectId.safeParse(value).success ? value : null;
+}
+
+/** The person a file event's own payload names: an added file's uploader, or its link's minter or revoker. */
 function payloadPersonOf(event: DomainEventInput): string | null {
   const p = event.payload as { attachment?: { createdBy?: unknown }; mintedBy?: unknown; revokedBy?: unknown } | null;
   const named =
-    event.type === ATTACHMENT_ADDED || event.type === ATTACHMENT_REMOVED
+    event.type === ATTACHMENT_ADDED
       ? p?.attachment?.createdBy
       : event.type === ATTACHMENT_UPLOAD_LINK_REVOKED || event.type === ATTACHMENT_DOWNLOAD_LINK_REVOKED
         ? p?.revokedBy
@@ -146,9 +165,9 @@ export function fileEventClassified(src: FileEventSubjectSource, event: DomainEv
   if (!FILE_EVENT_TYPES.includes(event.type) || event.piiClass !== 'none') return event;
   let subject = recordSubjectOf(src, event.entity);
   if (subject === null && event.type === ATTACHMENT_REMOVED) subject = uploadSubjectOf(src, event);
-  if (subject === null) {
+  else if (subject === null) {
     const named = payloadPersonOf(event);
-    if (named !== null && (event.type === ATTACHMENT_REMOVED || named === actingPerson)) subject = named;
+    if (named !== null && named === actingPerson) subject = named;
   }
   if (subject === null) return event;
   const parsed = dataSubjectId.safeParse(subject);

@@ -1,7 +1,7 @@
 /**
  * Whose a kernel-written file event is (`fileEventClassified`, kernel `file-event-subject.ts`): the
- * record's first named person, else, for a removal, the person its upload was classified to, else the
- * person the event's own payload names (the uploader, a link's minter or revoker), else nobody. A classified event is erased with its person, and a strict consumer of
+ * record's first named person; else, for a removal, its upload's event (its person, else its uploader when
+ * a person), and for any other, the person its own payload names when they acted; else nobody. A classified event is erased with its person, and a strict consumer of
  * the platform's file events reads it whole until then.
  *
  * Over `uploadLinkMod`: a `udoc` row names an owner and a reviewer, in that order, and the module's

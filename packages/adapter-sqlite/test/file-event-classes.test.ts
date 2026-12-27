@@ -21,7 +21,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { UPL_READ, UPL_WRITE, uploadLinkMod } from '@substrat-run/contract-tests';
-import { drainScopeEvents, LAKE_SEAL_KEY_MISSING, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { drainScopeEvents, LAKE_SEAL_KEY_MISSING, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '../src/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'substrat-file-event-classes-'));
@@ -52,6 +52,18 @@ const fresh = async (): Promise<ScopeId> => {
 const op = async <T>(s: ScopeId, name: string, input?: unknown) => (await host.getScope(alice, t, s)).invoke<T>(name, input);
 const upload = async (s: ScopeId, entity: EntityRef, filename: string) =>
   (await host.attachments(alice, t, s)).upload({ entity, filename, contentType: 'text/plain', visibility: 'internal', body: bytes('hello') });
+
+// One connection of the tenant (a tenant holds one live connection per provider), granted the write key per scope.
+const conn = ulid() as ConnectionId;
+let connCreated = false;
+const connected = async (s: ScopeId): Promise<ConnectionId> => {
+  if (!connCreated) {
+    await host.admin.createConnection(staff, { id: conn, tenantId: t, vertical: 'upl-vertical', provider: 'signer', label: 'signer', secret: { token: 'x' } });
+    connCreated = true;
+  }
+  await host.admin.grantToConnection(staff, { connectionId: conn, permission: UPL_WRITE, node: { tenantId: t, scopeId: s }, grantedBy: staff });
+  return conn;
+};
 
 beforeAll(async () => {
   await host.admin.createTenant(staff, { id: t, slug: `fec-${t.toLowerCase()}`, name: 'File event classes' });
@@ -140,9 +152,7 @@ describe('a classified file event, read whole and read after its erasure', () =>
       const after = counts();
       return Object.fromEntries(Object.entries(after).map(([k, n]) => [k, n - before[k]!]).filter(([, d]) => d !== 0));
     };
-    const conn = ulid() as ConnectionId;
-    await host.admin.createConnection(staff, { id: conn, tenantId: t, vertical: 'upl-vertical', provider: 'signer', label: 'signer', secret: { token: 'x' } });
-    await host.admin.grantToConnection(staff, { connectionId: conn, permission: UPL_WRITE, node: { tenantId: t, scopeId: s }, grantedBy: staff });
+    const conn = await connected(s);
     const body = { contentType: 'text/plain', visibility: 'internal' as const, body: bytes('hello') };
     // A note names nobody, so a person's upload is theirs (rule 2) and a connection's is nobody's.
     const byPerson = await written(() => upload(s, { entityType: 'unote', entityId: 'n1' }, 'a.txt'));
@@ -154,7 +164,7 @@ describe('a classified file event, read whole and read after its erasure', () =>
     expect([personIndex, connectionIndex ?? 0]).toEqual([1, 0]);
   });
 
-  it('classifies the removal of a file uploaded before file events were classified to the uploader its payload names, never the remover', async () => {
+  it('classifies the removal of a file uploaded before file events were classified to the person whose upload it was, never the remover', async () => {
     const s = await fresh();
     const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown; all(...a: unknown[]): unknown[] } } } }).runtime(t, s).db;
     const file = await upload(s, { entityType: 'unote', entityId: 'old' }, 'old.txt');
@@ -165,5 +175,29 @@ describe('a classified file event, read whole and read after its erasure', () =>
       { type: 'attachment.added', piiClass: 'none', subjectId: null },
       { type: 'attachment.removed', piiClass: 'direct', subjectId: alice },
     ]);
+  });
+
+  it("classifies a removal by its upload's event, sought from the file's time past more than 256 older and newer events on the record: a person's upload, never a connection's, and nobody when it is not found", async () => {
+    const s = await fresh();
+    const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown; all(...a: unknown[]): unknown[] } } } }).runtime(t, s).db;
+    const removedClass = (entityId: string) => db.prepare(`SELECT pii_class AS piiClass, subject_id AS subjectId FROM _substrat_outbox WHERE type = 'attachment.removed' AND entity_id = ?`).all(entityId);
+    const conn = await connected(s);
+    const old = await upload(s, { entityType: 'unote', entityId: 'busy' }, 'old.txt');
+    const byConnection = await (await host.getConnectorAttachments(conn, s)).upload({ entity: { entityType: 'unote', entityId: 'signed' }, filename: 'signed.pdf', contentType: 'text/plain', visibility: 'internal', body: bytes('hello') });
+    const lost = await upload(s, { entityType: 'unote', entityId: 'lost' }, 'lost.txt');
+    // 300 events an hour older and 300 newer on the busy record, each more than the seek reads: a walk from the
+    // record's first event would miss the upload, so only the seek from the file's time finds it.
+    const planted = db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
+      VALUES (?, 'unote.touched', 1, '2026-12-01T00:00:00.000Z', ?, ?, '{"system":"kernel"}', 'unote', 'busy', 'none', NULL, '{}')`);
+    const hourAgo = ulidFloor(Date.now() - 3_600_000).slice(0, 10);
+    for (let i = 0; i < 300; i++) planted.run(hourAgo + ulid().slice(10), t, s);
+    for (let i = 0; i < 300; i++) planted.run(ulid(), t, s);
+    // The lost file's upload event is gone, as an outbox prune leaves it.
+    db.prepare(`DELETE FROM _substrat_outbox WHERE type = 'attachment.added' AND entity_id = 'lost'`).run();
+    const files = await host.attachments(bob, t, s);
+    for (const id of [old.id, byConnection.id, lost.id]) await files.remove(id);
+    expect(removedClass('busy')).toEqual([{ piiClass: 'direct', subjectId: alice }]);
+    expect(removedClass('signed')).toEqual([{ piiClass: 'none', subjectId: null }]);
+    expect(removedClass('lost')).toEqual([{ piiClass: 'none', subjectId: null }]);
   });
 });
