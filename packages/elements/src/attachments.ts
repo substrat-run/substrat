@@ -33,8 +33,11 @@
  * Attributes: `heading`, `base` (the door's route, `/api/attachments`), `accept` (the file picker's
  * filter), `max-bytes` (a file over it is refused before any link is minted), `can-write` (the
  * upload control) and `can-remove` (the remove buttons).
- * Events: `sub-attachment-uploaded` `{ name }` and `sub-attachment-removed` `{ id }`. Neither carries
- * a link.
+ * Events: `sub-attachment-uploaded` `{ name, source }`, `sub-attachment-failed` `{ name, reason, source }`
+ * (`reason` is one of `too-large`, `type`, `expired`, `forbidden`, `network`, `failed`) and
+ * `sub-attachment-removed` `{ id }`. None carries a link. `source` is the one the file was added under:
+ * a file keeps going to the record it was added to when the element is bound to another, so the event
+ * names that record by the `source` the app bound for it.
  * Methods: `reload()`.
  *
  * ## The server decides
@@ -196,7 +199,6 @@ export class SubAttachments extends SubstratElement {
 
   readonly #translations = new LabelsController<AttachmentsLabels>(this, PREFIX, ATTACHMENTS_LABELS);
   #model: AttachmentsModel | undefined;
-  #done = new Set<string>();
 
   constructor() {
     super();
@@ -229,20 +231,19 @@ export class SubAttachments extends SubstratElement {
       source,
       { put: putToLink, newKey: () => crypto.randomUUID() },
       (state) => {
-        if (this.#model !== model) return;
-        this.view = state;
-        for (const upload of state.uploads) {
-          if (upload.state === 'done' && !this.#done.has(upload.key)) {
-            this.#done.add(upload.key);
-            this.dispatchEvent(new CustomEvent('sub-attachment-uploaded', { detail: { name: upload.name }, bubbles: true, composed: true }));
-          }
-        }
+        if (this.#model === model) this.view = state;
       },
-      { remove: (id) => this.#defaultRemove(id) },
+      {
+        remove: (id) => this.#defaultRemove(id),
+        // Told even after the element is bound to another record: the files still go to the one they were added to.
+        outcome: (outcome) => {
+          const detail = { name: outcome.name, source, ...(outcome.kind === 'failed' ? { reason: outcome.reason } : {}) };
+          this.dispatchEvent(new CustomEvent(outcome.kind === 'uploaded' ? 'sub-attachment-uploaded' : 'sub-attachment-failed', { detail, bubbles: true, composed: true }));
+        },
+      },
     );
     this.#model = model;
     this.view = model.state;
-    this.#done.clear();
     void model.load();
   }
 

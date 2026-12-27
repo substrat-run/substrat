@@ -212,3 +212,54 @@ describe('a remove', () => {
     expect(stale.state.problem).toEqual({ kind: 'stale' });
   });
 });
+
+describe('a retry after a lost reply', () => {
+  const lost = (extra: Partial<AttachmentItem> = {}) => {
+    const r = rig({ statuses: ['network', 201] });
+    return { ...r, storeIt: () => r.setListed([{ id: 's1', filename: 'a.pdf', contentType: 'application/pdf', size: 5, ...extra }]) };
+  };
+
+  it('does not send again when the list already holds the file', async () => {
+    const { model, puts, storeIt } = lost();
+    await model.load();
+    model.add([file('a.pdf')]);
+    await settle(model);
+    expect(model.state.uploads[0]).toMatchObject({ state: 'failed', reason: 'network' });
+    storeIt();
+    model.retry(model.state.uploads[0]!.key);
+    await settle(model);
+    expect(puts).toHaveLength(1);
+    expect(model.state.uploads).toEqual([]);
+    expect(model.state.items.map((i) => i.id)).toEqual(['s1']);
+  });
+
+  it('sends again when the list holds nothing like it, or cannot be read', async () => {
+    const other = lost({ size: 99 });
+    await other.model.load();
+    other.model.add([file('a.pdf')]);
+    await settle(other.model);
+    other.storeIt();
+    other.model.retry(other.model.state.uploads[0]!.key);
+    await settle(other.model);
+    expect(other.puts).toHaveLength(2);
+    let fail = false;
+    const r = rig({ statuses: ['network', 201], list: async () => (fail ? Promise.reject(new Refusal(500)) : []) });
+    await r.model.load();
+    r.model.add([file('a.pdf')]);
+    await settle(r.model);
+    fail = true;
+    r.model.retry(r.model.state.uploads[0]!.key);
+    await settle(r.model);
+    expect(r.puts).toHaveLength(2);
+  });
+
+  it('tells the owner how each file ended, with no link', async () => {
+    const seen: unknown[] = [];
+    const m = new AttachmentsModel({ list: async () => [], mintUpload: async () => ({ url: SECRET }) }, { put: async () => ({ status: 413 }), newKey: () => 'k' }, () => undefined, { outcome: (o) => seen.push(o) });
+    await m.load();
+    m.add([file('a.pdf'), file('big.pdf', 50)], { maxBytes: 10 });
+    await settle(m);
+    expect(seen).toEqual([{ kind: 'failed', name: 'big.pdf', reason: 'too-large' }, { kind: 'failed', name: 'a.pdf', reason: 'too-large' }]);
+    expect(JSON.stringify(seen)).not.toContain('SECRET');
+  });
+});

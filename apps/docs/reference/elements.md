@@ -540,9 +540,17 @@ app.get('/api/contracts/:id/files', async (c) => {
 - **An upload is one file, whole, to a link minted just before it.** The element asks `mintUpload` for
   each file right before sending it, then sends the file to the link with no credentials and no referrer,
   carrying an `Idempotency-Key`. A link that has expired (410) is minted once more; a second 410 says the
-  upload could not be completed. A lost network keeps the same link and key for the retry. The link is
+  upload could not be completed. A lost network keeps the same link and key for the retry, and before
+  that retry the list is read: a file with the same name and size that was not there before is taken as the
+  one that was stored, and is not sent again. What is still possible: a retry whose list read fails goes
+  ahead, and so can a second file of the same name and size added by someone else in between be taken for it. The link is
   a secret: it is not in the DOM, an attribute, an event, a log line or an error text, and it is never
   held longer than the one upload and its retry.
+- **An upload is told to the app however it ends**: `sub-attachment-uploaded` `{ name, source }` and
+  `sub-attachment-failed` `{ name, reason, source }`, never a link. Binding the element to another record
+  does not stop files already added: they go on to the record they were added to, are no longer drawn, and
+  these events still arrive, naming the `source` they were added under so the app can say which record a
+  file was lost for.
 - **Each way an upload ends has its own words**: too large (413), not an accepted kind (415), the link
   expired (410), not allowed (403), no connection, and a general failure. One failed file does not stop
   the others; each line can be retried (except too-large and not-accepted, which a retry would not change)

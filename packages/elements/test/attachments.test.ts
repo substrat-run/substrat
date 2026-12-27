@@ -125,8 +125,30 @@ describe('an upload through the element', () => {
     expect(calls[0]!.url).toContain('sbup_SECRET');
     expect(calls[0]!.url).toContain('filename=a.pdf');
     expect(calls[0]!.init).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' });
-    expect(events).toEqual([{ name: 'a.pdf' }]);
+    expect(events).toEqual([{ name: 'a.pdf', source: el.source }]);
     expect(el.shadowRoot!.innerHTML).not.toContain('sbup_');
     expect(el.shadowRoot!.textContent).toContain('a.pdf');
+  });
+});
+
+describe('a file added before the element is bound to another record', () => {
+  it('still reaches the app, naming the source it was added under, and the new record shows none of it', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 413 }));
+    const first: AttachmentSource = { list: async () => [], mintUpload: async () => ({ url: 'https://x.example/sbup_SECRET' }) };
+    const el = await shown([], { canWrite: true });
+    el.source = first;
+    await flush();
+    const events: Array<{ name: string; reason: string; source: unknown }> = [];
+    el.addEventListener('sub-attachment-failed', (e) => events.push((e as CustomEvent).detail));
+    const input = el.shadowRoot!.querySelector<HTMLInputElement>('input[type=file]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['hi'], 'lost.pdf', { type: 'application/pdf' })] });
+    input.dispatchEvent(new Event('change'));
+    el.source = { list: async () => [], mintUpload: async () => ({ url: '' }) };
+    await flush();
+    await flush();
+    await el.updateComplete;
+    expect(events).toEqual([{ name: 'lost.pdf', reason: 'too-large', source: first }]);
+    expect(el.shadowRoot!.textContent).not.toContain('lost.pdf');
+    expect(JSON.stringify(events.map((e) => e.name))).not.toContain('sbup_');
   });
 });

@@ -84,6 +84,9 @@ export interface PutResult {
   status: number;
 }
 
+/** How one file's upload ended, told to the owner even when nothing is drawn any more. Never carries a link. */
+export type UploadOutcome = { kind: 'uploaded'; name: string } | { kind: 'failed'; name: string; reason: UploadFailure };
+
 export interface AttachmentsDeps {
   /** Send the whole file to the link. Resolves with the answer's status, rejects when there was none (no network). */
   put(url: string, file: UploadFile & Blob, idempotencyKey: string): Promise<PutResult>;
@@ -149,14 +152,14 @@ export class AttachmentsModel {
   /** The files waiting or being sent, by entry key. Never in the state. */
   readonly #files = new Map<string, UploadFile & Blob>();
   /** A link kept for one retry after a lost reply, with its key; held here and nowhere else. */
-  readonly #links = new Map<string, { url: string; key: string }>();
+  readonly #links = new Map<string, { url: string; key: string; before: ReadonlySet<string> }>();
   #draining = false;
 
   constructor(
     private readonly source: AttachmentSource,
     private readonly deps: AttachmentsDeps,
     private readonly onChange: (state: AttachmentsState) => void,
-    private readonly options: { remove?: (id: string) => Promise<unknown> } = {},
+    private readonly options: { remove?: (id: string) => Promise<unknown>; outcome?: (outcome: UploadOutcome) => void } = {},
   ) {}
 
   #set(patch: Partial<AttachmentsState>): void {
@@ -198,6 +201,7 @@ export class AttachmentsModel {
       if (!tooBig) this.#files.set(key, file);
     }
     this.#set({ uploads: [...this.state.uploads, ...entries] });
+    for (const e of entries) if (e.state === 'failed') this.options.outcome?.({ kind: 'failed', name: e.name, reason: 'too-large' });
     void this.#drain();
   }
 
@@ -238,9 +242,15 @@ export class AttachmentsModel {
     let reminted = false;
     for (;;) {
       let link = this.#links.get(entry.key);
+      if (link && (await this.#stored(link.before, file))) {
+        // The lost reply had been stored: the file is in the list, and sending it again would store it twice.
+        this.#links.delete(entry.key);
+        return this.#finish(entry);
+      }
       if (!link) {
         try {
-          link = { url: (await this.source.mintUpload({ name: file.name, size: file.size, type: file.type })).url, key: this.deps.newKey() };
+          const before = new Set(this.state.items.map((i) => i.id));
+          link = { url: (await this.source.mintUpload({ name: file.name, size: file.size, type: file.type })).url, key: this.deps.newKey(), before };
         } catch (error) {
           return this.#fail(entry.key, statusOf(error) === 403 ? 'forbidden' : error instanceof TypeError ? 'network' : 'failed');
         }
@@ -254,14 +264,7 @@ export class AttachmentsModel {
         return this.#fail(entry.key, 'network');
       }
       this.#links.delete(entry.key);
-      if (status === 201 || status === 200) {
-        this.#files.delete(entry.key);
-        this.#entry(entry.key, { state: 'done' });
-        await this.load();
-        // Shown in the list now; the line saying it was uploaded has done its work.
-        this.#set({ uploads: this.state.uploads.filter((u) => u.key !== entry.key) });
-        return;
-      }
+      if (status === 201 || status === 200) return this.#finish(entry);
       if (status === 410 && !reminted) {
         reminted = true;
         continue;
@@ -270,8 +273,33 @@ export class AttachmentsModel {
     }
   }
 
+  async #finish(entry: UploadEntry): Promise<void> {
+    this.#files.delete(entry.key);
+    this.#entry(entry.key, { state: 'done' });
+    this.options.outcome?.({ kind: 'uploaded', name: entry.name });
+    await this.load();
+    // Shown in the list now; the line saying it was uploaded has done its work.
+    this.#set({ uploads: this.state.uploads.filter((u) => u.key !== entry.key) });
+  }
+
+  /**
+   * Before a retry of a request that got no answer: does the list now hold a file this upload could
+   * have stored (same name and size, not there when the link was minted)? A list that cannot be read
+   * says no, so the retry goes ahead.
+   */
+  async #stored(before: ReadonlySet<string>, file: UploadFile): Promise<boolean> {
+    try {
+      const items = await this.source.list();
+      return items.some((i) => !before.has(i.id) && i.filename === file.name && i.size === file.size);
+    } catch {
+      return false;
+    }
+  }
+
   #fail(key: string, reason: UploadFailure): void {
     this.#entry(key, { state: 'failed', reason });
+    const entry = this.state.uploads.find((u) => u.key === key);
+    if (entry) this.options.outcome?.({ kind: 'failed', name: entry.name, reason });
   }
 
   /** Remove a file, then read the list again. 403 is about this file; 404 or 409 means the list was stale. */
