@@ -212,7 +212,9 @@ it("keeps a facet's due wake for the hold's end while a rollback holds the super
   const due = () =>
     runInDurableObject(supervisor, async (_i, state) => {
       state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('want_at', ?)`, String(Date.now() - 1));
-      await state.storage.setAlarm(Date.now());
+      // Armed ahead, so only `runDurableObjectAlarm` runs it: one armed for now fires by itself, and the test's
+      // reads would race it.
+      await state.storage.setAlarm(Date.now() + 60_000);
     });
   const asked = Date.now();
   expect(await side(e.SCOPE, s).holdCalls!('h', 5_000)).toEqual({ held: true });
