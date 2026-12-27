@@ -589,7 +589,11 @@ rows, in stage rowid order; foreign keys are off for the piece alone, since a ch
 its parent's. Then each table's foreign keys are checked, a table a step, and a row naming a parent the
 dump does not hold refuses the load. The last step writes what a whole load writes after its rows: the
 facet's own meta, the copied work settled, the grants re-pointed, the dump's guards and the kernel's state
-triggers. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
+triggers. A load keeps a module's trigger only when it is a guard (#2836), so a move or a rollback refuses a source
+whose module has any other, before its first page: the source's check names each index or trigger a load would leave
+out, with its table (`dropsObjects`), and the operator reads which, where the scope still serves, and what to do. One
+the load leaves out anyway (added since, or a source too old to say) refuses the try at the last step, before the
+seal (`move-module-triggers.test.ts`). The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
 the step's transaction, so a step asked again after an eviction goes on from there and doubles nothing;
 the wake records only how many steps it has seen (`loading`). From the first step to the last the facet
 serves nothing: every call that reaches its store is refused, and the supervisor sends a caller that
