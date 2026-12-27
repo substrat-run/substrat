@@ -418,7 +418,7 @@ import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
@@ -14527,10 +14527,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const movedDuringCopy = await planMoved();
     if (movedDuringCopy) return movedDuringCopy;
     if (releaseNames) {
+      // Only the confirmed plan's names, each judged just before its own unbind: a name bound after the
+      // second check is refused there and stays bound, and nothing is wiped.
       try {
-        for (const member of family) await unrouteScope(c.var.admin, actor, member, options.provisionHostname);
+        for (const member of family) {
+          const confirmed = new Set(confirmedPlan!.hostnames.filter((h) => h.scopeId === member.id).map((h) => h.hostname));
+          await unrouteScope(c.var.admin, actor, member, options.provisionHostname, confirmed);
+        }
       } catch (e) {
-        if (e instanceof ControlPlaneError) return relayRefusal(c, e, { reason: 'names_not_released' });
+        if (e instanceof NameNotConfirmed) {
+          const current = await retirePlanOf(c.var.admin, actor, scope);
+          const changes = [`${e.hostname} was bound to ${e.scopeId} after the plan was confirmed`];
+          return refuse(
+            c,
+            'conflict',
+            `${e.message}. The app is archived, its copy is kept and nothing was wiped; the confirmed names met before it are released. Review the current plan and confirm again`,
+            { reason: 'plan_changed', changes, plan: current },
+          );
+        }
+        if (e instanceof ControlPlaneError) {
+          return relayRefusal(
+            c,
+            new ControlPlaneError(e.status, `${e.message}. The app is archived, its copy is kept and nothing was wiped; some of its names may already be released. Send the same request again to finish`),
+            { reason: 'names_not_released' },
+          );
+        }
         throw e;
       }
     }
@@ -14559,6 +14580,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(storageStranded ? { storageStranded: true } : {}),
       });
     } catch (e) {
+      // #4696: past the release the names are gone. Say so, and that the same request finishes it.
+      if (releaseNames) {
+        return refuseStatus(
+          c,
+          e instanceof ControlPlaneError && e.status >= 500 ? e.status : 502,
+          'the app is archived and its names are released, but it was not wiped to the end; its copy is kept, and members reaped before this are gone. Send the same request again to finish',
+          { reason: 'wipe_unfinished', cause: e instanceof Error ? e.message : String(e) },
+        );
+      }
       if (e instanceof ManagedSignInIncomplete) return refuseStatus(c, 502, ...notReapedForSignIn(e));
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);

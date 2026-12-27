@@ -1,12 +1,12 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeBackup, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { type RetirePlan, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
+import { ControlPlaneError, type RetirePlan, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
@@ -162,6 +162,10 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     const confirmed = await w.plan();
     const failed = await w.post('reap', { plan: confirmed, releaseNames: true });
     expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(await failed.json()).toMatchObject({
+      reason: 'wipe_unfinished',
+      detail: expect.stringContaining('archived and its names are released'),
+    });
     expect(await bound(w.t, w.s)).toEqual([]);
     expect(await statusOf(w.t, w.s)).toBe('archived');
     // The plan now differs from the confirmed one only by the names this reap released: that is not a change to refuse.
@@ -179,5 +183,59 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     expect(res.status).toBe(400);
     expect(w.order).toEqual([]);
     expect(await bound(w.t, w.s)).toEqual([w.hostname]);
+  });
+
+  it('a name bound while the names are released is refused at its own unbind: it stays bound, the confirmed ones go, nothing is wiped', async () => {
+    const w = await world({ status: 'archived' });
+    const confirmed = await w.plan();
+    const late = `late-${w.s.toLowerCase()}.example.com`;
+    const real = host.admin.unbindHostname.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'unbindHostname').mockImplementation(async (...args) => {
+      await real(...args);
+      // Another operator, between the second check and the next name's release.
+      if (!(await bound(w.t, w.s)).includes(late)) {
+        await host.admin.bindHostname(staff, { hostname: late, tenantId: w.t, scopeId: w.s, surface: 'app', region: null, canonical: false });
+      }
+    });
+    try {
+      const res = await w.post('reap', { plan: confirmed, releaseNames: true });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        reason: 'plan_changed',
+        changes: [`${late} was bound to ${w.s} after the plan was confirmed`],
+        detail: expect.stringContaining('nothing was wiped'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await bound(w.t, w.s)).toEqual([late]);
+    expect(w.order).toEqual(['copy:1 name(s) bound']);
+    expect(await statusOf(w.t, w.s)).toBe('archived');
+  });
+
+  it('a release that stops part-way says some names may be gone; the same request run again finishes it', async () => {
+    const w = await world({ status: 'archived' });
+    await host.admin.bindHostname(staff, { hostname: `two-${w.s.toLowerCase()}.example.com`, tenantId: w.t, scopeId: w.s, surface: 'app', region: null, canonical: false });
+    const confirmed = await w.plan();
+    const real = host.admin.unbindHostname.bind(host.admin);
+    let calls = 0;
+    const spy = vi.spyOn(host.admin, 'unbindHostname').mockImplementation(async (...args) => {
+      calls += 1;
+      if (calls === 2) throw new ControlPlaneError(502, 'the edge did not answer');
+      return real(...args);
+    });
+    try {
+      const res = await w.post('reap', { plan: confirmed, releaseNames: true });
+      expect(res.status).toBe(502);
+      expect(await res.json()).toMatchObject({ reason: 'names_not_released', detail: expect.stringContaining('some of its names may already be released') });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await bound(w.t, w.s)).toHaveLength(1);
+    expect(w.order).toEqual(['copy:2 name(s) bound']);
+    const again = await w.post('reap', { plan: confirmed, releaseNames: true });
+    expect(again.status, await again.clone().text()).toBe(200);
+    expect(await bound(w.t, w.s)).toEqual([]);
+    expect(await statusOf(w.t, w.s)).toBe('reaped');
   });
 });
