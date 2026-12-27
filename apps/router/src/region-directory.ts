@@ -3,6 +3,7 @@ import { EncryptJWT, jwtDecrypt } from 'jose';
 import {
   FLEET_DIRECTORY_MAX_BYTES, FLEET_DIRECTORY_TTL_MS, fleetHealthKey, fleetDirectory, fleetDirectoryKey, type FleetDirectory,
 } from '@substrat-run/contracts';
+import { nodeAddressesIncomplete, type EgressEnv } from './region-egress.js';
 import { answerProblem } from './worker.js';
 
 export interface DirectoryEnv {
@@ -82,7 +83,7 @@ export async function regionalEntries(env: DirectoryEnv) {
 }
 
 // Answer only a fresh control-plane probe. An empty published directory is valid.
-export async function regionHealth(request: Request, env: DirectoryEnv): Promise<Response> {
+export async function regionHealth(request: Request, env: DirectoryEnv & EgressEnv & { REGION_EGRESS?: string }): Promise<Response> {
   const { REGION_ID: id, REGION_PLATFORM_SECRET: secret } = env;
   if (!id || !secret || request.method !== 'POST') return answerProblem(404, 'Not found.');
   const size = Number(request.headers.get('content-length'));
@@ -100,7 +101,8 @@ export async function regionHealth(request: Request, env: DirectoryEnv): Promise
   }
   if (typeof nonce !== 'string' || !nonce || nonce.length > 64) return answerProblem(403, 'Invalid regional probe.');
   const snapshot = await readDirectory(env);
-  const state = typeof snapshot === 'string' ? snapshot : 'ready';
+  // A node that needs the region's addresses and lacks them is not ready: its apps would have no way out.
+  const state = typeof snapshot === 'string' ? snapshot : nodeAddressesIncomplete(env) ? 'incomplete' : 'ready';
   const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
   return new Response(reply, { headers: { 'cache-control': 'no-store' } });

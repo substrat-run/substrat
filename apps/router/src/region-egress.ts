@@ -40,8 +40,10 @@ export function egressAllowOf(value: string | undefined): string[] {
 export interface EgressEnv {
   EGRESS_NET?: Fetcher;
   /** `REGION_CLUSTER_ADDRESSES` and `REGION_NODE_COUNT`: see `clusterAddressesOf`. */
-  REGION_CLUSTER_ADDRESSES?: string;
-  REGION_NODE_COUNT?: string;
+  REGION_CLUSTER_ADDRESSES?: string | null;
+  REGION_NODE_COUNT?: string | null;
+  /** Local proofs only: `yes` counts loopback addresses as nodes' public ones. The node's config never binds it. */
+  REGION_TEST_LOOPBACK_NODES?: string | null;
 }
 
 /** `null` when the call may leave, else the reason (never shown to the app beyond one sentence). */
@@ -63,13 +65,30 @@ const MUST_REFUSE = ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.0.1', '100.
   '[64:ff9b::a00:1]', '[64:ff9b:1::1]', '[2002:a00:1::]', '[::a00:1]', '[2001::1]', '198.18.0.1', '[::ffff:0:a00:1]'];
 
 /**
- * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): every node's
- * private and public address, this node's own included (a node's public address is public to workerd). A comma
- * list of IP addresses with at least as many distinct entries as the region has nodes (`REGION_NODE_COUNT`, a
- * positive integer), so a list that is empty, cut short or written for fewer nodes is refused and never read as
- * "none". Absent, malformed or short, it is null and the egress stays closed.
+ * Whether an address is one a machine on the internet can have: not private, loopback, link-local, shared (CGNAT),
+ * benchmark, multicast, reserved or unspecified. An IPv6 address is public only inside 2000::/3.
  */
-export function clusterAddressesOf(value: string | undefined, nodes: string | undefined): string[] | null {
+export function isPublicAddress(address: string): boolean {
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(address);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)));
+  }
+  const first = address.split(':')[0] ?? '';
+  const top = /^[0-9a-f]{1,4}$/.test(first) ? Number.parseInt(first, 16) : -1;
+  return top >= 0x2000 && top <= 0x3fff;
+}
+
+/**
+ * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): every node's
+ * private and public address, this node's own included (a node's public address is public to workerd, which is why
+ * it is listed; its private one is already denied). A comma list of IP addresses with at least as many distinct PUBLIC
+ * entries as the region has nodes (`REGION_NODE_COUNT`, a positive integer): private entries may be there and do not
+ * count, so a list with half the public addresses missing is refused. Empty, cut short, written for fewer nodes or
+ * malformed it is null and the egress stays closed, never read as "none". `loopbackNodes` is a local proof's way in:
+ * it counts loopback entries as public ones, because a proof's nodes share one machine.
+ */
+export function clusterAddressesOf(value: string | null | undefined, nodes: string | null | undefined, loopbackNodes = false): string[] | null {
   const text = (value ?? '').trim().toLowerCase();
   const count = Number(nodes);
   if (!text || !/^[1-9]\d{0,3}$/.test((nodes ?? '').trim()) || !Number.isSafeInteger(count)) return null;
@@ -77,9 +96,22 @@ export function clusterAddressesOf(value: string | undefined, nodes: string | un
   const v4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
   const v6 = /^[0-9a-f:.]+$/;
   if (!list.every((a) => v4.test(a) || (a.includes(':') && v6.test(a)))) return null;
-  if (new Set(list).size < count) return null;
+  const counted = new Set(list.filter((a) => isPublicAddress(a) || (loopbackNodes && (a === '::1' || a.startsWith('127.')))));
+  if (counted.size < count) return null;
   return list.map((a) => (a.includes(':') ? `[${a}]` : a));
 }
+
+/** The list a region's env gives, judged as the egress judges it. */
+export const clusterAddressesOfEnv = (env: EgressEnv): string[] | null =>
+  clusterAddressesOf(env.REGION_CLUSTER_ADDRESSES, env.REGION_NODE_COUNT, env.REGION_TEST_LOOPBACK_NODES === 'yes');
+
+/**
+ * Whether this node is one that needs the region's addresses and does not have them: its egress is on, or its
+ * environment binds the list at all (a node started from the region's config binds it, set or not), and the list
+ * is missing, malformed or short. The health answer says so, so the node is not taken for ready.
+ */
+export const nodeAddressesIncomplete = (env: EgressEnv & { REGION_EGRESS?: string }): boolean =>
+  (env.REGION_EGRESS === REGION_EGRESS_ON || env.REGION_CLUSTER_ADDRESSES !== undefined) && clusterAddressesOfEnv(env) === null;
 
 /**
  * Whether the binding really refuses every range that must stay shut, asked once per binding (isolate) before
@@ -123,7 +155,7 @@ export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
       line('failed');
       return answerProblem(502, 'The call could not be completed.');
     }
-    const cluster = clusterAddressesOf(this.env.REGION_CLUSTER_ADDRESSES, this.env.REGION_NODE_COUNT);
+    const cluster = clusterAddressesOfEnv(this.env);
     if (!cluster || !(await bindingRefusesRanges(net, cluster))) {
       line('failed');
       console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: cluster ? 'EGRESS_NET allows an address that must stay shut' : 'REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT' }));
@@ -157,7 +189,7 @@ export function regionEgressOutbound<T>(
     log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'EGRESS_NET is not bound' }));
     return null;
   }
-  if (!clusterAddressesOf(env.REGION_CLUSTER_ADDRESSES, env.REGION_NODE_COUNT)) {
+  if (!clusterAddressesOfEnv(env)) {
     log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT' }));
     return null;
   }

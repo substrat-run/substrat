@@ -288,6 +288,28 @@ it('authenticates health probes and reports the same directory expiry used by ro
   }
 });
 
+it('answers incomplete, never ready, from a node that needs the region\'s addresses and lacks them; the directory\'s own states come first', async () => {
+  const secret = crypto.randomUUID();
+  const key = await fleetHealthKey('west', secret);
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [] };
+  const stateOf = async (extra: Record<string, unknown>, stored: unknown = snapshot) => {
+    const env = { REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, ROUTES: { get: async () => stored }, ...extra } as unknown as Parameters<typeof region.fetch>[1];
+    const body = await new EncryptJWT().setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('probe').setJti('c').setIssuedAt().setExpirationTime('30s').encrypt(key);
+    const response = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body, headers: { 'content-length': String(body.length) } }), env, {} as ExecutionContext);
+    return (await jwtDecrypt(await response.text(), key, { subject: 'health', audience: 'west' })).payload.state;
+  };
+  const four = '10.0.0.1,10.0.0.2,203.0.113.5,203.0.113.6';
+  // Not a node of a cluster (the list is not bound, egress off): nothing to know.
+  expect(await stateOf({})).toBe('ready');
+  // Bound by the node's config and left unset (workerd gives null), or short: two of four public addresses is not enough.
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: '10.0.0.1,10.0.0.2,203.0.113.5', REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_EGRESS: 'on' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' })).toBe('ready');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' }, null)).toBe('missing');
+});
+
 it('only stages the regional seat for its own installation and local issuer', async () => {
   const secret = crypto.randomUUID();
   const issuer = 'https://issuer.example.test';

@@ -21,6 +21,7 @@ describe('the region node config', () => {
     expect(text).toContain('tlsOptions = (trustBrowserCas = true)');
     expect(text).toContain('( name = "internet", network = (allow = ["local"]) )'); // loopback only
     for (const name of ['REGION_PLATFORM_SECRET', 'REGION_NODE_ID', 'REGION_CLUSTER_ADDRESSES', 'REGION_NODE_COUNT']) expect(text).toContain(`name = "${name}", fromEnvironment = "${name}"`);
+    expect(text).not.toContain('LOOPBACK'); // the local proofs' way in is never bound by a node's config
     expect(text).toContain('durableObjectStorage = (localDisk = "do-storage")');
     expect(readFileSync(join(dir, 'var-REGION_ID.txt'), 'utf8')).toBe('eu-north');
     expect(text.match(/\d+\.\d+\.\d+\.\d+:\d+/g)).toEqual(['127.0.0.1:0', '127.0.0.1:0']); // only the placeholders the flags override: no node's address

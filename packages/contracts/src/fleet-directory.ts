@@ -27,7 +27,7 @@ export const fleetDirectoryKey = (regionId: string, secret: string) =>
 export const FLEET_HEALTH_PATH = '/internal/region-health';
 export const fleetHealthKey = (regionId: string, secret: string) =>
   controlKey('substrat/region-health/v1', regionId, secret);
-export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired']);
+export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired', 'incomplete']);
 export type FleetRegionHealth = z.infer<typeof fleetDirectoryHealth> | 'unconfigured' | 'unreachable';
 
 export const FLEET_CONFIGURE_PATH = '/internal/configure';

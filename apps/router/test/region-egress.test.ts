@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { AppSupervisor, RegionEgress } from '../src/region.js';
-import { clusterAddressesOf, egressAllowOf, egressRefusal } from '../src/region-egress.js';
+import { clusterAddressesOf, egressAllowOf, egressRefusal, isPublicAddress } from '../src/region-egress.js';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {
@@ -21,7 +21,7 @@ const net = (fetchImpl: (r: Request) => Promise<Response>) => ({
       : fetchImpl(request);
   },
 });
-const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1' });
+const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1', REGION_TEST_LOOPBACK_NODES: 'yes' });
 
 it.each([
   ['https://models.example.com/v1/chat?q=1', null],
@@ -106,7 +106,7 @@ it('an app is handed the egress only behind the switch, carrying its own declare
   expect(unbound.stub).not.toHaveBeenCalled();
   expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).reason)).toEqual(['REGION_CLUSTER_ADDRESSES is missing, malformed or shorter than REGION_NODE_COUNT', 'EGRESS_NET is not bound']);
   log.mockRestore();
-  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1', REGION_EGRESS_HOSTS: 'models.example.com' });
+  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1', REGION_TEST_LOOPBACK_NODES: 'yes', REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
   expect(on.code.globalOutbound).toBeTruthy();
   expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
@@ -116,11 +116,22 @@ it('a binding that does not refuse loopback keeps the egress closed, and says so
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   const seen: string[] = [];
   const open = { fetch: async (r: Request | string) => (seen.push(String(r)), new Response('x')) } as never;
-  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1' }).fetch(new Request('https://models.example.com/'));
+  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open, REGION_CLUSTER_ADDRESSES: '127.0.0.1', REGION_NODE_COUNT: '1', REGION_TEST_LOOPBACK_NODES: 'yes' }).fetch(new Request('https://models.example.com/'));
   expect(response.status).toBe(503);
   expect(seen).not.toContain('https://models.example.com/'); // only probes went out, never the app's call
   expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).event)).toContain('region_egress_unavailable');
   log.mockRestore();
+});
+
+it('counts loopback entries as nodes only when a local proof says so', () => {
+  expect(clusterAddressesOf('127.0.0.1,::1', '2')).toBeNull();
+  expect(clusterAddressesOf('127.0.0.1,::1', '2', true)).toEqual(['127.0.0.1', '[::1]']);
+  expect(clusterAddressesOf('127.0.0.1', '2', true)).toBeNull();
+});
+
+it('names a public address the way the egress does', () => {
+  expect(['8.8.8.8', '203.0.113.7', '1.1.1.1', '172.32.0.1', '2001:db8::1', '2606:4700::1'].map(isPublicAddress)).toEqual(Array(6).fill(true));
+  expect(['10.1.1.1', '127.0.0.1', '169.254.169.254', '172.16.0.1', '172.31.255.255', '192.168.1.1', '100.64.0.1', '198.18.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fe80::1', 'fd00::1', '64:ff9b::1'].map(isPublicAddress)).toEqual(Array(16).fill(false));
 });
 
 it.each([
@@ -128,7 +139,10 @@ it.each([
   ['203.0.113.7', '1', ['203.0.113.7']], [' 2001:db8::5 ,198.51.100.1', '2', ['[2001:db8::5]', '198.51.100.1']],
   ['203.0.113.7', undefined, null], ['203.0.113.7', '0', null], ['203.0.113.7', '1.5', null], ['203.0.113.7', 'two', null],
   ['203.0.113.7', '2', null], ['203.0.113.7,203.0.113.7', '2', null], // fewer entries than nodes, or the same one twice
-  ['10.0.0.1,10.0.0.2,203.0.113.7', '2', ['10.0.0.1', '10.0.0.2', '203.0.113.7']], // a node's private and public address: more entries than nodes is fine
+  // Two nodes' private and public addresses are four entries; only the public ones count: 2 of 4 given is refused.
+  ['10.0.0.1,10.0.0.2,203.0.113.7,203.0.113.8', '2', ['10.0.0.1', '10.0.0.2', '203.0.113.7', '203.0.113.8']],
+  ['10.0.0.1,10.0.0.2,203.0.113.7', '2', null], ['10.0.0.1,10.0.0.2', '2', null], ['10.0.0.1,172.16.0.1,192.168.0.1,100.64.0.1', '2', null],
+  ['127.0.0.1,::1', '2', null], ['fe80::1,fd00::1', '2', null], ['203.0.113.7,2001:db8::5', '2', ['203.0.113.7', '[2001:db8::5]']],
   ['999.1.1.1', '1', null], ['a.example.com', '1', null], ['10.0.0.1,', '1', null],
 ])(
   'the cluster address list %j for %j nodes reads as %j (missing, malformed or short closes the egress)',

@@ -173,7 +173,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     })).outputFiles[0]!.contents;
     config = await writeCapnp({
       compatibility_date: '2026-01-01',
-      vars: { REGION_ID: REGION, REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: [PUBLIC, ...NAMED_PRIVATE].join(','), REGION_CLUSTER_ADDRESSES: '127.0.0.1,::1', REGION_NODE_COUNT: '2', RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
+      vars: { REGION_ID: REGION, REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: [PUBLIC, ...NAMED_PRIVATE].join(','), REGION_CLUSTER_ADDRESSES: '127.0.0.1,::1', REGION_NODE_COUNT: '2', REGION_TEST_LOOPBACK_NODES: 'yes', RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
       durable_objects: { bindings: [
         { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'PROBE', class_name: 'AlarmProbe' }, { name: 'LOAD', class_name: 'LoadProbe' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
       ] },
