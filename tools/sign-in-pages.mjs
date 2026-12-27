@@ -27,6 +27,10 @@
  * meets its rule is refused too, so the list only shrinks.
  *
  *   node tools/sign-in-pages.mjs          exit 1 on an offence, 2 when it cannot run
+ *   node --test tools/sign-in-pages.test.mjs   its fixtures
+ *
+ * Not yet in CI: running it there takes a root script and a step in .github/workflows/ci.yml, and a
+ * change to either redeploys every demo on merge, so that wiring waits for the owner.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

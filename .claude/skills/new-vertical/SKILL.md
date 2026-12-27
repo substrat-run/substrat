@@ -274,7 +274,7 @@ columns matter. The app tells a 403 wall from an empty list; keep that.
   person the issuer already signed in who has no seat here (an owner who installed with another
   address, say) is sent to the issuer and signed straight back in, and the page looks broken.
   The host ends such a sign-in on its own no-access page; an app that shows the case itself sets
-  `noAccessPage: false` beside `unbound`. `pnpm lint:sign-in-pages` refuses a page that links to
+  `noAccessPage: false` beside `unbound`. `node tools/sign-in-pages.mjs` refuses a page that links to
   `/api/auth/login` without reading the session.
 - **Keep view state in the URL.** The active screen (and its key/id) belongs in the `#/…`
   hash, not just React state — otherwise a refresh drops the user back to the root view.
