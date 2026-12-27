@@ -418,7 +418,7 @@ import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
@@ -467,6 +467,7 @@ import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePr
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
+import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
@@ -2782,6 +2783,26 @@ const reapScopeBody = z
     backup: z.boolean().optional(),
     /** A copy past one request's budget goes on in the copy job; the wipe waits for it (answered 202 until whole). */
     copyAs: z.literal('job').optional(),
+  })
+  .strict();
+
+/** A retirement refused because its plan moved: the sentence, what moved in words, and the plan as it is now. */
+function planChanged(c: Context, judged: { changes: string[]; current: RetirePlan }): Response {
+  return refuse(c, 'conflict', `${PLAN_CHANGED}: ${judged.changes.join('; ')}`, { reason: 'plan_changed', changes: judged.changes, plan: judged.current });
+}
+
+/**
+ * One scope's reap (not a tenant's): the reap's body, and the confirmed plan (#4696). `plan` is checked
+ * before anything and again after every copy is whole, before a name is released or a byte wiped.
+ * `releaseNames` lets the reap release the plan's names itself, after that second check, so a name is
+ * never released before the copy is whole; it needs `plan` and a copy.
+ */
+const scopeReapBody = z
+  .object({
+    backup: z.boolean().optional(),
+    copyAs: z.literal('job').optional(),
+    plan: retirePlanBody.optional(),
+    releaseNames: z.literal(true).optional(),
   })
   .strict();
 
@@ -11845,6 +11866,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ installs, refusal: installBoundRefusal(installs) });
   });
 
+  // #4696: the plan a retirement of this scope is confirmed against: its family, each member's state, every
+  // name bound to them, and the digest the archive and the reap compare with what the directory holds then.
+  app.get('/tenants/:tenantId/scopes/:scopeId/retire-plan', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', 'app not found');
+    return c.json(await retirePlanOf(c.var.admin, c.get('actor'), scope));
+  });
+
   // D-89 (row 14): the installs bound to this one for contracts, with the contracts. The dashboard delivers a
   // delegation through a contract to each of them; a read, recorded as `contractBindingsTo` is.
   app.get('/tenants/:tenantId/scopes/:scopeId/contract-bindings-to', async (c) => {
@@ -11922,6 +11953,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // An empty body is a plain archive. A body that is not JSON is refused, never read as "no copy asked":
       // a client that meant `backup: true` must not archive without one because its body was garbled.
       let copyFirst = false;
+      // #4696: `plan`, the digest of the retirement plan the person confirmed (`GET …/retire-plan`). Sent, the
+      // family, its states and its names must still be that plan before the copy and again before the archive,
+      // and the answer carries the plan as this archive leaves it, for the reap that follows.
+      let confirmedPlan: RetirePlan | undefined;
       if (action === 'archive') {
         const text = (await c.req.text()).trim();
         if (text !== '') {
@@ -11932,8 +11967,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             return refuseStatus(c, 400, 'the archive body is not JSON: nothing was archived');
           }
           copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
+          const planned = z.object({ plan: z.unknown() }).safeParse(parsed);
+          if (planned.success && planned.data.plan !== undefined) {
+            const plan = retirePlanBody.safeParse(planned.data.plan);
+            if (!plan.success || !(await planIsWhole(plan.data))) return refuseStatus(c, 400, 'the archive body names a plan that is not one: nothing was archived');
+            confirmedPlan = plan.data;
+          }
         }
       }
+      const planMoved = async (): Promise<Response | null> => {
+        if (confirmedPlan === undefined) return null;
+        const judged = await judgePlan(c.var.admin, c.get('actor'), tenantId, scopeId, confirmedPlan);
+        if (judged.kind === 'unknown') return refuse(c, 'not_found', 'app not found');
+        return judged.kind === 'holds' ? null : planChanged(c, judged);
+      };
+      const movedBeforeCopy = await planMoved();
+      if (movedBeforeCopy) return movedBeforeCopy;
       if (copyFirst) {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
@@ -11955,6 +12004,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
       // After the transition, so an archive never waits on an auth-server; a failure is answered, and
       // the same request repeated finishes the client instead of being refused as no transition.
+      if (copyFirst) {
+        const movedDuringCopy = await planMoved();
+        if (movedDuringCopy) return movedDuringCopy;
+      }
       const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
       const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
@@ -12001,7 +12054,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           );
         }
       }
-      return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));
+      const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
+      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), after) });
+      return c.json(after);
     });
   }
 
@@ -14347,9 +14403,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     // The body is optional: a bare `POST …/reap` asks for the copy, as `backup: true` does, and `backup: false`
     // is the one way to reap without it (see the ordering comment below).
-    const { backup: wantsBackup, copyAs } = await readJsonBody(c, reapScopeBody);
+    const { backup: wantsBackup, copyAs, plan: confirmedPlan, releaseNames } = await readJsonBody(c, scopeReapBody);
+    if (releaseNames && confirmedPlan === undefined) {
+      return refuseStatus(c, 400, 'releaseNames needs the confirmed plan: the names released are the plan\'s — nothing was done');
+    }
+    if (releaseNames && wantsBackup === false) {
+      return refuseStatus(c, 400, 'releaseNames releases the names only after a whole copy, and backup:false takes none — nothing was done');
+    }
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // #4696: the plan the person confirmed, before anything is asked of a workspace, copied, released or wiped.
+    if (confirmedPlan !== undefined && !(await planIsWhole(confirmedPlan))) {
+      return refuseStatus(c, 400, 'the reap body names a plan that is not one: its digest is not its contents — nothing was done');
+    }
+    // A plan that only shrank holds: members reaped and names released since leave less to remove, never
+    // more, and they are what a reap that released the names and then failed leaves, so the same request
+    // run again finishes it rather than being refused for the server's own release.
+    const planMoved = async (): Promise<Response | null> => {
+      if (confirmedPlan === undefined) return null;
+      const judged = await judgePlan(c.var.admin, actor, tenantId, scopeId, confirmedPlan, { admitShrunk: true });
+      if (judged.kind === 'unknown') return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      return judged.kind === 'holds' ? null : planChanged(c, judged);
+    };
+    const movedBefore = await planMoved();
+    if (movedBefore) return movedBefore;
     // #2995 (K-64): a child does not outlive its parent. Its children are reaped first, each through
     // the same sequence as the parent, and every refusal below is judged over all of them before
     // anything is backed up or wiped. A crash part-way leaves the parent archived over fewer
@@ -14422,7 +14499,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       }
     }
-    for (const member of family) {
+    // #4696: with `releaseNames` the reap releases the plan's names itself, after the copy (below).
+    for (const member of releaseNames ? [] : family) {
       // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
       // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
       // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
@@ -14469,6 +14547,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
       }
     }
+    // #4696: every copy is whole. The plan is read again before a name is released or a byte wiped, so a
+    // change made while the copy was taken refuses here, with the copies kept and the names still bound.
+    const movedDuringCopy = await planMoved();
+    if (movedDuringCopy) return movedDuringCopy;
+    if (releaseNames) {
+      // Only the confirmed plan's names, each judged just before its own unbind: a name bound after the
+      // second check is refused there and stays bound, and nothing is wiped.
+      try {
+        for (const member of family) {
+          const confirmed = new Set(confirmedPlan!.hostnames.filter((h) => h.scopeId === member.id).map((h) => h.hostname.toLowerCase()));
+          await unrouteScope(c.var.admin, actor, member, options.provisionHostname, confirmed);
+        }
+      } catch (e) {
+        if (e instanceof NameNotConfirmed) {
+          const current = await retirePlanOf(c.var.admin, actor, scope);
+          const changes = [`${e.hostname} was bound to ${e.scopeId} after the plan was confirmed`];
+          return refuse(
+            c,
+            'conflict',
+            `${e.message}. The app is archived, its copy is kept and nothing was wiped; the confirmed names met before it are released. Review the current plan and confirm again`,
+            { reason: 'plan_changed', changes, plan: current },
+          );
+        }
+        if (e instanceof ControlPlaneError) {
+          return relayRefusal(
+            c,
+            new ControlPlaneError(e.status, `${e.message}. The app is archived, its copy is kept and nothing was wiped; some of its names may already be released. Send the same request again to finish`),
+            { reason: 'names_not_released' },
+          );
+        }
+        throw e;
+      }
+    }
     // #3261, D-72: a managed tenant's scope takes its client and place at its manager's
     // auth-servers with it, before its bytes go, so a failure leaves the scope as it was.
     try {
@@ -14494,6 +14605,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(storageStranded ? { storageStranded: true } : {}),
       });
     } catch (e) {
+      // #4696: past the release the names are gone. Say so, and that the same request finishes it.
+      if (releaseNames && e instanceof ManagedSignInIncomplete) {
+        const [words, carried] = notReapedForSignIn(e);
+        return refuseStatus(c, 502, `${words}. The app is archived, its names are released and its copy is kept; the same request finishes it`, { ...carried, cause: 'sign_in_not_removed' });
+      }
+      if (releaseNames) {
+        return refuseStatus(
+          c,
+          e instanceof ControlPlaneError && e.status >= 500 ? e.status : 502,
+          'the app is archived and its names are released, but it was not wiped to the end; its copy is kept, and members reaped before this are gone. Send the same request again to finish',
+          { reason: 'wipe_unfinished', cause: e instanceof Error ? e.message : String(e) },
+        );
+      }
       if (e instanceof ManagedSignInIncomplete) return refuseStatus(c, 502, ...notReapedForSignIn(e));
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);

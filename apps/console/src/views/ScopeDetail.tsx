@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
 import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
@@ -93,6 +93,8 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
 export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
+  // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
+  const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
@@ -288,7 +290,18 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
             {/* Reap frees the scope's DO storage for good — the one unrestorable action,
                 so it opens the type-to-arm dialog instead of acting on click. */}
             {actions.includes('reap') && (
-              <Button variant="danger" onClick={() => { setReapArmed(''); setConfirmReap(true); }}>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setReapArmed('');
+                  setReapPlan(null);
+                  setConfirmReap(true);
+                  api.retirePlan(scope.tenantId, scope.id).then(
+                    (p) => setReapPlan({ plan: p, names: p.hostnames.length }),
+                    (e: unknown) => onToast('Could not read what the reap would change', e instanceof Error ? e.message : String(e), 'danger'),
+                  );
+                }}
+              >
                 Reap storage
               </Button>
             )}
@@ -525,24 +538,22 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         open={confirmReap}
         title={`Reap ${scopeHandle(scope, tenants)}?`}
         danger
-        confirmLabel={bound.length > 0 ? `Unbind ${bound.length} & reap` : 'Reap storage'}
+        confirmLabel={(reapPlan?.names ?? bound.length) > 0 ? `Unbind ${reapPlan?.names ?? bound.length} & reap` : 'Reap storage'}
         width={520}
         onConfirm={
-          reapArmed === scope.slug
+          reapArmed === scope.slug && reapPlan
             ? () => {
                 setConfirmReap(false);
                 setReapArmed('');
-                // The reap guard refuses while any hostname is bound, so release them
-                // first — the same unbind→reap order the bulk Prune lever runs. With no
-                // bindings this loop is empty and it is a plain reap.
+                // #4696: the plan read when this dialog opened. The plane refuses the reap if the family, a
+                // state or a name moved since, and releases the names itself only once its copy is whole, so
+                // a copy that fails leaves the names bound.
+                const { plan, names } = reapPlan;
                 void run(
-                  async () => {
-                    for (const h of bound) await api.unbindHostname(h.hostname);
-                    await api.reapScope(scope.tenantId, scope.id);
-                  },
+                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }),
                   'Storage reaped',
-                  bound.length > 0
-                    ? `${scope.slug} · ${bound.length} hostname${bound.length === 1 ? '' : 's'} released, Durable Object wiped`
+                  names > 0
+                    ? `${scope.slug} · ${names} hostname${names === 1 ? '' : 's'} released, Durable Object wiped`
                     : `${scope.slug} · Durable Object wiped, tombstone kept`,
                 );
               }
