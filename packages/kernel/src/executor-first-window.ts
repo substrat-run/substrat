@@ -32,7 +32,8 @@
  * events rather than the day's, and the mark is written once an hour at most. The slack is for
  * an event minted before the read and committed after it. A journal row is never removed from an event
  * the outbox keeps (a retry, a dead letter and a re-drive all keep theirs; a prune takes the event with
- * it), so the mark stays true. It is held to the stamp: it is read only while the stamp allows the
+ * it), so the mark stays true. A mark later than the slack's edge for now was written before the clock
+ * stepped back, and is not read. It is held to the stamp: it is read only while the stamp allows the
  * window, the day's full walk reads from the start and sets it again, it shares the stamp's key prefix,
  * so whatever clears the stamps (a load, a re-drive) clears it too, and it leaves no dump.
  *
@@ -132,6 +133,10 @@ export interface FirstAttemptBound {
   readonly now: number;
 }
 
+/** The latest a mark may stand at `now`: the slack's edge, floored to a step (a ULID time prefix). */
+const markEdge = (now: number): string =>
+  ulidFloor(Math.floor(Math.max(0, now - EXECUTOR_MARK_SLACK_MS) / EXECUTOR_MARK_STEP_MS) * EXECUTOR_MARK_STEP_MS).slice(0, 10);
+
 /** The bound a drain at `now` reads by (one stamp read). */
 export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string, eventType: string, now: number): FirstAttemptBound {
   const stamp = stamps.get(executorWalkKey(deliveryId, eventType));
@@ -142,7 +147,11 @@ export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string
   // A time prefix alone sorts before every id minted in that millisecond, so `id > prefix` keeps them.
   const windowStart = ulidFloor(Math.max(0, now - EXECUTOR_FIRST_WINDOW_MS)).slice(0, 10);
   const delivered = stamps.get(executorDeliveredKey(deliveryId, eventType));
-  const after = full ? '' : delivered !== null && delivered > windowStart ? delivered : windowStart;
+  // A mark above the slack's edge for now was written on a clock since stepped back: an event minted
+  // after the step can sort below it with no journal row, so the read starts at the window instead (and
+  // the mark is written lower after it).
+  const usable = delivered !== null && delivered <= markEdge(now);
+  const after = full ? '' : usable && delivered > windowStart ? delivered : windowStart;
   return { deliveryId, eventType, full, stampedAt: Number.isNaN(at) ? null : at, after, delivered, windowStart, now };
 }
 
@@ -154,8 +163,7 @@ export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string
  * when it changes.
  */
 export function moveDeliveredMark(stamps: ExecutorWalkStamps, bound: FirstAttemptBound, oldest: string | null): void {
-  const edgeMs = Math.floor(Math.max(0, bound.now - EXECUTOR_MARK_SLACK_MS) / EXECUTOR_MARK_STEP_MS) * EXECUTOR_MARK_STEP_MS;
-  const edge = ulidFloor(edgeMs).slice(0, 10);
+  const edge = markEdge(bound.now);
   const found = oldest === null ? null : oldest.slice(0, 10);
   const next = found !== null && found < edge ? found : edge;
   // A bounded read never saw below where it started, so it moves the mark forward only.
