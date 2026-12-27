@@ -632,6 +632,9 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: the directory outbox's statements, run by both adapters; so are advanceDirectoryLakeBackfill,
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
+  // The lake's half of an access-log row's two confirmations, read by the directory's file-store prune.
+  'accessLogLakeConfirmation',
+  'accessLogPruneHoldOf',
   'ackDirectoryOutbox',
   'actorOf',
   'addStatePlans',

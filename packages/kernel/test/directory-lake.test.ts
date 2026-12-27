@@ -181,6 +181,9 @@ describe('the directory outbox (K-70)', () => {
     expect(pruneDirectoryLakeWindow(d.sql, 'access_log', after, 10)).toEqual({ pruned: 0, refused: 'queued-before-window' });
     ackDirectoryOutbox(d.sql, readDirectoryOutbox(d.sql, 10).at(-1)!.seq!);
     expect(pruneDirectoryLakeWindow(d.sql, 'access_log', NOW, 10)).toEqual({ pruned: 0, refused: null });
+    // K-24: an access-log row also waits for the file store's confirmation (its drain's stamp).
+    expect(pruneDirectoryLakeWindow(d.sql, 'access_log', after, 10)).toEqual({ pruned: 0, refused: null });
+    d.sql(`UPDATE _substrat_access_log SET drained_at = ?`, [NOW]);
     expect(pruneDirectoryLakeWindow(d.sql, 'access_log', after, 1)).toEqual({ pruned: 1, refused: null });
     expect(pruneDirectoryLakeWindow(d.sql, 'access_log', after, 10)).toEqual({ pruned: 1, refused: null });
     expect(readDirectoryOutbox(d.sql, 10)).toEqual([]);
@@ -342,6 +345,7 @@ describe('the pass phase', () => {
     await sweepDirectoryLake(admin, actor, { sink, capture: ['access_log', 'meter_days'] }, report());
     advanceDirectoryLakeBackfill(d.sql, 'access_log', { after: 0, next: null, done: true }, NOW);
     d.access('A1'); // queued now, shipped by the same pass that prunes it
+    d.sql(`UPDATE _substrat_access_log SET drained_at = ?`, [NOW]); // and in the file store (K-24)
     const out = report();
     const nowMs = Date.parse('2027-01-01T00:00:00.000Z');
     await sweepDirectoryLake(admin, actor, { sink, capture: ['access_log', 'meter_days'], prune: ['access_log', 'meter_days'], nowMs }, out);

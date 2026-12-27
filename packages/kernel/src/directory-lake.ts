@@ -60,6 +60,11 @@ export interface DirectoryLakeDatasetSpec {
   updates: boolean;
   /** Bookkeeping columns that are facts about the directory's copy, not the row. */
   notShipped: readonly string[];
+  /**
+   * A further condition a row must meet before the window prune may delete it, beside the lake's own
+   * confirmation, or none. Read by the prune and its census alike.
+   */
+  pruneWhere?: string;
 }
 
 export const DIRECTORY_LAKE_DATASETS = {
@@ -69,9 +74,12 @@ export const DIRECTORY_LAKE_DATASETS = {
   },
   // `drained_at` is the access log's own drain to R2 (K-24), stamped by an UPDATE: a fact about
   // that copy, and not a reason to ship the row a second time.
+  // A row leaves the directory only once BOTH copies hold it (owner decision 2026-12-27): the lake's
+  // (the window's verdict) and the file store's (`drained_at`). `pruneAccessLog` asks the lake in turn
+  // (`accessLogLakeConfirmedCut`).
   access_log: {
     table: '_substrat_access_log', key: ['id'], at: 'at', tenant: 'tenant_id', scope: 'scope_id',
-    kind: 'method', actor: 'actor', updates: false, notShipped: ['drained_at'],
+    kind: 'method', actor: 'actor', updates: false, notShipped: ['drained_at'], pruneWhere: 'drained_at IS NOT NULL',
   },
   // Updated in place by an erasure (`subject-redaction.ts`), so the redacted version ships too.
   ops_failures: {
@@ -712,6 +720,49 @@ export interface DirectoryLakePruneVerdict {
   refused: DirectoryLakePruneRefusal | null;
 }
 
+/** A data set's own further prune condition, as a clause to append, or nothing. */
+const pruneWhereOf = (spec: DirectoryLakeDatasetSpec): string => (spec.pruneWhere ? ` AND (${spec.pruneWhere})` : '');
+
+/**
+ * The lake's half of an access-log row's two confirmations, for the file store's prune (`pruneAccessLog`) on a
+ * host that has a directory lake. `cut`: every access-log row before it has been shipped and acknowledged (the
+ * time of the oldest one still queued for the lake), or `null` when none is queued. Refused while the lake holds
+ * none of them for sure: the access log is not captured, or its backfill has not finished. A failed lake pass
+ * leaves its rows queued, so a row the lake never confirmed is never before the cut.
+ */
+export type AccessLogLakeConfirmation =
+  | { refused: null; cut: string | null }
+  | { refused: 'not-capturing' | 'not-backfilled'; cut?: never };
+
+export function accessLogLakeConfirmation(sql: RedactionSql): AccessLogLakeConfirmation {
+  const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === 'access_log');
+  if (!held) return { refused: 'not-capturing' };
+  if (held.backfilledAt === null) return { refused: 'not-backfilled' };
+  const oldest = sql(`SELECT MIN(at) AS at FROM _substrat_directory_outbox WHERE dataset = 'access_log'`, []) as { at: string | null }[];
+  return { refused: null, cut: oldest[0]?.at ?? null };
+}
+
+/**
+ * Why drained access-log rows stay in a directory that has a lake, and since when: the lake's refusal, or
+ * `queued-for-lake` for rows drained to the file store and not yet confirmed by the lake, with the time of the
+ * oldest such row. `null` when no drained row is held back. A read, for the pass's report, made only on a pass
+ * that pruned nothing. The drain stamps a prefix of the log in id order (`markAccessLogDrained`), and a pass
+ * that pruned nothing left no confirmed row before it, so the first row by id is the oldest one held: one row
+ * read, however long the log has grown.
+ */
+export interface AccessLogPruneHold {
+  reason: 'not-capturing' | 'not-backfilled' | 'queued-for-lake';
+  oldestUnconfirmedAt: string;
+}
+
+export function accessLogPruneHoldOf(sql: RedactionSql): AccessLogPruneHold | null {
+  const lake = accessLogLakeConfirmation(sql);
+  if (lake.refused === null && lake.cut === null) return null;
+  const head = (sql(`SELECT at, drained_at FROM _substrat_access_log ORDER BY id LIMIT 1`, []) as { at: string; drained_at: string | null }[])[0];
+  if (!head || head.drained_at === null) return null;
+  return { reason: lake.refused ?? 'queued-for-lake', oldestUnconfirmedAt: head.at };
+}
+
 export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryLakeDataset, before: string): DirectoryLakePruneVerdict {
   if (!isDirectoryLakeDataset(dataset)) throw new Error(`directory lake: no data set named ${String(dataset)}`);
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
@@ -808,7 +859,7 @@ export function readDirectoryLakeCensus(
   const read = (from: number) => sql(
     `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at${whole ? `, ${e.tenant} AS tenant_id, ${e.row} AS row` : ''}
        FROM ${quoteIdent(spec.table)} t
-      WHERE ${e.at} < ? AND t.rowid > ? ORDER BY t.rowid LIMIT ?`,
+      WHERE ${e.at} < ? AND t.rowid > ?${pruneWhereOf(spec)} ORDER BY t.rowid LIMIT ?`,
     [verdict.cut, from, limit],
   ) as { rid: number; row_key: string; at: string; tenant_id?: string | null; row?: string }[];
   let from = resume ? readPruneCursor(sql, dataset) : after;
@@ -882,9 +933,10 @@ export function pruneDirectoryLakeWindow(
     sql(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`, [JSON.stringify(doomed.map((d) => d.rid))]);
     return { pruned: doomed.length, refused: null };
   }
-  const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?`, [verdict.cut, limit]) as { rid: number }[];
+  const also = pruneWhereOf(DIRECTORY_LAKE_DATASETS[dataset]);
+  const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${quoteIdent(at)} < ?${also} ORDER BY rowid LIMIT ?`, [verdict.cut, limit]) as { rid: number }[];
   if (doomed.length === 0) return { pruned: 0, refused: null };
-  sql(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?)`, [verdict.cut, limit]);
+  sql(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${quoteIdent(at)} < ?${also} ORDER BY rowid LIMIT ?)`, [verdict.cut, limit]);
   return { pruned: doomed.length, refused: null };
 }
 

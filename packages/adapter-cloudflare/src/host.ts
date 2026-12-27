@@ -579,6 +579,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type AccessLogPruneHold,
   type ScopeSeatResult,
   type ConnectionNamedBy,
   type ConnectionOfTenant,
@@ -1788,7 +1789,8 @@ export interface ControlPlaneStub {
     drained?: boolean;
   } & ListPage): Promise<AccessLogRow[]>;
   markAccessLogDrained(upToId: string, drainedAt: string, audit?: AdminEntry): Promise<number>;
-  pruneAccessLog(limit: number, audit?: AdminEntry): Promise<number>;
+  pruneAccessLog(limit: number, audit?: AdminEntry, options?: { lake?: boolean }): Promise<number>;
+  accessLogPruneHold(): Promise<AccessLogPruneHold | null>;
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry, options?: DirectoryLakeCaptureOptions): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
@@ -3655,6 +3657,14 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * K-24 with K-70: whether this host's directory ships to a lake (the worker binds a lake stream). Read
+   * from configuration, never from what the directory has captured: with a lake, an access-log row is
+   * pruned only once the file store AND the lake confirm it, and a capture that is off, not backfilled or
+   * stuck holds every row and says so (`accessLogPruneHold`). Without one, the file store's confirmation
+   * alone. Default `true`, the stricter rule.
+   */
+  directoryLake?: boolean;
+  /**
    * How long a caller's claim on one schedule's run lasts (`ScopeDO.claimScheduleRun`): callers that
    * overlap on a scope run a due schedule once, and a run that hangs holds it no longer than this.
    * Default `SCHEDULE_CLAIM_MS`; a test passes a short one.
@@ -4452,6 +4462,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** `CloudflareScopeHostOptions.scheduleClaimMs`. */
   private readonly scheduleClaimMs: number;
+  private readonly directoryLake: boolean;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
@@ -4645,6 +4656,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeStoreLifecycle = scopeStoreLifecycleOf(this.scopeStoreRunners);
     this.cpLess = !options.controlPlane;
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.directoryLake = options.directoryLake ?? true;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
@@ -14573,8 +14585,13 @@ export class CloudflareScopeHost implements ScopeHost {
       pruneAccessLog: async (actor, limit: number): Promise<number> => {
         // Checked here as well as in the directory, so the refusal keeps its code across the hop.
         return this.directory('pruneAccessLogAndAudit', assertRowLimit('limit', limit),
-          this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null));
+          this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null), { lake: this.directoryLake });
       },
+      // Only where the directory has a lake: without one, nothing waits for it. A read of the platform's
+      // own housekeeping state, so it records no access row (the pass reports it).
+      ...(this.directoryLake
+        ? { accessLogPruneHold: async (_actor: PlatformActorId) => this.cp.accessLogPruneHold() }
+        : {}),
       // K-70: the directory's outbox to the lake. Reads record their access row here, as every staff
       // read on this host does; the writers' admin rows are written in the directory's transaction.
       setDirectoryLakeCapture: async (actor, datasets, options) =>

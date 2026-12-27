@@ -327,6 +327,7 @@ import type {
   DirectoryLakePruneRefusal,
   DirectoryLakeRow,
   DirectoryOutboxReadOptions,
+  AccessLogPruneHold,
 } from './directory-lake.js';
 import type { AdminArchiveOpenItem, AdminArchiveSealItem } from './directory-lake-archive.js';
 // Type-only, and the cycle it completes is therefore not one at runtime: `job-run.ts`
@@ -6338,8 +6339,18 @@ export interface HostAdmin {
    * A deployment that configures no sink drains nothing, so this prunes nothing and
    * the window stays unbounded — still a stated limitation rather than a policy, but
    * now one the operator opts out of rather than one the platform imposes.
+   *
+   * A host with a directory lake (the hosted control plane, when its lake stream is bound) also asks the
+   * lake: a row leaves only once both copies hold it (owner decision 2026-12-27). A host with none keeps
+   * the file store's confirmation alone.
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
+
+  /**
+   * On a host with a directory lake: why drained access-log rows stay, and the oldest of them
+   * (`accessLogPruneHoldOf`), or null when none is held. Absent on a host without one. A read.
+   */
+  accessLogPruneHold?(actor: PlatformActorId): Promise<AccessLogPruneHold | null>;
 
   /**
    * K-70 (tenants × time data leaves the objects): reconcile which directory data sets capture

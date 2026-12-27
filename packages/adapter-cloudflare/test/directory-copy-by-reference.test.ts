@@ -26,7 +26,7 @@ interface Directory {
   listTenants(): Promise<{ id: string }[]>;
   recordAccess(entry: unknown): Promise<void>;
   markAccessLogDrained(upToId: string, drainedAt: string): Promise<number>;
-  pruneAccessLog(limit: number): Promise<number>;
+  pruneAccessLog(limit: number, audit?: undefined, options?: { lake?: boolean }): Promise<number>;
 }
 
 declare global {
@@ -149,7 +149,7 @@ it('verify: copies as before, and reports what a by-reference copy would have he
   const pages = await copy(dir, 'verify', async () => {
     // A drain stamps two rows and the prune removes the oldest: both are in R2 by then.
     await dir.markAccessLogDrained('acc-1', AT);
-    await dir.pruneAccessLog(1);
+    await dir.pruneAccessLog(1, undefined, { lake: false }); // a directory with no lake: the file store's word alone
     await addTenant(dir, 'late');
   });
 
