@@ -34,9 +34,10 @@ export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   const colon = setting.indexOf(':');
   if (colon < 0) return refused;
   const mode = setting.slice(0, colon).trim();
-  // A clear the pass decides from a directory read carries the stamp of the row it read (`decidedAt` on
-  // `noteScopeDue`), and the index refuses it under a newer note, so a note written in between (a scope made
-  // active again, an app selected again) is not removed with it. `on` waits for the net that replaces the walk.
+  // A clear the pass decides from a directory read carries the stamp and the oldest of the row it read
+  // (`decidedAt`, `decidedOldestAt` on `noteScopeDue`), and the index refuses it under a newer note or one of
+  // the same stamp holding another oldest, so a note written in between (a scope made active again, an app
+  // selected again) is not removed with it. `on` waits for the net that replaces the walk.
   if (mode === 'on') return { state: 'refused', reason: '`on` is not built yet: only `compare` is, which changes nothing about who is visited' };
   if (mode !== 'compare') return refused;
   const apps = appsNamed(setting.slice(colon + 1));
@@ -107,7 +108,8 @@ export interface ScopeDueRef {
  * than this note, which wins.
  */
 export interface ScopeDueIndex {
-  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'>;
+  /** `readOldestAt`, a clear's only: the oldest of the row it was decided from, which a row of its stamp must still hold. */
+  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
 }
 
 /** How long a note waits for the index's answer before it counts as lost, and is sent again on the next drain. */
@@ -140,13 +142,15 @@ const chains = new WeakMap<object, Promise<unknown>>();
  * whatever is remembered: the pass's reader does, having read a row that differs. `decidedAt`: the stamp of
  * the row a clear was decided from, sent in place of the clock, so the index keeps a note written after
  * that read; such a clear answered `stale` leaves what this object remembers, which is that newer note.
+ * `decidedOldestAt`, beside `decidedAt`: that row's oldest, so a note in the same millisecond that holds
+ * another oldest stays too.
  */
 export function noteScopeDue(
   store: ScopeDueStore,
   index: ScopeDueIndex,
   ref: ScopeDueRef,
   oldestAt: number | null,
-  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number },
+  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number },
 ): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> {
   const now = opts?.now ?? Date.now;
   const timeoutMs = opts?.timeoutMs ?? SCOPE_DUE_NOTE_TIMEOUT_MS;
@@ -156,7 +160,9 @@ export function noteScopeDue(
     if (same && opts?.force !== true) return 'unchanged';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await Promise.race([
-      index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt),
+      opts?.decidedAt !== undefined && opts.decidedOldestAt !== undefined && oldestAt === null
+        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt)
+        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`the index did not answer within ${timeoutMs} ms`)), timeoutMs);
       }),
