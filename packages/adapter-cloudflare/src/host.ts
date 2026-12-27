@@ -1790,7 +1790,7 @@ export interface ControlPlaneStub {
   } & ListPage): Promise<AccessLogRow[]>;
   markAccessLogDrained(upToId: string, drainedAt: string, audit?: AdminEntry): Promise<number>;
   pruneAccessLog(limit: number, audit?: AdminEntry, options?: { lake?: boolean }): Promise<number>;
-  accessLogPruneHold(): Promise<AccessLogPruneHold | null>;
+  accessLogPruneHold(lake?: boolean): Promise<AccessLogPruneHold | null>;
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry, options?: DirectoryLakeCaptureOptions): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
@@ -3661,7 +3661,8 @@ export interface CloudflareScopeHostOptions {
    * from configuration, never from what the directory has captured: with a lake, an access-log row is
    * pruned only once the file store AND the lake confirm it, and a capture that is off, not backfilled or
    * stuck holds every row and says so (`accessLogPruneHold`). Without one, the file store's confirmation
-   * alone. Default `true`, the stricter rule.
+   * alone, unless the directory still captures for a lake (a binding lost by mistake): then it holds every
+   * row too, as `lake-not-bound`. Default `true`, the stricter rule.
    */
   directoryLake?: boolean;
   /**
@@ -14587,11 +14588,9 @@ export class CloudflareScopeHost implements ScopeHost {
         return this.directory('pruneAccessLogAndAudit', assertRowLimit('limit', limit),
           this.adminEntry(actor, 'pruneAccessLog', { tenantId: null }, null, null), { lake: this.directoryLake });
       },
-      // Only where the directory has a lake: without one, nothing waits for it. A read of the platform's
-      // own housekeeping state, so it records no access row (the pass reports it).
-      ...(this.directoryLake
-        ? { accessLogPruneHold: async (_actor: PlatformActorId) => this.cp.accessLogPruneHold() }
-        : {}),
+      // A read of the platform's own housekeeping state, so it records no access row (the pass reports it).
+      // Without a lake it still answers: a directory that captures for one holds its rows (`lake-not-bound`).
+      accessLogPruneHold: async (_actor: PlatformActorId) => this.cp.accessLogPruneHold(this.directoryLake),
       // K-70: the directory's outbox to the lake. Reads record their access row here, as every staff
       // read on this host does; the writers' admin rows are written in the directory's transaction.
       setDirectoryLakeCapture: async (actor, datasets, options) =>

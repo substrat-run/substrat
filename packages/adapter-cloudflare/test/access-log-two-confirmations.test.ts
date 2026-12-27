@@ -4,7 +4,6 @@ import { ulid } from '@substrat-run/kernel';
 import type { AccessLogPruneHold } from '@substrat-run/kernel';
 import type { AdminEntryInput, ControlPlaneDO } from '../src/control-plane-do.js';
 import { warmControlPlane } from './do-warmup.js';
-import { CloudflareScopeHost } from './test-host.js';
 
 /**
  * K-24 with K-70: in a directory with a lake, an access-log row leaves only once the file store AND the lake
@@ -29,7 +28,7 @@ const QUEUED_FROM = 2_001;
 
 type Capture = 'off' | 'not-backfilled' | 'backfilled';
 
-const plant = (name: string, capture: Capture, queued: boolean) =>
+const plant = (name: string, capture: Capture, queued: boolean, queuedFrom = QUEUED_FROM) =>
   runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(name)), (_i, state) => {
     const sql = state.storage.sql;
     sql.exec(
@@ -49,7 +48,7 @@ const plant = (name: string, capture: Capture, queued: boolean) =>
     // A lake pass that failed, or has not run yet: these rows wait in the outbox, unacknowledged.
     if (queued) {
       sql.exec(
-        `WITH RECURSIVE n(i) AS (SELECT ${QUEUED_FROM} UNION ALL SELECT i + 1 FROM n WHERE i < ${DRAINED + UNDRAINED})
+        `WITH RECURSIVE n(i) AS (SELECT ${queuedFrom} UNION ALL SELECT i + 1 FROM n WHERE i < ${DRAINED + UNDRAINED})
          INSERT INTO _substrat_directory_outbox (dataset, row_key, at, captured_at, row)
          SELECT 'access_log', printf('01%024d', i),
                 CASE WHEN i <= ${DRAINED} THEN strftime('%Y-%m-%dT%H:%M:%fZ', '2026-11-01', '+' || i || ' seconds')
@@ -65,8 +64,10 @@ const prune = (name: string, lake: boolean) =>
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
     const written: Record<string, number> = {};
+    const cursors: { rowsRead: number }[] = [];
     sql.exec = ((q: string, ...bindings: unknown[]) => {
       const cursor = exec(q, ...bindings);
+      cursors.push(cursor);
       const table = /(?:INTO|UPDATE|FROM)\s+(_substrat_\w+)/i.exec(q)?.[1] ?? q.slice(0, 40);
       if (cursor.rowsWritten > 0) written[table] = (written[table] ?? 0) + cursor.rowsWritten;
       return cursor;
@@ -74,9 +75,11 @@ const prune = (name: string, lake: boolean) =>
     try {
       const dir = instance as unknown as ControlPlaneDO;
       const pruned = dir.pruneAccessLog(LIMIT, undefined, { lake });
-      const held = dir.accessLogPruneHold();
+      const held = dir.accessLogPruneHold(lake);
+      // Read once every statement has been consumed: a cursor counts the rows it has stepped over.
+      const read = cursors.reduce((n, c) => n + c.rowsRead, 0);
       const left = exec(`SELECT COUNT(*) AS n, SUM(drained_at IS NULL) AS undrained FROM _substrat_access_log`).one() as { n: number; undrained: number };
-      return { pruned, held, left, written };
+      return { pruned, held, left, written, read };
     } finally {
       sql.exec = exec;
     }
@@ -98,6 +101,33 @@ describe('an access-log row leaves the directory only once both copies hold it',
     expect(r.left).toEqual({ n: DRAINED + UNDRAINED, undrained: UNDRAINED });
     expect(r.held).toEqual(why);
     expect(r.written).toEqual({});
+  });
+
+  // A host configured without a lake whose directory still captures for one, or holds rows queued for it:
+  // a binding lost by mistake. The prune refuses against the contradiction; it does not infer a lake.
+  it.each([
+    ['still captures the access log', 'backfilled', false],
+    ['still holds rows queued for the lake', 'off', true],
+  ] as const)('without a lake, prunes nothing while the directory %s, and says so', async (_name, capture, queued) => {
+    const name = `access-log-unbound-${ulid()}`;
+    await plant(name, capture, queued);
+    const r = await prune(name, false);
+    expect(r.pruned).toBe(0);
+    expect(r.left).toEqual({ n: DRAINED + UNDRAINED, undrained: UNDRAINED });
+    expect(r.held).toEqual(held('lake-not-bound', FIRST_AT));
+    expect(r.written).toEqual({});
+  });
+
+  // A lake stuck since the first drained row: every row is queued for it. The prune and the hold read stop at the
+  // oldest drained row and the first queued row no younger than it, however long the backlog.
+  it('with a stuck lake, prunes nothing and reads a few rows, not the backlog', async () => {
+    const name = `access-log-stuck-${ulid()}`;
+    await plant(name, 'backfilled', true, 1);
+    const r = await prune(name, true);
+    expect(r.pruned).toBe(0);
+    expect(r.held).toEqual(held('queued-for-lake', FIRST_AT));
+    expect(r.written).toEqual({});
+    expect(r.read).toBeLessThanOrEqual(12);
   });
 
   it('with a lake, prunes only the drained rows the lake has confirmed, and keeps those still queued for it', async () => {
@@ -137,12 +167,5 @@ describe('an access-log row leaves the directory only once both copies hold it',
     });
     expect(r.out).toEqual({ pruned: DRAINED, refused: null });
     expect(r.undrained).toBe(UNDRAINED);
-  });
-
-  it('a host reads whether it has a lake from its configuration, and only one with a lake reports a hold', () => {
-    const lake = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
-    const none = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, directoryLake: false });
-    expect(typeof lake.admin.accessLogPruneHold).toBe('function');
-    expect(none.admin.accessLogPruneHold).toBeUndefined();
   });
 });

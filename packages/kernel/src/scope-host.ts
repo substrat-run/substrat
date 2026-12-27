@@ -6342,13 +6342,15 @@ export interface HostAdmin {
    *
    * A host with a directory lake (the hosted control plane, when its lake stream is bound) also asks the
    * lake: a row leaves only once both copies hold it (owner decision 2026-12-27). A host with none keeps
-   * the file store's confirmation alone.
+   * the file store's confirmation alone, unless its directory still captures for a lake: then it prunes
+   * nothing and says so (`accessLogPruneHold`).
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
 
   /**
-   * On a host with a directory lake: why drained access-log rows stay, and the oldest of them
-   * (`accessLogPruneHoldOf`), or null when none is held. Absent on a host without one. A read.
+   * Why drained access-log rows stay in the directory, and the oldest of them (`accessLogPruneHoldOf`), or
+   * null when none is held: the lake's refusal, rows queued for it, or (`lake-not-bound`) a host configured
+   * without a lake whose directory still captures for one. Absent on a host whose prune never waits. A read.
    */
   accessLogPruneHold?(actor: PlatformActorId): Promise<AccessLogPruneHold | null>;
 

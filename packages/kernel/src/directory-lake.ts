@@ -724,43 +724,67 @@ export interface DirectoryLakePruneVerdict {
 const pruneWhereOf = (spec: DirectoryLakeDatasetSpec): string => (spec.pruneWhere ? ` AND (${spec.pruneWhere})` : '');
 
 /**
- * The lake's half of an access-log row's two confirmations, for the file store's prune (`pruneAccessLog`) on a
- * host that has a directory lake. `cut`: every access-log row before it has been shipped and acknowledged (the
- * time of the oldest one still queued for the lake), or `null` when none is queued. Refused while the lake holds
- * none of them for sure: the access log is not captured, or its backfill has not finished. A failed lake pass
- * leaves its rows queued, so a row the lake never confirmed is never before the cut.
+ * Why an access-log prune deletes nothing on a directory. On a host with a lake, the lake's refusal
+ * (`not-capturing`, `not-backfilled`), or `queued-for-lake` for drained rows the lake has not confirmed yet. On a
+ * host configured without one, `lake-not-bound` when its directory still captures the access log or holds rows
+ * queued for its lake: the signature of a binding lost by mistake, not of a deployment that never had a lake. The
+ * prune refuses against that contradiction; it does not infer a lake from it.
+ */
+export type AccessLogPruneHoldReason = 'not-capturing' | 'not-backfilled' | 'lake-not-bound' | 'queued-for-lake';
+
+/**
+ * The lake's half of an access-log row's two confirmations, for the file store's prune (`pruneAccessLog`).
+ * `lake` is the host's configuration, never inferred from what is captured. Without a lake, the file store's
+ * confirmation alone (`cut: null`), unless the directory contradicts it (`lake-not-bound`). With one: refused
+ * while the access log is not captured or its backfill has not finished; otherwise `cut`, the time of the oldest
+ * access-log row still queued for the lake, so every row before it has been shipped and acknowledged (`null`:
+ * none is queued). A failed lake pass leaves its rows queued, so a row the lake never confirmed is never before
+ * the cut. `reason: null`: no drained row to prune.
+ *
+ * Its cost does not grow with a stuck lake's backlog. The oldest drained row (the first by id, since the drain
+ * stamps a prefix in id order) is read first, and when a row queued for the lake is no younger than it, nothing
+ * can be pruned and nothing else is read. The exact cut, a scan of the queued rows, is read only when the prune
+ * will delete something.
  */
 export type AccessLogLakeConfirmation =
-  | { refused: null; cut: string | null }
-  | { refused: 'not-capturing' | 'not-backfilled'; cut?: never };
+  | { prune: true; cut: string | null }
+  | { prune: false; reason: AccessLogPruneHoldReason | null; oldestDrainedAt?: string };
 
-export function accessLogLakeConfirmation(sql: RedactionSql): AccessLogLakeConfirmation {
+export function accessLogLakeConfirmation(sql: RedactionSql, lake: boolean): AccessLogLakeConfirmation {
   const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === 'access_log');
-  if (!held) return { refused: 'not-capturing' };
-  if (held.backfilledAt === null) return { refused: 'not-backfilled' };
+  if (!lake) {
+    const queued = sql(`SELECT 1 AS q FROM _substrat_directory_outbox WHERE dataset = 'access_log' LIMIT 1`, []).length > 0;
+    return held || queued ? { prune: false, reason: 'lake-not-bound', ...oldestDrained(sql) } : { prune: true, cut: null };
+  }
+  if (!held) return { prune: false, reason: 'not-capturing', ...oldestDrained(sql) };
+  if (held.backfilledAt === null) return { prune: false, reason: 'not-backfilled', ...oldestDrained(sql) };
+  const head = oldestDrained(sql).oldestDrainedAt;
+  if (head === undefined) return { prune: false, reason: null };
+  const blocked = sql(`SELECT 1 AS q FROM _substrat_directory_outbox WHERE dataset = 'access_log' AND at <= ? LIMIT 1`, [head]).length > 0;
+  if (blocked) return { prune: false, reason: 'queued-for-lake', oldestDrainedAt: head };
   const oldest = sql(`SELECT MIN(at) AS at FROM _substrat_directory_outbox WHERE dataset = 'access_log'`, []) as { at: string | null }[];
-  return { refused: null, cut: oldest[0]?.at ?? null };
+  return { prune: true, cut: oldest[0]?.at ?? null };
+}
+
+/** The oldest access-log row's time, when it is drained: one row read. */
+function oldestDrained(sql: RedactionSql): { oldestDrainedAt?: string } {
+  const head = (sql(`SELECT at, drained_at FROM _substrat_access_log ORDER BY id LIMIT 1`, []) as { at: string; drained_at: string | null }[])[0];
+  return head && head.drained_at !== null ? { oldestDrainedAt: head.at } : {};
 }
 
 /**
- * Why drained access-log rows stay in a directory that has a lake, and since when: the lake's refusal, or
- * `queued-for-lake` for rows drained to the file store and not yet confirmed by the lake, with the time of the
- * oldest such row. `null` when no drained row is held back. A read, for the pass's report, made only on a pass
- * that pruned nothing. The drain stamps a prefix of the log in id order (`markAccessLogDrained`), and a pass
- * that pruned nothing left no confirmed row before it, so the first row by id is the oldest one held: one row
- * read, however long the log has grown.
+ * Why drained access-log rows stay in the directory, and the time of the oldest. `null` when no drained row is
+ * held back. A read, for the pass's report, made only on a pass that pruned nothing.
  */
 export interface AccessLogPruneHold {
-  reason: 'not-capturing' | 'not-backfilled' | 'queued-for-lake';
+  reason: AccessLogPruneHoldReason;
   oldestUnconfirmedAt: string;
 }
 
-export function accessLogPruneHoldOf(sql: RedactionSql): AccessLogPruneHold | null {
-  const lake = accessLogLakeConfirmation(sql);
-  if (lake.refused === null && lake.cut === null) return null;
-  const head = (sql(`SELECT at, drained_at FROM _substrat_access_log ORDER BY id LIMIT 1`, []) as { at: string; drained_at: string | null }[])[0];
-  if (!head || head.drained_at === null) return null;
-  return { reason: lake.refused ?? 'queued-for-lake', oldestUnconfirmedAt: head.at };
+export function accessLogPruneHoldOf(sql: RedactionSql, lake: boolean): AccessLogPruneHold | null {
+  const c = accessLogLakeConfirmation(sql, lake);
+  if (c.prune || c.reason === null || c.oldestDrainedAt === undefined) return null;
+  return { reason: c.reason, oldestUnconfirmedAt: c.oldestDrainedAt };
 }
 
 export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryLakeDataset, before: string): DirectoryLakePruneVerdict {

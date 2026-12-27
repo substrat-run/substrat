@@ -2307,6 +2307,7 @@ export {
   accessLogPruneHoldOf,
   type AccessLogLakeConfirmation,
   type AccessLogPruneHold,
+  type AccessLogPruneHoldReason,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeArchiveState,

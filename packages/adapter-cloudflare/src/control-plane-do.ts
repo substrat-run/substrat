@@ -11284,13 +11284,14 @@ export class ControlPlaneDO extends DurableObject {
    * drained to the file store AND confirmed by the lake (`accessLogLakeConfirmation`: captured, backfilled,
    * and older than every row still queued for it). A capture that is off, not backfilled or stuck keeps every
    * row, and says so (`accessLogPruneHold`); so does a lake pass that failed (owner decision 2026-12-27).
+   * Without a lake, a directory that still captures for one (a binding lost by mistake) keeps every row too.
    */
   pruneAccessLog(limit: number, audit?: AdminEntryInput, { lake = true }: { lake?: boolean } = {}): number {
     let pruned = 0;
     this.writeAndAudit(() => {
     assertRowLimit('limit', limit);
-    const confirmed = lake ? accessLogLakeConfirmation(doRedactionSql(this.sql)) : { refused: null, cut: null };
-    if (confirmed.refused !== null) return false;
+    const confirmed = accessLogLakeConfirmation(doRedactionSql(this.sql), lake);
+    if (!confirmed.prune) return false;
     const cut = confirmed.cut;
     const doomed = (
       this.sql
@@ -11311,9 +11312,9 @@ export class ControlPlaneDO extends DurableObject {
     return pruned;
   }
 
-  /** Why drained access-log rows stay in a directory with a lake, and the oldest of them; null when none is held. A read. */
-  accessLogPruneHold(): AccessLogPruneHold | null {
-    return accessLogPruneHoldOf(doRedactionSql(this.sql));
+  /** Why drained access-log rows stay, and the oldest of them; null when none is held. A read. */
+  accessLogPruneHold(lake = true): AccessLogPruneHold | null {
+    return accessLogPruneHoldOf(doRedactionSql(this.sql), lake);
   }
 
   // -- the SecretBox canary (#3464) ------------------------------------------

@@ -1749,9 +1749,11 @@ export interface AccessLogSweepReport {
   /** Where the batch landed, as the sink reported it. Null when nothing shipped. */
   ref: string | null;
   /**
-   * On a host with a directory lake, when this pass pruned nothing: why drained rows stay, and the oldest of
-   * them (`HostAdmin.accessLogPruneHold`). The rule is not weakened for it: a capture that is off, not
-   * backfilled or stuck keeps every row, and this is where that shows. Absent when nothing is held.
+   * When this pass pruned nothing: why drained rows stay, and the oldest of them
+   * (`HostAdmin.accessLogPruneHold`). The rule is not weakened for it: on a host with a directory lake, a
+   * capture that is off, not backfilled or stuck keeps every row, and so does a host configured without one
+   * whose directory still captures for one (`lake-not-bound`); this is where that shows. Absent when nothing
+   * is held.
    */
   held?: AccessLogPruneHold;
 }

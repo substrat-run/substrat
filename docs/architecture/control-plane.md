@@ -1047,7 +1047,9 @@ way. A capture that is off, not finished or stuck keeps every row, and the pass 
 and past a week the pass's errors carry it to the staff digest. The way out is to restore
 the capture (`DIRECTORY_LAKE_CAPTURE`), let its backfill finish, or repair the lake stream;
 the following passes then prune what both copies hold. A host with no lake keeps the file
-store's confirmation alone.
+store's confirmation alone, unless its directory still captures for a lake or holds rows
+queued for one: that is a lost binding, so it keeps every row as `lake-not-bound` until the
+binding is restored or the capture is switched off (`DIRECTORY_LAKE_CAPTURE=off`).
 
 The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
 and where they landed, and `pruneAccessLog` records how many were then deleted — both with
