@@ -248,6 +248,11 @@ export function signalsFor(options: SignalOptions): Signals {
       return fns;
     },
     lookedAt() {
+      if (resting === 'retry' && retry) {
+        // The try a tick queued is this one: left queued, it would end a later socket's rest early.
+        clearTimeout(retry);
+        retry = undefined;
+      }
       if (resting === 'later' || resting === 'retry') resting = undefined;
       connect();
     },

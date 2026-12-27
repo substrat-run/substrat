@@ -186,13 +186,23 @@ describe('the signal socket', () => {
     sockets[1]!.end(1006);
     await wait(180_000);
     expect(sockets).toHaveLength(2);
-    // A hidden tab does not try on its tick.
+    // Looked at while a tick's try is queued (ticks fall every 60 s from the start; 247.5 s are gone): it opens
+    // now, and the queued try goes with the rest it ended, so a later socket's rest waits for its own tick.
     look('visible');
     sockets[2]!.open();
     sockets[2]!.end(4001);
+    await wait(52_500);
+    expect(sockets).toHaveLength(3);
+    look('visible');
+    expect(sockets).toHaveLength(4);
+    sockets[3]!.open();
+    sockets[3]!.end(4001);
+    await wait(7_500);
+    expect(sockets).toHaveLength(4);
+    // A hidden tab does not try on its tick.
     look('hidden');
     await wait(180_000);
-    expect(sockets).toHaveLength(3);
+    expect(sockets).toHaveLength(4);
     random.mockRestore();
   });
 
