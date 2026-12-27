@@ -238,7 +238,7 @@ export class SubAppShell extends SubstratElement {
       box-sizing: border-box;
     }
     /* The line and the ground belong to the page's menu column, which is as tall as the window, not to the list inside it. */
-    wa-page::part(menu) {
+    wa-page.sidebar::part(menu) {
       border-inline-end: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-surface-border);
       background: var(--wa-color-surface-default);
     }
@@ -283,6 +283,25 @@ export class SubAppShell extends SubstratElement {
     main:focus-visible {
       outline: var(--wa-focus-ring);
     }
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: var(--wa-space-xs) var(--wa-space-s);
+      border: 0;
+      border-radius: var(--wa-border-radius-m);
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .toggle:hover {
+      background: var(--wa-color-neutral-fill-quiet);
+    }
+    .toggle:focus-visible {
+      outline: var(--wa-focus-ring);
+      outline-offset: var(--wa-focus-ring-offset);
+    }
     .sr-only {
       position: absolute;
       width: 1px;
@@ -316,6 +335,7 @@ export class SubAppShell extends SubstratElement {
     const navigation = html`<nav class=${nav.where} aria-label=${nav.label} @click=${this.#onNavClick}>${nav.lists}</nav>`;
     // The sidebar's column only exists while the sidebar does; `wa-page` keeps an empty one at its width otherwise.
     return html`<wa-page
+      class=${placement}
       lang=${lang}
       style=${placement === 'sidebar' ? '--menu-width: 15rem' : nothing}
       mobile-breakpoint=${this.mobileBreakpoint}
@@ -324,10 +344,10 @@ export class SubAppShell extends SubstratElement {
       @wa-after-hide=${this.#onDrawer}
     >
       <span slot="skip-to-content">${words.skipToContent}</span>
-      <wa-button slot="navigation-toggle" size="s" appearance="plain" variant="neutral">
+      <button type="button" slot="navigation-toggle" class="toggle" aria-expanded=${this.open ? 'true' : 'false'}>
         <wa-icon library="system" name="bars" aria-hidden="true"></wa-icon>
         <span class="sr-only">${this.open ? words.closeMenu : words.openMenu}</span>
-      </wa-button>
+      </button>
       <header slot="header" class="header" part="header">
         <slot name="brand"><span class="brand">${this.brand}</span></slot>
         ${placement === 'header' ? navigation : nothing}
