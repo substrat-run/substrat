@@ -663,6 +663,24 @@ describe('platform source releases', () => {
       expect(deploy.mock.calls.length).toBe(before + 1);
     });
 
+    it('is followed under the platform name by staff, and by nobody else', async () => {
+      app = serving();
+      // The builder keeps the build under 'platform'; a tenant's own object holds none of it.
+      record.mockReset();
+      record.mockImplementation(async (name, id) => (name === 'platform' && id === 'queued' ? { buildId: 'queued', slug: 'demo', steps: [], outcome: 'building' } : null));
+      const follow = async (headers: Record<string, string>, query = '?tenantId=platform') => {
+        const response = await app.request(`/verticals/demo/deploy/queued${query}`, { headers });
+        return { status: response.status, body: await response.json() as Record<string, unknown> };
+      };
+      expect(await follow({ [DEV_ACTOR_HEADER]: staff })).toEqual({ status: 200, body: { state: 'building', buildId: 'queued' } });
+      expect(record).toHaveBeenCalledWith('platform', 'queued', undefined);
+      // A member of a tenant reads its own workspace whatever the query names: nothing under the platform name.
+      record.mockClear();
+      expect((await follow(builderHeaders)).status).toBe(404);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(tenant, 'queued', undefined);
+    });
+
     it('is never reached by a tenant: its pushes, pinned or not, are kept under its own id', async () => {
       app = serving();
       accept.mockClear();
