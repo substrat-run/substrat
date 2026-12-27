@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['activity', 'assistant', 'attachments', 'auth-gate', 'avatar', 'chart', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'stat-tile', 'user-menu'];
+const ELEMENTS = ['activity', 'assistant', 'attachments', 'auth-gate', 'avatar', 'chart', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'row-menu', 'stat-tile', 'user-menu'];
 
 /** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
@@ -17,6 +17,8 @@ const CARRIES: Record<string, string[]> = {
   './activity': ['activity'],
   './activity-model': [],
   './attachments': ['attachments'],
+  './row-menu': ['row-menu'],
+  './row-menu-model': [],
   './chart': ['chart'],
   './chart-model': [],
   './stat-tile': ['stat-tile'],
@@ -115,6 +117,11 @@ describe('subpaths', () => {
 
   it('keeps the filter bar off the root: only /filter-bar and /filter-bar-model carry it, and the table carries it', () => {
     expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('filter-bar'))).toEqual([]);
+  });
+
+  it('keeps the row menu off the root: the table loads it on first use, and its model reaches the table’s model alone', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('row-menu'))).toEqual([]);
+    expect([...reach('row-menu-model')].sort()).toEqual(['entity-table-model', 'filter-bar-model', 'row-menu-model']);
   });
 
   it('keeps the chart and the tile off the root, and the chart model importing nothing', () => {

@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { RowAction } from '../src/entity-table-model.js';
+import type { SubEntityTable } from '../src/entity-table.js';
+
+type Row = { id: string; name: string };
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const ROWS: Row[] = [{ id: '1', name: 'Alpha' }, { id: '2', name: 'Beta' }];
+
+beforeAll(async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('CSS', { escape: (s: string) => s });
+  await import('../src/entity-table.js');
+});
+
+afterEach(() => document.body.replaceChildren());
+
+class Refusal extends Error {
+  constructor(readonly status: number) {
+    super('x');
+  }
+}
+
+async function table(actions: RowAction<Row>[], props: Partial<SubEntityTable<Row>> = {}): Promise<SubEntityTable<Row>> {
+  const el = document.createElement('sub-entity-table') as SubEntityTable<Row>;
+  Object.assign(el, {
+    columns: [{ key: 'name', label: 'Name', href: (r: Row) => `#/rows/${r.id}` }, { key: 'id', label: 'Id' }],
+    source: { read: async () => ({ entries: ROWS, next: null, total: 2 }), follow: async () => ({ entries: [], next: null, total: 0 }) },
+    actions,
+    contextMenu: true,
+    ...props,
+  });
+  document.body.append(el);
+  for (let i = 0; i < 4; i++) {
+    await flush();
+    await el.updateComplete;
+  }
+  return el;
+}
+
+const rowOf = (el: SubEntityTable<Row>, i = 0) => el.shadowRoot!.querySelectorAll<HTMLElement>('tbody tr')[i]!;
+const menuOf = (el: SubEntityTable<Row>) => el.shadowRoot!.querySelector('sub-row-menu') as (HTMLElement & { updateComplete: Promise<boolean> }) | null;
+const items = (el: SubEntityTable<Row>) => [...(menuOf(el)?.shadowRoot?.querySelectorAll<HTMLElement>('[role=menuitem]') ?? [])];
+
+async function rightClick(el: SubEntityTable<Row>, target: HTMLElement, init: MouseEventInit = {}): Promise<MouseEvent> {
+  const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, composed: true, clientX: 40, clientY: 30, button: 2, ...init });
+  target.dispatchEvent(e);
+  // The menu is a file the table loads on first use, so a cold run waits for it.
+  for (let i = 0; i < 3 || (e.defaultPrevented && !menuOf(el)?.shadowRoot?.querySelector('[role=menuitem]') && i < 100); i++) {
+    await flush();
+    await el.updateComplete;
+    await menuOf(el)?.updateComplete;
+  }
+  return e;
+}
+
+const edit = (run = vi.fn(async () => undefined)): RowAction<Row> => ({ id: 'edit', label: 'Edit', run });
+const remove = (run = vi.fn(async () => undefined)): RowAction<Row> => ({ id: 'remove', label: 'Remove', tone: 'danger', menu: true, run });
+
+describe('the row menu opens', () => {
+  it('at a right-click, with the row’s actions, and takes the browser’s menu away', async () => {
+    const el = await table([edit(), remove()]);
+    const e = await rightClick(el, rowOf(el).querySelector('td:nth-child(2)')!);
+    expect(e.defaultPrevented).toBe(true);
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Edit', 'Remove']);
+    expect(menuOf(el)!.shadowRoot!.querySelector('[role=menu]')!.getAttribute('aria-label')).toBe('Actions for Alpha');
+  });
+
+  it('only when asked for: without context-menu nothing is opened and nothing prevented', async () => {
+    const el = await table([edit()], { contextMenu: false });
+    const e = await rightClick(el, rowOf(el));
+    expect(menuOf(el)).toBeNull();
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  it('after the screen’s own hook, which can keep it for itself', async () => {
+    const el = await table([edit()]);
+    el.addEventListener('sub-row-contextmenu', (ev) => ev.preventDefault());
+    await rightClick(el, rowOf(el));
+    expect(menuOf(el)).toBeNull();
+  });
+
+  it('at the key: a contextmenu event with no coordinates opens at the row, not at the corner', async () => {
+    const el = await table([edit()]);
+    const e = await rightClick(el, rowOf(el), { clientX: 0, clientY: 0, button: 0 });
+    expect(e.defaultPrevented).toBe(true);
+    expect(menuOf(el)).not.toBeNull();
+  });
+
+  it('on a long touch press of a row that cannot be dragged, and not on a move', async () => {
+    const el = await table([edit()], { longPressMs: 500 });
+    vi.useFakeTimers();
+    try {
+      const touch = (type: string, x: number, y: number) => Object.assign(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y }), { pointerType: 'touch', pointerId: 1 });
+      rowOf(el).dispatchEvent(touch('pointerdown', 10, 10));
+      window.dispatchEvent(touch('pointermove', 10, 40));
+      vi.advanceTimersByTime(600);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(menuOf(el)).toBeNull();
+      rowOf(el).dispatchEvent(touch('pointerdown', 10, 10));
+      vi.advanceTimersByTime(600);
+      await vi.advanceTimersByTimeAsync(10);
+      vi.useRealTimers();
+      for (let i = 0; i < 3; i++) await el.updateComplete;
+      expect(menuOf(el)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('not on a long press of a draggable row: that press is the drag’s', async () => {
+    const el = await table([edit()], { rowDraggable: true });
+    vi.useFakeTimers();
+    try {
+      rowOf(el).dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, composed: true, clientX: 10, clientY: 10 }), { pointerType: 'touch', pointerId: 1 }));
+      vi.advanceTimersByTime(600);
+      await vi.advanceTimersByTimeAsync(10);
+      await el.updateComplete;
+      expect(menuOf(el)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the browser’s own menu still opens', () => {
+  it('on a link', async () => {
+    const el = await table([edit()]);
+    const e = await rightClick(el, rowOf(el).querySelector('a')!);
+    expect(e.defaultPrevented).toBe(false);
+    expect(menuOf(el)).toBeNull();
+  });
+
+  it('with the shift key held', async () => {
+    const el = await table([edit()]);
+    const e = await rightClick(el, rowOf(el), { shiftKey: true });
+    expect(e.defaultPrevented).toBe(false);
+    expect(menuOf(el)).toBeNull();
+  });
+
+  it('over selected text', async () => {
+    const el = await table([edit()]);
+    vi.spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'Alpha' } as unknown as Selection);
+    const e = await rightClick(el, rowOf(el));
+    expect(e.defaultPrevented).toBe(false);
+    expect(menuOf(el)).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('when no action is offered for the row', async () => {
+    const el = await table([{ ...edit(), allowed: () => false }]);
+    const e = await rightClick(el, rowOf(el));
+    expect(e.defaultPrevented).toBe(false);
+    expect(menuOf(el)).toBeNull();
+  });
+});
+
+describe('what it offers, and how it is used', () => {
+  it('leaves out an action that is not allowed for this row, and the row’s own buttons too', async () => {
+    const el = await table([edit(), { id: 'archive', label: 'Archive', run: async () => undefined, allowed: (r) => r.id !== '1' }]);
+    await rightClick(el, rowOf(el, 0));
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Edit']);
+    expect(rowOf(el, 0).querySelector('.actions')!.textContent).not.toContain('Archive');
+    expect(rowOf(el, 1).querySelector('.actions')!.textContent).toContain('Archive');
+  });
+
+  it('opens even when allowed() throws, with that action left out', async () => {
+    const el = await table([edit(), { id: 'x', label: 'X', run: async () => undefined, allowed: () => { throw new Error('x'); } }]);
+    await rightClick(el, rowOf(el));
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Edit']);
+  });
+
+  it('runs the picked action on the row, closes, and returns the focus to the row', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([edit(run)]);
+    await rightClick(el, rowOf(el, 1));
+    items(el)[0]!.click();
+    await flush();
+    await el.updateComplete;
+    expect(run).toHaveBeenCalledWith(ROWS[1]);
+    expect(menuOf(el)).toBeNull();
+  });
+
+  it('moves with the arrow keys, wraps, and Escape closes it', async () => {
+    const el = await table([edit(), { id: 'dup', label: 'Duplicate', run: async () => undefined }]);
+    await rightClick(el, rowOf(el));
+    const menu = menuOf(el)!.shadowRoot!;
+    expect(menu.activeElement?.textContent!.trim()).toBe('Edit');
+    const key = (k: string) => (menu.activeElement ?? menu.querySelector('[role=menu]')!).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true }));
+    key('ArrowDown');
+    expect(menu.activeElement?.textContent!.trim()).toBe('Duplicate');
+    key('ArrowDown');
+    expect(menu.activeElement?.textContent!.trim()).toBe('Edit');
+    key('End');
+    expect(menu.activeElement?.textContent!.trim()).toBe('Duplicate');
+    key('Escape');
+    await flush();
+    await el.updateComplete;
+    expect(menuOf(el)).toBeNull();
+  });
+
+  it('asks before a danger action, with Cancel focused, and runs it only on the second step', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([remove(run)]);
+    await rightClick(el, rowOf(el));
+    items(el)[0]!.click();
+    for (let i = 0; i < 3; i++) await menuOf(el)!.updateComplete;
+    expect(run).not.toHaveBeenCalled();
+    const menu = menuOf(el)!.shadowRoot!;
+    expect(menu.querySelector('[role=alert]')!.textContent).toContain('Remove: Alpha?');
+    expect(menu.activeElement?.textContent!.trim()).toBe('Cancel');
+    menu.querySelector<HTMLElement>('[data-cancel]')!.click();
+    await menuOf(el)!.updateComplete;
+    expect(run).not.toHaveBeenCalled();
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Remove']);
+    items(el)[0]!.click();
+    await menuOf(el)!.updateComplete;
+    menu.querySelector<HTMLElement>('button.danger')!.click();
+    await flush();
+    await el.updateComplete;
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops offering an action a row refused with a 403, until the next read', async () => {
+    const run = vi.fn(async () => { throw new Refusal(403); });
+    const el = await table([edit(run), { id: 'dup', label: 'Duplicate', run: async () => undefined }]);
+    await rightClick(el, rowOf(el, 0));
+    items(el)[0]!.click();
+    await flush();
+    await el.updateComplete;
+    await rightClick(el, rowOf(el, 0));
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Duplicate']);
+    await rightClick(el, rowOf(el, 1));
+    expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Edit', 'Duplicate']);
+  });
+});

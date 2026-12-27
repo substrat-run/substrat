@@ -138,6 +138,7 @@ import '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
 import '@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js';
 import '@awesome.me/webawesome/dist/components/icon/icon.js';
+import { LongPress, isOffered, keepsNativeMenu, menuEntries, type MenuEntry } from './row-menu-model.js';
 import '@awesome.me/webawesome/dist/components/option/option.js';
 import '@awesome.me/webawesome/dist/components/popover/popover.js';
 import '@awesome.me/webawesome/dist/components/select/select.js';
@@ -460,6 +461,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     longPressMs: { attribute: false },
     rowSelect: { type: Boolean, attribute: 'row-select', reflect: true },
     rowOpen: { type: Boolean, attribute: 'row-open', reflect: true },
+    contextMenu: { type: Boolean, attribute: 'context-menu', reflect: true },
+    menu: { state: true },
     selectFollowsCursor: { type: Boolean, attribute: 'select-follows-cursor', reflect: true },
     rowDraggable: { type: Boolean, attribute: 'row-draggable', reflect: true },
     rowClick: { type: Boolean, attribute: 'row-click', reflect: true },
@@ -500,6 +503,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   declare longPressMs: number;
   declare rowSelect: boolean;
   declare rowOpen: boolean;
+  /** A menu of the row's actions at a right-click, a long press or the context-menu key. */
+  declare contextMenu: boolean;
+  /** The row menu that is open. */
+  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[] } | null;
   declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
@@ -579,6 +586,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.longPressMs = 500;
     this.rowSelect = false;
     this.rowOpen = false;
+    this.contextMenu = false;
+    this.menu = null;
     this.selectFollowsCursor = false;
     this.rowDraggable = false;
     this.rowClick = false;
@@ -921,7 +930,103 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     const model = this.#model!;
     if (this.rowSelect && !model.state.selected.has(entry.key)) model.selectOnly(entry.key);
     const allowed = this.#emit('sub-row-contextmenu', { row: entry.row, x: e.clientX, y: e.clientY, originalEvent: e }, true);
-    if (!allowed) e.preventDefault();
+    if (!allowed) return e.preventDefault();
+    if (!this.contextMenu) return;
+    // A long press can arrive as this event (Android) after our own timer opened the menu.
+    if (this.menu?.key === entry.key) return e.preventDefault();
+    const entries = this.#menuFor(entry);
+    const keyboard = e.clientX === 0 && e.clientY === 0;
+    if (
+      keepsNativeMenu({
+        enabled: true,
+        onLinkOrControl: this.#onOwnControl(e) || this.#editable(e),
+        selectedTextInRow: this.#textSelected(),
+        shift: e.shiftKey,
+        offered: entries.length,
+      })
+    )
+      return;
+    e.preventDefault();
+    const at = keyboard ? this.#rowCorner(entry) : { x: e.clientX, y: e.clientY };
+    void this.#openMenu(entry, entries, at.x, at.y);
+  }
+
+  #editable(e: Event): boolean {
+    return e.composedPath().some((n) => n instanceof HTMLElement && n.isContentEditable);
+  }
+
+  /** Text selected in the table: the browser's menu has "Copy" for it, which a row menu would take away. */
+  #textSelected(): boolean {
+    const sel = document.getSelection();
+    return !!sel && !sel.isCollapsed && sel.toString().trim() !== '';
+  }
+
+  /** Where a keyboard-opened menu goes: the row's leading edge, mid-height. */
+  #rowCorner(entry: RowEntry<T>): { x: number; y: number } {
+    const tr = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`);
+    const box = tr?.getBoundingClientRect();
+    return box ? { x: box.left + 24, y: box.top + box.height / 2 } : { x: 24, y: 24 };
+  }
+
+  #menuFor(entry: RowEntry<T>): MenuEntry<T>[] {
+    const model = this.#model!;
+    return menuEntries(this.actions, model.state.query.view, entry.row, model.selectedRows, model.state.selected.has(entry.key), model.isRefused);
+  }
+
+  async #openMenu(entry: RowEntry<T>, entries: MenuEntry<T>[], x: number, y: number) {
+    await import('./row-menu.js');
+    const name = this.columns[0] ? cellText(this.columns[0], entry.row, new Date(), this.#l, this.#w).text : entry.key;
+    this.menu = { x, y, key: entry.key, row: entry.row, name, entries };
+  }
+
+  #closeMenu(refocus = true) {
+    const key = this.menu?.key;
+    this.menu = null;
+    if (!refocus || key === undefined) return;
+    void this.updateComplete.then(() => {
+      const entry = this.#model?.entries.find((x) => x.kind === 'row' && x.key === key);
+      if (entry) (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(`tr[data-entry="${CSS.escape(entry.id)}"]`)?.focus();
+    });
+  }
+
+  async #pickFromMenu(id: string) {
+    const menu = this.menu;
+    if (!menu) return;
+    const found = menu.entries.find((m) => m.action.id === id);
+    this.#closeMenu();
+    if (!found) return;
+    if (found.bulk) await this.#runBulk(found.action);
+    else await this.#run(found.action, menu.row);
+  }
+
+  /** The finger held on a row that cannot be dragged: its menu. A row that can be dragged keeps the long press for the drag. */
+  #menuPress: LongPress | null = null;
+
+  #startMenuPress(e: PointerEvent, entry: RowEntry<T>) {
+    this.#menuPress?.cancel();
+    const press = (this.#menuPress = new LongPress(this.longPressMs));
+    const pointer = e.pointerId;
+    const stop = () => {
+      press.cancel();
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    const onMove = (m: PointerEvent) => {
+      if (m.pointerId === pointer && press.move(m.clientX, m.clientY)) stop();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    press.start(e.clientX, e.clientY, (x, y) => {
+      stop();
+      const entries = this.#menuFor(entry);
+      if (keepsNativeMenu({ enabled: true, onLinkOrControl: false, selectedTextInRow: this.#textSelected(), shift: false, offered: entries.length })) return;
+      this.#swallowClick = true;
+      setTimeout(() => (this.#swallowClick = false), 400);
+      if (this.rowSelect && !this.#model!.state.selected.has(entry.key)) this.#model!.selectOnly(entry.key);
+      void this.#openMenu(entry, this.#menuFor(entry), x, y);
+    });
   }
 
   /** The row under the focus, for keys pressed on the row itself and not on a control in it. */
@@ -1126,6 +1231,10 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   #onPointerDown(e: PointerEvent, key: string, row: T) {
+    if (this.contextMenu && e.pointerType === 'touch' && !this.#canDragRow(row) && !this.#onOwnControl(e)) {
+      const entry = this.#model?.entries.find((x): x is RowEntry<T> => x.kind === 'row' && x.key === key);
+      if (entry) this.#startMenuPress(e, entry);
+    }
     if (e.pointerType !== 'touch' || this.#touch || !this.#canDragRow(row) || this.#onOwnControl(e)) return;
     this.#touch = {
       pointer: e.pointerId,
@@ -1263,6 +1372,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   static css = css`
+    :host([context-menu]) tbody tr {
+      -webkit-touch-callout: none;
+    }
     :host {
       --sub-table-row-height: calc(var(--wa-form-control-height) + var(--wa-space-2xs));
       --sub-table-cell-padding-inline: var(--wa-space-m);
@@ -1673,8 +1785,22 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     this.#w = this.#words;
     this.#l = this.#lang;
     return html`<div part="frame" class="frame" aria-busy=${state.phase === 'loading' || state.refreshing ? 'true' : 'false'}>
-      ${this.#toolbar(state)} ${this.#problem(state)} ${this.#body(state)}
+      ${this.#toolbar(state)} ${this.#problem(state)} ${this.#body(state)} ${this.#rowMenu()}
     </div>`;
+  }
+
+  #rowMenu() {
+    const m = this.menu;
+    if (!m) return nothing;
+    return html`<sub-row-menu
+      lang=${this.#l}
+      .entries=${m.entries.map(({ action }) => ({ id: action.id, label: action.label, tone: action.tone, icon: action.icon }))}
+      .name=${m.name}
+      .x=${m.x}
+      .y=${m.y}
+      @sub-menu-pick=${(e: CustomEvent<{ id: string }>) => void this.#pickFromMenu(e.detail.id)}
+      @sub-menu-close=${() => this.#closeMenu()}
+    ></sub-row-menu>`;
   }
 
   #toolbar(state: TableState<T, S>) {
@@ -2121,7 +2247,9 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     return html`<tr class="level-line" aria-rowindex=${index + 2} aria-level=${entry.level}>${aria(body)}</tr>`;
   }
 
-  #rowActions(actions: RowAction<T>[], row: T, key: string, name: string, state: TableState<T, S>) {
+  #rowActions(all: RowAction<T>[], row: T, key: string, name: string, state: TableState<T, S>) {
+    // A refused or disallowed action is not drawn as possible.
+    const actions = all.filter((a) => isOffered(a, [row], this.#model!.isRefused));
     const { inline, more } = splitActions(actions);
     const busy = state.busy === key;
     const blocked = state.busy !== null && !busy;

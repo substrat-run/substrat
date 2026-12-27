@@ -49,6 +49,14 @@
       "types": "./dist/chart-model.d.ts",
       "default": "./dist/chart-model.js"
     },
+    "./row-menu": {
+      "types": "./dist/row-menu.d.ts",
+      "default": "./dist/row-menu.js"
+    },
+    "./row-menu-model": {
+      "types": "./dist/row-menu-model.d.ts",
+      "default": "./dist/row-menu-model.js"
+    },
     "./stat-tile": {
       "types": "./dist/stat-tile.d.ts",
       "default": "./dist/stat-tile.js"

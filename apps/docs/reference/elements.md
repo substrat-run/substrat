@@ -356,6 +356,22 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
 - **Right-click.** `sub-row-contextmenu` fires with `{ row, x, y, originalEvent }`. Call
   `preventDefault()` on it to keep the browser's own menu away and draw yours. Under `row-select`, a
   right-click on an unselected row selects it first.
+- **A built-in row menu (opt-in).** `context-menu` draws a menu of the row's actions at a right-click, at
+  the Menu key or Shift+F10 (at the row), and on a long touch press of a row that cannot be dragged. It is
+  the actions you already declared, not a second list: a row under a selection of several offers the bulk
+  actions, and an action's `menu: true` makes no difference. The app's own `sub-row-contextmenu` handler
+  runs first and `preventDefault()` keeps the menu for the screen. The browser's own menu stays on a link,
+  an input or an editable field, over selected text, with Shift held, and when the row has no action to
+  offer. Every action is also reachable without the gesture, by the row's buttons and "More". Arrows, Home
+  and End move, Enter or Space picks, Escape closes and the focus returns to the row.
+  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused.
+  `RowAction.allowed(row)` narrows what is offered per row. It is **synchronous only** and has to return
+  exactly `true`: a throw, a promise, anything else, or a call over 50 ms leaves the action out, and the
+  menu opens regardless. An action the host refused with a 403 is left out until the next read. The
+  menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
+  table's own part of it, in the root, is 5.6 KiB minified (2.4 KiB gzipped), so the root is now
+  598.7 KiB minified (146.9 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a long press is their lift.
+  Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
   selection if the row is part of it. Set `dataTransfer` on it, or call `preventDefault()` to refuse.
@@ -974,6 +990,8 @@ import '@substrat-run/elements/user-menu';
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
 | `/activity` | `<sub-activity>` |
 | `/activity-model` | `ActivityModel`, the timeline page read and the rows it draws, with no element |
+| `/row-menu` | `<sub-row-menu>`, the menu the table's `context-menu` opens |
+| `/row-menu-model` | The menu's entries, when the browser's own menu is kept, placement and long press, with no element |
 | `/chart` | `<sub-chart>` |
 | `/chart-model` | The chart's read, limits, layout, table and the tile's trend, with no element |
 | `/stat-tile` | `<sub-stat-tile>` |

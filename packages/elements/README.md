@@ -30,6 +30,9 @@ element's attributes or slots.
   newest first: what happened, when and by whom. The app's own read is a function; a name appears only
   through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
   with no DOM.
+- **`context-menu` on `<sub-entity-table>`** (its menu loads from `@substrat-run/elements/row-menu` on first use) — the
+  row's own actions at a right-click, the menu key or a long touch press, with the browser's menu kept on
+  links, inputs and selected text; a danger action asks first.
 - **`<sub-chart>`** and **`<sub-stat-tile>`** (import `@substrat-run/elements/chart`, `/stat-tile`, not the
   root) — a bar or line chart and a number tile, drawn without a charting library. The app's own aggregate
   is a function; values stay decimal strings; the same numbers are always a table; series differ by more

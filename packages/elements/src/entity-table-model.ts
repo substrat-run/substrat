@@ -124,6 +124,11 @@ export interface RowAction<T> {
   menu?: boolean;
   /** For `bulk` over nested rows: skip a row whose parent is selected too. */
   topmost?: boolean;
+  /**
+   * Whether this row may be offered the action: a courtesy, since the server decides. Synchronous only;
+   * absent, the action is offered. One that throws, answers a promise or is slow counts as not offered.
+   */
+  allowed?(row: T): boolean;
   run(row: T): Promise<unknown>;
 }
 
@@ -433,7 +438,14 @@ export class EntityTableModel<T, S extends string = string> {
    * every batch appended to it, so an action does not collapse a long list. Keeps a `problem`
    * it is told to, so a reload can carry one.
    */
+  /** Actions a row's 403 refused, until the next read: `${rowKey}\0${actionId}`. */
+  readonly #refused = new Set<string>();
+
+  /** Whether this row refused this action since the last read, so it is not offered again. */
+  isRefused = (action: RowAction<T>, row: T): boolean => this.#refused.has(`${this.keyOf(row)}\0${action.id}`);
+
   async load(keep: Problem | null = null): Promise<void> {
+    this.#refused.clear();
     const generation = ++this.#generation;
     // A problem a re-read sets or keeps is its own, even the one a failed "Load more" left.
     this.#moreFailed = null;
@@ -803,6 +815,7 @@ export class EntityTableModel<T, S extends string = string> {
       if (status === 409 || status === 404) {
         await this.load({ kind: 'stale', message: 'This changed somewhere else. The view was refreshed.', said: { kind: 'changed' } });
       } else {
+        if (status === 403) this.#refused.add(`${this.keyOf(row)}\0${action.id}`);
         this.#set({ problem: { kind: status === 403 ? 'refused' : 'failed', message: messageOf(error) } });
       }
     }
