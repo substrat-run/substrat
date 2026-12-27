@@ -175,6 +175,12 @@ export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
 /** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
 export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/**
+ * What the route adds to its ask of the object form (`serveCall`, `serveSigned`). `routeBack`: the second ask, after
+ * the supervisor answered that the facet moved on, so the object form may finish a rollback's route back before it
+ * answers (`routeBackForCall`). An object form that predates it ignores it.
+ */
+export type ServeCallOptions = { routeBack?: true };
 /** The state each refusal of the route leaves the scope in, for the caller's error. */
 export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
   'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
@@ -452,6 +458,8 @@ export interface FacetMoveWakeOptions {
   claimLeaseMs?: number;
   /** The storage the move's target may hold, bytes (`facetMoveSizeRefusal`). Default `FACET_MOVE_OBJECT_LIMIT_BYTES`. */
   objectLimitBytes?: number;
+  /** How long a call that meets a rollback between its seal and its route back waits for the route, ms. Default `FACET_ROUTE_BACK_WAIT_MS`. */
+  routeBackWaitMs?: number;
 }
 
 /**
@@ -567,7 +575,9 @@ export function servingScopeStub<T extends object>(
     }
     // A held restore's dump travels in the proof's body alone, to whichever class serves the scope.
     const sent = signed(method) ? withoutSignedTables(method, args, platformProof) : args;
-    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof) : await object.serveCall!(method, args)) as ServedCall;
+    // The second ask, after the supervisor answered moved: the object form may finish a rollback's route back first.
+    const opts: ServeCallOptions | undefined = again ? { routeBack: true } : undefined;
+    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof, opts) : await object.serveCall!(method, args, opts)) as ServedCall;
     if ('served' in answer) return answer.served;
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
@@ -614,6 +624,16 @@ export const FACET_MOVE_MAX_RESTARTS = 3;
 export const FACET_MOVE_CALL_HOLD_MS = 2_000;
 /** The longest hold a source admits, whatever a move asks (`holdCalls`), ms. */
 export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
+/**
+ * How long a call waits at the object form for a rollback's route back, ms, once the facet is sealed toward
+ * the object form's copy and the record still names the facet: the moment between a rollback's seal and its
+ * route back, which one call into this object normally closes. A call held at the supervisor's door until the
+ * hold's bound may meet that moment; it waits here for the route instead of reaching the sealed facet.
+ */
+export const FACET_ROUTE_BACK_WAIT_MS = 500;
+/** What a call answers that met a rollback between its seal and its route back, and waited out its bound. */
+export const FACET_ROUTE_BACK_PENDING =
+  'the scope is moving back from its facet to the object form, and its route has not moved back yet; nothing ran — send it again';
 
 /**
  * How many runs may continue a move's or a rollback's recorded copy from the same point without getting
