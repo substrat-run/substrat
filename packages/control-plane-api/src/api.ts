@@ -13735,6 +13735,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * K-63: what an erasure at this scope leaves out today: the apps only a contradicted past link leads to
+   * (`dependentsOf`), judged by the tenant's installs as they stand now. A read that fails says so, never nothing.
+   */
+  const notReachedNow = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<Pick<SubjectShredStillOwed, 'notReached' | 'notReachedUnread'>> => {
+    try {
+      const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      if (!scope) return { notReachedUnread: `scope ${scopeId} is not in the directory, so the apps that take their people from it cannot be read` };
+      const notReached: DependentNotReached[] = [];
+      await dependentsOf(c.var.admin, c.get('actor'), scope, notReached);
+      return notReached.length > 0 ? { notReached } : {};
+    } catch (err) {
+      return { notReachedUnread: `the tenant's installs could not be read (${mapError(err).status}), so what the erasure leaves out is not known` };
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -13780,11 +13796,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it, and
       // none further down the chain where nothing was found under the person's id (`not-found`), which is unconfirmed.
       const unconfirmed = dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => d.scopeId);
-      const stillOwed = {
+      // Nor while an app is left out today (`notReached`), or the installs could not be read to tell.
+      const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+        ...(await notReachedNow(c, tenantId, scopeId)),
       };
-      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0) {
+      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
+        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined) {
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
       }
       return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
@@ -13804,6 +13823,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const stillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents, new Set(doors.map((d) => d.scopeId as string)))),
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+        ...(await notReachedNow(c, tenantId, scopeId)),
       };
       return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
     }

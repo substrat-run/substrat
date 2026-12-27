@@ -504,10 +504,15 @@ other, and an uninstalled one, which holds nothing, is passed through to the app
 the chain knows only from the past (an uninstalled app's last version, or the earlier versions of an
 app whose running version cannot be read) is followed only while no live install of the same app
 takes its people from a different app: if one does, the people now come from elsewhere, so the walk
-does not go on through it. A plugin of the other app judged that way is still erased, as before. Every
-app that only such a link leads to is named on the receipt under `notReached`, with its reason, so
-nothing is left out in silence; an app any link that holds leads to is reached, whatever order the
-apps are found in. A
+does not go on through it, and a plugin of the other app judged that way is not erased either: a
+person's id belongs to the team, not to one app, so that plugin may hold the person under the app it
+takes its people from now, which nobody asked to erase them. Erasing cannot be undone, and leaving it
+out can be put right by erasing the person at that app. A plugin whose version cannot be read and that
+no live install contradicts is erased as before. Every app that only such a link leads to is named on
+the receipt under `notReached`, with its reason and what to do, so nothing is left out in silence; an
+app any link that holds leads to is reached, whatever order the apps are found in. The status read
+names the same apps under `stillOwed.notReached`, judged by the installs as they stand when it is read,
+and is never `done` while it names one, or while it could not read the installs to tell. A
 further app whose door knew no login and no seat under the person's id, and whose own erasure found
 nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
 id of its own, and the reason on the line says so. The erasure's status names such an app under

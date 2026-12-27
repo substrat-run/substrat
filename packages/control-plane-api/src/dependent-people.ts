@@ -38,9 +38,10 @@ const VERSION_PAGE = 100;
  *
  * A link through the past (an uninstalled install's last version, or every version of an app whose running one cannot be
  * read) leads on only while no live install of the same app names a different master: the app's people now come from
- * elsewhere, so the walk does not follow the old one. A scope judged by its past further down than the master's own
- * dependents is not taken through such a link either; one of the master's own dependents is still erased, as before,
- * but the walk does not go on through it. Every scope that only a contradicted link leads to is named in `notReached`
+ * elsewhere, so the walk does not follow the old one, at any level: a scope judged by its past is not taken through
+ * such a link, the master's own dependents included, since the person may be held there under the app it takes its
+ * people from now. A scope judged by its past that no live install contradicts is taken, as before. Every scope that
+ * only a contradicted link leads to is named in `notReached`
  * (when given), with its reason; a scope any link that holds leads to is reached. The result does not depend on the
  * order the scopes are listed in.
  */
@@ -115,16 +116,16 @@ export async function dependentsOf(
       const app = apps[i]!;
       for (const { scope, masters, link, past } of candidates) {
         if (scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
-        // A past link a live install of the same app contradicts leads nowhere through this app. A direct dependent so
-        // judged is still erased, as before: only the walk does not go on through it.
+        // A past link a live install of the same app contradicts leads nowhere through this app, at every level: the
+        // person may be held there under the app it takes its people from now, which nobody asked to erase them.
         const moved = !followPast && past && (liveMasters.get(scope.vertical!) ?? []).some((m) => !samePeerVertical(app, m, tenantSlug));
-        if (moved && (link || i > 0)) continue;
+        if (moved) continue;
         // Taken once, at the first app that takes it; a scope taken already may still lead on, through a link that holds.
         if (!reached.has(scope.id)) {
           reached.add(scope.id);
           if (!link) taken.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
         }
-        if (!moved && !apps.includes(scope.vertical!)) apps.push(scope.vertical!);
+        if (!apps.includes(scope.vertical!)) apps.push(scope.vertical!);
       }
     }
     return taken;
@@ -143,8 +144,8 @@ export async function dependentsOf(
         scopeId: d.scopeId,
         via,
         reason: own?.past
-          ? `its running version cannot be read and only an earlier one took its people from ${via}, which a live install of ${d.vertical} contradicts, so it was not reached`
-          : `it takes its people from ${via}, which this chain reaches only through a past link (an uninstalled install, or a version that cannot be read) that a live install of ${via} contradicts, so it was not reached`,
+          ? `not reached: its running version cannot be read and only an earlier one took its people from ${via}, while a live install of ${d.vertical} takes them from another app. To erase the person there, erase them at the app it takes its people from now, or at this app itself`
+          : `not reached: it takes its people from ${via}, which this chain reaches only through a past link (an uninstalled install, or a version that cannot be read) that a live install of ${via} contradicts. To erase the person there, erase them at the app ${via} takes its people from now, or at this app itself`,
       });
     }
   }

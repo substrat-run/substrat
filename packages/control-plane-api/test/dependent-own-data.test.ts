@@ -304,6 +304,54 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
+  it('names on the receipt and in the status an app only a contradicted past link leads to, and says so when the installs cannot be read', async () => {
+    // Its own tenant: notes once took its people from todo, but that install is gone and the live notes takes them from
+    // manyfold. board takes its people from notes, so only the old link leads to it.
+    const t2 = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t2, slug: `past-link-${t2.toLowerCase()}`, name: 'Past link' });
+    await host.admin.grantEntitlement(staff, t2, 'erasure');
+    const at = async (vertical: string, people?: { master: string }): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t2, scopeId: s, vertical });
+      await host.admin.activateScope(staff, t2, s);
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `${vertical}-${id.toLowerCase()}`,
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, t2, s, id);
+      return s;
+    };
+    const m = await at('todo');
+    const gone = await at('notes', { master: 'todo' });
+    await at('notes', { master: 'manyfold' });
+    const behind = await at('board', { master: 'notes' });
+    await host.admin.archiveScope(staff, t2, gone);
+    await host.admin.reapScope(staff, t2, gone, { force: true });
+    const subject = dataSubjectId.parse(ulid());
+
+    const res = await app.request(`/tenants/${t2}/scopes/${m}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const receipt = (await res.json()) as SubjectShredReceipt;
+    expect(receipt.dependents).toEqual([]);
+    expect(receipt.notReached).toEqual([{ vertical: 'board', scopeId: behind, via: 'notes', reason: expect.stringContaining('erase them at the app notes takes its people from now') }]);
+    const read = async () => (await (await app.request(`/tenants/${t2}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(await read()).toMatchObject({ state: 'done-here', stillOwed: { forks: [], dependents: [], notReached: [{ scopeId: behind }] } });
+
+    // The installs cannot be read: the status says it cannot tell what was left out, and is not done.
+    const listScopes = host.admin.listScopes;
+    host.admin.listScopes = async () => { throw new ControlPlaneError(503, 'the directory did not answer'); };
+    try {
+      const unread = await read();
+      expect(unread).toMatchObject({ state: 'done-here', stillOwed: { notReachedUnread: expect.stringContaining('could not be read') } });
+      expect(unread.state === 'done-here' && unread.stillOwed.notReached).toBeUndefined();
+    } finally {
+      host.admin.listScopes = listScopes;
+    }
+  });
+
   it('follows people.master to the end of the chain: the app behind a refusing one is erased and named with via, and the pass asks nothing twice', async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;

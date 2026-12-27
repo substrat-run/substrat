@@ -781,6 +781,14 @@ export const subjectShredStillOwed = z.object({
    * retried for it; the status is never `done` while one is named. Absent when there is none.
    */
   unconfirmed: z.array(scopeId).optional(),
+  /**
+   * K-63: the apps only a contradicted past link leads to (`dependentNotReached`), which the erasure did not reach and
+   * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran.
+   * The status is never `done` while one is named. Absent when there is none.
+   */
+  notReached: z.array(dependentNotReached).optional(),
+  /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
+  notReachedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
@@ -791,7 +799,7 @@ export const SHRED_STATUS_ERASED_NOTE =
 
 export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
-  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it or unconfirmed. */
+  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it, unconfirmed or not reached. */
   z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
   /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. */
   z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed }),

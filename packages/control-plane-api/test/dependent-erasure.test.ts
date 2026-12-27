@@ -307,9 +307,19 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
       reached: ['C'], notReached: [],
     },
     {
-      name: 'a direct dependent judged by its past, contradicted: erased, and the app behind it named',
+      name: 'a direct dependent judged by its past, contradicted: not reached, and named with the app behind it',
       nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
-      notesVersions: ['todo'], reached: ['S'], notReached: ['X'],
+      notesVersions: ['todo'], reached: [], notReached: ['S', 'X'],
+    },
+    {
+      name: 'a direct dependent judged by its past, uncontradicted: reached, and the app behind it too',
+      nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      notesVersions: ['todo'], reached: ['S', 'X'], notReached: [],
+    },
+    {
+      name: 'a contradicted direct dependent whose app another link walks: the app behind it reached',
+      nodes: [{ id: 'S', vertical: 'notes', kind: 'unreadable' }, { id: 'L', vertical: 'notes', master: 'todo' }, { id: 'L2', vertical: 'notes', master: 'zed' }, { id: 'X', vertical: 'board', master: 'notes' }],
+      notesVersions: ['todo'], reached: ['L', 'X'], notReached: ['S'],
     },
     {
       name: 'a past scope whose versions name two chain apps, one link holding: reached',
