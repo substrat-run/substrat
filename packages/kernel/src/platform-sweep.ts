@@ -2537,6 +2537,12 @@ async function runPlatformSweepPass(
           const again = await drain!(s.tenantId, s.id, { skip: earlier!.attempted });
           tallyPlatformDrain(report, s, again, earlier);
         } catch (err) {
+          // A left scope's first drain answers a deployment that does not hold it as the intent phase's would: a standing
+          // condition named in `platformRequestNotHeld`, never an error.
+          if (left && isNotHeld(err)) {
+            (report.platformRequestNotHeld ??= []).push({ tenantId: s.tenantId, scopeId: s.id });
+            return;
+          }
           report.errors.push({ kind: 'platform-request', id: s.id, error: message(err) });
         }
       });

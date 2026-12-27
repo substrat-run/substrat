@@ -203,13 +203,22 @@ describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
     // Its last measurement a day and more ago: due, so this pass drains it as the walk would, and finds the miss.
     await ageGaugeAttempt(silent.id, new Date(Date.now() - 2 * 24 * HOUR).toISOString());
     const day = new Date().toISOString().slice(0, 10);
+    // The evidence before it, so the canary's own miss is seen to be kept rather than an earlier test's.
+    const kept = async () => {
+      const e = await index().evidence({ since: day });
+      const named = e.named.filter((n) => n.source === 'intent-drain-net' && n.tenantId === tenant && n.verdict === 'unwoken');
+      return { tally: e.totals['intent-drain-net'] ?? {}, times: named.reduce((sum, n) => sum + n.times, 0) };
+    };
+    const before = await kept();
     const found = await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending);
     expect(found.mine).toBe(1);
     expect(found.asked(silent.id)).toBe(1);
     expect(found.line).toEqual([
       expect.objectContaining({ mode: 'on', leftToNet: MANY - 1, canary: 1, missed: 1, missedScopes: [silent.id], missedWhy: { unwoken: 1, woke: 0, unchecked: 0 } }),
     ]);
-    expect((await index().evidence({ since: day })).totals['intent-drain-net']).toMatchObject({ missedUnwoken: expect.any(Number) });
+    const after = await kept();
+    expect(after.tally).toMatchObject({ missed: (before.tally.missed ?? 0) + 1, missedUnwoken: (before.tally.missedUnwoken ?? 0) + 1 });
+    expect(after.times).toBe(before.times + 1);
     await gaugeTried([silent.id], new Date().toISOString());
   });
 

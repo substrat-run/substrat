@@ -1888,6 +1888,15 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       expect(c.drainOpts).toEqual([{}]);
       expect(report.platformRequestNetDrainedAfterSchedules).toBe(1);
       expect(report.errors).toEqual([]);
+
+      // Its deployment does not hold it: named as the intent phase's first drain would name it, never an error.
+      const held = redrainCase({ sending: [new ScopeNotHeld('the scope is not held here')] });
+      const gh = withFreshGauge(held.host);
+      const notHeld = await runPlatformSweep(gh.host, opts({
+        drainPlatformRequestsFn: held.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: gh.storageGauge,
+      }));
+      expect(notHeld.platformRequestNotHeld).toEqual([{ tenantId: T, scopeId: held.sending }]);
+      expect(notHeld.errors.filter((e) => e.kind === 'platform-request')).toEqual([]);
     });
 
     it('a pass whose schedules enqueue nothing drains each scope once, and reports no count (the twin)', async () => {
