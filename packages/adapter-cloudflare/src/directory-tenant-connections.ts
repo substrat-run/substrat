@@ -98,6 +98,8 @@ export interface ConnectionFilter {
   externalAccountRef?: string;
   /** A scope id: that scope's own connections; `null`: the tenant-owned ones (#2732). */
   ownerScopeId?: string | null;
+  /** That scope's own connections and the tenant-owned ones, in one read (`connectionFilter`). */
+  ownerScopeOrTenant?: string;
   includeRevoked?: boolean;
 }
 
@@ -137,6 +139,7 @@ export function listConnectionsIn(sql: SqlStorage, filter: ConnectionFilter): Co
   if (filter.externalAccountRef) (where.push('external_account_ref = ?'), params.push(filter.externalAccountRef));
   if (filter.ownerScopeId === null) where.push('owner_scope_id IS NULL');
   else if (filter.ownerScopeId) (where.push('owner_scope_id = ?'), params.push(filter.ownerScopeId));
+  if (filter.ownerScopeOrTenant) (where.push('(owner_scope_id = ? OR owner_scope_id IS NULL)'), params.push(filter.ownerScopeOrTenant));
   if (!filter.includeRevoked) where.push('revoked_at IS NULL');
   return sql
     .exec(`SELECT * FROM _substrat_connections ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY tenant_id, vertical, provider`, ...params)
