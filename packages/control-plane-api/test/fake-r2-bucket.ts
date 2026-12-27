@@ -20,7 +20,7 @@ export function fakeBucket(pageSize = 100, opts: { failOn?: (key: string) => boo
       },
       get: async (key: string) => {
         const o = objects.get(key);
-        return o ? { text: async () => o.body } : null;
+        return o ? { text: async () => o.body, ...(o.customMetadata ? { customMetadata: o.customMetadata } : {}) } : null;
       },
       delete: async (key: string | string[]) => {
         for (const k of Array.isArray(key) ? key : [key]) objects.delete(k);

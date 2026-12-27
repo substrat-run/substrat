@@ -175,7 +175,8 @@ export const erasureRemainder = z.object({
   /**
    * Events the scope still holds that record a file added to or removed from one of the subject's
    * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
-   * link's minter or revoker. The erasure leaves them as written: one about a file carries its name, size,
+   * link's minter or revoker, less any recorded as the subject's own data (`pii_class` not `none`, keyed
+   * to the subject), which the erasure empties. It leaves the rest as written, older events included: one about a file carries its name, size,
    * content hash and uploader and the record it is on; one about a link carries the record and the minter
    * or revoker, and an upload link the file name it was minted for, if one was given. Counted over the events the scope holds, so events it no longer
    * keeps, and copies of them outside it, are not in the count, nor an event that does not name the subject
@@ -235,7 +236,8 @@ const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
 /** What each kind of file event an erasure keeps holds, said in each sentence about them. */
 const FILE_EVENT_KINDS =
-  "Such events are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+  "An event recorded as the person's own data is emptied by the erasure and not counted here. " +
+  "Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
   "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
   'file name it was minted for, if one was given.';
 
@@ -264,6 +266,11 @@ export const PLATFORM_RECORDS_KEPT_NOTE =
   'minted or was granted access, and some can keep an address or text about the person that the erasure does not search, ' +
   'such as a message to be sent, an error message or a label.';
 export const DIRECTORY_RECORDS_NOTE = "The platform's directory keeps records of its own, which this receipt does not cover.";
+/**
+ * Every receipt, whatever the app's version or the environment's switches: a lake copy shipped in the
+ * clear is beyond the erasure (kernel-design §13.1, limit 6). It says nothing of what an environment does.
+ */
+export const LAKE_CLEAR_COPY_NOTE = 'A copy of an event shipped to the lake in the clear is not reached by the erasure: it keeps its payload there.';
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -274,6 +281,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
       `Events recording a file added or removed, or a link to one, were not counted either. ${FILE_EVENT_KINDS}`,
       PLATFORM_RECORDS_KEPT_NOTE,
       DIRECTORY_RECORDS_NOTE,
+      LAKE_CLEAR_COPY_NOTE,
     ];
   }
   const notes: string[] = [];
@@ -304,7 +312,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
       ? `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
       : `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
   }
-  notes.push(PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE);
+  notes.push(PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE);
   return notes;
 }
 
@@ -319,12 +327,23 @@ export function erasureRemainderFields(answers: readonly { readonly remaining?: 
  * are kept and an address or text can be among them, and, when the receipt could not count the file events
  * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
  * pointed at them.
+ *
+ * `of: 'dependent'` is the same words on a dependent app's line of another scope's status: the receipt its reader
+ * holds is the master's, whose `remainingNotes` are about the master's scope, so the line points at the app's own
+ * erasure status, the same read at the app's scope, whose receipt carries the app's own.
  */
-export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] }): string {
+export function shredStatusNoteOf(
+  receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] },
+  of: 'scope' | 'dependent' = 'scope',
+): string {
   const notes = [
     'Done means that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
       'Some records are kept, and an address or text about the person can be among them' +
-      (receipt.remainingNotes && receipt.remainingNotes.length > 0 ? ": see the receipt's remainingNotes." : '.'),
+      (receipt.remainingNotes && receipt.remainingNotes.length > 0
+        ? of === 'dependent'
+          ? ": see remainingNotes on this app's own erasure status, the same status read at its scope (the line's scopeId)."
+          : ": see the receipt's remainingNotes."
+        : '.'),
   ];
   const events = receipt.remaining?.attachmentEvents;
   if (receipt.remaining === undefined) {

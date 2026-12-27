@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIRECTORY_RECORDS_NOTE, erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
+import { DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE, erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
   attachmentsOnReached: [{ module: 'm', entityType: 'card', mode: 'blank', files }],
@@ -22,6 +22,7 @@ describe('a receipt remainder from the answers of every store an erasure reached
         expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
         PLATFORM_RECORDS_KEPT_NOTE,
         DIRECTORY_RECORDS_NOTE,
+        LAKE_CLEAR_COPY_NOTE,
       ]);
     }
   });
@@ -45,14 +46,16 @@ describe('the file events a remainder counts', () => {
     const notes = (n: number | null | undefined) => erasureRemainderFields([{ remaining: events(n) }]).remainingNotes;
     expect(notes(1)).toContain(
       "1 event recording a file added to or removed from the person's records, uploaded by them, or a link to one is kept. " +
-        "Such events are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+        "An event recorded as the person's own data is emptied by the erasure and not counted here. Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
         "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
         'file name it was minted for, if one was given. Not counted: events the scope no longer holds, copies of them outside it, ' +
         'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.',
     );
-    expect(notes(undefined)).toContainEqual(expect.stringMatching(/deployed before the erasure counted them\. Such events are kept unchanged: .* Push the app again/));
-    expect(notes(null)).toContainEqual(expect.stringMatching(/no single-column key, or a read the count needs failed\. Such events are kept unchanged/));
-    expect(notes(0).join(' ')).not.toMatch(/event/);
+    expect(notes(undefined)).toContainEqual(expect.stringMatching(/deployed before the erasure counted them\. An event recorded as the person's own data is emptied .* Push the app again/));
+    expect(notes(null)).toContainEqual(expect.stringMatching(/no single-column key, or a read the count needs failed\. An event recorded as the person's own data is emptied by the erasure and not counted here\. Older events, and those recorded as someone else's, are kept unchanged/));
+    // A count of none says nothing of file events; the fixed lake sentence is on every receipt.
+    expect(notes(0).join(' ')).not.toMatch(/file added|link to one/);
+    expect(notes(0)).toContain(LAKE_CLEAR_COPY_NOTE);
   });
 
   it('never leaves "no file was found" standing alone when events were counted, were not counted, or the count failed', () => {
@@ -63,7 +66,7 @@ describe('the file events a remainder counts', () => {
       expect(notes[0]).toMatch(/^No file and no free-text column was found/);
       expect(notes[1]).toMatch(/event/);
     }
-    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.', PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE]);
+    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.', PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE]);
   });
 
   it('always puts a note beside the status that some records are kept, and why the file events were not counted when they were not', () => {

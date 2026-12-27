@@ -74,10 +74,10 @@ export class SubAppShell extends SubstratElement {
   declare brand: string;
   declare mobileBreakpoint: string;
   declare labels: Partial<AppShellLabels> | undefined;
-  declare view: ShellView;
-  declare open: boolean;
+  protected declare view: ShellView;
+  protected declare open: boolean;
   /** The location, read again when it changes, so the current item follows the page. */
-  declare here: ShellLocation;
+  protected declare here: ShellLocation;
 
   readonly #translations = new LabelsController<AppShellLabels>(this, PREFIX, APP_SHELL_LABELS);
   #viewWatch: MutationObserver | undefined;
