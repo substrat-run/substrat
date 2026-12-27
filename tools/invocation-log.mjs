@@ -49,10 +49,10 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { deployedEntryOf, invocationLogOffence } from '../packages/boundary-lint/dist/index.js';
 import { packageJson } from '../packages/create-substrat/project-files.js';
+import { TEMPLATE_LIST } from './template-sync.mjs';
 
-/** Where verticals live. The template is not a workspace member, so it is named directly. */
+/** Where verticals live. The template is not a workspace member, so `TEMPLATE_LIST` names it. */
 const ROOTS = ['demos', 'engines', 'apps'];
-const TEMPLATE = 'packages/create-substrat/template';
 
 /** A top-level Hono app, however it is typed. */
 const CONSTRUCTS_APP = /^const app = new Hono\b/m;
@@ -107,8 +107,10 @@ function verticals() {
     }
   }
   // The template's package.json is written by create-substrat, so its deployed entry is read there.
-  const template = join(TEMPLATE, deployedEntryOf(TEMPLATE, JSON.parse(packageJson('template')).substrat));
-  if (existsSync(template)) found.push({ dir: TEMPLATE, entry: template });
+  for (const { rel, name } of TEMPLATE_LIST) {
+    const template = join(rel, deployedEntryOf(rel, JSON.parse(packageJson(name)).substrat));
+    if (existsSync(template)) found.push({ dir: rel, entry: template });
+  }
   // The builder studio's project entry (#3524), the generic worker every build is laid down with.
   return found;
 }
