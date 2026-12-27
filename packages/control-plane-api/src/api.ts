@@ -7509,7 +7509,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       if (read) return c.json({ entries: read.entries, nextCursor: read.nextCursor, asOf: read.asOf, consistency: read.consistency });
     }
-    const entries = await c.var.admin.listScopes(c.get('actor'), { ...filter, ...page });
+    const entries = await c.var.admin.listScopes(c.get('actor'), { ...filter, ...page, unsettled: 'scope list' });
     return c.json(pageOf(entries, page.limit, (s) => s.id));
   });
 
@@ -7536,6 +7536,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopes = await c.var.admin.listScopes(c.get('actor'), {
       status: ['active', 'provisioning'],
       ...(filter.vertical ? { vertical: filter.vertical } : {}),
+      unsettled: 'migration progress',
     });
     return c.json(migrationProgress(host.migrationFrontier(), scopes));
   });
