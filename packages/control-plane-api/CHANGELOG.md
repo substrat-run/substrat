@@ -1,5 +1,35 @@
 # @substrat-run/control-plane-api
 
+## 0.304.0
+
+### Minor Changes
+
+- 761b652: The daily directory copy counts each table's rows and stored bytes while it writes its pages, keeps them in its manifest, and `GET /directory/backups/reference` shows the newest copy's sizes, each marked as read from the snapshot or by reference.
+- 8ea8c82: A platform drain's context may carry `lifecycleOf`, a tenant read the drain asks only when it lists an intent; a drain that lists nothing reads no tenant (K-73).
+- b355103: A scope reap takes its copy unless the body sends `backup: false`; on a plane with no backup store it is refused with `501`. An archive refused for its copy says it was not archived.
+- 2029a68: A scope reap may ask for its copy in the copy job (`copyAs: "job"`): `202 copying` until the copy is whole and checked, then the wipe on it. An archive that asks for its copy first names an app too large for one request `backup_too_large`, and a reap with a name still bound refuses `names_bound`.
+- a3cf95f: A credential request may name the options the app will bind its folder with (`bindOptions`); the platform's form then asks about uploads before the folder is connected, and the space's first bind within 10 minutes opens it only when the options it stores are exactly the ones shown.
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- 060463a: The by-reference copy readout no longer advises turning the switch off for a copy that is not whole: it says to leave the switch as it is and report the copy.
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+- 9dfe137: A version whose deployment ref is not the name derived for its app and version is not bound, promoted or served: the refusal says so.
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
 ## 0.303.0
 
 ### Minor Changes

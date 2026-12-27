@@ -18,6 +18,7 @@ import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 import { routesDispatch } from './routes-isolate.js';
+import { PIN_MODULES } from './pin-module.js';
 
 export interface FixtureEnv extends ScopeSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
@@ -57,6 +58,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
   /** The same, switch on, whose wake judges a move against a 4 KB object limit (`ObjectScopeSmallLimitDO`). */
   OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
+  /** The same, switch on, whose call waits a moment for a rollback's route back (`ObjectScopeQuickRouteBackDO`). */
+  OBJECT_SCOPE_QUICK_ROUTE_BACK: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -190,6 +193,17 @@ export class ObjectScopeShortLeaseDO extends defineScopeDO(MODULES, {}, { permis
  * so every scope is too large to move: the up-front size refusal, with no large data.
  */
 export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, objectLimitBytes: 4096 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose call waits 60 ms, not `FACET_ROUTE_BACK_WAIT_MS`, for the run holding the claim to move a
+ * rollback's route back (`rollback-route-on-call.test.ts`), so a test of the refusal after the wait need not
+ * wait the production bound.
+ */
+export class ObjectScopeQuickRouteBackDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { routeBackWaitMs: 60 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
@@ -544,3 +558,50 @@ export class EgressScopeDO extends EgressBase {
     super(ctx, { ...env, SUBSTRAT_VERTICAL: EGRESS_APP, SUBSTRAT_FACET_EGRESS: 'gate' } as FixtureEnv);
   }
 }
+
+// -- a move pins the supervisor's tenant (`move-pins-tenant.test.ts`) ---------------------------
+
+/** The move-pin app, so its facets share a loader isolate with no other supervisor's. */
+export const PIN_APP = 'facets-move-pin';
+export interface PinEnv extends FixtureEnv {
+  /** The move-pin facet bundle (`pin-facet.ts`, bundled), as text. */
+  PIN_FACET_BUNDLE: string;
+  PIN_SCOPE: DurableObjectNamespace;
+  PIN_OBJECT_SCOPE: DurableObjectNamespace;
+  PIN_SWEEPER: DurableObjectNamespace;
+}
+/** The host the suite and the sweeper share: CP-less, `scope` the class it addresses, routed where `supervisedScope` is given. */
+export function pinHost(scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, ...(supervisedScope ? { supervisedScope } : {}) });
+  for (const m of PIN_MODULES) host.registerModule(m);
+  return host;
+}
+/** Both classes' switches: purges and schedules due by event, run through the sweeper. */
+const pinSwitches = (env: PinEnv) => ({ SUBSTRAT_VERTICAL: PIN_APP, SUBSTRAT_PURGE_DUE: 'event', SWEEPER: env.PIN_SWEEPER });
+const PinBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as PinEnv).PIN_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: PIN_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['fixtureSql', 'fixtureGet', 'fixturePut'],
+});
+export class PinScopeDO extends PinBase {
+  constructor(ctx: DurableObjectState, env: PinEnv) {
+    super(ctx, { ...env, ...pinSwitches(env) } as PinEnv);
+  }
+}
+/** The same app as the object form a scope moves out of, the move switch on. */
+export class PinObjectScopeDO extends defineScopeDO(PIN_MODULES, {}) {
+  constructor(ctx: DurableObjectState, env: PinEnv) {
+    super(ctx, { ...env, ...pinSwitches(env), SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.PIN_SCOPE } as unknown as ScopeDoEnv);
+  }
+}
+/** The sweeper both classes ask; its own pass never fires in a run. Its host addresses the supervisor class. */
+export const PinSweeperDO = defineScopeSweeperDO<PinEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => pinHost(env.PIN_SCOPE),
+});
