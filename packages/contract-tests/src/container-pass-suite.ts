@@ -25,6 +25,11 @@ import type { ScopeHostFixture } from './scope-host-suite.js';
 export interface ContainerPassFixture extends ScopeHostFixture {
   /** Delete every tuple `system:<module>` holds on the scope, straight from its own store. */
   forgetJobSeats(tenantId: string, scopeId: string, moduleId: string): Promise<void>;
+  /**
+   * #3823: end a run straight in the scope's own store, as a container that died leaves it once its lease
+   * ran out: the run is no longer live and no end was written, so no write freed its slot.
+   */
+  abandonRun(tenantId: string, scopeId: string, runId: string): Promise<void>;
 }
 import { CONTAINER_PASS_MODULE_ID, CP_ENTITY, CP_FILE, CP_JOB, CP_START, containerPassMod } from './container-pass-module.js';
 
@@ -270,6 +275,22 @@ export function containerPassContractSuite(
       expect(Date.parse((await runOf(s, y.runId))!.nextAttemptAt!)).toBeLessThanOrEqual(Date.now());
       await drive(s);
       expect((await runOf(s, y.runId))!.status).toBe('done');
+    });
+
+    it('finds a slot no end reported, in the look before the next drive, and starts the waiting run before its hour', async () => {
+      const s = await newScope();
+      const a = await begin(s, { episodeId: 'ep-13', hold: true });
+      const b = await begin(s, { episodeId: 'ep-14' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ detached: 1, deferred: 1 });
+      // `ep-13`'s container is gone: its run is over and nothing wrote that end, so `ep-14` is still parked for the hour.
+      await fixture.abandonRun(t, s, a.runId);
+      expect(Date.parse((await runOf(s, b.runId))!.nextAttemptAt!)).toBeGreaterThan(Date.now() + JOB_RUN_PARK_MS - 60_000);
+      // The scope's look at its free slots, before the drive, is what makes `ep-14` due and lets this drive take it.
+      expect(await host.runDueJobs(t, s)).toMatchObject({ detached: 1 });
+      release();
+      await launcher.settled();
+      held = new Promise<void>((resolve) => (release = resolve));
+      expect((await runOf(s, b.runId))!.status).toBe('done');
     });
   });
 }
