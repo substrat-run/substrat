@@ -80,6 +80,13 @@ element's attributes or slots.
   on the fields they name, says a 403 is a wall, and on a 412 offers the latest while keeping what was
   typed. A create sends every field and empties for the next; an edit sends only what changed.
   `EntityFormModel` is its logic with no DOM.
+- **`<sub-app-shell>`** (import `@substrat-run/elements/app-shell`, its logic from `/app-shell-model`; neither is in the root import, so an app that imports the root pays nothing for `wa-page` and `wa-drawer`) — the frame of an app, on Web Awesome's `wa-page`: a header with the app's
+  name and `<sub-user-menu>`, the navigation (`items`: `id`, `label`, `href`, optional `group`) as a
+  sidebar or, with `layout="top"`, in the header, and the page inside `<main>`. On a narrow screen the
+  navigation is a menu button that opens it in a drawer. The current item follows the location and
+  carries `aria-current`; the header, navigation and page are landmarks, and the first Tab stop skips
+  to the page. Its words are `labels` (`AppShellLabels`, `registerAppShellLabels`). `currentItem`,
+  `groupItems` and `placementOf` are its logic with no DOM.
 - **`<sub-user-menu>`** — the account menu: who is signed in, your own items (slotted
   `<wa-dropdown-item>`s), then "Switch user" and "Sign out", which it owns because it knows
   the auth endpoints (`/api/auth/*`). Every built-in part is a slot with a default, and

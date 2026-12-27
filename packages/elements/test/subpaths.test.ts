@@ -8,10 +8,12 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['activity', 'assistant', 'attachments', 'auth-gate', 'avatar', 'chart', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'row-menu', 'stat-tile', 'user-menu'];
+const ELEMENTS = ['activity', 'app-shell', 'assistant', 'attachments', 'auth-gate', 'avatar', 'chart', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'row-menu', 'stat-tile', 'user-menu'];
 
-/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
+/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./app-shell` draws the user menu, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
+  './app-shell': ['app-shell', 'avatar', 'user-menu'],
+  './app-shell-model': [],
   './assistant': ['assistant'],
   './assistant-model': [],
   './activity': ['activity'],
@@ -108,6 +110,15 @@ describe('subpaths', () => {
   it('gives every module the root exports a subpath, so no helper forces the root import', () => {
     const modules = runtimeImports(sourceOf('index')).map((spec) => spec.replace(/\.js$/, ''));
     expect(exported).toEqual(expect.arrayContaining(modules));
+  });
+
+  it('has the app shell’s model reach only the shared link rule', () => {
+    expect([...reach('app-shell-model')].sort()).toEqual(['app-shell-model', 'internal/safe-href']);
+  });
+
+  it('keeps the app shell off the root: only /app-shell and /app-shell-model carry it', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('app-shell'))).toEqual([]);
+    expect(sourceOf('index')).not.toMatch(/app-shell/);
   });
 
   it('keeps the detail view off the root, and its model clear of every element', () => {
