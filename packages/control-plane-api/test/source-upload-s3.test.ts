@@ -552,6 +552,7 @@ describe('a 401 or 403 is read for what it says', () => {
     ['AccessDenied', 403, '<Error><Code>AccessDenied</Code></Error>', 'credential'],
     ['a 401 with an error document', 401, '<Error><Code>Unauthorized</Code></Error>', 'credential'],
     ['no body at all', 403, '', 'credential'],
+    ['AccessDenied whose Resource only names RequestTimeTooSkewed', 403, '<Error><Code>AccessDenied</Code><Resource>RequestTimeTooSkewed</Resource></Error>', 'credential'],
     ['RequestTimeTooSkewed', 403, '<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the current time is too large.</Message></Error>', 'unreachable'],
     ['a page of HTML, as a proxy in front of the storage answers', 403, '<!DOCTYPE html><html><body>Access denied</body></html>', 'unreachable'],
   ])('%s is read as the same', async (_name, status, body, refused) => {
