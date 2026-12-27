@@ -103,6 +103,8 @@ export const TEMPLATE_LIST = Object.entries(TEMPLATES).map(([id, { dir, name }])
   if (!here) throw new Error(`template-sync: the template '${id}' is in TEMPLATES (create-substrat/project-files.js) but is not materialized here`);
   return { id, kind: id, engines: here.engines, dir: here.dir, outDir: join(ROOT, 'packages', 'create-substrat', dir), rel: `packages/create-substrat/${dir}`, name };
 });
+// A list that is empty would leave every tool that loops over it checking nothing and saying nothing.
+if (TEMPLATE_LIST.length === 0) throw new Error('template-sync: TEMPLATE_LIST is empty, so no tool would check a template');
 /**
  * The builder studio's project shape: the template's sources with the node dev server a build
  * keeps where a scaffold runs `substrat serve` (`apps/builder/project/README.md`). Compiled here

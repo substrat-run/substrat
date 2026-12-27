@@ -54,6 +54,10 @@ report('workspace', lint(root, loadConfig(root)));
 // This is the gate that caught `config-do.ts` missing from DEFAULT_HARNESS — after
 // the release, on a user's machine, because nothing here had ever looked.
 const checked = templates();
+if (checked.length === 0) {
+  console.error('boundary-lint: no template to check — a gate that checked nothing.');
+  process.exit(2);
+}
 
 // A standalone lint whose engines did not resolve passes by scanning nothing, which is the one way
 // this check could go quietly useless. A template that composes engines (the sample declares two) must
@@ -98,5 +102,5 @@ function enginesNamedIn(dir) {
 
 if (failed) process.exit(1);
 console.log(
-  `boundary-lint: all layer rules hold (workspace + ${checked.length} create-substrat template(s), ${engines.length} engines)`,
+  `boundary-lint: all layer rules hold (workspace + ${checked.length} create-substrat template(s): ${checked.map((t) => t.id).join(', ')}; ${engines.length} engines)`,
 );
