@@ -150,6 +150,11 @@ export interface ScopeDueOverdue {
   script: string;
   /** Epoch ms the oldest pending intent was requested. */
   oldestAt: number;
+  /**
+   * The stamp of the note this row holds. A clear decided from this read carries it, so a note written
+   * after the read (a newer stamp) is not removed with it.
+   */
+  stamp: number;
 }
 
 export interface ScopeDueOverduePage {
@@ -257,12 +262,12 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       const cutoff = query.now - (query.overdueAfterMs ?? TENANT_DUE_INDEX_OVERDUE_MS);
       const limit = Math.max(1, Math.min(query.limit ?? SCOPE_DUE_READ_CAP, SCOPE_DUE_READ_CAP));
       // The index range, oldest first; one more than the cap says whether the read stopped at it.
-      const rows = this.ctx.storage.sql.exec<{ scope_id: string; tenant_id: string; script: string; oldest_at: number }>(
-        `SELECT scope_id, tenant_id, script, oldest_at FROM scope_due WHERE oldest_at <= ? ORDER BY oldest_at, scope_id LIMIT ?`,
+      const rows = this.ctx.storage.sql.exec<{ scope_id: string; tenant_id: string; script: string; oldest_at: number; stamp: number }>(
+        `SELECT scope_id, tenant_id, script, oldest_at, stamp FROM scope_due WHERE oldest_at <= ? ORDER BY oldest_at, scope_id LIMIT ?`,
         cutoff, limit + 1,
       ).toArray();
       return {
-        scopes: rows.slice(0, limit).map((r) => ({ scopeId: r.scope_id, tenantId: r.tenant_id, script: r.script, oldestAt: r.oldest_at })),
+        scopes: rows.slice(0, limit).map((r) => ({ scopeId: r.scope_id, tenantId: r.tenant_id, script: r.script, oldestAt: r.oldest_at, stamp: r.stamp })),
         capped: rows.length > limit,
       };
     }

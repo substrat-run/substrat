@@ -918,10 +918,11 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
    * Sent from this object's storage, as its own drains' notes are, so the two never disagree about what
    * the index holds.
    */
-  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'unbound'> {
+  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null, decidedAt?: number): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'unbound'> {
     const index = tenantDueIndexFor(this.env);
     if (!index) return 'unbound';
-    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true });
+    // `decidedAt` (a clear only): the stamp of the row the pass read, so a note written since that read stays.
+    return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true, ...(oldestAt === null && decidedAt !== undefined ? { decidedAt } : {}) });
   }
 
   /** When the scope's own wake last asked for its intents, or null when it never has. */
@@ -5567,9 +5568,10 @@ function intentDrainObjectFor(env: Env, t: string, s: string): Pick<PlatformDrai
 }
 
 /** Clear one row through its scope's drain object, which forgets the note too, so a later selection notes it afresh. */
-async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string }): Promise<boolean> {
+async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string; stamp?: number }): Promise<boolean> {
   const ref = { tenantId: row.tenantId, scopeId: row.scopeId, script: row.script };
-  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null).catch(() => undefined);
+  // The stamp of the row this clear was decided from: a note written since is newer, and stays.
+  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null, row.stamp).catch(() => undefined);
   return answered === 'cleared';
 }
 
