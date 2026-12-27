@@ -11,7 +11,7 @@
  * app.get('/api/contracts/:id/files', async (c) => {
  *   try {
  *     const files = await (await door.attachments(c)).list({ entityType: 'contract', entityId: c.req.param('id') });
- *     return c.json(files.map(({ id, filename, contentType, size, createdAt }) => ({ id, filename, contentType, size, createdAt })));
+ *     return c.json(files.map(({ id, filename, contentType, size, sha256, createdAt }) => ({ id, filename, contentType, size, sha256, createdAt })));
  *   } catch (err) {
  *     return problemResponse(c, err);
  *   }
@@ -511,7 +511,7 @@ export class SubAttachments extends SubstratElement {
   }
 
   #add(files: File[]) {
-    if (!this.canWrite || files.length === 0) return;
+    if (!this.canWrite || this.view?.phase !== 'ready' || files.length === 0) return;
     this.#model?.add(files, this.maxBytes === undefined ? {} : { maxBytes: this.maxBytes });
   }
 }
