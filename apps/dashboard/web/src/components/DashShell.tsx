@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { AppShell, AppShellChildRow, Avatar, IconTile, SearchPill, SubIcon, SubIcons, useMediaQuery } from '@substrat-run/ui';
-import { AccountMenu, Button, Dropdown } from '@substrat-run/ui/wa';
+import { AccountMenu, AppearanceMenu, Button, Dropdown } from '@substrat-run/ui/wa';
 import { Ic, StrataGlyph, type IconName } from '../lib/icons';
 import { obsPath, teamPath } from '../lib/router';
 import type { Team } from '../lib/api';
@@ -108,7 +108,6 @@ export interface DashShellProps {
   userName: string;
   crumbs: Crumb[];
   unread: boolean;
-  onToggleTheme: () => void;
   onOpenPalette: () => void;
   onOpenNotifications: () => void;
   onSignOut: () => void;
@@ -173,9 +172,8 @@ export function DashShell(props: DashShellProps) {
           }
           items={[
             { value: 'settings', label: 'Account settings', icon: <Ic name="settings" size={15} /> },
-            { value: 'theme', label: 'Toggle theme', icon: <SubIcon d={SubIcons.moon} size={15} /> },
           ]}
-          onSelect={(v) => (v === 'theme' ? props.onToggleTheme() : props.onNav('settings'))}
+          onSelect={() => props.onNav('settings')}
           onSignOut={props.onSignOut}
         />
       }
@@ -186,6 +184,7 @@ export function DashShell(props: DashShellProps) {
           <IconTile label="Notifications" onClick={props.onOpenNotifications} size={28} badge={props.unread}>
             <Ic name="bell" size={16} />
           </IconTile>
+          <AppearanceMenu />
         </>
       }
     >
