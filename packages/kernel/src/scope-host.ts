@@ -6898,6 +6898,14 @@ export interface ScopeFilter extends ListPage {
   vertical?: string;
   /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
   parentScopeId?: ScopeId;
+  /**
+   * K-68 step 3f: with `vertical` and no tenant, the list is one that must not lack an install, because its
+   * caller acts on an empty answer (the store-script retention deletes the app's store script on one). A host
+   * that answers one app's installs from an index whose newest installs are registered before their row lands
+   * there refuses the read, as `unavailable`, while one is being added. A host that reads every scope row in
+   * one place answers as usual.
+   */
+  settled?: boolean;
 }
 
 /** `listFleetScopes`' filter: a whole fleet's, so no tenant and no app, and always a page. */

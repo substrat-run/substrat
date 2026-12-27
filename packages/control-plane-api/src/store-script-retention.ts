@@ -173,7 +173,8 @@ export async function storeScriptHoldsOf(
   backups: Pick<ScopeBackupStore, 'list'> | undefined,
 ): Promise<StoreScriptHolds> {
   const record = (await admin.listVerticals(actor)).find((v) => v.slug === vertical) ?? null;
-  const scopes = await admin.listScopes(actor, { vertical });
+  // `settled`: an empty answer here deletes the store script, so a host answering from an index refuses while an install is being added.
+  const scopes = await admin.listScopes(actor, { vertical, settled: true });
   const environments = record?.ownerTenant ? await admin.listEnvironments(actor, record.ownerTenant, vertical) : [];
   let held: ScopeBackup[] | null = null;
   if (backups) {

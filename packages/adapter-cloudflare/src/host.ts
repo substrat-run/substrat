@@ -1205,7 +1205,7 @@ export interface ControlPlaneStub {
     tenantId?: string,
   ): Promise<void>;
   listScopes(
-    filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string } & ListPage,
+    filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string; settled?: boolean } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
   /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
@@ -10460,6 +10460,7 @@ export class CloudflareScopeHost implements ScopeHost {
           : undefined,
         vertical: filter?.vertical,
         ...(filter?.parentScopeId ? { parentScopeId: filter.parentScopeId } : {}),
+        ...(filter?.settled ? { settled: true } : {}),
         limit: filter?.limit,
         cursor: filter?.cursor,
         order: filter?.order,
