@@ -172,6 +172,15 @@ export const erasureRemainder = z.object({
     columns: z.array(sqlName).max(KEPT_TEXT_NAMED),
     more: z.number().int().nonnegative(),
   })),
+  /**
+   * Events the scope still holds that record a file added to or removed from one of the subject's
+   * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
+   * link's minter or revoker. The erasure leaves them as written: each carries the file's name, size and
+   * content hash and the record it is on. Counted over the events the scope holds, so events it no longer
+   * keeps, and copies of them outside it, are not in the count. `null`: not counted, because a reached
+   * entity has no single-column key or the read failed. Absent: the app was deployed before this count.
+   */
+  attachmentEvents: z.number().int().nonnegative().nullable().optional(),
 });
 export type ErasureRemainder = z.infer<typeof erasureRemainder>;
 
@@ -203,6 +212,10 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
     for (const line of one.keptText) if (!kept.has(key(line))) kept.set(key(line), line);
   }
   const outside = parsed.map((p) => p.uploaded.outsideReached);
+  const events = parsed.map((p) => p.attachmentEvents);
+  const attachmentEvents = events.some((e) => e === undefined) ? undefined
+    : events.some((e) => e === null) ? null
+    : Math.max(...(events as number[]));
   return {
     attachmentsOnReached: [...onReached.values()],
     notCounted: [...uncounted.values()],
@@ -211,10 +224,29 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
       outsideReached: outside.some((o) => o === null) ? null : Math.max(...(outside as number[])),
     },
     keptText: [...kept.values()],
+    ...(attachmentEvents === undefined ? {} : { attachmentEvents }),
   };
 }
 
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/** What every file event an erasure keeps holds, said in each sentence about them. */
+const FILE_EVENT_KEPT =
+  "kept unchanged, with the file's name, size and content hash, the uploader and the record it is on";
+
+function fileEventNote(events: number | null | undefined): string | undefined {
+  if (events === 0) return undefined;
+  if (events === undefined) {
+    return `Events recording a file added or removed, or a link to one, were not counted: the app was deployed before the erasure counted them. ` +
+      `Any such event is ${FILE_EVENT_KEPT}. Push the app again and erase again to count them.`;
+  }
+  if (events === null) {
+    return `Events recording a file added or removed, or a link to one, were not counted: a record type above has no single-column key, or a read the count needs failed. ` +
+      `Any such event is ${FILE_EVENT_KEPT}.`;
+  }
+  return `${events} ${events === 1 ? 'event' : 'events'} recording a file added to or removed from the person's records, uploaded by them, or a link to one ` +
+    `${events === 1 ? 'is' : 'are'} ${FILE_EVENT_KEPT}. Events the scope no longer holds, and copies of them outside it, are not counted.`;
+}
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -222,6 +254,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
     return [
       'Files and kept text were not counted: the app answered without a count, because it was deployed before the erasure counted ' +
         'them or because a read the count needs failed. If the app is older, push it again and erase again to count them.',
+      `Events recording a file added or removed, or a link to one, were not counted either. Any such event is ${FILE_EVENT_KEPT}.`,
     ];
   }
   const notes: string[] = [];
@@ -245,6 +278,8 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
   }
   if (remaining.keptText.length > 0) notes.push(KEPT_TEXT_RULE);
   if (notes.length === 0) notes.push('No file and no free-text column was found on the records the erasure blanked or deleted.');
+  const events = fileEventNote(remaining.attachmentEvents);
+  if (events) notes.push(events);
   for (const line of remaining.notCounted) {
     notes.push(line.mode === 'custom'
       ? `Files and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`

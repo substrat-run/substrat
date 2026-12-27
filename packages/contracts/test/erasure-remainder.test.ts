@@ -17,12 +17,37 @@ describe('a receipt remainder from the answers of every store an erasure reached
     for (const answers of [[{}], [{ remaining: one(1, 1, 0) }, {}], [{ remaining: { uploaded: 'x' } }]]) {
       const fields = erasureRemainderFields(answers);
       expect(fields.remaining).toBeUndefined();
-      expect(fields.remainingNotes).toEqual([expect.stringMatching(/^Files and kept text were not counted/)]);
+      expect(fields.remainingNotes).toEqual([
+        expect.stringMatching(/^Files and kept text were not counted/),
+        expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
+      ]);
     }
   });
 
   it('keeps a count that one copy could not make unknown', () => {
     expect(erasureRemainderFields([{ remaining: one(null, 1, null) }, { remaining: one(3, 1, 0) }]).remaining).toEqual(one(null, 1, null));
+  });
+});
+
+describe('the file events a remainder counts', () => {
+  const events = (attachmentEvents: number | null | undefined): ErasureRemainder =>
+    ({ ...one(0, 0, 0), ...(attachmentEvents === undefined ? {} : { attachmentEvents }) });
+
+  it('takes the largest count, keeps one copy\'s unknown count unknown, and is absent when any copy answered without it', () => {
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(5) }]).remaining?.attachmentEvents).toBe(5);
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(null) }]).remaining?.attachmentEvents).toBeNull();
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(undefined) }]).remaining).not.toHaveProperty('attachmentEvents');
+  });
+
+  it('says what each kept event holds, and why a count is missing: an older app, or a count it could not make', () => {
+    const notes = (n: number | null | undefined) => erasureRemainderFields([{ remaining: events(n) }]).remainingNotes;
+    expect(notes(1)).toContain(
+      "1 event recording a file added to or removed from the person's records, uploaded by them, or a link to one is kept unchanged, " +
+        "with the file's name, size and content hash, the uploader and the record it is on. Events the scope no longer holds, and copies of them outside it, are not counted.",
+    );
+    expect(notes(undefined)).toContainEqual(expect.stringMatching(/deployed before the erasure counted them\. Any such event is kept unchanged, .* Push the app again/));
+    expect(notes(null)).toContainEqual(expect.stringMatching(/no single-column key, or a read the count needs failed\. Any such event is kept unchanged/));
+    expect(notes(0).join(' ')).not.toMatch(/event/);
   });
 });
 

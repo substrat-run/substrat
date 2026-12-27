@@ -130,6 +130,21 @@ const world = async (variant: Variant) => {
   file.run(ulid(), 'card', 'c2', who); // theirs, on someone else's record
   // Someone else's, on a record the erasure DELETES: counted only if the count reads before the delete.
   file.run(ulid(), 'stash', 'st1', other);
+  // File events, as the kernel writes them: classified `none`, so the erasure keeps each as written.
+  const event = db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, payload)
+    VALUES (?, ?, 1, '2026-01-01', ?, ?, '{}', ?, ?, 'none', ?)`);
+  const planted = (type: string, entityType: string, entityId: string, payload: object) =>
+    event.run(ulid(), type, t, s, entityType, entityId, JSON.stringify(payload));
+  const attachment = (entityType: string, entityId: string, by: string) =>
+    ({ attachment: { id: ulid(), entity: { entityType, entityId }, filename: 'f.txt', createdBy: by } });
+  planted('attachment.added', 'card', 'c1', attachment('card', 'c1', other)); // on their record
+  planted('attachment.removed', 'card', 'c1', attachment('card', 'c1', other)); // on their record, its file gone
+  planted('attachment.added', 'card', 'c2', attachment('card', 'c2', who)); // theirs, on someone else's record
+  planted('attachment.upload-link-minted', 'card', 'c2', { linkId: ulid(), entity: { entityType: 'card', entityId: 'c2' }, mintedBy: who });
+  planted('attachment.added', 'stash', 'st1', attachment('stash', 'st1', other)); // on a record the erasure deletes
+  // Neither on a reached record nor naming the person, and not a file event: not counted.
+  planted('attachment.download-link-minted', 'card', 'c2', { linkId: ulid(), entity: { entityType: 'card', entityId: 'c2' }, mintedBy: other });
+  planted('card.updated', 'card', 'c1', { by: who });
   if (variant === 'pair') {
     db.prepare(`INSERT INTO rm_pairs (a, b, owner, memo) VALUES ('p', 'q', ?, 'm')`).run(who);
     file.run(ulid(), 'pair', 'p', who);
@@ -144,6 +159,8 @@ const world = async (variant: Variant) => {
   };
   return {
     shred: () => host.admin.shredSubject(staff, t, s, who),
+    fileEvents: () => (db as unknown as { prepare(q: string): { all(): { type: string; payload: string | null }[] } })
+      .prepare(`SELECT type, payload FROM _substrat_outbox WHERE type LIKE 'attachment.%' AND payload IS NOT NULL`).all().length,
     adminRows: async () => (await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'shredSubject' })).map((e) => e.after),
     close,
   };
@@ -155,7 +172,7 @@ describe('an erasure receipt says what stays in the scope', () => {
     for (const close of opened) await close();
   });
 
-  it('counts the files on reached records before it writes, the uploads elsewhere once, and names the kept text columns', async () => {
+  it('counts the files on reached records before it writes, the uploads elsewhere once, the file events it keeps, and names the kept text columns', async () => {
     const w = await world('plain');
     opened.push(w.close);
     const receipt = await w.shred();
@@ -167,13 +184,17 @@ describe('an erasure receipt says what stays in the scope', () => {
       notCounted: [{ module: '@test/remainder', entityType: 'rating', mode: 'custom' }],
       uploaded: { total: 2, outsideReached: 1 },
       keptText: [{ module: '@test/remainder', entityType: 'card', columns: ['notes', 'status', 'blobby', 'untyped', 'meta', 'kind', ...EXTRA.slice(0, 4)], more: 6 }],
+      attachmentEvents: 5,
     });
+    expect(w.fileEvents()).toBe(6);
     expect(receipt.remainingNotes).toEqual([
       "2 files on the person's card records were kept.",
       "1 file on the person's stash records, which the erasure deleted, was kept.",
       "2 files uploaded under the person's id are kept in the scope, 1 of them on records not counted above.",
       "Text kept on the person's card records: notes, status, blobby, untyped, meta, kind, x1, x2, x3, x4 and 6 more.",
       KEPT_TEXT_RULE,
+      "5 events recording a file added to or removed from the person's records, uploaded by them, or a link to one are kept unchanged, " +
+        "with the file's name, size and content hash, the uploader and the record it is on. Events the scope no longer holds, and copies of them outside it, are not counted.",
       'Files and text on rating records were not counted: the app erases that record type in its own way.',
     ]);
     expect(await w.adminRows()).toEqual([expect.objectContaining({ remaining: receipt.remaining, remainingNotes: receipt.remainingNotes })]);
@@ -185,6 +206,7 @@ describe('an erasure receipt says what stays in the scope', () => {
     const receipt = await w.shred();
     expect(receipt.remaining?.attachmentsOnReached).toContainEqual({ module: '@test/remainder', entityType: 'pair', mode: 'delete', files: null });
     expect(receipt.remaining?.uploaded).toEqual({ total: 3, outsideReached: null });
+    expect(receipt.remaining?.attachmentEvents).toBeNull();
     expect(receipt.remainingNotes).toContain(
       "Files on the person's pair records, which the erasure deleted, were not counted: that record has no single-column key a file can name.",
     );
@@ -195,7 +217,10 @@ describe('an erasure receipt says what stays in the scope', () => {
     opened.push(w.close);
     const receipt = await w.shred();
     expect(receipt.remaining).toBeUndefined();
-    expect(receipt.remainingNotes).toEqual([expect.stringMatching(/^Files and kept text were not counted/)]);
+    expect(receipt.remainingNotes).toEqual([
+      expect.stringMatching(/^Files and kept text were not counted/),
+      expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
+    ]);
     expect(receipt.verticalRows).toContainEqual({ module: '@test/remainder', entityType: 'ghost', mode: 'blank', rows: 1 });
     expect(await w.adminRows()).toEqual([expect.objectContaining({ remainingNotes: receipt.remainingNotes, keyDestroyed: receipt.keyDestroyed })]);
   });

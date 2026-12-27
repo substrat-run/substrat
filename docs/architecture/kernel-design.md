@@ -1944,8 +1944,16 @@ twelfth once a module's own tables were, #2068):
     or run `VACUUM`, so nothing here forces it. The spine's own redaction has always had the
     same residue. A copy of the file taken in that window holds it; limit 4 is the bound on
     the live one.
-11. **Attachment text is not reached.** An attachment carries no subject, so neither its bytes
-    nor its extracted-text index (#1575) is in an erasure.
+11. **Attachment text is not reached, nor the events about a file.** An attachment carries no
+    subject, so neither its bytes nor its extracted-text index (#1575) is in an erasure. The events
+    the kernel writes about a file (`attachment.added` and `attachment.removed`, and the minting,
+    redeeming and revoking of an upload or download link) are classified `none`, so the redaction
+    leaves them as written: each keeps the file's name, size and content hash, the uploader or the
+    link's minter, and the record it is on. The receipt counts them (`remaining.attachmentEvents`):
+    those on a record the erasure reached and those naming the person as uploader, minter or
+    revoker, over the events the scope still holds, so neither an event the scope no longer keeps
+    nor a copy of one outside it is in the count. The count is made by the app's own runtime, so an
+    app pushed before it existed answers without one, and its receipt says so.
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a
