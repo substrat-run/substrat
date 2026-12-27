@@ -175,10 +175,12 @@ export const erasureRemainder = z.object({
   /**
    * Events the scope still holds that record a file added to or removed from one of the subject's
    * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
-   * link's minter or revoker. The erasure leaves them as written: each carries the file's name, size and
-   * content hash and the record it is on. Counted over the events the scope holds, so events it no longer
-   * keeps, and copies of them outside it, are not in the count, nor an event about a record an earlier
-   * erasure deleted that does not name the subject (nothing left ties that record to them). `null`: not counted, because a reached
+   * link's minter or revoker. The erasure leaves them as written: one about a file carries its name, size,
+   * content hash and uploader and the record it is on; one about a link carries the record and the minter
+   * or revoker, and an upload link the file name it was minted for, if one was given. Counted over the events the scope holds, so events it no longer
+   * keeps, and copies of them outside it, are not in the count, nor an event that does not name the subject
+   * about a record an earlier erasure deleted (nothing left ties that record to them) or on a `custom` or
+   * `unreached` entity (`notCounted`), which has no subject match to read. `null`: not counted, because a reached
    * entity has no single-column key or the read failed. Absent: the app was deployed before this count.
    */
   attachmentEvents: z.number().int().nonnegative().nullable().optional(),
@@ -231,24 +233,34 @@ export function mergeErasureRemainders(answers: readonly { readonly remaining?: 
 
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
-/** What every file event an erasure keeps holds, said in each sentence about them. */
-const FILE_EVENT_KEPT =
-  "kept unchanged, with the file's name, size and content hash, the uploader and the record it is on";
+/** What each kind of file event an erasure keeps holds, said in each sentence about them. */
+const FILE_EVENT_KINDS =
+  "Such events are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+  "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
+  'file name it was minted for, if one was given.';
 
 function fileEventNote(events: number | null | undefined): string | undefined {
   if (events === 0) return undefined;
   if (events === undefined) {
-    return `Events recording a file added or removed, or a link to one, were not counted: the app was deployed before the erasure counted them. ` +
-      `Any such event is ${FILE_EVENT_KEPT}. Push the app again and erase again to count them.`;
+    return 'Events recording a file added or removed, or a link to one, were not counted: the app was deployed before the erasure counted them. ' +
+      `${FILE_EVENT_KINDS} Push the app again and erase again to count them.`;
   }
   if (events === null) {
-    return `Events recording a file added or removed, or a link to one, were not counted: a record type above has no single-column key, or a read the count needs failed. ` +
-      `Any such event is ${FILE_EVENT_KEPT}.`;
+    return 'Events recording a file added or removed, or a link to one, were not counted: a record type above has no single-column key, or a read the count needs failed. ' +
+      FILE_EVENT_KINDS;
   }
   return `${events} ${events === 1 ? 'event' : 'events'} recording a file added to or removed from the person's records, uploaded by them, or a link to one ` +
-    `${events === 1 ? 'is' : 'are'} ${FILE_EVENT_KEPT}. Not counted: events the scope no longer holds, copies of them outside it, ` +
-    'and events about a record an earlier erasure deleted that do not name the person.';
+    `${events === 1 ? 'is' : 'are'} kept. ${FILE_EVENT_KINDS} Not counted: events the scope no longer holds, copies of them outside it, ` +
+    'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.';
 }
+
+/**
+ * The one sentence every receipt carries about the platform's own records in the scope, whatever the
+ * app's version: what they keep after an erasure, which the remainder does not count.
+ */
+export const PLATFORM_RECORDS_KEPT_NOTE =
+  "The platform's own records in the scope are not counted here and keep what they record: the id of whoever acted, " +
+  "minted a link or was granted access, and a file's or a link's name, content hash and size where they hold one.";
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -256,7 +268,8 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
     return [
       'Files and kept text were not counted: the app answered without a count, because it was deployed before the erasure counted ' +
         'them or because a read the count needs failed. If the app is older, push it again and erase again to count them.',
-      `Events recording a file added or removed, or a link to one, were not counted either. Any such event is ${FILE_EVENT_KEPT}.`,
+      `Events recording a file added or removed, or a link to one, were not counted either. ${FILE_EVENT_KINDS}`,
+      PLATFORM_RECORDS_KEPT_NOTE,
     ];
   }
   const notes: string[] = [];
@@ -284,9 +297,10 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
   if (events) notes.push(events);
   for (const line of remaining.notCounted) {
     notes.push(line.mode === 'custom'
-      ? `Files and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
-      : `Files and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
+      ? `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
+      : `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
   }
+  notes.push(PLATFORM_RECORDS_KEPT_NOTE);
   return notes;
 }
 

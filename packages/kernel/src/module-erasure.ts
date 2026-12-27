@@ -584,9 +584,11 @@ const NOT_FREE_TEXT = /^(id|.*_id|.*_ids|.*_at|.*_by|.*_on)$/i;
 const NOT_TEXT_TYPE = /\b(INT|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT2|INT8|REAL|DOUBLE|FLOAT|NUMERIC|DECIMAL|BOOL|BOOLEAN|DATE|DATETIME|TIMESTAMP|TIME)\b/i;
 
 /**
- * The events the kernel writes about a file: one added or removed, and a link to one minted, redeemed
- * or revoked. Their payloads name the file (its name, size, content hash), its uploader or the link's
- * minter, and the record it is on, and the erasure leaves them as they are (`attachmentEvents`).
+ * The events the kernel writes about a file: one added or removed, an upload link minted, redeemed or
+ * revoked, and a download link minted or revoked. One about a file names it (its name, size, content
+ * hash) and its uploader; one about a link names its minter or revoker, and an upload link may name the
+ * file it was minted for. Each names the record it is on, and the erasure leaves them as they are
+ * (`attachmentEvents`).
  */
 const FILE_EVENT_TYPES = [
   ATTACHMENT_ADDED,
