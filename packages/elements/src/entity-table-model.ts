@@ -117,7 +117,8 @@ export interface RowAction<T> {
   bulk?: boolean;
   /**
    * Draws the button as an icon, with `label` as its accessible name and tooltip. A Web
-   * Awesome icon name, or `{ src }` for an SVG of your own.
+   * Awesome icon name, or `{ src }` for an SVG of your own. Prefer `{ src }`: a name is fetched by the
+   * visitor's browser from Font Awesome's server when the page runs, and `{ src }` calls nobody.
    */
   icon?: string | { src: string };
   /** Always in the row's "More" menu. Once any action says so, the others all stay on the row. */

@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 /**
- * The single-control entries and `/controls`, read from their source. A suite here registers no Web
- * Awesome control (`vitest.config.ts` aliases them away: jsdom has no form validation for them to call),
- * so what each entry registers is held by what it imports; the registration itself, and that nothing
- * defines a tag twice beside `/controls` and the root, was run once against the real components.
+ * The single-control entries and `/controls`. A suite here registers no Web Awesome control through a
+ * bare specifier (`vitest.config.ts` aliases them away: jsdom has no form validation for them to call), so
+ * what each entry registers is held by what it imports, read from its source. The last test loads the
+ * same components by their resolved file, which the alias does not reach, to see each one register its tag
+ * and render without a request.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -42,5 +44,35 @@ describe('the single-control entries', () => {
 
   it('leave /controls exactly as it was: the same 25 components', () => {
     expect(componentsOf(source('controls'))).toEqual(CONTROLS);
+  });
+});
+
+describe('the real components', () => {
+  const resolve = (specifier: string) => (import.meta as unknown as { resolve(specifier: string): string }).resolve(specifier);
+  const componentFile = (component: string) => resolve(`@awesome.me/webawesome/dist/components/${component}/${component}.js`);
+
+  it('register their tags when loaded by their resolved file, which the alias does not reach', async () => {
+    for (const [name, components] of Object.entries(SINGLE)) {
+      for (const component of components) await import(/* @vite-ignore */ componentFile(component));
+      for (const component of components) expect(customElements.get(`wa-${component}`), `${name}: wa-${component}`).toBeDefined();
+    }
+  });
+
+  it('draw their own glyphs from the system library only, so rendering one calls no icon host', async () => {
+    // jsdom cannot render them (no ElementInternals, no dialog), and a shim would test behaviour no browser has,
+    // so the templates are read: every <wa-icon> each component and the chunks it loads can draw.
+    const fs = (await import(/* @vite-ignore */ 'node:fs/promises')) as unknown as { readFile(url: URL, encoding: 'utf8'): Promise<string> };
+    const loaded = new Map<string, string>();
+    const read = async (url: URL): Promise<void> => {
+      if (loaded.has(url.href)) return;
+      const text = await fs.readFile(url, 'utf8');
+      loaded.set(url.href, text);
+      for (const [, spec] of text.matchAll(/^import\s+(?:[^;]*?from\s+)?"(\.[^"]+)";?$/gm)) await read(new URL(spec!, url));
+    };
+    for (const components of Object.values(SINGLE)) for (const component of components) await read(new URL(componentFile(component)));
+    // Not a template: the button's console warning quotes `<wa-icon label="...">`.
+    const tags = [...loaded.values()].flatMap((text) => text.match(/<wa-icon[^>]*>/g) ?? []).filter((tag) => tag !== '<wa-icon label="...">');
+    expect(tags.length).toBeGreaterThan(0);
+    expect(tags.filter((tag) => !/library="system"/.test(tag))).toEqual([]);
   });
 });

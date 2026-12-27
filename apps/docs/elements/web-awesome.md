@@ -51,9 +51,11 @@ element (two copies of an element throw on load):
 All six together add +81.5 / +16.1 KiB. Each is typed by `@substrat-run/elements/jsx`, with the other
 `wa-*` elements. `/controls` itself holds the 25 in the table above (+66.7 / +12.3 KiB over the root).
 
-`wa-icon` is registered by the package root, so it needs no entry. `<wa-icon name="…">` in Web Awesome's
-default library loads each SVG from a Font Awesome host when the page runs; `<wa-icon src="…">`, with an SVG
-of your own, calls nobody.
+There is no `icon` entry: the package root already registers `wa-icon`, because the table, the detail view and
+the row menu draw with it. `<wa-icon name="…">` in Web Awesome's default library is fetched by the visitor's
+browser from a Font Awesome server when the page runs, which is also true of a row action's `icon` given as
+a name. `<wa-icon src="…">` with an SVG of your own calls nobody, and so do the glyphs the controls above
+draw themselves (all from the `system` library, which a test holds). Prefer `src`.
 
 ## Anything else from the free core
 

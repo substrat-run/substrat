@@ -351,8 +351,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   into view, with no total needed. It keeps a real "Load more" for a keyboard or screen reader, and
   Down on the last row loads too. A re-read keeps every page already loaded.
 - **Row action icons.** A `RowAction` takes `icon`, a Web Awesome icon name or `{ src }` for your own
-  SVG, drawn with `label` as its accessible name and tooltip. `menu: true` puts it in the "More"
-  menu at the end of the row. Once any action says so, the others all stay on the row.
+  SVG, drawn with `label` as its accessible name and tooltip. **Use `{ src }`**: a name is fetched by the
+  visitor's browser from Font Awesome's server when the page runs, and `{ src }` calls nobody. `menu: true`
+  puts it in the "More" menu at the end of the row. Once any action says so, the others all stay on the row.
 - **Right-click.** `sub-row-contextmenu` fires with `{ row, x, y, originalEvent }`. Call
   `preventDefault()` on it to keep the browser's own menu away and draw yours. Under `row-select`, a
   right-click on an unselected row selects it first.
