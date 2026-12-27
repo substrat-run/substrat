@@ -7,25 +7,37 @@
  * timeline shape only: what happened, when and by whom. In the app:
  *
  * ```ts
- * // The operation checks its own key first, then reads. `readHistory`'s payload, authorization chain
- * // and impersonation are NOT for this element: what a person may learn from them is a disclosure
- * // decision, made here, by what the operation returns and what a type's label says.
+ * // The operation decides per caller, on the server: one check for the record, one more (once per
+ * // call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
+ * // fields the element draws. The output schema has no actor, so a slip is stripped by the host's parse.
+ * // `readHistory`'s payload, authorization chain and impersonation are not for this element either:
+ * // what a person may learn from them is a disclosure decision, made here.
  * 'contract/activity': async (ctx, input) => {
- *   assertAllowed(await ctx.check('contract:read', { entityType: 'contract', entityId: input.contractId }));
- *   const page = await readTimeline(ctx, { entityType: 'contract', entityId: input.contractId }, input);
- *   // A person who may see the record but not who did what: drop the actor here.
- *   return { entries: page.entries, nextCursor: page.nextCursor };
+ *   const record = { entityType: 'contract', entityId: input.contractId };
+ *   assertAllowed(await ctx.check('contract:read', record));
+ *   const mayNameActors = (await ctx.check('contract:read-actors', record)).allowed;
+ *   const page = await readTimeline(ctx, record, input);
+ *   return {
+ *     entries: page.entries.map((e) => ({
+ *       id: e.id,
+ *       type: e.type,
+ *       occurredAt: e.occurredAt,
+ *       who: mayNameActors ? displayNameOf(ctx, e.actor) : null, // the words to show, or null
+ *     })),
+ *     nextCursor: page.nextCursor,
+ *   };
  * },
  * ```
  *
- * Properties: `source` (`ActivitySource`: `load({ cursor })` and optionally `resolveActor(actor)`),
- * `types` (a label per event type, `{ 'contract.signed': 'signed the contract' }`) and `labels`.
- * Method: `reload()`.
+ * Why not leave the actor out on the page: an id the browser was sent is told, to anyone who opens the
+ * network tab, and is a stable identifier that can be matched across records and routes.
  *
- * Who. An entry shows a name only when `resolveActor` returns one. An entry with no actor, and an
- * actor it has no name for, both read "Someone", the same way, and no actor or id is in the DOM, a
- * title, an aria text or an event. A system or connection actor is named only if `resolveActor` has a
- * word for it. A type with no label reads "made a change", never the raw type.
+ * Properties: `source` (`ActivitySource`: `load({ cursor })`), `types` (a label per event type,
+ * `{ 'contract.signed': 'signed the contract' }`) and `labels`. Method: `reload()`.
+ *
+ * An entry is `{ id, type, occurredAt, who? }`, `who` being the words to show. An entry with none reads
+ * "Someone". Anything else an entry carries is ignored: it never enters the element's state, the DOM or
+ * an event. A type with no label reads "made a change", never the raw type.
  *
  * Words: `labels`, then the registry for `lang` (`registerActivityLabels('sv', {…})`), then English.
  */

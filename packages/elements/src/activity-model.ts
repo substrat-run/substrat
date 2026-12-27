@@ -6,28 +6,25 @@
  * not `readHistory`'s payload, authorization chain or impersonation stamp. Those are a disclosure
  * decision for the app, which can put what it chooses into a type's label.
  *
- * Who. The app's read says it, or does not: an entry with no actor, and an actor the app's
- * `resolveActor` has no name for, are drawn the same (`who: null`, "Someone"), and the state holds
- * no actor and no id, so nothing downstream can draw one. A system or connection actor gets a word
- * only when `resolveActor` returns one for it. A failing `resolveActor` is "no name".
+ * Who. The app's operation decides, per caller, on the server: an entry carries `who`, the words to
+ * show, or none. The element has no actor in its types: it copies the four fields it draws
+ * (`id`, `type`, `occurredAt`, `who`) and the two flags that say an entry is erased or unreadable, and
+ * ignores anything else an entry carries, so an extra field never reaches its state, the DOM or an event.
  *
  * A read is a page (`load`), then `more()` for the next. An answer to an older read never overwrites
  * a newer one.
  */
 
-/** The kernel's actor, as `readTimeline` decodes it: a principal's id, or a system or connection. */
-export type ActivityActor = string | { system: string } | { connection: string };
-
 export interface ActivityEntry {
   id: string;
   type: string;
   occurredAt: string;
-  /** Omit it, or send null, to say nothing of who. */
-  actor?: ActivityActor | null;
+  /** Who did it, as the words to show; omit it, or send null, to say nothing of who. Decided by the app's operation. */
+  who?: string | null;
   /** The entry's payload was erased: it happened, and no more is known. */
   erased?: boolean;
-  /** The kernel's `decodeError`: the row could not be read whole. Its text is never drawn. */
-  decodeError?: string;
+  /** The row could not be read whole. */
+  unreadable?: boolean;
 }
 
 export interface ActivityPage {
@@ -38,8 +35,6 @@ export interface ActivityPage {
 export interface ActivitySource {
   /** The app's read of one record's timeline, behind its own permission check. A 403 is a wall. */
   load(query: { cursor?: string }): Promise<ActivityPage>;
-  /** A name for an actor, or nothing. The only way a name reaches the screen. */
-  resolveActor?(actor: ActivityActor): string | null | undefined | Promise<string | null | undefined>;
 }
 
 /** What is drawn for one entry. No actor, no id of one. */
@@ -69,16 +64,11 @@ const statusOf = (error: unknown): number | undefined => {
   return typeof status === 'number' ? status : undefined;
 };
 
-const keyOf = (actor: ActivityActor): string => (typeof actor === 'string' ? `p:${actor}` : 'system' in actor ? `s:${actor.system}` : `c:${actor.connection}`);
-
 export class ActivityModel {
   state: ActivityState = { phase: 'loading', rows: [], more: false, busy: false, problem: false };
 
   #generation = 0;
   #cursor: string | null = null;
-  /** Names already asked for, by actor; null is "no name". Never in the state. */
-  readonly #names = new Map<string, string | null>();
-  readonly #asking = new Map<string, Promise<void>>();
 
   constructor(
     private readonly source: ActivitySource,
@@ -97,7 +87,7 @@ export class ActivityModel {
     this.#set(shown ? { busy: true, problem: false } : { phase: 'loading', problem: false });
     try {
       const page = await this.source.load({});
-      const rows = await this.#rowsOf(page.entries);
+      const rows = this.#rowsOf(page.entries);
       if (generation !== this.#generation) return;
       this.#cursor = page.nextCursor;
       this.#set({ phase: 'ready', rows, more: page.nextCursor !== null, busy: false, problem: false });
@@ -115,7 +105,7 @@ export class ActivityModel {
     this.#set({ busy: true, problem: false });
     try {
       const page = await this.source.load({ cursor });
-      const rows = await this.#rowsOf(page.entries);
+      const rows = this.#rowsOf(page.entries);
       if (generation !== this.#generation) return;
       const seen = new Set(this.state.rows.map((r) => r.id));
       this.#cursor = page.nextCursor;
@@ -132,32 +122,12 @@ export class ActivityModel {
     else this.#set({ phase: 'error', rows: [], more: false, busy: false, problem: false });
   }
 
-  async #rowsOf(entries: ActivityEntry[]): Promise<ActivityRow[]> {
-    const unreadable = (e: ActivityEntry) => e.decodeError !== undefined;
-    await Promise.all(entries.filter((e) => !unreadable(e) && !e.erased && e.actor != null).map((e) => this.#name(e.actor!)));
+  /** Only the fields drawn are copied: whatever else an entry carries goes no further. */
+  #rowsOf(entries: ActivityEntry[]): ActivityRow[] {
     return entries.map((e) => {
-      const kind = unreadable(e) ? 'unreadable' : e.erased ? 'erased' : 'event';
-      const who = kind === 'event' && e.actor != null ? (this.#names.get(keyOf(e.actor)) ?? null) : null;
-      return { id: e.id, type: e.type, occurredAt: e.occurredAt, who, kind };
+      const kind = e.unreadable ? 'unreadable' : e.erased ? 'erased' : 'event';
+      const who = kind === 'event' && typeof e.who === 'string' && e.who.trim() !== '' ? e.who.trim() : null;
+      return { id: String(e.id), type: String(e.type), occurredAt: String(e.occurredAt), who, kind };
     });
-  }
-
-  #name(actor: ActivityActor): Promise<void> {
-    const key = keyOf(actor);
-    let asking = this.#asking.get(key);
-    if (!asking) {
-      asking = (async () => {
-        let name: string | null = null;
-        try {
-          const said = await this.source.resolveActor?.(actor);
-          if (typeof said === 'string' && said.trim() !== '') name = said.trim();
-        } catch {
-          // No name.
-        }
-        this.#names.set(key, name);
-      })();
-      this.#asking.set(key, asking);
-    }
-    return asking;
   }
 }

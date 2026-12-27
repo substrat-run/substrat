@@ -589,33 +589,49 @@ activity.heading = 'Activity';
 activity.types = { 'contract.signed': 'signed the contract', 'contract.renewed': 'renewed the contract' };
 activity.source = {
   load: ({ cursor }) => api.get(`/api/contracts/${id}/activity`, { cursor }), // { entries, nextCursor }
-  resolveActor: (actor) => (typeof actor === 'string' ? people.get(actor)?.name : actor.system ? 'The scheduler' : undefined),
 };
 ```
 
-The app's operation checks its own key first, then reads:
+An entry is `{ id, type, occurredAt, who? }`, and `who` is the words to show. The app's operation decides
+it per caller, on the server: one check for the record, one more, once per call, for whether this
+person may see who did what, and each entry mapped explicitly to those fields:
 
 ```ts
+// The operation decides per caller, on the server: one check for the record, one more (once per
+// call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
+// fields the element draws. The output schema has no actor, so a slip is stripped by the host's parse.
+// `readHistory`'s payload, authorization chain and impersonation are not for this element either:
+// what a person may learn from them is a disclosure decision, made here.
 'contract/activity': async (ctx, input) => {
-  assertAllowed(await ctx.check('contract:read', { entityType: 'contract', entityId: input.contractId }));
-  const page = await readTimeline(ctx, { entityType: 'contract', entityId: input.contractId }, input);
-  return { entries: page.entries, nextCursor: page.nextCursor };
+  const record = { entityType: 'contract', entityId: input.contractId };
+  assertAllowed(await ctx.check('contract:read', record));
+  const mayNameActors = (await ctx.check('contract:read-actors', record)).allowed;
+  const page = await readTimeline(ctx, record, input);
+  return {
+    entries: page.entries.map((e) => ({
+      id: e.id,
+      type: e.type,
+      occurredAt: e.occurredAt,
+      who: mayNameActors ? displayNameOf(ctx, e.actor) : null, // the words to show, or null
+    })),
+    nextCursor: page.nextCursor,
+  };
 },
 ```
+
+Leaving the actor out on the page is not enough: an id the browser was sent is told to anyone who
+opens the network tab, and is a stable identifier that can be matched across records and routes. So the
+element has no actor in its types, and the operation's output schema has none either.
 
 `readHistory` also returns each event's payload, its authorization chain and any impersonation. What a
 person may learn from those is a disclosure decision, and this element does not draw them: the app
 puts what it chooses into a type's label.
 
-- **Who.** A name reaches the screen only through `resolveActor`. An entry with no actor, and an actor
-  `resolveActor` has no name for (or whose call fails), read the same, "Someone"; no actor and no id is in
-  the DOM, a title, an aria text or an event. To let a person see a record but not who did what, leave the
-  actor out of the entries the operation returns, behind its own check. A system or connection actor is
-  named only if `resolveActor` returns a word for it.
+- **Who.** `who` is drawn as text. An entry without one reads "Someone". Anything else an entry
+  carries is ignored: it never enters the element's state, the DOM or an event.
 - **What.** `types` gives each event type its words. A type with none reads "made a change", never the
   raw type.
-- **Erased and unreadable entries** (`erased: true`, or the kernel's `decodeError`) are told as that, with
-  no actor and none of the error text.
+- **Erased and unreadable entries** (`erased: true`, `unreadable: true`) are told as that, with no `who`.
 - **A 403 is a wall, not an empty list**; a failed read says so with a retry, and a failed later page keeps
   the rows. Earlier pages come with "Show earlier" by `nextCursor`; an answer to an older read never
   overwrites a newer one.

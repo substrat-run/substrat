@@ -25,30 +25,26 @@ async function shown(source: Partial<ActivitySource>, props: Partial<SubActivity
 }
 
 describe('what is drawn', () => {
-  const entries = [
-    entry('1', { actor: 'principal-ulid-1' }),
-    entry('2', { actor: 'principal-ulid-2', type: 'contract.mystery' }),
-    entry('3', { actor: { system: 'sweeper' }, type: 'contract.signed' }),
+  const entries: ActivityEntry[] = [
+    entry('1', { who: 'Ada' }),
+    entry('2', { type: 'contract.mystery' }),
+    { ...entry('3', { who: 'Bo' }), actor: 'principal-ulid-3' } as ActivityEntry,
     entry('4', { erased: true }),
   ];
 
-  it('names only through resolveActor, labels a type through the app, and never shows a raw type or an id', async () => {
-    const el = await shown(
-      { load: async () => ({ entries, nextCursor: null }), resolveActor: (a) => (a === 'principal-ulid-1' ? 'Ada' : undefined) },
-      { types: { 'contract.signed': 'signed the contract' } },
-    );
+  it('draws the words it is given, labels a type through the app, and never shows a raw type or an actor', async () => {
+    const el = await shown({ load: async () => ({ entries, nextCursor: null }) }, { types: { 'contract.signed': 'signed the contract' } });
     const text = el.shadowRoot!.querySelector('ol')!.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('Ada signed the contract');
     expect(text).toContain('Someone made a change');
-    expect(text).toContain('Someone signed the contract');
+    expect(text).toContain('Bo signed the contract');
     expect(text).toContain('This entry was erased.');
-    const html = el.shadowRoot!.innerHTML;
-    expect(html).not.toMatch(/principal-ulid|sweeper|contract\.mystery/);
+    expect(el.shadowRoot!.innerHTML).not.toMatch(/principal-ulid|contract\.mystery/);
     expect(el.shadowRoot!.querySelector('[title]')).toBeNull();
   });
 
   it('draws a name as text, never as markup', async () => {
-    const el = await shown({ load: async () => ({ entries: [entry('1', { actor: 'p' })], nextCursor: null }), resolveActor: () => '<img src=x onerror=alert(1)>' });
+    const el = await shown({ load: async () => ({ entries: [entry('1', { who: '<img src=x onerror=alert(1)>' })], nextCursor: null }) });
     expect(el.shadowRoot!.querySelector('img')).toBeNull();
     expect(el.shadowRoot!.querySelector('strong')!.textContent).toBe('<img src=x onerror=alert(1)>');
   });

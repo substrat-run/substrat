@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ActivityModel, type ActivityActor, type ActivityEntry, type ActivityPage, type ActivitySource } from '../src/activity-model.js';
+import { ActivityModel, type ActivityEntry, type ActivityPage, type ActivitySource } from '../src/activity-model.js';
 
 const entry = (id: string, extra: Partial<ActivityEntry> = {}): ActivityEntry => ({ id, type: 'x.did', occurredAt: '2026-12-01T10:00:00.000Z', ...extra });
 
@@ -12,44 +12,24 @@ class Refusal extends Error {
 const model = (source: ActivitySource) => new ActivityModel(source, () => undefined);
 
 describe('who an entry is drawn as having done it', () => {
-  it('names a principal, a system and a connection only when resolveActor has a word for it', async () => {
-    const asked: ActivityActor[] = [];
-    const m = model({
-      load: async () => ({ entries: [entry('1', { actor: 'p1' }), entry('2', { actor: { system: 'sweeper' } }), entry('3', { actor: { connection: 'c1' } }), entry('4', { actor: 'p2' })], nextCursor: null }),
-      resolveActor: (a) => (asked.push(a), typeof a === 'string' ? (a === 'p1' ? 'Ada' : undefined) : 'system' in a ? 'The scheduler' : null),
-    });
+  it('draws the words the app sent, and nobody when it sent none or only blanks', async () => {
+    const m = model({ load: async () => ({ entries: [entry('1', { who: 'Ada' }), entry('2'), entry('3', { who: null }), entry('4', { who: '  ' }), entry('5', { who: ' Bo ' })], nextCursor: null }) });
     await m.load();
-    expect(m.state.rows.map((r) => r.who)).toEqual(['Ada', 'The scheduler', null, null]);
+    expect(m.state.rows.map((r) => r.who)).toEqual(['Ada', null, null, null, 'Bo']);
   });
 
-  it('draws a missing actor, an unnamed one and a failing resolver the same, with no actor in the state', async () => {
-    const m = model({
-      load: async () => ({ entries: [entry('1'), entry('2', { actor: null }), entry('3', { actor: 'p-secret' }), entry('4', { actor: 'p-boom' })], nextCursor: null }),
-      resolveActor: (a) => (a === 'p-boom' ? Promise.reject(new Error('x')) : ' '),
-    });
+  it('copies only the fields it draws: an actor or anything else an entry carries goes no further', async () => {
+    const extra = { actor: 'principal-ulid-1', authorization: [{ key: 'k' }], payload: { secret: 1 } };
+    const m = model({ load: async () => ({ entries: [{ ...entry('1', { who: 'Ada' }), ...extra } as ActivityEntry], nextCursor: null }) });
     await m.load();
-    expect(m.state.rows.map((r) => r.who)).toEqual([null, null, null, null]);
-    expect(JSON.stringify(m.state)).not.toMatch(/p-secret|p-boom/);
+    expect(Object.keys(m.state.rows[0]!).sort()).toEqual(['id', 'kind', 'occurredAt', 'type', 'who']);
+    expect(JSON.stringify(m.state)).not.toMatch(/principal-ulid|secret|authorization/);
   });
 
-  it('asks once per actor, and with no resolveActor names nobody', async () => {
-    let calls = 0;
-    const m = model({ load: async () => ({ entries: [entry('1', { actor: 'p1' }), entry('2', { actor: 'p1' })], nextCursor: null }), resolveActor: () => (calls++, 'Ada') });
-    await m.load();
-    expect(calls).toBe(1);
-    const bare = model({ load: async () => ({ entries: [entry('1', { actor: 'p1' })], nextCursor: null }) });
-    await bare.load();
-    expect(bare.state.rows[0]!.who).toBeNull();
-  });
-
-  it('tells an erased entry and an unreadable one as such, and names no actor for either', async () => {
-    const m = model({
-      load: async () => ({ entries: [entry('1', { erased: true, actor: 'p1' }), entry('2', { decodeError: 'bad json', actor: { system: 'undecodable' } })], nextCursor: null }),
-      resolveActor: () => 'Ada',
-    });
+  it('tells an erased entry and an unreadable one as such, with no name', async () => {
+    const m = model({ load: async () => ({ entries: [entry('1', { erased: true, who: 'Ada' }), entry('2', { unreadable: true, who: 'Ada' })], nextCursor: null }) });
     await m.load();
     expect(m.state.rows).toMatchObject([{ kind: 'erased', who: null }, { kind: 'unreadable', who: null }]);
-    expect(JSON.stringify(m.state)).not.toContain('bad json');
   });
 });
 
