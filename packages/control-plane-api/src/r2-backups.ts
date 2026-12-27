@@ -134,6 +134,17 @@ const backupEntry = z.discriminatedUnion('kind', [
 /** Byte length, not string length: a size is the stored object's, and non-ASCII would under-report. */
 const byteLength = (body: string): number => new TextEncoder().encode(body).length;
 
+/** The names a listing's metadata carries, when it carries any and they parse. */
+function unreadableOf(raw: string | undefined): { unreadableIndexes?: string[] } {
+  if (!raw) return {};
+  try {
+    const names: unknown = JSON.parse(raw);
+    return Array.isArray(names) && names.every((n) => typeof n === 'string' && n.length > 0) && names.length > 0 ? { unreadableIndexes: names.slice(0, 10) } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
 
@@ -214,7 +225,8 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           }
           const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) });
           size += byteLength(body);
-          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
+          const leftOut = (header.unreadableIndexes ?? []).map((u) => u.name).slice(0, 10);
+          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(leftOut.length ? { unreadableIndexes: leftOut } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
           await fileEnd();
           await r2.put(backupKey(tenantId, scopeId, capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -228,6 +240,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size: String(size),
               ...(vertical ? { vertical } : {}),
               ...(expiresAt ? { expiresAt } : {}),
+              ...(leftOut.length ? { unreadable: JSON.stringify(leftOut) } : {}),
               ...(erasureEpoch !== undefined ? { erasureEpoch: String(erasureEpoch) } : {}),
             },
           });
@@ -261,6 +274,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
             ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+            ...unreadableOf(meta.unreadable),
             ...(meta.erasureEpoch !== undefined && /^\d+$/.test(meta.erasureEpoch) ? { erasureEpoch: Number(meta.erasureEpoch) } : {}),
           });
         }
