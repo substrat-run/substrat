@@ -298,6 +298,30 @@ describe('a subject erasure the platform owes (#37)', () => {
     }
   });
 
+  it('settles one owed at a reaped scope whose storage a reap stranded with a reason saying so, and staff list the copy (#5537)', async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const ref = 'old-script-before-delete';
+    const move = ulid();
+    db.prepare(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`).run(scoped);
+    db.prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')").run(t, scoped, ref, move);
+    try {
+      expect(await pass(subject)).toMatchObject({ settled: 1 });
+      const tries = (await host.admin.auditLog(staff, { tenantId: t, action: 'subjectShredOwed' }))
+        .map((e) => e.after as { subjectId?: string; outcome?: string; reason?: string })
+        .filter((a) => a.subjectId === subject && a.outcome === 'refused');
+      expect(tries.map((a) => a.reason)).toEqual([expect.stringContaining('recorded as stranded; no erasure can reach it')]);
+      const listed = (await (await app.request('/scope-copies/stranded', { headers: auth })).json()) as { copies: unknown[]; truncated: boolean };
+      expect(listed).toEqual({ copies: [{ tenantId: t, scopeId: scoped, scriptRef: ref, moveId: move }], truncated: false });
+    } finally {
+      db.prepare('DELETE FROM scope_script_copies WHERE move_id = ?').run(move);
+      db.prepare(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`).run(scoped);
+      db.close();
+    }
+  });
+
   it('answers unknown, not none, once the directory was restored from a copy older than the erasure', async () => {
     deployment.state = 'reachable';
     const subject = dataSubjectId.parse(ulid());

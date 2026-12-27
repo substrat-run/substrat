@@ -1,5 +1,5 @@
 import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Vertical } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeScriptCopy, ScriptHoldScope } from '@substrat-run/kernel';
+import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy, type ScriptHoldScope } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
 
@@ -97,7 +97,8 @@ export function deletedAppScriptDeleteRefusal(input: DeletedAppScriptHolds & { r
   if (own) return `${kept}: the scope ${own.id} is ${own.status}`;
   const served = input.scopes.find((s) => s.servingRef === ref && s.status !== 'reaped');
   if (served) return `${kept}: the scope ${served.id} (${served.status}) is served from it`;
-  const copy = input.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
+  // A stranded entry (#5537) is no live copy: deleting the script is how it ends.
+  const copy = input.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is on it`;
   const status = new Map(input.scopes.map((s) => [`${s.tenantId}/${s.id}`, s.status]));
   const live = input.copies.find((c) => c.scriptRef === ref && status.get(`${c.tenantId}/${c.scopeId}`) !== 'reaped');

@@ -1,6 +1,6 @@
 import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -323,7 +323,8 @@ export async function drainScopeScriptCopies(
 ): Promise<{ storageStranded: boolean }> {
   const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
-  const refs = new Set(copies.filter((c) => c.state !== 'done').map((c) => c.scriptRef));
+  // A stranded entry (#5537) is not asked again: its script predates the delete, and its row stays as it is.
+  const refs = new Set(copies.filter((c) => isLiveCopyState(c.state)).map((c) => c.scriptRef));
   if (current) refs.add(current);
   let storageStranded = false;
   for (const ref of refs) {
@@ -338,7 +339,7 @@ export async function drainScopeScriptCopies(
     }
   }
   for (const copy of copies) {
-    if (copy.state !== 'done') {
+    if (isLiveCopyState(copy.state)) {
       await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
     }
   }
