@@ -491,6 +491,77 @@ bar.addEventListener('sub-filter-change', (e) => {
 - `FilterBarModel`, `filtersWith`, `searchableIn` and `searchingIn` (`/filter-bar-model`) are its logic
   with no DOM, and the table's model uses the same ones.
 
+## `<sub-attachments>`
+
+One record's files: the list, an upload, a preview for the kinds that are safe to preview, and a
+remove. The platform ships a door for reading and deleting a file and an upload link for putting one
+in, and no list route and no upload route of its own; the app's list route and mint operation are the
+app's code. So the element takes four functions and draws what they answer.
+
+Import `@substrat-run/elements/attachments`. It is not exported from the package root and nothing in
+the root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone
+is 201.4 KiB minified (49.1 KiB gzipped), Web Awesome's button, callout and skeleton included.
+
+```js
+const files = document.querySelector('sub-attachments');
+files.heading = 'Files';
+files.canWrite = me.can('contract:write'); // hides the control, see below
+files.canRemove = me.can('contract:write');
+files.source = {
+  list: () => api.get(`/api/contracts/${id}/files`), // [{ id, filename, contentType, size }]
+  mintUpload: (file) => api.post('/api/contracts/upload-link', { contractId: id, filename: file.name }), // { url }
+  // remove and openUrl are optional: absent, a file opens at, and is removed through,
+  // `/api/attachments/:id` (`base`), which an app opts into with `attachments: true`.
+};
+files.addEventListener('sub-attachment-uploaded', (e) => toast(`${e.detail.name} uploaded`));
+```
+
+The two app-side halves, in the app:
+
+```ts
+// A list route: the file records, read as the signed-in person.
+app.get('/api/contracts/:id/files', async (c) => {
+  const files = await (await door.attachments(c)).list({ entityType: 'contract', entityId: c.req.param('id') });
+  return c.json(files.map(({ id, filename, contentType, size }) => ({ id, filename, contentType, size })));
+});
+
+// A mint operation. It checks its own key first; the target declares `uploadLinks`.
+'contract/upload-link': async (ctx, input) => {
+  assertAllowed(await ctx.check('contract:write', { entityType: 'contract', entityId: input.contractId }));
+  const link = await ctx.attachments.mintUploadUrl({ entity: { entityType: 'contract', entityId: input.contractId }, filename: input.filename });
+  return { url: `${PUBLIC_ORIGIN}${link.path}` };
+},
+```
+
+- **Hiding a control is a courtesy; the server decides.** `can-write` and `can-remove` only keep a person
+  from being offered what they would be refused. The read, the mint and the delete are each checked
+  again on the server as the signed-in person, and a refusal is shown as such (a 403 on the list is a
+  wall, not an empty list; a refused upload says so on that file).
+- **An upload is one file, whole, to a link minted just before it.** The element asks `mintUpload` for
+  each file right before sending it, then sends the file to the link with no credentials and no referrer,
+  carrying an `Idempotency-Key`. A link that has expired (410) is minted once more; a second 410 says the
+  upload could not be completed. A lost network keeps the same link and key for the retry. The link is
+  a secret: it is not in the DOM, an attribute, an event, a log line or an error text, and it is never
+  held longer than the one upload and its retry.
+- **Each way an upload ends has its own words**: too large (413), not an accepted kind (415), the link
+  expired (410), not allowed (403), no connection, and a general failure. One failed file does not stop
+  the others; each line can be retried (except too-large and not-accepted, which a retry would not change)
+  or dismissed. `max-bytes` refuses a file over it before any link is minted.
+- **After an upload or a remove the list is read again**, and an answer to an older read never
+  overwrites a newer one. A remove that finds the file already gone (404) reads again and says it changed.
+- **What is previewed.** Only a file whose *stored* content type is exactly one of a fixed list: PNG,
+  JPEG, GIF, WebP and AVIF images, and common audio and video types. An unknown, empty or parameterised
+  type is a name, size and download link; SVG, HTML and PDF are never previewed. The type is the stored
+  record's, not the file name's. The server normalises it on the way in (the request's type, else the
+  extension, else the bytes) and checks the bytes only for PDF, PNG, JPEG and GIF; any other type on the
+  allowlist is stored as the uploader claimed it. That is why a preview is a plain `<img>`, `<audio>` or
+  `<video>`, which run nothing, over a route that answers every file as an attachment with `nosniff` and a
+  sandboxing content-security-policy. Images load lazily at a set size; audio and video load nothing until played.
+- **File names are text.** A name is drawn as text and never as markup, and a link is drawn only for an
+  address the shared link rule admits.
+- **Words.** `labels` (a partial `AttachmentsLabels`) or `registerAttachmentsLabels('sv', {…})`.
+- `AttachmentsModel`, `previewOf`, `formatBytes` (`/attachments-model`) are its logic with no DOM.
+
 ## `<sub-kanban>`
 
 <ElementDemo name="kanban" />
@@ -743,6 +814,8 @@ import '@substrat-run/elements/user-menu';
 | `/filter-bar-model` | `FilterBarModel` and the query helpers behind the table's views, filters and search, with no element |
 | `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
+| `/attachments` | `<sub-attachments>` |
+| `/attachments-model` | `AttachmentsModel`, the upload queue and the preview list behind it, with no element |
 | `/date-input` | `<sub-date-input>` |
 | `/date-input-model` | The date input's calendar and date-reading helpers, with no element |
 | `/reference-picker` | `<sub-reference-picker>` |

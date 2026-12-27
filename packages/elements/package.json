@@ -33,6 +33,14 @@
       "types": "./dist/user-menu.d.ts",
       "default": "./dist/user-menu.js"
     },
+    "./attachments": {
+      "types": "./dist/attachments.d.ts",
+      "default": "./dist/attachments.js"
+    },
+    "./attachments-model": {
+      "types": "./dist/attachments-model.d.ts",
+      "default": "./dist/attachments-model.js"
+    },
     "./auth-gate": {
       "types": "./dist/auth-gate.d.ts",
       "default": "./dist/auth-gate.js"

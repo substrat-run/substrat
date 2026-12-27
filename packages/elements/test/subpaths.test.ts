@@ -8,12 +8,14 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['assistant', 'attachments', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'filter-bar', 'kanban', 'reference-picker', 'user-menu'];
 
 /** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
   './assistant': ['assistant'],
   './assistant-model': [],
+  './attachments': ['attachments'],
+  './attachments-model': [],
   './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
@@ -108,5 +110,10 @@ describe('subpaths', () => {
 
   it('keeps the filter bar off the root: only /filter-bar and /filter-bar-model carry it, and the table carries it', () => {
     expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('filter-bar'))).toEqual([]);
+  });
+
+  it('keeps the attachments panel off the root, and its model to the one address rule', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('attachments'))).toEqual([]);
+    expect([...reach('attachments-model')].sort()).toEqual(['attachments-model', 'internal/safe-href']);
   });
 });
