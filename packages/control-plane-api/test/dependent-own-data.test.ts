@@ -8,11 +8,14 @@ import { erasureMod } from '@substrat-run/contract-tests';
 import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
+  erasureRemainderNotes,
   PEOPLE_TTL_SECONDS,
   principalId,
   platformActorId,
   scopeId,
+  shredStatusNoteOf,
   tenantId,
+  type ErasureRemainder,
   type ScopeId,
   type SubjectShredReceipt,
   type SubjectShredStatus,
@@ -22,12 +25,24 @@ import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePerson
 describe("a dependent's own data on the receipt (K-63)", () => {
   it("is 'erased' only where the version declares an erasure, and 'nothing-declared' where it declares none", () => {
     const counts = { eventsRedacted: 2, keyDestroyed: true };
-    expect(ownDataOfReceipt({ ...counts, verticalRows: [], hookRows: [] })).toEqual({ outcome: 'nothing-declared', ...counts });
+    const note = expect.any(String);
+    expect(ownDataOfReceipt({ ...counts, verticalRows: [], hookRows: [] })).toEqual({ outcome: 'nothing-declared', ...counts, note });
     // A declaring entity that held nothing of theirs is still a declaration that was looked at.
     expect(ownDataOfReceipt({ ...counts, verticalRows: [{ module: 'm', entityType: 'note', mode: 'blank', rows: 0 }], hookRows: [] }))
-      .toEqual({ outcome: 'erased', ...counts, rowsErased: 0 });
+      .toEqual({ outcome: 'erased', ...counts, rowsErased: 0, note });
     expect(ownDataOfReceipt({ ...counts, verticalRows: [{ module: 'm', entityType: 'note', mode: 'delete', rows: 2 }], hookRows: [{ module: 'm', rows: 1 }] }))
-      .toEqual({ outcome: 'erased', ...counts, rowsErased: 3 });
+      .toEqual({ outcome: 'erased', ...counts, rowsErased: 3, note });
+  });
+
+  // A line that reads done says what the app's scope kept, in the words the master's status uses beside `done`.
+  it('carries the note of its own receipt: pointed at remainingNotes when it has them, and saying the file events were not counted when it has no remainder', () => {
+    const base = { eventsRedacted: 1, keyDestroyed: true, verticalRows: [{ module: 'm', entityType: 'note', mode: 'blank' as const, rows: 1 }], hookRows: [] };
+    const remaining: ErasureRemainder = { attachmentsOnReached: [], notCounted: [], uploaded: { total: 0, outsideReached: 0 }, keptText: [], attachmentEvents: 0 };
+    const counted = ownDataOfReceipt({ ...base, remaining, remainingNotes: erasureRemainderNotes(remaining) });
+    expect(counted).toEqual({ outcome: 'erased', eventsRedacted: 1, rowsErased: 1, keyDestroyed: true, note: shredStatusNoteOf({ remaining, remainingNotes: erasureRemainderNotes(remaining) }) });
+    expect(counted.outcome === 'erased' && counted.note).toMatch(/Some records are kept.*: see the receipt's remainingNotes\.$/);
+    const uncounted = ownDataOfReceipt({ ...base, verticalRows: [], hookRows: [] });
+    expect(uncounted.outcome === 'nothing-declared' && uncounted.note).toMatch(/Some records are kept, .*\. The file events the erasure keeps were not counted: /);
   });
 });
 
@@ -173,6 +188,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const done = await status(subject);
     expect(done).toMatchObject({ state: 'done' });
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
+    // The dependent's line says what its scope kept, as the master's status does beside `done`.
+    expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
   });
 
   it("leaves a dependent's own data owed while its door has not answered, and the pass asks the door first", async () => {

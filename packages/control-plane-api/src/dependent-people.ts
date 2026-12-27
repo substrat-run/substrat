@@ -9,7 +9,7 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -242,12 +242,16 @@ export function ownDataWaitReason(doorError: string): string {
  * declares no erasure of its own (no entity naming the person, no hook), so a receipt never says `erased` for rows
  * nobody looked at: the payloads, the key and the tombstone are still counted.
  */
-export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed'>): DependentOwnData {
+export function ownDataOfReceipt(
+  receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed' | 'remaining' | 'remainingNotes'>,
+): DependentOwnData {
+  // The words the master's status carries beside `done`, over the app's own receipt: a line that reads done says what was kept.
+  const note = shredStatusNoteOf(receipt);
   if (receipt.verticalRows.length === 0 && receipt.hookRows.length === 0) {
-    return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed };
+    return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed, note };
   }
   const rowsErased = [...receipt.verticalRows, ...receipt.hookRows].reduce((n, r) => n + r.rows, 0);
-  return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed };
+  return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed, note };
 }
 
 /**
