@@ -237,6 +237,8 @@ async function signedIn(at: { t: string; s: string }, sub: string, seated = true
   });
   expect(callback.status, await callback.clone().text()).toBe(seated ? 302 : 403);
   if (!seated) expect(await callback.clone().text()).toContain('No access with this account');
+  // The page carries the same session the redirect did, so what follows is asked as this person.
+  expect(cookies(callback)).toMatch(/(^|; )sb_session=./);
   return cookies(callback);
 }
 

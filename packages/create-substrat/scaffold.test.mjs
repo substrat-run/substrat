@@ -76,6 +76,28 @@ test('--template blank writes the app with no sample and no engine, named for th
   }
 });
 
+// A sign-in that seats nobody ends on the door's own no-access page, unless the door module opts out
+// with `noAccessPage: false`; and `/api/me` tells signed out from signed in without access (`unbound`).
+// Every template ships both, so a new app of either kind shows a person with no seat who they are.
+test('every template scaffolds an app whose door shows a sign-in with no seat, and tells it apart in /api/me', () => {
+  for (const template of Object.keys(TEMPLATES)) {
+    const { parent, project, run } = scaffold((p) => [p, '--template', template]);
+    try {
+      assert.equal(run.status, 0, run.stderr);
+      const door = readFileSync(join(project, 'src', 'door.ts'), 'utf8');
+      assert.match(door, /unbound: true/, template);
+      assert.doesNotMatch(door, /^\s*noAccessPage\s*:/m, template); // an option line, not the comment that explains it
+      assert.equal(JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).substrat.entry.door, 'src/door.ts', template);
+      const entry = readFileSync(join(project, 'src', 'worker.generated.ts'), 'utf8');
+      assert.match(entry, /import \{ DOOR \} from '\.\/door\.js';/, template);
+      assert.match(entry, /workerDoor<Env>\(\{\n  \.\.\.\(DOOR satisfies EntryDoor\),/, template);
+      assert.doesNotMatch(entry, /noAccessPage/, template);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  }
+});
+
 test('a template or an option that does not exist is refused, and the default is the sample', () => {
   for (const argv of [(p) => [p, '--template', 'nope'], (p) => [p, '--template'], (p) => [p, '--tempalte', 'blank'], (p) => [p, 'second']]) {
     const { parent, project, run } = scaffold(argv);
