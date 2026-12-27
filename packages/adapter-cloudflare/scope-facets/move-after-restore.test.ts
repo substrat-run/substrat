@@ -5,7 +5,7 @@
  */
 import { expect, it } from 'vitest';
 import { runInDurableObject } from 'cloudflare:test';
-import { copyAndSeal, FACET_MOVE_CALL_HOLD_MAX_MS, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { copyAndSeal, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { bound } from './move-sides.js';
 import { count, e, existingScope, invoke, routed, side } from './move-fixture.js';
 
@@ -54,7 +54,7 @@ it.each([1, 2])('never lets the target revision fall while a load follows a sour
       return out;
     };
   }
-  await copyAndSeal({ scopeId: s, tenantId: t, from: busy, to, toClass: 'supervised', holdCallsMs: FACET_MOVE_CALL_HOLD_MAX_MS, attempts: 6 });
+  await copyAndSeal({ scopeId: s, tenantId: t, from: busy, to, toClass: 'supervised', holdCallsMs: 300, attempts: 6 });
   expect(writes).toBeGreaterThan(0);
   expect(seen.length).toBeGreaterThan(2);
   expect(seen).toEqual([...seen].sort((a, b) => a - b));
