@@ -1672,6 +1672,16 @@ const listMembersOp: OperationHandler<PagedInput, Page<DashboardMemberRow>> = as
   return mapPage(page, (row) => joinedAs(ctx, row));
 };
 
+/**
+ * #4315: whether the caller may manage integrations, for a read that shows some fields only to those who
+ * may. The second check is asked and not asserted, so a caller without the key is answered `false`, and
+ * nothing is refused or recorded as a denial.
+ */
+const mayManageIntegrationsOp: OperationHandler<undefined, boolean> = async (ctx) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.read));
+  return (await ctx.check(DASHBOARD_PERM.manageIntegrations)).allowed;
+};
+
 /** The caller's role without paging through the roster displayed on the Team page. */
 const myRoleOp: OperationHandler<undefined, string | null> = async (ctx) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.read));
@@ -2627,6 +2637,11 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.read,
     output: z.string().nullable(),
   },
+  'dashboard/may-manage-integrations': {
+    summary: 'Whether the caller may manage integrations, asked without refusing',
+    permission: DASHBOARD_PERM.read,
+    output: z.boolean(),
+  },
   'dashboard/remove-member': {
     summary: 'Remove a member from the team',
     permission: DASHBOARD_PERM.manageMembers,
@@ -2745,6 +2760,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/revoke-invite': revokeInviteOp,
     'dashboard/list-members': listMembersOp,
     'dashboard/my-role': myRoleOp,
+    'dashboard/may-manage-integrations': mayManageIntegrationsOp,
     'dashboard/remove-member': removeMemberOp,
     'dashboard/leave-self': leaveSelfOp,
     'dashboard/delete-team': deleteTeamOp,

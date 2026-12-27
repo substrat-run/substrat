@@ -18,7 +18,7 @@ import {
   type FacetMoveSide,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
-import { batchStaged, bound, lastPageStaged, loadStep, type MoveCall } from './move-sides.js';
+import { roundApplied, bound, lastPageStaged, loadStep, type MoveCall } from './move-sides.js';
 import { type FixtureEnv } from './fixture/worker.js';
 
 export const e = env as unknown as FixtureEnv;
@@ -201,11 +201,11 @@ export async function rollbackPausedMidLoad(t: TenantId, s: ScopeId, fence: numb
 export const rollbackCrashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
   ['after the last page is staged, before it is recorded', lastPageStaged, false],
   ['after the last page is staged and recorded', lastPageStaged, true],
-  ['after the final change batch, recorded', batchStaged(true), true],
   ['after the load begins, before it is recorded', loadStep(1), false],
   ['after the load begins, recorded', loadStep(1), true],
   ['after a piece of rows, before it is recorded', loadStep(2), false],
   ['after a piece of rows, recorded', loadStep(2), true],
+  ['after a round of changes that catches up, recorded', roundApplied(true), true],
   ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
   ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
   ["after the object form takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],

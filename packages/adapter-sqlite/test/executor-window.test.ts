@@ -115,3 +115,17 @@ it('a restore drops the stamps, so the next drain walks what it brought', async 
   await host.drainDue(t1, s1);
   expect(delivered).toEqual([old]);
 });
+
+it('a mark written while the clock ran ahead does not hide an event minted after it stepped back', async () => {
+  const start = clock.now();
+  await emit();
+  await host.drainDue(t1, s1); // walks everything, stamps
+  clock.advance(5 * HOUR);
+  await host.drainDue(t1, s1); // moves the mark to about four hours on
+  clock.set(new Date(Date.parse(start) + HOUR));
+  const lost = await emit();
+  unjournal(lost);
+  delivered = [];
+  await host.drainDue(t1, s1);
+  expect(delivered).toEqual([lost]);
+});

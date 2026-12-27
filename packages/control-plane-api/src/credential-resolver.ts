@@ -184,7 +184,10 @@ async function openStored(deps: CredentialResolverDeps, tenantId: TenantId, vert
 }
 
 /** Answer one reference for one caller. Never throws for a refusal; a read that fails throws, and the fence answers it as no answer. */
-export async function resolveInjectedCredential(deps: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
+export async function resolveInjectedCredential(given: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
+  // A scope caller's record is read once per resolve: the caller's check and the target's are of the
+  // same record, read for this fetch. Nothing is kept across resolves.
+  const deps: CredentialResolverDeps = { ...given, reads: scopeReadOnce(given.reads) };
   const caller = credentialResolutionCaller.safeParse(rawCaller);
   if (!caller.success) return refuse(400, 'the caller is not one the router sets on a dispatch: { vertical, tenantId } and a scopeId, a connectionId or a sealed candidate');
   const asking: CredentialResolutionCaller = caller.data;
@@ -310,4 +313,21 @@ async function resolveForOutsideConnector(
   const answer = credentialResolution.safeParse({ ok: true, value, binding: { hosts: declared.sentTo }, scheme: declared.injectAs });
   if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent in a header`);
   return answer.data;
+}
+
+/** `reads` with each scope's record read at most once: for one resolve, so a later fetch reads it again. */
+function scopeReadOnce(reads: VerticalConnectorReads): VerticalConnectorReads {
+  const read = new Map<string, ReturnType<VerticalConnectorReads['scope']>>();
+  return {
+    ...reads,
+    scope: (tenantId, scopeId) => {
+      const key = `${tenantId}/${scopeId}`;
+      let record = read.get(key);
+      if (!record) {
+        record = reads.scope(tenantId, scopeId);
+        read.set(key, record);
+      }
+      return record;
+    },
+  };
 }

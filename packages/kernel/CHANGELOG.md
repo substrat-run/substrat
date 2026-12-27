@@ -1,5 +1,28 @@
 # @substrat-run/kernel
 
+## 0.304.0
+
+### Minor Changes
+
+- e963f85: An archive retention window of `0` days reads as no window, in the sweep and in the directory that arms the reap alike (`scopeRetentionDays`), as the sweep takes no copy.
+
+  A retention window now reads only whole decimal digits within what a date holds (`retentionWindowDays`): `0x1e`, `1e1`, `+5`, `1.0` and a value past ten thousand years are no window, for the archive, tenant, backup and access-log windows alike. `0` keeps its meaning for the tenant, backup and access-log windows.
+
+### Patch Changes
+
+- 59c46c2: The event explorer's window (`facetEvents` with `since`) bounds the outbox key from its start as well as the time, so a type's window seeks `(type, id)` instead of walking every event of the type. Its end bounds the time alone, so an event whose id ran ahead of its time is still counted.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- 59c46c2: Business volumes (`readOperationSeries`) count an event whose id ran ahead of its time by more than a minute (a host clock stepped back, a scope loaded from one): the key range starts at the window and the window's end is judged by the event's time alone.
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+- ec31273: A scope that last passed its migration pass with nothing to apply and nothing to repair leaves a stamp, and a wake of the same script over the same journal, within the hour, reads neither the whole journal nor the whole schema catalogue. A changed migration or plan, a moved journal, a missing search index, another script having woken the scope since, or a stamp an hour old runs the whole pass as before; a script with no version id neither writes nor trusts one. The stamp is store-local, so a dump does not carry it. What a round trip through code that ignores the stamp can leave, such as older guard triggers, is repaired within the hour. The kernel exports `entityStateGuardVersion`.
+- Updated dependencies [761b652]
+- Updated dependencies [97be55e]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+  - @substrat-run/contracts@0.292.0
+
 ## 0.303.0
 
 ### Minor Changes

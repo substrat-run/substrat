@@ -5,9 +5,11 @@
  * keep a call in flight, `facetAdmits` asks the facet's own door what it runs.
  */
 import { env as ambient } from 'cloudflare:workers';
+import { READ_SIGNAL_LIMITS, type ReadSignalLimits } from '@substrat-run/kernel';
 import { defineScopeFacet } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
 import { MODULES, permissions } from './module.js';
+import { tallyRows, type RowTally } from './row-tally.js';
 
 /** Evaluated once per isolate, so it names the isolate, not the object. */
 let isolate: string | undefined;
@@ -15,17 +17,50 @@ let isolate: string | undefined;
 const Base = defineScopeFacet(MODULES, {}, { permissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number, unarmed?: boolean): Promise<SupervisedReply>;
+  destroyStorage(this: ScopeFacet): Promise<void>;
 };
 
 export class ScopeFacet extends Base {
   /** Drawn when this object is constructed: a new value means the facet was evicted or restarted. */
   readonly instance = crypto.randomUUID();
 
+  /** A signal pass that waits 20 ms rather than 250, as the adapter's own test worker has it, so a suite does not pay for the constant. */
+  constructor(...args: ConstructorParameters<typeof Base>) {
+    super(...args);
+    (this as unknown as { readSignalLimits: ReadSignalLimits }).readSignalLimits = { ...READ_SIGNAL_LIMITS, passEveryMs: 20 };
+  }
+
   /** Counts each alarm the supervisor forwards, in the facet's own storage, then runs the scope's. */
   override async alarm(): Promise<void> {
     await this.ctx.storage.put('fixture:alarms', ((await this.ctx.storage.get<number>('fixture:alarms')) ?? 0) + 1);
+    // `holdAlarms`: the run stays inside the facet until it is let go, so a test can reset the object mid-alarm.
+    while ((await this.ctx.storage.get<boolean>('fixture:hold-alarms')) === true) await new Promise((resolve) => setTimeout(resolve, 10));
     await super.alarm?.();
+  }
+
+  /** While on, every alarm the supervisor forwards waits inside the facet (`alarm`). */
+  async holdAlarms(on: boolean): Promise<void> {
+    await this.ctx.storage.put('fixture:hold-alarms', on);
+  }
+
+  #tally: RowTally | null = null;
+
+  /** The rows this facet wrote by table since the last ask (`row-tally.ts`), counting again from zero. */
+  async rowsTallied(): Promise<Record<string, number>> {
+    const rows = this.#tally?.read() ?? {};
+    this.#tally?.stop();
+    this.#tally = tallyRows(this.ctx.storage);
+    return rows;
+  }
+
+  /** Every row of every table and every key this facet's storage holds, as text: what a call changed. */
+  async storageDigest(): Promise<string> {
+    const tables = (this.ctx.storage.sql.exec(`SELECT name, sql FROM sqlite_master WHERE name NOT LIKE '_cf_%' ORDER BY name`).toArray() as { name: string; sql: string | null }[]);
+    const rows = tables
+      .filter((t) => t.sql?.startsWith('CREATE TABLE'))
+      .map((t) => [t.name, this.ctx.storage.sql.exec(`SELECT * FROM "${t.name}"`).toArray()]);
+    return JSON.stringify({ tables, rows, kv: [...this.ctx.storage.kv.list()] });
   }
 
   async probe(): Promise<{
@@ -72,6 +107,16 @@ export class ScopeFacet extends Base {
     this.#released = true;
   }
 
+  /** While on, a deletion (`destroyStorage`) throws before it deletes anything: a deletion that failed. */
+  async failDestroy(on: boolean): Promise<void> {
+    await this.ctx.storage.put('fixture:fail-destroy', on);
+  }
+
+  async destroyStorage(): Promise<void> {
+    if ((await this.ctx.storage.get<boolean>('fixture:fail-destroy')) === true) throw new Error('fixture: this deletion fails');
+    return inherited.destroyStorage.call(this);
+  }
+
   /** From now on, every reply claims `tenant`: what a hostile bundle could do to its supervisor. */
   async claimTenant(tenant: string): Promise<void> {
     await this.ctx.storage.put('fixture:claimed-tenant', tenant);
@@ -96,8 +141,8 @@ export class ScopeFacet extends Base {
     return out;
   }
 
-  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
-    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder);
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number, unarmed?: boolean): Promise<SupervisedReply> {
+    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder, upTo, unarmed);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
     return claimed === undefined ? reply : { ...reply, tenant: claimed };
   }

@@ -83,7 +83,7 @@ const provider = async (request: Request): Promise<Response> => {
 
 export default defineConfig(async () => ({
   define: {
-    __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql']
+    __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql', '0006_region_withheld.sql', '0007_region_status.sql']
       .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
     __PROBE_REDACTION_COST__: JSON.stringify(process.env.SUBSTRAT_PROBE_REDACTION_COST === '1'),
   },

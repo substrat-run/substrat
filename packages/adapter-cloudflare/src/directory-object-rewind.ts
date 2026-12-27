@@ -162,6 +162,9 @@ function refuse(why: string): never {
 /**
  * Judge the target, arm the restore, and schedule the abort that completes it. Refusals throw with
  * `DIRECTORY_OBJECT_REWIND_REFUSED` and arm nothing.
+ *
+ * #37: subject-key tombstones, erasure epochs and owed erasures are decided by the directory, not this object;
+ * this rewind holds them across it before any of those families moves here.
  */
 export async function rewindDirectoryObjectStorage(
   ctx: DurableObjectState,

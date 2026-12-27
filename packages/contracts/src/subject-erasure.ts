@@ -109,3 +109,152 @@ export const unreachedEntity = z.object({
   entityType: z.string().min(1),
 });
 export type UnreachedEntity = z.infer<typeof unreachedEntity>;
+
+/** How many kept text columns a remainder names per entity; the rest are counted in `more`. */
+export const KEPT_TEXT_NAMED = 10;
+
+/**
+ * The rule a kept text column is named by, in one sentence: a receipt's notes carry it beside the names.
+ * Shared by the kernel's count and the words, so the two cannot part.
+ */
+export const KEPT_TEXT_RULE =
+  'Kept text names every column of a record the erasure blanked except those it blanked, matched the person by or keys the record by, ' +
+  'those declared as a number, a boolean, a date or a time, and those whose name marks an id, a time or an actor (id, *_id, *_ids, *_at, *_by, *_on).';
+
+/**
+ * What an erasure left in the scope, counted before it wrote: the files on the records it reached,
+ * the files the person uploaded anywhere in the scope, and the text columns a `blank` erasure keeps
+ * on a record of theirs. Read by staff answering the request, so they can say what stays. Counts and
+ * column names only, never a value or an id.
+ *
+ * Absent on a receipt means not counted (an app deployed before the count existed, or a read its
+ * runtime refused), and `null` on a count means that count was not made; neither is ever a zero or an
+ * empty list. `remainingNotes` says each of them in words.
+ */
+export const erasureRemainder = z.object({
+  /**
+   * Files attached to the subject's records of each `blank` or `delete` entity, counted before the
+   * erasure wrote: on a `delete` entity they stay with no record left. `null`: not counted, because the
+   * entity has no single-column key a file can name. An entity whose records hold no file is left out.
+   */
+  attachmentsOnReached: z.array(z.object({
+    module: z.string().min(1),
+    entityType: z.string().min(1),
+    mode: subjectErasureMode.extract(['blank', 'delete']),
+    files: z.number().int().nonnegative().nullable(),
+  })),
+  /**
+   * The entities whose files and text this count does not look at, each named: a `custom` entity, which
+   * the module's hook erases in its own way, and an `unreached` one, which no erasure reaches.
+   */
+  notCounted: z.array(z.object({
+    module: z.string().min(1),
+    entityType: z.string().min(1),
+    mode: subjectErasureMode.extract(['custom', 'unreached']),
+  })),
+  /**
+   * Files uploaded under the subject's id anywhere in the scope. `outsideReached`: those of them on a
+   * record `attachmentsOnReached` does not count, so no file is counted twice; `null` when
+   * a reached entity's files could not be counted, so the split is unknown.
+   */
+  uploaded: z.object({
+    total: z.number().int().nonnegative(),
+    outsideReached: z.number().int().nonnegative().nullable(),
+  }),
+  /**
+   * For each `blank` entity holding a record of the subject's: the columns `KEPT_TEXT_RULE` keeps, by
+   * name, at most `KEPT_TEXT_NAMED`, with the number left unnamed (a name that is not a plain identifier
+   * is never named, only counted).
+   */
+  keptText: z.array(z.object({
+    module: z.string().min(1),
+    entityType: z.string().min(1),
+    columns: z.array(sqlName).max(KEPT_TEXT_NAMED),
+    more: z.number().int().nonnegative(),
+  })),
+});
+export type ErasureRemainder = z.infer<typeof erasureRemainder>;
+
+/**
+ * One remainder from the answers of every store a scope's erasure reached (its serving deployment and
+ * each copy in flight). They hold copies of the same records, so each count is the largest any of them
+ * reports, never a sum: a file is not counted twice. Absent when any answer carries none, or one that
+ * does not parse, since that store's remainder is then unknown.
+ */
+export function mergeErasureRemainders(answers: readonly { readonly remaining?: unknown }[]): ErasureRemainder | undefined {
+  if (answers.length === 0) return undefined;
+  const parsed: ErasureRemainder[] = [];
+  for (const answer of answers) {
+    const one = erasureRemainder.safeParse(answer.remaining);
+    if (!one.success) return undefined;
+    parsed.push(one.data);
+  }
+  if (parsed.length === 1) return parsed[0];
+  const key = (e: { module: string; entityType: string }) => `${e.module}\u0000${e.entityType}`;
+  const onReached = new Map<string, ErasureRemainder['attachmentsOnReached'][number]>();
+  const uncounted = new Map<string, ErasureRemainder['notCounted'][number]>();
+  const kept = new Map<string, ErasureRemainder['keptText'][number]>();
+  for (const one of parsed) {
+    for (const line of one.attachmentsOnReached) {
+      const was = onReached.get(key(line));
+      onReached.set(key(line), !was ? line : { ...line, files: was.files === null || line.files === null ? null : Math.max(was.files, line.files) });
+    }
+    for (const line of one.notCounted) if (!uncounted.has(key(line))) uncounted.set(key(line), line);
+    for (const line of one.keptText) if (!kept.has(key(line))) kept.set(key(line), line);
+  }
+  const outside = parsed.map((p) => p.uploaded.outsideReached);
+  return {
+    attachmentsOnReached: [...onReached.values()],
+    notCounted: [...uncounted.values()],
+    uploaded: {
+      total: Math.max(...parsed.map((p) => p.uploaded.total)),
+      outsideReached: outside.some((o) => o === null) ? null : Math.max(...(outside as number[])),
+    },
+    keptText: [...kept.values()],
+  };
+}
+
+const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
+export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
+  if (!remaining) {
+    return [
+      'Files and kept text were not counted: the app answered without a count, because it was deployed before the erasure counted ' +
+        'them or because a read the count needs failed. If the app is older, push it again and erase again to count them.',
+    ];
+  }
+  const notes: string[] = [];
+  for (const line of remaining.attachmentsOnReached) {
+    const where = line.mode === 'delete' ? `on the person's ${line.entityType} records, which the erasure deleted,` : `on the person's ${line.entityType} records`;
+    notes.push(line.files === null
+      ? `Files ${where} were not counted: that record has no single-column key a file can name.`
+      : `${files(line.files)} ${where} ${line.files === 1 ? 'was' : 'were'} kept.`);
+  }
+  const { total, outsideReached } = remaining.uploaded;
+  if (total > 0) {
+    notes.push(outsideReached === null
+      ? `${files(total)} uploaded under the person's id ${total === 1 ? 'is' : 'are'} kept in the scope; how many of them are on other records was not counted, since a record type above has files that could not be counted.`
+      : `${files(total)} uploaded under the person's id ${total === 1 ? 'is' : 'are'} kept in the scope, ${outsideReached} of them on records not counted above.`);
+  }
+  for (const line of remaining.keptText) {
+    const kept = line.columns.length > 0
+      ? `${line.columns.join(', ')}${line.more > 0 ? ` and ${line.more} more` : ''}`
+      : `${line.more} ${line.more === 1 ? 'column' : 'columns'}`;
+    notes.push(`Text kept on the person's ${line.entityType} records: ${kept}.`);
+  }
+  if (remaining.keptText.length > 0) notes.push(KEPT_TEXT_RULE);
+  if (notes.length === 0) notes.push('No file and no free-text column was found on the records the erasure blanked or deleted.');
+  for (const line of remaining.notCounted) {
+    notes.push(line.mode === 'custom'
+      ? `Files and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
+      : `Files and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
+  }
+  return notes;
+}
+
+/** A receipt's `remaining` and `remainingNotes`, from the module answers of every store the erasure reached. */
+export function erasureRemainderFields(answers: readonly { readonly remaining?: unknown }[]): { remaining?: ErasureRemainder; remainingNotes: string[] } {
+  const remaining = mergeErasureRemainders(answers);
+  return { ...(remaining ? { remaining } : {}), remainingNotes: erasureRemainderNotes(remaining) };
+}
