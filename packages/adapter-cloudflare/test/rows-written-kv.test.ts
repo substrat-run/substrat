@@ -14,7 +14,7 @@ it('counts a kv put and a kv delete, one row each', async () => {
     rows.take();
     state.storage.kv.put('k', 1);
     state.storage.kv.delete('k');
-    // Under the kind `kv`, not the object's: the kv API names no owner.
-    expect(rows.take()).toEqual({ 'kv _cf_KV': 2 });
+    // Per table, not per kind: the kv API names no owner.
+    expect(rows.take()).toEqual({ 'other _cf_KV': 2 });
   });
 });
