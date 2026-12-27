@@ -1,5 +1,6 @@
 import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
+import { orAbsentOnOlderCallee } from './older-callee.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
@@ -13558,7 +13559,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const stub = this.scopeStub(scopeId);
         const tables = await stub.exportDump();
         // A text index the dump left out, unreadable, is named beside the tables it did carry.
-        const unreadable = await stub.unreadableIndexesHere();
+        // An object of an app built before this question answers none named, as it did before it was asked.
+        const unreadable = await orAbsentOnOlderCallee(() => stub.unreadableIndexesHere(), []);
         await this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
         return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(unreadable.length ? { unreadableIndexes: unreadable } : {}) };
