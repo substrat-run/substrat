@@ -264,6 +264,9 @@ export {
   scopeScriptCopyOf,
   isLiveCopyState,
   STRANDED_COPY_STATE,
+  STRANDED_MOVE_ID,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {

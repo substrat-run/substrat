@@ -430,7 +430,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -12614,10 +12614,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await fenceStores();
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
     // as stranded storage, as `reapScopeScriptCopies` records its own.
+    // #5537: and, where the client names its script, a stranded entry for it in the copy ledger.
     const viaDeployment = async (): Promise<boolean> => {
-      const stranded = await deleteScopeStorageOrStrand(c, await verticalForScope(c, scope), scope);
+      const client = await verticalForScope(c, scope);
+      const stranded = await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
-        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, `the deployment its app '${scope.vertical}' resolves to`);
+        const ref = client?.scriptRef;
+        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
+        if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, []);
       }
       return stranded;
     };

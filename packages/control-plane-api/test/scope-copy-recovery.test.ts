@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
-  CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
+  BACKFILL_MOVE_ID, CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, SCOPE_COPY_LEASE_MS, STRANDED_MOVE_ID, carriedAwayDump, copyRestoreFenceLapsed, dumpMetaValue, ulid,
   webCryptoSecretBox, type CopyRestoreFence, type LoadMarker,
 } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
@@ -66,6 +66,7 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     storesOf(ref).get(sid) ?? { tables: [], loadStamp: null, revision: null };
   const deployment = (ref: string): VerticalClient =>
     ({
+      scriptRef: ref,
       exportScope: async (sid: string) => storeOf(ref, sid).tables,
       exportScopeStamped: async (sid: string) => {
         const read = storeOf(ref, sid);
@@ -832,6 +833,64 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
     } finally {
       db.close();
       noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: what a reap could not wipe stays in the ledger as `stranded`, and no settle takes it back.
+  it('a reap that strands storage leaves that script stranded, settles the rest, and nothing settles the stranded entry', async () => {
+    const old = `${slug}-predates-delete-ledgered`;
+    noDeleteVerb.add(old);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    const rows = (sid: ScopeId) => db.prepare(
+      'SELECT script_ref AS ref, move_id AS move, state, stranded_class AS class FROM scope_script_copies WHERE scope_id = ? ORDER BY script_ref, move_id',
+    ).all(sid);
+    try {
+      // The route, which no entry names, cannot delete; a backfilled copy elsewhere can.
+      const sid = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+      await host.admin.setScopeServingRef(staff, t, sid, old);
+      const v1 = refOf.get(versions.v1)!;
+      expect(await host.admin.backfillScopeScriptCopy(staff, t, sid, v1)).toBe('recorded');
+      expect(await reapScopeScriptCopies(cleanup(), t, sid)).toEqual({ storageStranded: true });
+      expect(rows(sid)).toEqual([
+        { ref: old, move: STRANDED_MOVE_ID, state: 'stranded', class: null },
+        { ref: v1, move: BACKFILL_MOVE_ID, state: 'done', class: null },
+      ].sort((a, b) => a.ref.localeCompare(b.ref)));
+      // No settle moves it, a `done` included; a second strand writes nothing.
+      for (const to of ['done', 'retained', 'stranded'] as const) {
+        expect(await host.admin.settleScopeScriptCopy(staff, t, sid, old, STRANDED_MOVE_ID, to)).toBe(false);
+      }
+      expect(rows(sid).find((r) => (r as { ref: string }).ref === old)).toMatchObject({ state: 'stranded' });
+
+      // A stranded backfilled entry is not superseded by a tracked entry of the same script settling done.
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: slug });
+      db.prepare(`INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'stranded')`)
+        .run(t, other, old, BACKFILL_MOVE_ID);
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, other, old, move, { role: 'destination' });
+      expect(await host.admin.settleScopeScriptCopy(staff, t, other, old, move, 'done')).toBe(true);
+      expect(rows(other)).toEqual([
+        { ref: old, move: BACKFILL_MOVE_ID, state: 'stranded', class: null },
+        { ref: old, move, state: 'done', class: null },
+      ].sort((a, b) => a.move.localeCompare(b.move)));
+    } finally {
+      db.close();
+      noDeleteVerb.delete(old);
+    }
+  });
+
+  // #5537: the reap's slug fallback strands under the script its client names.
+  it('a reap through the deployment the app resolves to records the stranded entry under that script', async () => {
+    const { sid } = await unrouted({ fork: true });
+    noDeleteVerb.add(SERVING);
+    try {
+      const res = await bySlug.request(`/tenants/${t}/scopes/${sid}`, { method: 'DELETE', headers: asStaff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ storageStranded: true });
+      expect(await ledgerByRef(sid)).toEqual({ [SERVING]: 'stranded' });
+    } finally {
+      noDeleteVerb.delete(SERVING);
     }
   });
 

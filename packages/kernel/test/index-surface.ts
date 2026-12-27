@@ -143,6 +143,9 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_MOVE_RENEW_SQL',
   'COPY_ORIGIN_DDL',
   'COPY_RESTORE_FENCE_LAPSED',
+  // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
+  'COPY_SETTLE_GUARD_SQL',
+  'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
   'COST_ROLLUP_LIMIT_MAX',
@@ -590,6 +593,7 @@ export const INDEX_VALUE_EXPORTS = [
   'STORE_SCRIPT_QUIET_DAYS',
   // #5537: a copy-ledger entry whose storage could not be deleted, and the live test every reader shares.
   'STRANDED_COPY_STATE',
+  'STRANDED_MOVE_ID',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
