@@ -517,8 +517,12 @@ token at the issuer — `curl -XPOST localhost:8879/dev/token -d '{"sub":"dev|gr
 sending it as `Authorization: Bearer …`. The moment the attack fails is the demo; make sure
 the user sees it.
 
-If they want a UI, scaffold a minimal Vite + React app under `app/` with a sign-in button that
-redirects to `/api/auth/login`. Ask first — it roughly doubles the work.
+If they want a UI, scaffold a minimal Vite + React app under `app/`, wrapped in
+`<sub-auth-gate>` from `@substrat-run/elements`: it reads `/api/me` and shows each of signed out,
+signed in, and signed in without access here (`unbound: true` in `src/door.ts` is what lets the
+read tell the last two apart). Never a bare sign-in button: a person whose sign-in gives them no
+seat here is sent to the issuer and signed straight back in. Ask first — it roughly doubles the
+work.
 
 **Its pages call the API through a generated client, never a `fetch` you write.** Every operation
 with an `http` binding becomes a typed method. Declare it, run `npx substrat client`, and commit

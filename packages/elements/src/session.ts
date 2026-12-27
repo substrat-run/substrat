@@ -28,6 +28,12 @@ export interface Visitor {
   display: string;
   email?: string;
   picture?: string;
+  /**
+   * The app's owner seat is still unclaimed: `reserved` for the address the app was installed with
+   * (never named), `unclaimed` when only a claim from the dashboard seats it. The session read says
+   * so (`ownerSeatUnclaimed`, `ownerAddressReserved`) as `needs-setup` says it to anyone.
+   */
+  seat?: 'reserved' | 'unclaimed';
 }
 
 /**
@@ -88,6 +94,10 @@ export function parseSessionState(body: unknown): Exclude<SessionState, { phase:
       const picture = text(b.picture);
       if (email) visitor.email = email;
       if (picture) visitor.picture = picture;
+      // An open first-sign-in window is not "claimed from the dashboard": the sign-in failed for its own reason.
+      if (b.ownerSeatUnclaimed === true && (b.ownerAddressReserved === true || b.firstSignInOpen !== true)) {
+        visitor.seat = b.ownerAddressReserved === true ? 'reserved' : 'unclaimed';
+      }
       return { phase: 'no-access', visitor };
     }
   }
