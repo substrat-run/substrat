@@ -5,6 +5,7 @@ import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, R
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
+import { orAbsentOnOlderCallee } from './older-callee.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import {
@@ -5147,13 +5148,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
   private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee(async () => stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   async drainDue(
@@ -6406,10 +6402,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
-      if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
-      throw err;
-    });
+    const answer = await orAbsentOnOlderCallee(async () => stub.readSubject?.(subjectId, page ?? {}), undefined);
     if (answer === undefined) {
       throw substratError('unavailable', `scope ${scopeId} runs a ScopeDO from before subject access (D-74) — redeploy and retry`);
     }
@@ -9609,13 +9602,8 @@ export class CloudflareScopeHost implements ScopeHost {
     stub: ScopeStubRpc,
     operation: string,
   ): Promise<{ token: string; lastRunAt: string | null } | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimScheduleRun?.(operation, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee(async () => stub.claimScheduleRun?.(operation, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   /** Give the claim back. A failure here loses nothing: the claim lapses after its length. */
