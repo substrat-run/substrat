@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
+import { fleetRegionCredentials, fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { fleetRegionRoutes, insertRegion } from '../src/fleet-regions.js';
 import { masterBinding, regionCredential, regionNodeCredentials } from '../src/region-credentials.js';
@@ -394,6 +394,16 @@ describe('the nodes\' sealed keys, held by the shape and by the run (CHECKPOINT:
       expect(await insertRegion(env.AUTH_DB, bindings, submission, actor, { nodeKeyId: 'id', nodeSecret: 'secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' })).toBe('inserted');
       expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toEqual({ ok: false, missing: ['bucket prefix'] });
     }
+  });
+
+  it('a reader from before the node fields refuses such a record rather than misreading it, naming the fields and no value', () => {
+    // The strict shape an older control plane opens every record with: it fails closed on a record a run sealed.
+    const sealed = { keyId: 'k', secret: 'secret-0123456789', publicKey: deployKeyOf('reg-older-reader'), platformSecret: 'R'.repeat(43), fleetPrefix: 'fleet/v1',
+      nodeKeyId: 'node-key-id', nodeSecret: 'node-secret-0123456789', clusterKey: 'C'.repeat(42) + 'A' };
+    const read = fleetRegionCredentials.safeParse(sealed);
+    expect(read.success).toBe(false);
+    expect(read.error!.issues).toEqual([expect.objectContaining({ code: 'unrecognized_keys', keys: ['nodeKeyId', 'nodeSecret', 'clusterKey'] })]);
+    expect(JSON.stringify(read.error!.issues)).not.toMatch(/node-secret-0123456789|C{42}A/);
   });
 
   it('refuses to seal a node key id without its secret, or a cluster key that is not 43 characters', async () => {

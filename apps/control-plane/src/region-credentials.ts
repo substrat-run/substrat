@@ -123,6 +123,10 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
   }
 }
 
+/** The nodes' prefix from the deploy's fleet prefix (`<prefix>/v1`, as a provisioning run registers it); undefined for any other. */
+const nodePrefixOf = (fleetPrefix: string | undefined): string | undefined =>
+  fleetPrefix && /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/v1$/.test(fleetPrefix) ? fleetPrefix.slice(0, -'/v1'.length) : undefined;
+
 /**
  * What a region's nodes are handed at their boot exchange (#4646), and the only reader of the node key and
  * the cluster key: the region secret, the nodes' bucket key, the cluster key, and where the bucket is. It
@@ -130,10 +134,6 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
  * the node fields says which are missing, rather than handing out anything else in their place. No route
  * calls it yet: the exchange is its own change.
  */
-/** The nodes' prefix from the deploy's fleet prefix (`<prefix>/v1`, as a provisioning run registers it); undefined for any other. */
-const nodePrefixOf = (fleetPrefix: string | undefined): string | undefined =>
-  fleetPrefix && /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/v1$/.test(fleetPrefix) ? fleetPrefix.slice(0, -'/v1'.length) : undefined;
-
 export async function regionNodeCredentials(db: D1Database, bindings: object, id: string): Promise<
   | {
       readonly ok: true; readonly regionSecret: string; readonly nodeKeyId: string; readonly nodeSecret: string; readonly clusterKey: string;
