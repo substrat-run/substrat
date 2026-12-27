@@ -1035,8 +1035,8 @@ export interface ScopeDoEnv {
    * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
    * refusing while its intents are its broker's: the broker bound and the scope told `live` for
    * production (`intentCapsLifted`). Unset (the default), the caps refuse as they always did. The
-   * uploader binds it for the apps the control plane's `VERTICAL_INTENT_CAPS_BROKER` names
-   * (`INTENT_CAPS_BINDING`).
+   * uploader binds it on every app's script but the issuer whose mail the broker carries
+   * (`INTENT_CAPS_BINDING`); a script uploaded before it did is unset until its next upload.
    */
   SUBSTRAT_INTENT_CAPS?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
