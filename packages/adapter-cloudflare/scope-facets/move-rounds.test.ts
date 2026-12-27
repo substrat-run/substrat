@@ -212,7 +212,9 @@ it("keeps a facet's due wake for the hold's end while a rollback holds the super
   const due = () =>
     runInDurableObject(supervisor, async (_i, state) => {
       state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('want_at', ?)`, String(Date.now() - 1));
-      await state.storage.setAlarm(Date.now());
+      // Armed ahead, so only `runDurableObjectAlarm` runs it: one armed for now fires by itself, and the test's
+      // reads would race it.
+      await state.storage.setAlarm(Date.now() + 60_000);
     });
   const asked = Date.now();
   expect(await side(e.SCOPE, s).holdCalls!('h', 5_000)).toEqual({ held: true });
@@ -570,7 +572,10 @@ it('stops the move after two copies whose last steps outlast the hold, with both
 
 it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
   const { t, s } = await existingScope();
-  const holdMs = 50;
+  // The window holds one cold start of the facet: the load's last step pins the tenant, which names the facet's
+  // isolate, so the next call starts it again (about 60 ms locally). The hold covers that, and only the delayed take
+  // below outlasts it.
+  const holdMs = 200;
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   const hold = from.holdCalls!.bind(from);
