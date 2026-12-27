@@ -62,7 +62,8 @@ a graph store passes the push check and is refused before anything is uploaded.
 Every three minutes the control plane sends each configured region an encrypted
 directory of hostnames and running releases for the tenant apps placed there.
 The regional router looks up each request locally. It never asks the dashboard
-to resolve a hostname. A missing entry returns 404.
+to resolve a hostname. A missing entry returns 404. A region, its nodes and its keys are
+registered once by staff in the control plane (Fleet → Regions) before any app is placed there.
 
 The router allows 90 seconds for delivery after the control plane encrypts the
 snapshot. It uses the time the build **started** to order snapshots, so a slow
