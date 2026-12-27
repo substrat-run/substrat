@@ -11,7 +11,7 @@ import {
   revokeRequestOf,
   takeBack,
   takeBackSays,
-  HOLDERS_LIMIT,
+  holdersCutNotice,
   type Holder,
 } from '../lib/entity-grants';
 
@@ -22,7 +22,7 @@ type Shown =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
-  | { kind: 'ready'; entity: EntityRef; holders: Holder[]; truncated: boolean; readAt: string };
+  | { kind: 'ready'; entity: EntityRef; holders: Holder[]; truncated: boolean; cutByPlane: boolean; readAt: string };
 
 /**
  * #4586: one entity's per-entity grants on this scope: who holds which permission on it, and a revoke
@@ -54,9 +54,11 @@ export function EntityGrantsCard({
 
   const named = entityOfInput(entityType, entityId);
 
-  async function load(entity: EntityRef): Promise<void> {
+  async function load(entity: EntityRef): Promise<boolean> {
     setShown({ kind: 'loading' });
-    setShown(await readHolders(api, scope, entity));
+    const read = await readHolders(api, scope, entity);
+    setShown(read);
+    return read.kind === 'ready';
   }
 
   async function confirmRevoke() {
@@ -70,8 +72,8 @@ export function EntityGrantsCard({
       // The result as recorded: the admin log's outcome row, read after the call, whatever the call answered.
       const done = await takeBack(api, scope, request);
       setConfirming(null);
-      await load(shown.entity);
-      const says = takeBackSays(done);
+      const listRead = await load(shown.entity);
+      const says = takeBackSays(done, listRead);
       setResult({ ok: says.ok, line: says.line });
       if (done.failure !== null) {
         const message = done.failure instanceof Error ? done.failure.message : String(done.failure);
@@ -138,7 +140,7 @@ export function EntityGrantsCard({
             ]}
           />
           <p style={{ margin: '8px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }} aria-live="polite">
-            Read {stamp(shown.readAt)}.{shown.truncated ? ` Cut at ${HOLDERS_LIMIT} rows.` : ''}
+            Read {stamp(shown.readAt)}.{holdersCutNotice(shown)}
           </p>
         </div>
       )}

@@ -133,13 +133,20 @@ export function recordedRevoke(
   return null;
 }
 
-/** The line a recorded revoke reads as. */
+/**
+ * The line a recorded revoke reads as. The row is the newest admin-log row for this same grant since the attempt: it
+ * is matched by person, key and entity, so it may be another staff member's, and the line says so.
+ */
 export function recordedLine(r: RecordedRevoke): string {
   const when = `${r.at.replace('T', ' ').replace(/\.\d+Z$/, 'Z')} (admin log ${r.id})`;
-  if (r.phase === 'applied') return `Recorded as applied: the grant was taken back, ${when}.`;
-  if (r.error) return `Recorded as refused: ${r.error}. Nothing was revoked, ${when}.`;
-  return `Recorded as refused: no live grant of it was held, so nothing changed, ${when}.`;
+  const head = 'The newest admin-log row for this grant since the attempt (it may be another person\'s)';
+  if (r.phase === 'applied') return `${head} records it as applied: the grant was taken back, ${when}.`;
+  if (r.error) return `${head} records it as refused: ${r.error}. Nothing was revoked, ${when}.`;
+  return `${head} records it as refused: no live grant of it was held, so nothing changed, ${when}.`;
 }
+
+/** Whether that row says the grant was taken back. */
+const rowTookItBack = (r: RecordedRevoke): boolean => r.phase === 'applied';
 
 /**
  * The control plane's own refusals, which are raised before anything is written (or, `unavailable`, for an app
@@ -155,7 +162,7 @@ export const provesNothingChanged = (e: unknown): boolean =>
 
 /** What reading one entity's holders came to: the list, or the refusal, never a refusal drawn as an empty list. */
 export type HoldersRead =
-  | { kind: 'ready'; entity: EntityRef; holders: Holder[]; truncated: boolean; readAt: string }
+  | { kind: 'ready'; entity: EntityRef; holders: Holder[]; truncated: boolean; cutByPlane: boolean; readAt: string }
   | { kind: 'error'; message: string };
 
 export async function readHolders(
@@ -166,11 +173,15 @@ export async function readHolders(
 ): Promise<HoldersRead> {
   try {
     const read = await api.queryScope(scope.tenantId, scope.id, { sql: holdersSql(entity) });
-    return { kind: 'ready', entity, holders: holdersOf(read), truncated: read.truncated || read.rows.length >= HOLDERS_LIMIT, readAt: new Date(clock()).toISOString() };
+    return { kind: 'ready', entity, holders: holdersOf(read), truncated: read.truncated || read.rows.length >= HOLDERS_LIMIT, cutByPlane: read.truncated, readAt: new Date(clock()).toISOString() };
   } catch (e) {
     return { kind: 'error', message: e instanceof Error ? e.message : 'The grants could not be read.' };
   }
 }
+
+/** What the foot of the list says of its size: a cut the plane reported is definite, a page that merely reached the limit may be incomplete. */
+export const holdersCutNotice = (read: { truncated: boolean; cutByPlane: boolean }): string =>
+  !read.truncated ? '' : read.cutByPlane ? ` Cut at ${HOLDERS_LIMIT} rows.` : ` Shows ${HOLDERS_LIMIT} rows, the most one read takes: the list may be incomplete.`;
 
 /** Runs one job at a time: a call made while one is running is dropped (a double click), not queued. */
 export function singleFlight(): <T>(job: () => Promise<T>) => Promise<T | undefined> {
@@ -223,13 +234,24 @@ export async function takeBack(
   return { answer, failure, recorded };
 }
 
-/** What a screen says of a revoke: whether it went through, and the sentence, with the log's row beside it. */
-export function takeBackSays(t: TakeBack): { ok: boolean; unknown: boolean; line: string } {
-  const row = t.recorded ? ` ${recordedLine(t.recorded)}` : ' The admin log has no outcome row for it; read it before trying again.';
+/**
+ * What a screen says of a revoke: whether it went through, and the sentence, with the log's row beside it. The
+ * route's own answer is what this attempt came to; a row that says otherwise is another entry for the same grant,
+ * and is said to be, never set beside the answer as if it were this attempt's. `listRead` is whether the list was
+ * read again after the call.
+ */
+export function takeBackSays(t: TakeBack, listRead = true): { ok: boolean; unknown: boolean; line: string } {
+  const disagrees = t.answer !== null && t.recorded !== null && t.answer.changed !== rowTookItBack(t.recorded);
+  const row = t.recorded === null
+    ? ' The admin log has no outcome row for it; read it before trying again.'
+    : disagrees
+      ? ' The newest admin-log row for this grant is a different entry (it may be another person\'s); the answer above is this attempt\'s own.'
+      : ` ${recordedLine(t.recorded)}`;
   if (t.failure !== null) {
     const message = t.failure instanceof Error ? t.failure.message : String(t.failure);
     if (provesNothingChanged(t.failure)) return { ok: false, unknown: false, line: `Refused: ${message}${row}` };
-    return { ok: false, unknown: true, line: `Not confirmed: ${message}. The list above was read just now and shows what is held.${row}` };
+    const evidence = listRead ? 'The list above was read just now and shows what is held.' : 'The current grants could not be checked: read the list again before trying again.';
+    return { ok: false, unknown: true, line: `Not confirmed: ${message}. ${evidence}${row}` };
   }
   return t.answer?.changed
     ? { ok: true, unknown: false, line: `Taken back.${row}` }

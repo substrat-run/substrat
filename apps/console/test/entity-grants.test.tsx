@@ -5,6 +5,7 @@ import type { AdminLogEntry, Scope, ScopeQueryResult } from '@substrat-run/contr
 import {
   confirmLines,
   entityOfInput,
+  holdersCutNotice,
   holdersOf,
   holdersSql,
   HOLDERS_LIMIT,
@@ -87,7 +88,7 @@ describe('the console door on one record’s grants (#4586)', () => {
     ];
     expect(recordedRevoke(log, request, since)).toMatchObject({ id: 'L1', phase: 'applied', changed: true });
     expect(recordedRevoke(log.slice(0, 6), request, since)).toBeNull();
-    expect(recordedLine(recordedRevoke([row('R', 'refused', { changed: false })], request, since)!)).toMatch(/Recorded as refused: no live grant of it was held, so nothing changed/);
+    expect(recordedLine(recordedRevoke([row('R', 'refused', { changed: false })], request, since)!)).toMatch(/records it as refused: no live grant of it was held, so nothing changed/);
     expect(recordedLine(recordedRevoke([row('R', 'refused', { error: 'the app predates it' })], request, since)!)).toMatch(/refused: the app predates it. Nothing was revoked/);
   });
 
@@ -104,12 +105,12 @@ describe('the console door on one record’s grants (#4586)', () => {
 
     it('reports a grant taken back with the outcome row the log wrote', async () => {
       const done = await takeBack(apiOf(async () => ({ changed: true }), [row('L1', 'applied', { changed: true })]), scope, request, now);
-      expect(takeBackSays(done)).toEqual({ ok: true, unknown: false, line: expect.stringMatching(/^Taken back\. Recorded as applied: the grant was taken back, 2026-12-26 10:00:05Z \(admin log L1\)\.$/) });
+      expect(takeBackSays(done)).toEqual({ ok: true, unknown: false, line: expect.stringMatching(/^Taken back\. The newest admin-log row for this grant since the attempt \(it may be another person's\) records it as applied: the grant was taken back, 2026-12-26 10:00:05Z \(admin log L1\)\.$/) });
     });
 
     it('says nothing changed for a grant not held, as the log recorded it', async () => {
       const done = await takeBack(apiOf(async () => ({ changed: false }), [row('L1', 'refused', { changed: false })]), scope, request, now);
-      expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Nothing changed: no live grant of it was held\. Recorded as refused/) });
+      expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Nothing changed: no live grant of it was held\. The newest admin-log row.* records it as refused/) });
     });
 
     const problem = (status: number, code: string, message: string) =>
@@ -118,7 +119,7 @@ describe('the console door on one record’s grants (#4586)', () => {
     it('says refused, never changed, for the control plane’s own refusals: an app that predates the route, and a no before the write', async () => {
       const app = problem(503, 'unavailable', 'the app serving scope s predates the staff revoke — push the app again. Nothing was revoked.');
       const done = await takeBack(apiOf(async () => Promise.reject(app), [row('L1', 'refused', { error: 'predates' })]), scope, request, now);
-      expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Refused: the app serving scope s predates.*Recorded as refused: predates/) });
+      expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Refused: the app serving scope s predates.*records it as refused: predates/) });
       for (const [status, code] of [[404, 'not_found'], [403, 'forbidden'], [422, 'validation_failed']] as const) {
         expect(takeBackSays(await takeBack(apiOf(async () => Promise.reject(problem(status, code, 'no')), []), scope, request, now)).unknown).toBe(false);
       }
@@ -135,6 +136,47 @@ describe('the console door on one record’s grants (#4586)', () => {
     it('does not claim an outcome for a call whose answer was lost, and says the list is the evidence', async () => {
       const lost = await takeBack(apiOf(async () => Promise.reject(new ControlPlaneError(502, 'bad gateway')), new Error('log down')), scope, request, now);
       expect(takeBackSays(lost)).toEqual({ ok: false, unknown: true, line: expect.stringMatching(/^Not confirmed: bad gateway\..*The admin log has no outcome row for it/) });
+    });
+  });
+
+  describe('the wording that could mislead', () => {
+    const request = { principalId: person as never, permission: 'todo:read' as never, entity };
+    const log = (rows: AdminLogEntry[]) => ({ revokeEntityGrant: (async () => ({ changed: true })) as never, adminLog: (async () => ({ entries: rows, nextCursor: null })) as never });
+    const now = () => Date.parse('2026-12-26T10:00:02.000Z');
+
+    it('says the log row is the newest for the same grant, which may be another person’s, and never sets a contradicting row beside the route’s answer', async () => {
+      // This attempt's answer is changed:true; the newest row for the grant is someone else's refusal.
+      const own = await takeBack(log([row('L9', 'refused', { changed: false })]), scope, request, now);
+      const says = takeBackSays(own).line;
+      expect(says).toMatch(/^Taken back\./);
+      expect(says).not.toMatch(/records it as refused|nothing changed|Nothing was revoked/);
+      expect(says).toContain('may be another person');
+      // The other way round: nothing changed, and the newest row is someone else's applied revoke.
+      const none = await takeBack({ revokeEntityGrant: (async () => ({ changed: false })) as never, adminLog: log([row('L8', 'applied', { changed: true })]).adminLog }, scope, request, now);
+      expect(takeBackSays(none).line).not.toMatch(/records it as applied|the grant was taken back,/);
+      // Agreeing rows are shown, with the hedge.
+      const agree = await takeBack(log([row('L1', 'applied', { changed: true })]), scope, request, now);
+      expect(takeBackSays(agree).line).toContain('(it may be another person\'s) records it as applied');
+    });
+
+    it('does not call a list of exactly the limit definitely cut, and calls the plane’s own cut definite', async () => {
+      const full = await readHolders({ queryScope: (async () => result(Array.from({ length: HOLDERS_LIMIT }, (_, i) => [`principal:${person}`, `granted:k:${i}`, null]))) as never }, scope, entity);
+      if (full.kind !== 'ready') throw new Error('read');
+      expect(full).toMatchObject({ truncated: true, cutByPlane: false });
+      expect(holdersCutNotice(full)).toBe(` Shows ${HOLDERS_LIMIT} rows, the most one read takes: the list may be incomplete.`);
+      expect(holdersCutNotice(full)).not.toMatch(/^ Cut at/);
+      const cut = await readHolders({ queryScope: (async () => ({ ...result([[`principal:${person}`, 'granted:k:1', null]]), truncated: true })) as never }, scope, entity);
+      expect(cut).toMatchObject({ truncated: true, cutByPlane: true });
+      expect(holdersCutNotice(cut as never)).toBe(` Cut at ${HOLDERS_LIMIT} rows.`);
+      expect(holdersCutNotice({ truncated: false, cutByPlane: false })).toBe('');
+    });
+
+    it('says the list was read just now only when the reload succeeded, and that the grants could not be checked when it did not', async () => {
+      const lost = await takeBack({ revokeEntityGrant: (async () => Promise.reject(new ControlPlaneError(502, 'bad gateway'))) as never, adminLog: log([]).adminLog }, scope, request, now);
+      expect(takeBackSays(lost, true).line).toContain('The list above was read just now and shows what is held.');
+      const unread = takeBackSays(lost, false).line;
+      expect(unread).toContain('The current grants could not be checked');
+      expect(unread).not.toContain('read just now');
     });
   });
 
