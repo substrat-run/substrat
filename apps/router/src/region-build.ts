@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { fleetRegionBuild, type FleetRegionBuild } from '@substrat-run/contracts';
+import { nodeAddressesIncomplete, type EgressEnv } from './region-egress.js';
 
 /**
  * What this build runs, by name. A region says it to the control plane (`fleetRegionBuild`), which holds a release back from a region
@@ -61,8 +62,11 @@ export const REGION_BUILD_KEEP_MS = 60_000;
  * Say what this node runs, once for the isolate; a request that finds it not done tries again. A node is only known once it has been
  * asked something: its boot makes one request to its own port before it reports ready, so it is registered before the probe could rely on it.
  */
-export async function registerNode(env: BuildEnv): Promise<void> {
+export async function registerNode(env: BuildEnv & EgressEnv & { REGION_EGRESS?: string }): Promise<void> {
   if (registered || !env.REGION_NODE_ID || !env.BUILDS) return;
+  // A node that needs the region's addresses and lacks them is credited with nothing: its apps have no way out, so it must not
+  // let the region claim what it runs. It registers when it is started again with the list (the environment is read at start).
+  if (nodeAddressesIncomplete(env)) return;
   await env.BUILDS.getByName('region').register(env.REGION_NODE_ID, REGION_VERSION, [...REGION_BUILD_RUNS]);
   registered = true;
 }
@@ -88,7 +92,7 @@ export function clipped(claim: FleetRegionBuild): FleetRegionBuild {
 }
 
 /** What the region's build runs, for a probe's answer: nothing, whenever the node cannot say who it is or reach the record. */
-export async function regionBuild(env: BuildEnv): Promise<FleetRegionBuild> {
+export async function regionBuild(env: BuildEnv & EgressEnv & { REGION_EGRESS?: string }): Promise<FleetRegionBuild> {
   const none: FleetRegionBuild = { version: REGION_VERSION.length <= VERSION_MAX_CHARS ? REGION_VERSION : UNKNOWN_VERSION, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
   if (!env.REGION_NODE_ID || !env.BUILDS) return none;
   const now = Date.now();
