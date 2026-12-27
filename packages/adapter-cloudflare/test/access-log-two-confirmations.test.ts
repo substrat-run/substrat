@@ -1,9 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ulid } from '@substrat-run/kernel';
+import { platformActorId } from '@substrat-run/contracts';
+import { globalFetch, runPlatformSweep, ulid } from '@substrat-run/kernel';
 import type { AccessLogPruneHold } from '@substrat-run/kernel';
 import type { AdminEntryInput, ControlPlaneDO } from '../src/control-plane-do.js';
 import { warmControlPlane } from './do-warmup.js';
+import { CloudflareScopeHost } from './test-host.js';
 
 /**
  * K-24 with K-70: in a directory with a lake, an access-log row leaves only once the file store AND the lake
@@ -167,5 +169,54 @@ describe('an access-log row leaves the directory only once both copies hold it',
     });
     expect(r.out).toEqual({ pruned: DRAINED, refused: null });
     expect(r.undrained).toBe(UNDRAINED);
+  });
+
+  // The way out of `lake-not-bound` an operator follows to retire a lake, walked on one directory: while the
+  // stream is still bound, capture off for one pass (the phase drops the capture and drains the queue), then
+  // unbound. The drained rows prune on the file store's word, and nothing is held. Unbound first instead, it holds.
+  it('a lake retired by switching capture off while bound, then unbinding, prunes again; unbinding first holds', async () => {
+    const staff = platformActorId.parse(ulid());
+    const bound = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const unbound = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, directoryLake: false });
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    const count = (q: string) => runInDurableObject(directory, (_i, state) => (state.storage.sql.exec(q).one() as { n: number }).n);
+    const shipped: unknown[] = [];
+    const lakePass = (capture: readonly ('access_log')[]) => runPlatformSweep(bound, {
+      actor: staff, fetch: globalFetch, sweepers: {},
+      directoryLake: { sink: { ship: async (rows) => { shipped.push(...rows); return { ref: 'lake/batch' }; } }, capture },
+    });
+    try {
+      // Bound and capturing: the access rows written from here on are queued for the lake, then drained to the
+      // file store. Their queue is held back, as by a lake that has not taken them yet.
+      await lakePass(['access_log']);
+      await runInDurableObject(directory, (_i, state) => {
+        for (let i = 0; i < 50; i++) {
+          state.storage.sql.exec(
+            `INSERT INTO _substrat_access_log (id, actor, method, result_count, drained_at, at) VALUES (?, 'sweep', 'getScopeRecord', 1, '2026-11-03T00:00:00.000Z', ?)`,
+            `00${String(i).padStart(24, '0')}`, new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString(),
+          );
+        }
+      });
+      expect(await count(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE dataset = 'access_log'`)).toBeGreaterThanOrEqual(50);
+
+      // Unbound first, the lost binding: the directory still captures and holds the queue, so nothing is pruned.
+      expect(await unbound.admin.pruneAccessLog(staff, 500)).toBe(0);
+      expect(await unbound.admin.accessLogPruneHold!(staff)).toMatchObject({ reason: 'lake-not-bound' });
+
+      // Capture off while still bound: one pass drops the capture and ships what was queued.
+      const off = await lakePass([]);
+      expect(off.directoryLake?.capture?.disabled).toEqual(['access_log']);
+      expect(await count(`SELECT COUNT(*) AS n FROM _substrat_directory_capture WHERE dataset = 'access_log'`)).toBe(0);
+      expect(await count(`SELECT COUNT(*) AS n FROM _substrat_directory_outbox WHERE dataset = 'access_log'`)).toBe(0);
+      expect(shipped.length).toBeGreaterThanOrEqual(50);
+
+      // Then unbound: the file store's word alone, and nothing held.
+      expect(await unbound.admin.pruneAccessLog(staff, 500)).toBeGreaterThanOrEqual(50);
+      expect(await count(`SELECT COUNT(*) AS n FROM _substrat_access_log WHERE drained_at IS NOT NULL`)).toBe(0);
+      expect(await unbound.admin.accessLogPruneHold!(staff)).toBeNull();
+    } finally {
+      await bound.close();
+      await unbound.close();
+    }
   });
 });
