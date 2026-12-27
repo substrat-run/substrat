@@ -101,7 +101,8 @@ const pass = async (settings: Record<string, string>, handOffAnswer: Record<stri
             const body = (await request.json()) as Record<string, unknown>;
             prunes.set(body.scopeId as string, [...(prunes.get(body.scopeId as string) ?? []), body]);
             if (body.handOff) return typeof handOffAnswer === 'function' ? handOffAnswer() : Response.json(handOffAnswer);
-            if (body.scopeId === reportFrom?.scope) return Response.json({ pruned: 0, alarmPruned: reportFrom.report });
+            const planted = reportFrom;
+            if (planted && body.scopeId === planted.scope) return Response.json({ pruned: 0, alarmPruned: planted.report });
             return Response.json(body.alarmCompare ? { pruned: 3, alarm: { state: 'ran' } } : { pruned: 3 });
           }
           if (pathname === '/internal/prune-report-ack') {
