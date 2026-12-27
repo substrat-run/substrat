@@ -12,8 +12,7 @@
  *    declares for erasure, in declaration order, read from the row the event's entity names, in the
  *    transaction that writes the event. A file about a person's record is theirs, whoever uploaded it.
  *    A column that does not hold an id (an address, say) is skipped, and when none holds one the next
- *    rule decides. An id is not told apart from a person's: a column holding an organisation's id is
- *    taken as it is.
+ *    rule decides. An id is taken as a person's, so a subject column must name a person.
  * 2. **For a removal, its upload's event**: the file's `attachment.added` on the same record, sought
  *    in a bounded window of the outbox's entity index (`uploadSubjectOf`). Its subject, else its actor
  *    when a person, else nobody; nobody too when it is not found. So a file on a customer's record

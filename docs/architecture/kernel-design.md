@@ -1962,8 +1962,8 @@ the platform's audit records and the scope's own records):
     erasure. The events the kernel writes about a file (`attachment.added` and `attachment.removed`, an
     upload link minted, redeemed or revoked, and a download link minted or revoked) are classified as
     they are written (`file-event-subject.ts`): to the record's first named subject, read in the same
-    transaction (a subject column that does not hold an id, such as an address, is skipped; an id that
-    is not a person's is not told apart). Else a removal follows its upload's `attachment.added`, sought from the file's
+    transaction (a subject column that does not hold an id, such as an address, is skipped; an id is
+    taken as a person's, so a subject column must name a person). Else a removal follows its upload's `attachment.added`, sought from the file's
     `createdAt` less a minute in the outbox's entity index over at most 256 of the record's events: its
     subject, else its actor when a person, else `none`. Never the person removing the file, who stands
     only in the actor, and never the payload's uploader id, which can be a connection's. A removal whose
