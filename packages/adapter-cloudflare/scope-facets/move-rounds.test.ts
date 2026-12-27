@@ -570,7 +570,10 @@ it('stops the move after two copies whose last steps outlast the hold, with both
 
 it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
   const { t, s } = await existingScope();
-  const holdMs = 50;
+  // The window holds one cold start of the facet: the load's last step pins the tenant, which names the facet's
+  // isolate, so the next call starts it again (about 60 ms locally). The hold covers that, and only the delayed take
+  // below outlasts it.
+  const holdMs = 200;
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   const hold = from.holdCalls!.bind(from);
