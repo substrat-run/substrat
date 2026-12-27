@@ -141,6 +141,7 @@ import {
   type StoreDriverAttestationRecord,
   type StoreDriverGoodRolloutRecord,
   ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsAfter,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
   type OutsideConnectorReleaseFilter,
@@ -213,6 +214,19 @@ import {
   SWITCH_OWED_DDL,
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_DUE_SQL,
+  DEPENDENT_ERASURE_LIST_SQL,
+  OWED_ERASURES_DDL,
+  OWED_ERASURE_LIST_SQL,
+  OWED_ERASURE_SQL,
+  OWED_ERASURE_SUBJECTS_SQL,
+  dueOwedErasureOf,
+  holdOwedErasureIn,
+  owedErasureOf,
+  recordOwedErasureIn,
+  type DueOwedErasure,
+  type OwedErasureAttempt,
+  type OwedErasureRow,
+  type OwedErasureSql,
   scopeOwesSwitch,
   switchesOwedOf,
   SWITCH_KINDS,
@@ -316,6 +330,13 @@ import {
   loadDirectoryDump,
   HELD_CONNECTION_REVOCATIONS_SQL,
   reapplyConnectionRevocations,
+  HELD_SUBJECT_KEY_TOMBSTONES_SQL,
+  HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL,
+  HELD_OWED_ERASURES_SQL,
+  HELD_DEPENDENT_ERASURES_SQL,
+  HELD_SCOPE_EPOCHS_SQL,
+  reapplyKeyTombstones,
+  type HeldKeyTombstones,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   type HeldConnectionRevocation,
@@ -633,6 +654,7 @@ import {
   childScopeIdsIn,
   claimScopeReapIn,
   claimSubjectErasureIn,
+  bumpErasureEpochIn,
   clearScopeReceiptIn,
   deleteScopeIn,
   fenceScopeStoresIn,
@@ -2024,6 +2046,8 @@ const DIRECTORY_DDL = `
   ${SWITCH_OWED_DDL}
   -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
   ${DEPENDENT_ERASURES_DDL}
+  -- #37: subject erasures the platform owes, kept until every copy has answered.
+  ${OWED_ERASURES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_admin_log (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
@@ -2385,6 +2409,20 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  * `backoff-capped` from ever being reached). Cleared only after a batch succeeds.
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
+
+/** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
+export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
+/** How many admin rows a start may catch up after the stamp before it moves the stamp. */
+export const CATCH_UP_STAMP_STEP = 500;
+/** The catch-ups this code runs, whole and after a rowid: a stamp written by other ones is not trusted. */
+const CATCH_UP_STATEMENTS = [...ALL_ADMIN_RECORD_CATCH_UPS, ...adminRecordCatchUpsAfter(0)].join('\n');
+interface CatchUpStamp {
+  statements: string;
+  /** The directory's epoch when it was written (`lifecycleEpoch`), which every restore since #2020 mints anew. */
+  epoch: number;
+  rowid: number;
+  id: string;
+}
 
 /** How long the backfill waits after its `failures`-th failure in a row: doubling, capped. */
 export function backfillBackoffMs(failures: number): number {
@@ -3834,11 +3872,40 @@ export class ControlPlaneDO extends DurableObject {
     }
     // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
     this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
-    // K-70: every record an admin row is the source of, caught up the same way.
-    for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.sql.exec(stmt);
+    // K-70: every record an admin row is the source of, caught up the same way: the whole log once, then
+    // at each start only the rows after the last one caught up (`catchUpStampAfter`).
+    const after = this.catchUpStampAfter();
+    for (const stmt of after === null ? ALL_ADMIN_RECORD_CATCH_UPS : adminRecordCatchUpsAfter(after)) this.sql.exec(stmt);
+    this.keepCatchUpStamp(after);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
+  }
+
+  /**
+   * The rowid every admin row at or below which the records are caught up with, or null where the whole
+   * log must be read: no stamp, a stamp from code whose catch-ups differ from these (a deploy that changes
+   * one reads the whole log once), a stamp from another epoch (a restore, by this code or by code older
+   * than the stamp, mints a new one), or a stamp whose row is not the one it named (the log was replaced).
+   * A restore and an import also clear it in their unit (`loadDump`); a rewind of this object's storage
+   * takes the stamp back with the rows it describes.
+   */
+  private catchUpStampAfter(): number | null {
+    const stamp = this.ctx.storage.kv.get<CatchUpStamp>(CATCH_UP_STAMP_KEY);
+    if (!stamp || stamp.statements !== CATCH_UP_STATEMENTS || stamp.epoch !== this.lifecycleEpoch() || !Number.isSafeInteger(stamp.rowid)) return null;
+    const row = this.sql.exec('SELECT id FROM _substrat_admin_log WHERE rowid = ?', stamp.rowid).toArray()[0] as { id: string } | undefined;
+    return row?.id === stamp.id ? stamp.rowid : null;
+  }
+
+  /**
+   * Stamp the log's newest row after a whole catch-up, and after a partial one once the rows after the
+   * stamp exceed `CATCH_UP_STAMP_STEP`: a start between writes nothing, and reads at most that many rows.
+   */
+  private keepCatchUpStamp(after: number | null): void {
+    const newest = this.sql.exec('SELECT rowid AS rowid, id FROM _substrat_admin_log ORDER BY rowid DESC LIMIT 1').toArray()[0] as { rowid: number; id: string } | undefined;
+    if (!newest) return;
+    if (after !== null && newest.rowid - after <= CATCH_UP_STAMP_STEP) return;
+    this.ctx.storage.kv.put<CatchUpStamp>(CATCH_UP_STAMP_KEY, { statements: CATCH_UP_STATEMENTS, epoch: this.lifecycleEpoch(), rowid: newest.rowid, id: newest.id });
   }
 
   /**
@@ -4570,6 +4637,8 @@ export class ControlPlaneDO extends DurableObject {
     opts: { requireEmpty?: boolean } = {},
   ): Promise<void> {
     await this.ctx.storage.transaction(async () => {
+      // The log is replaced: the next start reads it whole (`catchUpStampAfter`).
+      this.ctx.storage.kv.delete(CATCH_UP_STAMP_KEY);
       // #3494: the paged restore's consent, judged in the unit that replaces the directory. Its pages
       // took a while to stage, and a tenant created meanwhile is not one anyone agreed to drop.
       if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
@@ -4584,6 +4653,16 @@ export class ControlPlaneDO extends DurableObject {
       // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
       // again once the dump has landed: a copy older than a revoke never brings it back.
       const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
+      // The key tombstones too: a key shredded after the copy was taken stays shredded.
+      const tombstones: HeldKeyTombstones = {
+        subjects: this.sql.exec(HELD_SUBJECT_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['subjects'],
+        archives: this.sql.exec(HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['archives'],
+        // And the erasures still owed, which may have no tombstone yet.
+        owed: this.sql.exec(HELD_OWED_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['owed']>,
+        dependents: this.sql.exec(HELD_DEPENDENT_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['dependents']>,
+        // And the copy fence: no scope's erasure epoch falls back to the copy's.
+        epochs: this.sql.exec(HELD_SCOPE_EPOCHS_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['epochs']>,
+      };
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4620,6 +4699,10 @@ export class ControlPlaneDO extends DurableObject {
         },
       });
       reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
+      // #37: the epoch raise and the held rows are written before the mirror's triggers are back (below), so no
+      // change is sent for them; `markRestored` starts a new refill of every tenant object instead, and that
+      // refill carries the raised epochs (directory-backfill.test.ts holds it), so no object keeps a lower fence.
+      reapplyKeyTombstones((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, tombstones);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.
@@ -8892,6 +8975,49 @@ export class ControlPlaneDO extends DurableObject {
     }));
   }
 
+  /**
+   * #37: hold a subject erasure as owed before anything is erased, and answer the row as it stands.
+   * Written here, in the directory, for every tenant: the ledger moves to the tenant's object with the
+   * admin log's writer, as its admin rows are written with it.
+   */
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+  }
+
+  /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
+  recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntryInput): DueOwedErasure | null {
+    let recorded: ReturnType<typeof recordOwedErasureIn> = { owed: null, audit: null };
+    this.writeAndAudit(() => {
+      recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
+      return recorded.audit !== null;
+    }, () => ({ ...audit, after: recorded.audit }));
+    return recorded.owed;
+  }
+
+  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
+  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
+    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */
+  owedErasures(tenantId: string): { erasures: ReturnType<typeof owedErasureOf>[]; dependents: Record<string, unknown>[] } {
+    return {
+      erasures: (this.sql.exec(OWED_ERASURE_LIST_SQL, tenantId).toArray() as unknown as OwedErasureRow[]).map(owedErasureOf),
+      dependents: this.sql.exec(DEPENDENT_ERASURE_LIST_SQL, tenantId).toArray().map((r) => ({
+        tenantId: r.tenant_id, subjectId: r.subject_id, vertical: r.vertical, scopeId: r.scope_id,
+        attempts: Number(r.attempts), firstAt: r.first_at, nextAt: r.next_at, reason: r.last_error,
+      })),
+    };
+  }
+
+  private owedErasureSql(): OwedErasureSql {
+    return {
+      one: (q, ...params) => this.sql.exec(q, ...params).toArray()[0] as unknown as OwedErasureRow | undefined,
+      run: (q, ...params) => void this.sql.exec(q, ...params),
+    };
+  }
+
   scopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
     // NULL on every row from before the column (#1722): the same 0 every CAS compares against.
     const epochOf = (row: { erasure_epoch: number | null } | null | undefined): number => {
@@ -8902,6 +9028,16 @@ export class ControlPlaneDO extends DurableObject {
     if (this.scopesCutOver(tenantId)) return this.scopeRead<{ erasure_epoch: number | null } | null>(tenantId, { kind: 'scope', scopeId }).then(epochOf);
     return epochOf(this.sql.exec('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
       .toArray()[0] as { erasure_epoch: number | null } | undefined);
+  }
+
+  /** `HostAdmin.bumpScopeErasureEpoch`: the epoch moved by one, for a cut-over tenant in its object first (as the claim is), the epoch now. */
+  bumpScopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
+    const now = (epoch: number | null): number => {
+      if (epoch === null) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      return epoch;
+    };
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<number | null>(tenantId, { kind: 'bumpErasure', scopeId })).then(now);
+    return now(bumpErasureEpochIn(this.scopeStore(), tenantId, scopeId));
   }
 
   /**
@@ -11358,9 +11494,21 @@ export class ControlPlaneDO extends DurableObject {
     return readSubjectKeysIn(this.sql, scopeId, subjectIds);
   }
 
-  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null): string[] | Promise<string[]> {
-    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor });
-    return listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor);
+  /**
+   * The scope's tombstoned subjects, a page (and one more) after `cursor` in subject order; with `owed`,
+   * merged with those owed an erasure there (`_substrat_owed_erasures`). An owed erasure may have
+   * redacted the scope before its key was shredded, so it has no tombstone, and a load must erase it
+   * again all the same. The ledger stays here after the keys' cut-over (it moves with the admin log),
+   * so the two pages are read apart and merged.
+   */
+  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null, owed = false): string[] | Promise<string[]> {
+    const owing = owed
+      ? (this.sql.exec(OWED_ERASURE_SUBJECTS_SQL, scopeId, tenantId, cursor ?? '').toArray() as unknown as { subject_id: string }[]).map((row) => row.subject_id)
+      : [];
+    const merge = (shredded: readonly string[]): string[] =>
+      owing.length === 0 ? [...shredded] : [...new Set([...shredded, ...owing])].sort().slice(0, 101);
+    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor }).then(merge);
+    return merge(listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor));
   }
 
   /** Mint a subject's key, once (`insertSubjectKeyIn`). */

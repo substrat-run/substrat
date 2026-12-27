@@ -210,6 +210,20 @@ describe('the drain object’s note', () => {
     await expect(noteScopeDue(hung.store, hung.index, r, at, { timeoutMs: 5 })).rejects.toThrow('did not answer within 5 ms');
     expect(hung.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
   });
+
+  it('sends a clear decided from a read under that read’s stamp and oldest, and one a newer note holds against leaves the newer note remembered', async () => {
+    const r = ref();
+    const at = Date.parse('2026-12-26T08:00:00.000Z');
+    const sent: [number, number | undefined][] = [];
+    const held = world({ answer: 'stale' });
+    const index: ScopeDueIndex = { noteScope: async (ref, stamp, oldestAt, readOldestAt) => (sent.push([stamp, readOldestAt]), held.index.noteScope(ref, stamp, oldestAt)) };
+    held.kept.set(SCOPE_DUE_NOTED_KEY, { oldestAt: at, script: r.script });
+    expect(await noteScopeDue(held.store, index, r, null, { force: true, decidedAt: 1234, now: () => 9999 })).toBe('stale');
+    // With the read's oldest too: it goes beside the stamp, so a same-millisecond note holding another oldest stays.
+    expect(await noteScopeDue(held.store, index, r, null, { force: true, decidedAt: 1234, decidedOldestAt: at - 5, now: () => 9999 })).toBe('stale');
+    expect(sent).toEqual([[1234, undefined], [1234, at - 5]]);
+    expect(held.kept.get(SCOPE_DUE_NOTED_KEY)).toEqual({ oldestAt: at, script: r.script });
+  });
 });
 
 describe('a row the walk did not reach', () => {

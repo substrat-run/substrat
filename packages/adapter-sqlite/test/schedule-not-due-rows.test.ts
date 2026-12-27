@@ -55,6 +55,9 @@ describe('a swept schedule that is not due leaves no sweep-run row', () => {
     at(7); // nothing is due again, and the pass is outside the window
     expect((await sweep()).schedules).toMatchObject({ fired: 0, skipped: expect.any(Number) });
     expect(recorded).toEqual([]);
+    // #37: an idle pass erases nobody, so it writes no row to the scope's erasure log.
+    const directory = (host as unknown as { directory: { prepare(q: string): { get(...p: unknown[]): unknown } } }).directory;
+    expect(directory.prepare('SELECT count(*) AS n FROM private_scope_erasure_log WHERE scope_id = ?').get(s), 'rows written to private_scope_erasure_log by an idle pass').toEqual({ n: 0 });
     at(10); // the window opens: one row for the scope, not one per schedule
     await sweep();
     expect(recorded).toHaveLength(1);

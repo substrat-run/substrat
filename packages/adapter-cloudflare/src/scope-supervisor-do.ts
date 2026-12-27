@@ -118,7 +118,7 @@ import {
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -916,6 +916,12 @@ export function defineScopeSupervisorDO(
       return v === null ? null : Number(v);
     }
 
+    /** The facet's wake, deferred to `at` (a hold's end): nothing it wants runs before. */
+    #deferUntil(at: number): void {
+      const want = this.#wantAt();
+      this.#write(KEY_WANT_AT, String(Math.max(want ?? at, at)));
+    }
+
     #want(at: number): void {
       const current = this.#wantAt();
       if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
@@ -1339,6 +1345,7 @@ export function defineScopeSupervisorDO(
       // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
       this.#prearmed = null;
       let reply: SupervisedReply | undefined;
+      let deferred = false;
       try {
         // The runtime runs an alarm again when its run does not finish, so a first run arms nothing:
         // if this object resets inside it, the runtime's retry is the wake. A retry arms first, as
@@ -1348,15 +1355,26 @@ export function defineScopeSupervisorDO(
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall()));
-        this.#warm = reply.warm === true;
+        // Track B, decision (a): while a rollback holds this scope's calls (`holdCalls`), the facet's alarm is not
+        // forwarded, so it runs nothing and writes nothing: what it wanted waits for the hold's end at the latest,
+        // which the hold's bound caps (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already forwarded when a hold begins
+        // counts as a call inside. This object's own rows (the pre-arm, the wake) are not the scope's store.
+        const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
+        if ('heldUntil' in ran) {
+          deferred = true;
+          this.#deferUntil(ran.heldUntil + HOLD_END_SLACK_MS);
+        } else {
+          reply = ran.value;
+          this.#warm = reply.warm === true;
+        }
       } catch (err) {
         // A failure it caught is asked for again `prearmMs` out (`#note`), as before.
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
         this.#inflight -= 1;
         try {
-          this.#note(reply);
+          // A deferred alarm did not fail: what it wanted is kept for the hold's end, which the full settle arms.
+          if (!deferred) this.#note(reply);
           await this.#settleAlarm(true);
         } catch (err) {
           console.error('substrat: scope supervisor could not settle its alarm', err);

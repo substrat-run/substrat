@@ -3,7 +3,7 @@ import { routeKvKey } from '@substrat-run/adapter-cloudflare/routing';
 import region from '../src/region.ts';
 import issuer from '../.celld/releases/auth-server.txt';
 
-export { AppSupervisor, DirectoryPublisher, RateLimitDO } from '../src/region.ts';
+export { AppSupervisor, DirectoryPublisher, RateLimitDO, RegionBuilds } from '../src/region.ts';
 
 export default {
   async fetch(request, env, ctx) {

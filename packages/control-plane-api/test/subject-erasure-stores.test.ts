@@ -16,6 +16,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { storePersonActors } from '@substrat-run/contracts';
 import { fakeStoreDriver, platformOver } from './helpers/store-fakes.js';
+import { expectOwed } from './helpers/owed.js';
 import {
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
@@ -241,7 +242,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
         const { s, subject, keyKept } = await sealedScope(await declaringVertical());
         const { caller, asked } = platformStores();
         const res = await shred(bySlug(caller, drivers), s, subject);
-        expect(res.status).toBe(503);
+        await expectOwed(res, 503);
         expect(asked).toEqual([]);
         expect(await keyKept()).toBe(true);
       });
@@ -270,7 +271,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
     };
 
     it('a scope with no deployment to ask, beside a declared store, stops the erasure with 503, and the key is kept', async () => {
-      expect(await unservedErasure(await declaringVertical())).toEqual({ status: 503, keyKept: true });
+      expect(await unservedErasure(await declaringVertical())).toEqual({ status: 202, keyKept: true });
     });
 
     it('a scope with no deployment to ask, in a vertical that never declared a store, still erases, and the key is destroyed', async () => {
@@ -314,8 +315,8 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
         it(`with ${drivers === 'default' ? 'the default' : 'an injected'} registry, a store whose driver cannot erase yet refuses (501): no store is asked, and the key is kept`, async () => {
           const { s, subject, keyKept, api, asked } = await bound(stores, platformStores(), drivers);
           const res = await shred(api, s, subject);
-          expect(res.status).toBe(501);
-          expect(await res.text()).toMatch(/runs driver 'graph', which cannot erase a subject yet; nothing was erased/);
+          await expectOwed(res, 501);
+          expect(await res.text()).toContain("501: a store's driver cannot erase a subject yet");
           expect(asked).toEqual([]);
           expect(await keyKept()).toBe(true);
         });
@@ -368,7 +369,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
       // not run). Where none did, there is no store to erase, and the erasure proceeds (#2394).
       it('on the serving script, a pointer naming another script is a version unknown: 503, and the key is kept', async () => {
         const other = await onServingScript({ pointerRef: 'docs-elsewhere', boundStores: stores });
-        expect(other).toEqual({ status: 503, asked: [], expected: other.expected, keyKept: true });
+        expect(other).toEqual({ status: 202, asked: [], expected: other.expected, keyKept: true });
         const none = await onServingScript({ pointerRef: 'docs-elsewhere' });
         expect(none).toEqual({ status: 200, asked: [], expected: none.expected, keyKept: false });
       });
@@ -377,7 +378,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
         let fail = true;
         const { s, subject, keyKept, api, asked } = await bound(stores, platformStores(() => fail, 0));
         const refused = await shred(api, s, subject);
-        expect(refused.status).toBeGreaterThanOrEqual(500);
+        await expectOwed(refused, 503);
         expect(await keyKept()).toBe(true);
         // The retry: the store already erased what it held, and says so with a zero.
         fail = false;
@@ -390,7 +391,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
 
       it('a version that declares a store, with no route to the store script, stops the erasure (503), and the key is kept', async () => {
         const { s, subject, keyKept, api } = await bound(stores, { caller: unreachablePlatformScopeStores(), asked: [] });
-        expect((await shred(api, s, subject)).status).toBe(503);
+        await expectOwed(await shred(api, s, subject), 503);
         expect(await keyKept()).toBe(true);
       });
 
@@ -415,7 +416,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           platformScopeStores: caller,
         });
         const res = await shred(api, scope.s, scope.subject);
-        expect(res.status).toBe(412);
+        await expectOwed(res, 412);
         expect(await scope.keyKept()).toBe(true);
       });
 
@@ -449,7 +450,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           const added = await publish([{ binding: 'GRAPH', driver: 'graph' }, { binding: 'NOTES', driver: 'graph' }], slug, false);
           await host.admin.bindScopeVersion(staff, t, s, added.id);
         });
-        expect(res.status).toBe(412);
+        await expectOwed(res, 412);
         expect(await keyKept()).toBe(true);
       });
 
@@ -489,7 +490,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
           platformScopeStores: caller,
         });
         const res = await shred(api, scope.s, scope.subject);
-        expect(res.status).toBe(412);
+        await expectOwed(res, 412);
         expect(await scope.keyKept()).toBe(true);
       });
 
@@ -638,7 +639,7 @@ describe('subject erasure reaches scope stores, failing closed (#2242)', () => {
             const { status, erased, keyKept } = await found(async () => {
               throw new ControlPlaneError(501, "the deployment predates reading a person's logins");
             }, undefined, child);
-            expect(status).toBe(503);
+            expect(status).toBe(202);
             expect(erased).toEqual([]);
             expect(await keyKept()).toBe(true);
           });

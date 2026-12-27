@@ -153,6 +153,21 @@ export function subjectErasureContractSuite(
       expect(listed.nextCursor).toBeNull();
     });
 
+    it('moves the scope\'s erasure epoch by one when asked, whatever the fence, and refuses a scope it does not hold', async () => {
+      const before = await host.admin.scopeErasureEpoch(staff, t1, s1);
+      expect(await host.admin.bumpScopeErasureEpoch(staff, t1, s1)).toBe(before + 1);
+      expect(await host.admin.scopeErasureEpoch(staff, t1, s1)).toBe(before + 1);
+      await expect(host.admin.bumpScopeErasureEpoch(staff, t1, ulid() as typeof s1)).rejects.toThrow(/unknown scope/);
+    });
+
+    it('moves the scope\'s erasure epoch once for a direct erasure with no fence', async () => {
+      const who = subject();
+      await seed(who);
+      const before = await host.admin.scopeErasureEpoch(staff, t1, s1);
+      await host.admin.shredSubject(staff, t1, s1, who);
+      expect(await host.admin.scopeErasureEpoch(staff, t1, s1)).toBe(before + 1);
+    });
+
     it('blanks every declared erasable column on every row a subject column names, and only those', async () => {
       const who = subject();
       const { other, note, edited, decoy } = await seed(who);

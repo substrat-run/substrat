@@ -3,21 +3,29 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
 import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, withDirectoryRetry, directoryRetryBudget, type DirectoryEnv } from './region-directory.js';
+import { registerNode } from './region-build.js';
 
 export { DirectoryPublisher } from './region-directory.js';
+export { RegionBuilds } from './region-build.js';
 export { RateLimitDO } from './celld.js';
+export { RegionEgress } from './region-egress.js';
+import { egressAllowOf, regionEgressOutbound, type EgressEnv, type EgressProps } from './region-egress.js';
 
 // Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
 declare const __REGION_RELEASES__: Record<string, string>;
 
-interface RegionEnv extends DirectoryEnv {
+interface RegionEnv extends DirectoryEnv, EgressEnv {
   /** Bound on celld. A workerd region has no KV: its directory is read from the object that owns it, its releases are embedded, its secret comes from the environment. */
   RELEASES?: KVNamespace;
   LOADER: WorkerLoader;
   APPS: DurableObjectNamespace<AppSupervisor>;
   RATE_LIMIT_DO: Env['RATE_LIMIT_DO'];
   RATE_LIMITS: string;
+  /** `on`: an app's outbound is the region's egress policy (needs `EGRESS_NET` too); anything else, and it has none (#4648). */
+  REGION_EGRESS?: string;
+  /** The hosts this region lets an app reach, comma-separated; none by default. */
+  REGION_EGRESS_HOSTS?: string;
 }
 
 interface Installation {
@@ -30,6 +38,9 @@ interface Placement extends Installation {
   tenant: string;
   app: string;
   scope: string;
+  hosts?: string[] | null;
+  /** What is left of the worker's directory-read budget, for the supervisor's own read: the two together stay within it. */
+  retryMs?: number;
 }
 
 // The scope owns one current installation. A ref may still serve other scopes after this one moves.
@@ -44,7 +55,7 @@ function publishedInstall(entry: FleetDirectory['entries'][number] | undefined, 
   return { team: tenant, release: entry.release, deploymentRef: target.deploymentRef };
 }
 
-async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number]): Promise<Response> {
+async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number], retryMs?: number): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
   const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES!, tenant, app, scope);
@@ -56,7 +67,7 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, e
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
   // stripped the caller's x-substrat-* headers. Only this hop sees placement.
-  const placement: Placement = { team, app, tenant, scope, release, deploymentRef };
+  const placement: Placement = { team, app, tenant, scope, release, deploymentRef, hosts: target.outboundHosts, ...(retryMs === undefined ? {} : { retryMs }) };
   request.headers.set('x-substrat-placement', JSON.stringify(placement));
   return supervisor.fetch(request);
 }
@@ -200,7 +211,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 
   private async forward(request: Request): Promise<Response> {
-    const { team, app, tenant, scope, release, deploymentRef } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const { team, app, tenant, scope, release, deploymentRef, hosts, retryMs } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const readEnv = retryMs === undefined ? this.env : { ...this.env, REGION_DIRECTORY_RETRY_MS: String(Math.min(retryMs, directoryRetryBudget(this.env))) };
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
@@ -215,7 +227,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       let latest;
       try {
         latest = this.env.REGION_ID
-          ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
+          ? publishedInstall(await withDirectoryRetry(readEnv, () => directoryEntry(this.env, new URL(request.url).hostname)), tenant, app, scope)
           : await installation(this.env.ROUTES!, tenant, app, scope);
       } catch {
         return unreachable();
@@ -260,7 +272,9 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
               }).RegionalIssuer({ props: { tenant } }),
             } : {}),
-            globalOutbound: null,
+            globalOutbound: regionEgressOutbound(this.env, () =>
+              (this.ctx.exports as unknown as { RegionEgress(options: { props: EgressProps }): Fetcher })
+                .RegionEgress({ props: { app, tenant, hosts: hosts ?? null, allow: egressAllowOf(this.env.REGION_EGRESS_HOSTS) } })),
           };
         });
         return { class: worker.getDurableObjectClass('AppFacet') };
@@ -292,6 +306,8 @@ const noDirectory = {
 
 export default {
   async fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+    // A node says what it runs the first time it is asked anything, so the cluster knows it before a probe could be answered by another.
+    if (env.REGION_NODE_ID) ctx.waitUntil(registerNode(env).catch(() => undefined));
     // celld deploy has no secret binding. Provision the regional secret separately
     // in the fleet's local KV so no deployment artifact contains it.
     if (typeof __REGION_RELEASES__ !== 'undefined' && !env.REGION_PLATFORM_SECRET) {
@@ -307,9 +323,11 @@ export default {
     // The directory's owner not answering is a wait, not a fault: a request and the health probe get 503 with Retry-After.
     if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env).catch(unreachable);
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
+    const began = Date.now();
+    const remaining = () => Math.max(0, directoryRetryBudget(env) - (Date.now() - began));
     let entry;
     try {
-      entry = managed ? await directoryEntry(env, url.hostname) : undefined;
+      entry = managed ? await withDirectoryRetry(env, () => directoryEntry(env, url.hostname)) : undefined;
     } catch {
       return unreachable();
     }
@@ -318,7 +336,7 @@ export default {
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
       RATE_LIMITS: env.RATE_LIMITS,
       CONTROL_PLANE: noDirectory,
-      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry),
+      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry, remaining()),
     }, ctx);
   },
 };

@@ -1840,13 +1840,54 @@ twelfth once a module's own tables were, #2068):
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until
    backup retention rotates it out. Both are the ordinary limit of erasure against copies
-   that have left, not a defect in this mechanism — but neither may be described as erased.
+   that have left, not a defect in this mechanism — but neither may be described as erased. A copy
+   the platform keeps is reached (#37): a preview, a snapshot, or a copy of either, found by the
+   `forkedFrom` chain from the erased scope through a copy deleted between (its lineage read from the
+   admin log), archived ones included. Each is held as owed before the erased scope's own hold, so no
+   crash forgets it, tried once in the request, and finished by the owed pass. The search runs again once
+   the scope's redaction has landed, before its owed row settles, and, for an erasure owed first, again
+   when the pass lands it, before and after its redaction: a fork made in between is held too. The receipt names each
+   (`forks`, an outcome each, kept in their own `eraseAtForks` row and read as they stand now) and says
+   what was not searched (`forkNotes`): another tenant, and a scope loaded from a copy that records no
+   `forkedFrom`.
 4. **PITR rewinds everything.** A point-in-time recovery of a scope restores its state
-   before the redaction, bounded by the PITR window. An erasure performed inside that
-   window should be re-applied after any rewind past it.
-5. **A directory restore can resurrect a key.** Restoring the directory to a point before a
-   shred restores that subject's key row with it. The admin log — the compliance witness,
-   never swept — is what records which erasures must then be re-applied.
+   before the redaction, bounded by the PITR window, and nothing in it erases again. So a
+   rewind across an erasure is refused (#37), whatever `force` says: when a subject erasure
+   reached the scope at, after, or up to ten minutes before the bookmark's recorded time
+   (`REWIND_ERASURE_MARGIN_MS`), when one is owed there, and, for a raw bookmark of no known
+   time, when the scope ever had one. Two judges refuse it. The control plane's
+   `rewindScope`, local or delegated, reads the admin log (the scope's `shredSubject` rows,
+   and an `eraseAtDependents` row naming it, K-63), the scope's tombstones and both owed
+   ledgers, and refuses when it cannot read them (`rewindErasureRefusal`). A tombstone with no
+   erasure row in the log (a directory restored from a copy taken before the erasure keeps the
+   one and loses the other) has no known time, so it refuses. The scope object refuses on its own mark,
+   the time of its last erasure, written in the erasure's transaction, and on its owed flag
+   (`rewindCrossesErasure`), so a call reaching it by another door (the deployment's signed
+   `/internal/rewind`, a facet) is judged too; a scope erased before the mark existed is
+   judged by the control plane alone. While a rewind is armed, the scope refuses an erasure, direct or
+   owed, as `unavailable`: what it wrote would be discarded at the restart, its mark with it, so the
+   erasure stays owed and is tried on the rewound scope. The refusal names both ways out: restore the copy
+   taken before the promote, which runs every recorded erasure again, or fix the migration
+   and promote a new version; when no such copy is held (skipped, or expired), it says so.
+5. **A directory restore keeps the tombstones the directory holds.** A whole-directory restore, whole
+   or paged and on both hosts, reads every shredded subject key and every shredded admin-archive key
+   (K-70) before it drops anything, and writes them again once the copy has landed, in the same
+   transaction (`reapplyKeyTombstones`, beside #4828's connection revocations): a key the copy holds
+   live loses its wrapped key, a subject the copy never held keeps a tombstone, and a tombstone the copy
+   already holds keeps its own time. Every erasure still owed (`_substrat_owed_erasures`) is written back
+   as the directory held it, over the copy's row for the same subject and scope: one may have erased the
+   scope and not yet shredded the key, so no tombstone keeps it. So is every erasure still owed to a
+   dependent app (`_substrat_dependent_erasures`, K-63): its logins and roles for the person go only when
+   its door is asked again. On the pure host the erasures a load left
+   a scope owing (see limit 13) are kept too: they are never in a dump, and the scopes'
+   own files, which still hold what the load brought back, are not replaced. And no scope's erasure
+   epoch (the copy fence) falls: each is raised one past both the copy's and the directory's. Keeping
+   the higher is not enough, since an erasure after the copy may be one the replaced directory has lost
+   too; one past both means no copy recorded before the restore counts, at the cost of one fresh copy per
+   scope before its reap. A tenant's own directory object keeps the tombstones the same way
+   (`loadTenantExport`). A restore onto an empty or rebuilt directory carries only the tombstones in the
+   copy. The admin log, the compliance witness that is never swept, records every erasure: re-apply each
+   erasure it records after the copy's time before the restored scopes serve.
 6. **The Tier-2 lake is reached only for what the drain sealed** (#3464). When K-37 was decided,
    nothing drained the event outbox, so there was no lake to design for. Now there is: the
    control plane's sweep, and a scope's own kicked drain, ship each scope's outbox to
@@ -1913,13 +1954,68 @@ twelfth once a module's own tables were, #2068):
     inspection: a self-host operator opening a scope file with an older `sqlite3` (Debian 12
     ships 3.40.1) reads everything but that index. Chosen over a full index merge, which leaves
     no format change but rewrites the whole index inside the erasure (0.5 s at 100 000 rows).
-13. **A restored scope store is erased again for every tombstoned subject.** A backup's
-    store tables are opaque, so they are not sealed per subject. Restoring one, or copying
-    one into a snapshot, runs `substrat.erase` for every subject whose key row has
-    `shredded_at` set, whatever the time on the backup. The directory keeps those rows, and
-    a copy that does not carry them uses the source scope's. Erase is idempotent, so a
-    failed call leaves the restore incomplete and the next attempt finishes it. What a
-    restore cannot reach is the backup file itself, sitting unread in the bucket.
+13. **A restored scope, and its stores, are erased again for every tombstoned subject.** A
+    backup seals only the outbox payload per subject; its module tables, intents, job runs,
+    text copies and store tables are not sealed. Restoring one, importing it, or copying a
+    scope into another or into a snapshot or preview owes an erasure for every subject whose
+    key row has `shredded_at` set in the target or in the source (within the target's tenant),
+    and for every subject an erasure is still owed for there (`_substrat_owed_erasures`: one that
+    redacted the scope and failed before shredding the key has no tombstone yet), whatever the time
+    on the copy. `listShreddedSubjects` with `{ owed: true }` answers both, so the platform's list
+    and the stores' replay read them alike. The owed list is written before the load: in the pure host's
+    directory, and in the Durable Object's key-value storage, which no SQL load drops and a
+    deletion's `deleteAll` takes. A deployment holds no directory, so the platform sends the list
+    with the load; a list longer than one call carries (`OWED_ERASURE_STAGE_MAX`) is staged in
+    pages first, and a staged subject is owed only once the load naming the stage starts. After
+    the load the scope erases each again through the same scope half `shredSubject` runs (its own
+    tables and its spine copies, and on the Durable Object the copies in flight end with it, as a
+    subject erasure's do), after its migrations, one transaction per subject with its mark
+    removed in it (on the pure host the mark is in another database, so it goes right after that
+    commit), so a long list resumes where it stopped. Until none is owed nothing restored leaves
+    the scope. On the Durable Object every entry is held, the class's listed RPC methods, the
+    request and socket handlers, the live and signal reads and the alarm (`holdOwedErasureEntries`),
+    so an operation, a drain to the lake, a delivery or broker hand-off, a job, a search, an export,
+    a backup, a snapshot, a fork and a move's first page all wait; the loads, the wipes, deletion,
+    the route's transition claims and the migration status pass (`OWED_ERASURE_PASSES`), since
+    none carries a row out. The pass is told apart from a held entry per call chain, not per
+    object: an entry that waits on the input gate opened by a load's awaits (its broker hand-off)
+    must still be held, while a pass's own calls into the class must not wait on themselves. Where
+    the runtime gives `AsyncLocalStorage` (a pushed app and the control plane, through the platform
+    entry) the chain carries the mark; where it does not (the dashboard, local scaffold dev) a
+    counter stands in, and a load that owes runs its settling inside `blockConcurrencyWhile`, so no
+    other entry starts until it ends. The counter still spans every passing entry's own awaits, so an
+    entry arriving while one of them waits outside the object runs past the hold; that is enough
+    because no other passing entry can let restored rows out in that wait: `migrate` runs the pass
+    before any outward await (and is refused inside the gap after a failure), and the rest that await
+    outside (deletion, the wipes) replace the store rather than read it. A move therefore never starts
+    from a scope that owes. On the pure host
+    every path that runs work in a scope goes through its migration pass, and every read from
+    outside the scope's actor through one read connection, and both refuse while it owes. A scope
+    that never owes pays one key read per wake on the Durable Object and nothing on the pure host,
+    which reads its directory once. A failure leaves the scope refusing as `unavailable`
+    (retryable), every caller told one fixed sentence (`OWED_ERASURE_REFUSAL`): an app's own error
+    message may name the person, so it never leaves the scope, and the cause goes as its code or
+    class only to the scope's log and to the one ops-failure entry the platform writes wherever the
+    load ended (`restore.erasure`, ids, a status and that cause). The restore answers `incomplete`.
+    After a failed pass a call is refused at once for `OWED_ERASURE_RETRY_GAP_MS` (5 s), so a hook
+    that always throws costs one try per gap rather than one per call. The Durable Object also
+    retries on its alarm, 60 s after the first failure and doubling to an hour, counted per code so
+    a fix starts over at 60 s, and logs each failed try with its count and wait; any call past the gap still tries at once. The next call, wake or
+    restore finishes it. A
+    mark whose load never ran is harmless: the pass over live rows already erased changes nothing.
+    A deployment built before the list existed answers without taking it; the platform then erases
+    each subject there through its erasure door right after the load, and the restore's answer counts
+    them in `erasuresAfterServing`. Promote a current version before restoring into such a deployment. The stores run `substrat.erase` again; erase is idempotent, so a failed
+    call leaves the restore incomplete and the next attempt finishes it. A source in another
+    tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
+    file itself, sitting unread in the bucket, and a rewind, which is not a load (a rewind across an
+    erasure is refused instead, limit 4).
+    Each scope logs every redaction it makes for a day (`ERASURE_LOG_WINDOW_MS`), and every load owes
+    the logged subjects in its own transaction, beside the restore's list. The direct erasure always
+    logs; a load's owed pass logs only where it changed rows, so the scope's last-erasure time stays
+    the real erasure's. An erasure that does not finish stays owed, and its retry redacts and logs
+    again. Let an erasure answer, or let the owed pass finish it, before restoring the scope it was
+    asked for.
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer

@@ -532,11 +532,9 @@ export function defineTenantDueWorkDO<Env>(
               // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
               if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
             } else {
-              if (run.held !== undefined) await this.ctx.storage.put(key, heldRow(current, row, run.at, run.held));
-              else {
-                const { heldRuns: _runs, heldReason: _reason, ...rest } = current;
-                await this.ctx.storage.put(key, { ...rest, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
-              }
+              // A held answer never reaches here: without a fresh hand-over it is taken above, and a fresh one bumped the generation.
+              const { heldRuns: _runs, heldReason: _reason, ...rest } = current;
+              await this.ctx.storage.put(key, { ...rest, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
             }
           });
         } finally {

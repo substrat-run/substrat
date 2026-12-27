@@ -160,3 +160,43 @@ it('refuses a move over the object limit when asked, and stops one a wake finds 
   expect(await facetRows(s)).toBe(0);
   expect(await notes(limited, t, s)).toBe(51);
 });
+
+it('stops a move at once, in its first try, when its last steps outlast the 50 ms hold twice', { timeout: 10_000 }, async () => {
+  const held = hostOn(e.OBJECT_SCOPE_SHORT_HOLD);
+  const { t, s } = await scopeWithNotes(held, e.OBJECT_SCOPE_SHORT_HOLD, 20);
+  // Inside every attempt's hold, the facet's take of the work state sends a write (held at the door) and then takes
+  // three times the bound: the hold runs out by itself, the write goes in, and it lands before the seal.
+  const proto = ScopeDO as unknown as { prototype: { takeScopeWorkState: Stage } };
+  const take = proto.prototype.takeScopeWorkState;
+  const writes: Promise<unknown>[] = [];
+  proto.prototype.takeScopeWorkState = async function (this: unknown, ...args: unknown[]) {
+    writes.push((async () => (await held.getScope(owner, t, s)).invoke('facets/touch', { noteId: `held-${writes.length}` }))());
+    await new Promise((r) => setTimeout(r, 150));
+    return take.apply(this, args);
+  };
+  try {
+    expect(await held.requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
+    await failedTry(held, s, 1);
+  } finally {
+    proto.prototype.takeScopeWorkState = take;
+  }
+  await Promise.all(writes);
+  const state = await held.facetMoveStateLocal(s);
+  // One try, two copies, and the move stopped: no backoff, no third copy, no later try.
+  expect(state).toMatchObject({
+    class: 'object',
+    registration: {
+      attempts: 1,
+      stopped: { reason: 'tries', detail: expect.stringMatching(/the last step took \d+ ms, longer than the 50 ms the app's calls may be held.*quiet hour.*withdraw/) },
+    },
+  });
+  expect(writes).toHaveLength(2);
+  // The hold may leave the scope's alarm armed for its end, not yet run when the stop is recorded: run it, and the
+  // stopped move copies nothing and arms nothing after it.
+  const stub = e.OBJECT_SCOPE_SHORT_HOLD.get(e.OBJECT_SCOPE_SHORT_HOLD.idFromName(s));
+  await runDurableObjectAlarm(stub);
+  expect(await held.facetMoveStateLocal(s)).toEqual(state);
+  expect(await runInDurableObject(stub, (_i, st) => st.storage.getAlarm())).toBeNull();
+  expect(await facetRows(s)).toBe(0);
+  expect(await notes(held, t, s)).toBe(21 + writes.length);
+});
