@@ -5010,7 +5010,7 @@ function scopeClass(
      * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
      * `leaseMs` from now and its alarm prunes. It deletes here only where the alarm has not yet deleted in
      * this hour, so the day the hand-over starts again is not a day without a prune. Anything else and the same call drops
-     * any hand-over and prunes as the pass would, so one of the two prunes, never both and never neither.
+     * any hand-over and prunes as the pass would, so one of the two prunes at a time, never neither (in the renewal hour a take before that hour's alarm run and the run itself may each delete one batch that day, in one object and by one rule).
      */
     async takeOutboxPruneHandOff(
       versionId: string,
