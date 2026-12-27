@@ -88,6 +88,13 @@ describe('the row menu opens', () => {
     expect(menuOf(el)).not.toBeNull();
   });
 
+  it('at Shift+F10: the event carries the shift key and no coordinates, and still opens the row menu', async () => {
+    const el = await table([edit()]);
+    const e = await rightClick(el, rowOf(el), { clientX: 0, clientY: 0, button: 0, shiftKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    expect(menuOf(el)).not.toBeNull();
+  });
+
   it('on a long touch press of a row that cannot be dragged, and not on a move', async () => {
     const el = await table([edit()], { longPressMs: 500 });
     vi.useFakeTimers();
@@ -141,11 +148,22 @@ describe('the browser’s own menu still opens', () => {
 
   it('over selected text', async () => {
     const el = await table([edit()]);
-    vi.spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'Alpha' } as unknown as Selection);
+    vi.spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'Alpha', anchorNode: rowOf(el), focusNode: rowOf(el) } as unknown as Selection);
     const e = await rightClick(el, rowOf(el));
     expect(e.defaultPrevented).toBe(false);
     expect(menuOf(el)).toBeNull();
     vi.restoreAllMocks();
+  });
+
+  it('over a selection elsewhere on the page, the row menu still opens', async () => {
+    const el = await table([edit()]);
+    const elsewhere = document.createElement('p');
+    document.body.append(elsewhere);
+    vi.spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'text', anchorNode: elsewhere, focusNode: elsewhere } as unknown as Selection);
+    const e = await rightClick(el, rowOf(el));
+    vi.restoreAllMocks();
+    expect(e.defaultPrevented).toBe(true);
+    expect(menuOf(el)).not.toBeNull();
   });
 
   it('when no action is offered for the row', async () => {
@@ -323,5 +341,44 @@ describe('RowAction.confirm: one rule for every route', () => {
     await settle(el);
     expect(run).toHaveBeenCalledTimes(1);
     expect(asker(el)).toBeNull();
+  });
+});
+
+describe('what the menu was opened on goes away', () => {
+  const reread = async (el: SubEntityTable<Row>, rows: Row[]) => {
+    el.source = { read: async () => ({ entries: rows, next: null, total: rows.length }), follow: async () => ({ entries: [], next: null, total: 0 }) };
+    await settle(el);
+  };
+
+  it('closes when a read drops its row, and the focus goes to the row now at that place', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([edit(run)]);
+    await rightClick(el, rowOf(el, 0));
+    await reread(el, [ROWS[1]!]);
+    expect(menuOf(el)).toBeNull();
+    expect(el.shadowRoot!.activeElement).toBe(rowOf(el, 0));
+    expect(rowOf(el, 0).textContent).toContain('Beta');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('closes an open question too, and with no rows left the focus goes to the table’s frame', async () => {
+    const el = await table([remove()]);
+    await rightClick(el, rowOf(el, 1));
+    items(el)[0]!.click();
+    await menuOf(el)!.updateComplete;
+    await reread(el, []);
+    expect(menuOf(el)).toBeNull();
+    expect(el.shadowRoot!.activeElement?.getAttribute('part')).toBe('frame');
+  });
+
+  it('closes a bulk menu when the selection changes, and a pick before that runs on every selected row', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([{ ...edit(run), bulk: true }], { selectable: true, selection: ['1', '2'] });
+    await rightClick(el, rowOf(el, 0));
+    expect(menuOf(el)).not.toBeNull();
+    el.selection = ['1'];
+    await settle(el);
+    expect(menuOf(el)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 });

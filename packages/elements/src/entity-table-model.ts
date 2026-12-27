@@ -126,7 +126,8 @@ export interface RowAction<T> {
   topmost?: boolean;
   /**
    * Whether this row may be offered the action: a courtesy, since the server decides. Synchronous only;
-   * absent, the action is offered. One that throws, answers a promise or is slow counts as not offered.
+   * absent, the action is offered. It runs on every render for every row, so keep it cheap and free of I/O. One that
+   * throws or answers anything but `true` (a promise included) counts as not offered.
    */
   allowed?(row: T): boolean;
   /**
@@ -439,17 +440,17 @@ export class EntityTableModel<T, S extends string = string> {
     return this.searchable && this.state.query.q.trim().length >= this.minSearch;
   }
 
-  /**
-   * Read what is on screen again, with the current query: the page and, with `keepAppended`,
-   * every batch appended to it, so an action does not collapse a long list. Keeps a `problem`
-   * it is told to, so a reload can carry one.
-   */
   /** Actions a row's 403 refused, until the next read: `${rowKey}\0${actionId}`. */
   readonly #refused = new Set<string>();
 
   /** Whether this row refused this action since the last read, so it is not offered again. */
   isRefused = (action: RowAction<T>, row: T): boolean => this.#refused.has(`${this.keyOf(row)}\0${action.id}`);
 
+  /**
+   * Read what is on screen again, with the current query: the page and, with `keepAppended`,
+   * every batch appended to it, so an action does not collapse a long list. Keeps a `problem`
+   * it is told to, so a reload can carry one.
+   */
   async load(keep: Problem | null = null): Promise<void> {
     this.#refused.clear();
     const generation = ++this.#generation;
@@ -839,6 +840,7 @@ export class EntityTableModel<T, S extends string = string> {
     this.#set({ busy: BULK, problem: null });
     const done: T[] = [];
     let refused = 0;
+    const refusedRows: T[] = [];
     let stale = 0;
     let failed = 0;
     let last = '';
@@ -848,8 +850,10 @@ export class EntityTableModel<T, S extends string = string> {
         done.push(row);
       } catch (error) {
         const status = statusOf(error);
-        if (status === 403) refused++;
-        else if (status === 409 || status === 404) stale++;
+        if (status === 403) {
+          refused++;
+          refusedRows.push(row);
+        } else if (status === 409 || status === 404) stale++;
         else {
           failed++;
           last = messageOf(error);
@@ -871,6 +875,8 @@ export class EntityTableModel<T, S extends string = string> {
         }
       : null;
     await this.load(problem);
+    // The read cleared what was remembered; a row that refused in this run is not offered the action again.
+    for (const row of refusedRows) this.#refused.add(`${this.keyOf(row)}\0${action.id}`);
     return done;
   }
 }
