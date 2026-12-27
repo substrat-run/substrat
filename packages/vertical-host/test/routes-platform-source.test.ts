@@ -129,4 +129,12 @@ describe('the source calls through the door handle (25d A)', () => {
     expect(under).toMatchObject({ ok: { itemId: 'item-1' } });
     expect(sent).toHaveLength(1);
   });
+
+  it('a completion carries the folder the proof named through the handle', async () => {
+    sent = [];
+    answer = () => new Response(JSON.stringify({ itemId: 'item-1' }), { status: 200 });
+    const done = await raw('uploadSourceItem', 'complete', { proof: PROOF, connectionId: 'c', sessionId: 'S1', folder: { directory: 'clips', name: 'a.mov' } });
+    expect(done).toMatchObject({ ok: { itemId: 'item-1' } });
+    expect(sent[0]!.body).toMatchObject({ folder: { directory: 'clips', name: 'a.mov' } });
+  });
 });
