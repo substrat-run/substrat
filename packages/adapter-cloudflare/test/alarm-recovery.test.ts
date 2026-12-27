@@ -55,6 +55,18 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(logged('due alarm failed')?.[1]).toMatchObject({ tenantId: t, scopeId: s });
     expect(await alarmOf(stub)).toBeGreaterThan(before);
   });
+
+  it('A3: the handoff retry, when the handoff itself throws, stores the next step of its back-off and arms it', async () => {
+    const { t, s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    await failing(stub, 'handOffCommitted');
+    const before = Date.now();
+    await runAlarm(stub, (state) => state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, retries: 2, due: Date.now() - 1 } satisfies HandoffState));
+    const kept = await runInDurableObject(stub, (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY));
+    expect(kept).toMatchObject({ retries: 3 });
+    expect(kept!.due).toBeGreaterThan(before);
+    expect(await alarmOf(stub)).toBe(kept!.due);
+    expect(logged('delivery handoff retry failed')?.[1]).toMatchObject({ tenantId: t, scopeId: s });
+  });
 });
 
 describe('a healthy alarm', () => {

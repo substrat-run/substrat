@@ -8487,8 +8487,10 @@ function scopeClass(
 
     /** K-74: the handoff's half of the alarm. Never throws. */
     private async retryHandoff(): Promise<void> {
+      let held: HandoffState | null = null;
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+        held = state;
         if (state?.due === undefined) return;
         // The alarm is shared: another of its users may have fired it first. Keep this one's time.
         if (!handoffDue(state, Date.now())) {
@@ -8500,7 +8502,18 @@ function scopeClass(
         if (!tenant.success || !scope.success) return;
         await this.handOffCommitted(tenant.data, scope.data);
       } catch (err) {
-        console.error('substrat: delivery handoff retry failed', err);
+        console.error('substrat: delivery handoff retry failed', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
+        // A handoff that threw outside its own accounting left `due` in the past with nothing armed: the next
+        // step of its back-off is stored and armed, as a failed round stores it.
+        if (held?.due !== undefined) {
+          try {
+            const next = handoffAfterFailure(held, undefined, Date.now());
+            await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, next);
+            await this.armRecovery(next.due!);
+          } catch (again) {
+            console.error('substrat: the handoff retry could not be kept', again);
+          }
+        }
       }
     }
 
