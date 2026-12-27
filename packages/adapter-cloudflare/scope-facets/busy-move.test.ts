@@ -287,7 +287,7 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     // attempt's seal met the late write, and the second held and was reset.
     const written = mode === 'rounds' ? 2 : 2 + 1;
     expect(await notes(routed, t, s)).toEqual([written, written]);
-    expect(await routed.moveScopeIntoFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'supervised' });
+    expect(await routed.moveScopeIntoFacetLocal(s)).toMatchObject({ class: 'supervised' });
     expect(await notes(facetOnly, t, s)).toEqual([written, written]);
     expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
     expect(await notes(routed, t, s)).toEqual([written, written]);

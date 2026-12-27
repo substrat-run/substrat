@@ -706,6 +706,19 @@ export const directoryCopyReferenceSummary = z.object({
 export type DirectoryCopyReferenceSummary = z.infer<typeof directoryCopyReferenceSummary>;
 
 /**
+ * What one copy holds of one table: the rows its pages carry and the bytes they take in the stored pages (the
+ * table's own JSON, without the page's frame). Counted while the copy is written, from the pages it stores anyway,
+ * so a night's copy measures itself with no read of its own. Kept in the copy's manifest; a copy written before
+ * it, or one resumed from a pause that carried none, has no sizes.
+ */
+export const directoryCopyTableSize = z.object({
+  table: z.string().min(1),
+  rows: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type DirectoryCopyTableSize = z.infer<typeof directoryCopyTableSize>;
+
+/**
  * What staff read to rely on the daily copy's by-reference read (#3389): whether the last copy that read by
  * reference was whole and when, whether a restore from it finds everything it refers to, and the faults filed
  * against it. `verdict` says it in one word; `note` says what a person does about it.
@@ -732,6 +745,17 @@ export const directoryCopyReferenceReadout = z.object({
       bookmark: z.boolean(),
     })
     .nullable(),
+  /**
+   * The newest copy's size per table, largest first, and whether each was read from the snapshot taken at the
+   * copy's first page or by reference. Null when the newest copy carries no sizes (written before they were kept).
+   */
+  newestSizes: z
+    .object({
+      capturedAt: z.string().min(1),
+      tables: z.array(directoryCopyTableSize.extend({ read: z.enum(['snapshot', 'reference']) })),
+    })
+    .nullable()
+    .optional(),
   /** Faults filed against the by-reference read in the last seven days, newest first. */
   faults: z.array(z.object({ at: z.string().min(1), cause: z.string().nullable(), message: z.string() })),
   note: z.string(),

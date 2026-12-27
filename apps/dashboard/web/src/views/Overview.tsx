@@ -343,7 +343,7 @@ function waitingAction(r: WaitingRow): string {
  * would only push the Retry further down.
  */
 function cardHealth(r: FleetRow, healthSettled: boolean) {
-  if (r.verdict === 'installing' || r.verdict === 'install-failed') return undefined;
+  if (r.verdict === 'installing' || r.verdict === 'install-failed' || r.verdict === 'delete-unfinished') return undefined;
   if (!healthSettled) return { label: 'Checking', color: 'var(--text-tertiary)', text: 'reading health…', href: appHref(r) };
   const v = VERDICTS[r.verdict];
   return { label: v.label, color: TONE[v.status]!, text: r.why, href: appHref(r) };

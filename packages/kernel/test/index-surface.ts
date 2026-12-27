@@ -302,6 +302,7 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the byte budget and row ceiling a scope whose caps are lifted still refuses at.
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
+  'MAX_RETENTION_DAYS',
   'MAX_SEARCH_LIMIT',
   'MAX_SEARCH_WHERE_LENGTH',
   'MEMBERSHIP_COPIES_DDL',
@@ -1022,6 +1023,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'entityOfRef',
   'entitySeqParams',
+  // The archive/trash guard triggers' version: adapter-cloudflare's migration stamp names it in its digest.
+  'entityStateGuardVersion',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -1739,6 +1742,7 @@ export const INDEX_VALUE_EXPORTS = [
   'restoreSwitchRecord',
   'retentionCutoff',
   'retentionReapDueAt',
+  'retentionWindowDays',
   'retireScopeStorage',
   // K-74: the wait after n failures on a schedule; the handoff and the broker share it.
   'retryAfter',
@@ -1791,6 +1795,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',
+  'scopeRetentionDays',
   'scopeRoleHolders',
   'scopeRoleTupleOf',
   'scopeScriptCopyOf',

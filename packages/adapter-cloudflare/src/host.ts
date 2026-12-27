@@ -1849,6 +1849,7 @@ export interface ControlPlaneStub {
   redactSubjectText(target: SubjectTextTarget): Promise<void>;
   listOpsFailures(query: OpsFailureQuery): Promise<OpsFailureEntry[]>;
   recordSweepRun(row: SweepRunRow): Promise<void>;
+  recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
@@ -5445,6 +5446,16 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.validateScopeAccess(tenantId, scopeId, 'executorDeadLetters');
     await this.migrateAndRecord(tenantId, scopeId);
     return this.scopeStub(scopeId).executorDeadLetters();
+  }
+
+  /**
+   * Whether this host's report carries a script's list of idle scopes (`pulses`): it does when the
+   * `sweepRunsPayload` it parses with names it. Every adapter published before the list parses a report with
+   * a schema that strips the key without a word, so a sweeper that sent the list through such a host would
+   * name nobody but the one scope whose own entry rides in the report. The sweeper asks (`ScopeSweepHost`).
+   */
+  get carriesSweepPulses(): boolean {
+    return sweepReportCarriesPulses(sweepRunsPayload);
   }
 
   /**
@@ -9626,6 +9637,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -9710,6 +9723,9 @@ export class CloudflareScopeHost implements ScopeHost {
           latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
           ...(emitted ? { emitted } : {}),
         });
+        // An ok run that emitted nothing and asked for nothing: its report may be held back and counted.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
         report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // #1288: 'schedule', whatever this operation happens to be called — including
@@ -14757,6 +14773,7 @@ export class CloudflareScopeHost implements ScopeHost {
           ...(entry.mayRepeat === true ? { may_repeat: true } : {}),
         });
       },
+      recordSweepPulses: async (input) => this.cp.recordSweepPulses(input),
       listSweepRuns: async (actor, filter?: SweepRunFilter): Promise<SweepRunEntry[]> => {
         const rows = await this.cp.listSweepRuns({
           kind: filter?.kind,
@@ -15861,7 +15878,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
     /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
+    opts: { maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15881,10 +15898,12 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
+    opts: { maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
-      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      // The tenant is the source's own provision receipt, never a caller's: the copy's receipt is held to it,
+      // and the move's final step pins it in the supervisor (scope-facets.md §2).
+      const tenantId = (await from.sweepFenceFacts()).tenant as TenantId | null;
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
       const sealed = await copyAndSeal({
         scopeId,
@@ -18574,3 +18593,6 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
+
+/** Whether a sweep-runs schema keeps `pulses` (a schema from before the list strips it). */
+export const sweepReportCarriesPulses = (schema: { shape: Record<string, unknown> }): boolean => 'pulses' in schema.shape;
