@@ -780,7 +780,8 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
   /**
    * Done here and nothing left open: no fork of the scope and no dependent app is still owed it. `note`
-   * (`shredStatusNoteOf`): present when the receipt could not count the file events the erasure keeps.
+   * (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events were
+   * not counted when they were not. Optional only so a status read before it parses.
    */
   z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
   /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at. `note` as on `done`. */

@@ -255,12 +255,15 @@ function fileEventNote(events: number | null | undefined): string | undefined {
 }
 
 /**
- * The one sentence every receipt carries about the platform's own records in the scope, whatever the
- * app's version: what they keep after an erasure, which the remainder does not count.
+ * The sentences every receipt carries about what the platform itself keeps, whatever the app's version:
+ * its own records in the scope, which the remainder does not count, and the directory's, which the
+ * receipt does not cover.
  */
 export const PLATFORM_RECORDS_KEPT_NOTE =
-  "The platform's own records in the scope are not counted here and keep what they record: the id of whoever acted, " +
-  "minted a link or was granted access, and a file's or a link's name, content hash and size where they hold one.";
+  "The platform's own records in the scope are not counted here: they keep the person's id where it records who acted, " +
+  'minted or was granted access, and some can keep an address or text about the person that the erasure does not search, ' +
+  'such as a message to be sent, an error message or a label.';
+export const DIRECTORY_RECORDS_NOTE = "The platform's directory keeps records of its own, which this receipt does not cover.";
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
 export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): string[] {
@@ -270,6 +273,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
         'them or because a read the count needs failed. If the app is older, push it again and erase again to count them.',
       `Events recording a file added or removed, or a link to one, were not counted either. ${FILE_EVENT_KINDS}`,
       PLATFORM_RECORDS_KEPT_NOTE,
+      DIRECTORY_RECORDS_NOTE,
     ];
   }
   const notes: string[] = [];
@@ -300,7 +304,7 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
       ? `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: the app erases that record type in its own way.`
       : `Files, file events that do not name the person, and text on ${line.entityType} records were not counted: no erasure reaches that record type.`);
   }
-  notes.push(PLATFORM_RECORDS_KEPT_NOTE);
+  notes.push(PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE);
   return notes;
 }
 
@@ -311,14 +315,21 @@ export function erasureRemainderFields(answers: readonly { readonly remaining?: 
 }
 
 /**
- * What an erasure's status says beside `done` or `done-here` when its receipt could not count the file
- * events the erasure keeps: the app's version predates the count, or the count was not made. Undefined when
- * they were counted (the receipt's `remainingNotes` then names them).
+ * What an erasure's status says beside `done` and `done-here`, always: what done covers, that some records
+ * are kept and an address or text can be among them, and, when the receipt could not count the file events
+ * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
+ * pointed at them.
  */
-export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemainder }): string | undefined {
+export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] }): string {
+  const notes = [
+    'Done means that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
+      'Some records are kept, and an address or text about the person can be among them' +
+      (receipt.remainingNotes && receipt.remainingNotes.length > 0 ? ": see the receipt's remainingNotes." : '.'),
+  ];
   const events = receipt.remaining?.attachmentEvents;
-  if (typeof events === 'number') return undefined;
-  return events === null
-    ? 'erased, but the file events the erasure keeps were not counted: the count could not be made (the receipt\'s remainingNotes say why)'
-    : 'erased, but the file events the erasure keeps were not counted: this app\'s version cannot count them (push it again and erase again to count them)';
+  if (events === null) notes.push('The file events the erasure keeps were not counted: the count could not be made.');
+  else if (events === undefined) {
+    notes.push("The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).");
+  }
+  return notes.join(' ');
 }

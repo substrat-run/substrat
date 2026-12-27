@@ -13618,12 +13618,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it.
       const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents);
-      // Beside the state, never in it: a receipt that could not count the file events it keeps says so here.
+      // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
       const note = shredStatusNoteOf(receipt);
       if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0) {
-        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, ...(note ? { note } : {}) } as SubjectShredStatus);
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt, ...(note ? { note } : {}) } as SubjectShredStatus);
+      return c.json({ state: 'done', at: done.at, receipt, note } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost.

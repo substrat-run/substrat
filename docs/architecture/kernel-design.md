@@ -1816,7 +1816,7 @@ counts the rows per entity and per hook, and names every erasable entity nothing
 the seventh once the spine's second copy was reached — #1600 — the eighth once the job-run
 tables were, the ninth once the free-text columns were — both #1632 — the tenth to
 twelfth once a module's own tables were, #2068, and the thirteenth to fifteenth with restores,
-the platform's audit records and the receipt's account of the scope's own records):
+the platform's audit records and the scope's own records):
 
 1. **One subject per event.** The spine keys erasure on a single `subjectId`; a transcript
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
@@ -1959,8 +1959,8 @@ the platform's audit records and the receipt's account of the scope's own record
     stay, so a later erasure, or one of a restored copy, counts them again, less those about a record
     an earlier erasure deleted that do not name the person, since nothing left ties that record to
     them. The count is made by the app's own
-    runtime, so an app pushed before it existed answers without one: its receipt says so, and the
-    erasure's status read puts a `note` beside `done` or `done-here` whenever the count is missing.
+    runtime, so an app pushed before it existed answers without one: its receipt says so, and so
+    does the `note` the erasure's status read puts beside `done` and `done-here` (limit 15).
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a
@@ -2046,27 +2046,16 @@ the platform's audit records and the receipt's account of the scope's own record
     and outside identifiers included, until the lake table is recreated and re-backfilled, which
     is the owner's decision. The basis and the retention for keeping the whole rows are the
     owner's to state too (#3481).
-15. **The platform's own records in a scope keep the ids and file details they record.** Beside
-    the events of limit 11, the kernel's tables in a scope keep the id of whoever acted, minted a
-    link or was granted access, and a file's or a link's details where they hold them. An erasure
-    rewrites none of these columns, and the receipt says so in one fixed sentence, made by the
-    platform so an app of any version carries it, without counting them:
-    - `_substrat_attachments`: the file's name, content type, size, content hash and uploader
-      (`created_by`), until the file is removed, also when the record it was on was deleted.
-    - `_substrat_upload_links`: the minter, the revoker, the record and the file name the link was
-      minted for, if one was given; `_substrat_download_links`: the minter, the revoker, the record
-      and the file. Both are kept as tombstones and never deleted.
-    - `_substrat_source_uploads` and `_substrat_source_reads`: the minter, a hash of the target or
-      item (never its name), its size and type and the record, for 90 days;
-      `_substrat_source_upload_proofs` and `_substrat_store_proofs`: the minter, until they expire.
-    - `_substrat_capabilities`: the minter, the principal and the revoker, kept as tombstones.
-    - Permission tuples, the scope's membership log and fences, `_substrat_denials` and
-      `_substrat_refusals`: the principal acted on and the acting principal, until deleted; an
-      identity link's provider subject id, as the directory projects it.
-    - Every event's envelope: `actor`, `authorization`, `impersonation` and `delegation` (limit 6
-      for the lake).
-    The rows a copy or a move holds while it runs are these rows as they were; limit 13 covers the
-    copy once it is loaded.
+15. **The platform's own records in a scope keep the person's id where it records who acted, minted
+    or was granted access, and some can keep an address or text about the person that the erasure
+    does not search**, such as a message to be sent, an error message or a label. An erasure reaches
+    these records only where they are linked to the person as limits 7 to 9 describe, and those limits
+    describe the rows they name: they are not a full list. The receipt says this in one fixed sentence,
+    made by the platform so a receipt from an app of any version carries it, without counting the
+    records, and says beside it that the directory keeps records of its own (limit 14), which the
+    receipt does not cover. The erasure's status read says beside `done` and `done-here` that done
+    covers what the app declares for erasure and the platform's classified events, and that some
+    records are kept.
 
 
 ## 14. Design log

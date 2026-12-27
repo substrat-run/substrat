@@ -8,6 +8,7 @@ import {
   KEPT_TEXT_RULE,
   manifestEntities,
   PLATFORM_RECORDS_KEPT_NOTE,
+  DIRECTORY_RECORDS_NOTE,
   moduleManifest,
   platformActorId,
   principalId,
@@ -208,6 +209,7 @@ describe('an erasure receipt says what stays in the scope', () => {
         'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.',
       'Files, file events that do not name the person, and text on rating records were not counted: the app erases that record type in its own way.',
       PLATFORM_RECORDS_KEPT_NOTE,
+      DIRECTORY_RECORDS_NOTE,
     ]);
     expect(await w.adminRows()).toEqual([expect.objectContaining({ remaining: receipt.remaining, remainingNotes: receipt.remainingNotes })]);
   });
@@ -247,6 +249,7 @@ describe('an erasure receipt says what stays in the scope', () => {
       expect.stringMatching(/^Files and kept text were not counted/),
       expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
       PLATFORM_RECORDS_KEPT_NOTE,
+      DIRECTORY_RECORDS_NOTE,
     ]);
     expect(receipt.verticalRows).toContainEqual({ module: '@test/remainder', entityType: 'ghost', mode: 'blank', rows: 1 });
     expect(await w.adminRows()).toEqual([expect.objectContaining({ remainingNotes: receipt.remainingNotes, keyDestroyed: receipt.keyDestroyed })]);

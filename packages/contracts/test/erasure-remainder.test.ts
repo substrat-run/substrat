@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
+import { DIRECTORY_RECORDS_NOTE, erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
   attachmentsOnReached: [{ module: 'm', entityType: 'card', mode: 'blank', files }],
@@ -21,6 +21,7 @@ describe('a receipt remainder from the answers of every store an erasure reached
         expect.stringMatching(/^Files and kept text were not counted/),
         expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
         PLATFORM_RECORDS_KEPT_NOTE,
+        DIRECTORY_RECORDS_NOTE,
       ]);
     }
   });
@@ -62,15 +63,18 @@ describe('the file events a remainder counts', () => {
       expect(notes[0]).toMatch(/^No file and no free-text column was found/);
       expect(notes[1]).toMatch(/event/);
     }
-    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.', PLATFORM_RECORDS_KEPT_NOTE]);
+    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.', PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE]);
   });
 
-  it('puts a note beside the status whenever the file events were not counted', () => {
-    expect(shredStatusNoteOf({ remaining: events(4) })).toBeUndefined();
-    expect(shredStatusNoteOf({ remaining: events(0) })).toBeUndefined();
-    expect(shredStatusNoteOf({ remaining: events(null) })).toMatch(/could not be made/);
-    expect(shredStatusNoteOf({ remaining: events(undefined) })).toMatch(/this app's version cannot count them/);
-    expect(shredStatusNoteOf({})).toMatch(/this app's version cannot count them/);
+  it('always puts a note beside the status that some records are kept, and why the file events were not counted when they were not', () => {
+    const done = "Done means that what the app declares for erasure and the platform's classified events are erased in this scope. " +
+      'Some records are kept, and an address or text about the person can be among them';
+    expect(shredStatusNoteOf({ remaining: events(4), remainingNotes: ['x'] })).toBe(`${done}: see the receipt's remainingNotes.`);
+    expect(shredStatusNoteOf({ remaining: events(0), remainingNotes: ['x'] })).toBe(`${done}: see the receipt's remainingNotes.`);
+    expect(shredStatusNoteOf({ remaining: events(null), remainingNotes: ['x'] })).toMatch(/remainingNotes\. The file events the erasure keeps were not counted: the count could not be made\.$/);
+    expect(shredStatusNoteOf({ remaining: events(undefined), remainingNotes: ['x'] })).toMatch(/this app's version cannot count them/);
+    // A receipt minted before remainingNotes existed is not pointed at them.
+    expect(shredStatusNoteOf({})).toBe(`${done}. The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).`);
   });
 });
 
