@@ -12,7 +12,7 @@ import {
 import { lakePayloadSealOf, lakeSealStateOf } from '../src/lake-seal.js';
 
 describe('LAKE_PAYLOAD_SEAL (#3464)', () => {
-  it('reads back as three booleans: sealing, a usable wrapping key, and a value it knows', () => {
+  it('reads back as three booleans: sealing, a wrapping key of the right size, and a value it knows', () => {
     const key = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
     expect(lakeSealStateOf({ SECRET_BOX_KEY: key })).toEqual({ sealing: true, wrappingKey: true, valueKnown: true });
     expect(lakeSealStateOf({ LAKE_PAYLOAD_SEAL: ' OFF ' })).toEqual({ sealing: false, wrappingKey: false, valueKnown: true });

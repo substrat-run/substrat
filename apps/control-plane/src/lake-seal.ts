@@ -28,9 +28,10 @@ export function lakePayloadSealOf(raw: string | undefined, warn: (message: strin
 
 /**
  * What this control plane does with lake payloads, for staff, since the setting itself cannot be read
- * back: whether it seals (`lakePayloadSealOf`), whether it holds a usable wrapping key, and whether the
- * setting's value was one it knows (an unknown one reads as sealed). Never the value, never the key or
- * its id. Sealing with no key ships nothing and the lake waits, so `sealing` without `wrappingKey` is a
+ * back: whether it seals (`lakePayloadSealOf`), whether it holds a wrapping key of the right size, with
+ * neither its id nor the canary checked (whether it is the directory's key is the canary preflight's
+ * answer), and whether the setting's value was one it knows (an unknown one reads as sealed). Never the
+ * value, never the key or its id. Sealing with no key ships nothing and the lake waits, so `sealing` without `wrappingKey` is a
  * lake that is not being written.
  */
 export interface LakeSealState {
@@ -45,7 +46,8 @@ export function lakeSealStateOf(env: { LAKE_PAYLOAD_SEAL?: string; SECRET_BOX_KE
   try {
     wrappingKey = secretBoxFor(env) !== undefined;
   } catch {
-    // A key that does not decode to 32 bytes seals nothing either.
+    // A key that does not decode to 32 bytes seals nothing either. A key of the right size reads true
+    // whatever its id, and whether or not it is the directory's key.
     wrappingKey = false;
   }
   return {
