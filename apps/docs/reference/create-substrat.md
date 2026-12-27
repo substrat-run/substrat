@@ -37,12 +37,17 @@ test/invoke-route.test.ts  the hand-written /api/invoke route, held to the platf
 test/portal-shape.test.ts  the portal's entity-narrowed reads
 test/setup.ts          the 50-byte LIKE/GLOB pattern limit, on by default (vitest setupFiles)
 test/sql-limits.test.ts  proves the setupFiles wiring itself — goes red if setup.ts stops running
+model.json             the emitted model, which `pnpm lint:model --check` holds to src/model.ts
+PERMISSIONS.md         the permission snapshot the promotion checkpoint diffs, named for your project
 ```
 
 `src/operations.ts` is where an operation is declared; `src/module.ts` holds only its body.
 `src/routes.ts` derives every *operation* route from the `http` each operation declares, through
 `mountOperations` from [`@substrat-run/vertical-host`](/reference/vertical-host), so a new
 operation route is a declaration on its operation, never a handler added to an entrypoint. The
+entry mounts the operations with `reads: true`, so the reads the model declares are also answered
+together at `POST /api/reads`, the endpoint
+[`@substrat-run/app-client`](/reference/app-client) keeps a page current through. The
 worker entry, `src/worker.generated.ts`, is not written by hand: [`substrat
 entry`](/reference/cli#entry) renders it from the `substrat.entry` block in `package.json`, and
 `substrat push` and `substrat serve` refuse to run an entry that is missing or behind those
@@ -54,14 +59,23 @@ at module load when those keys and `MODULES` disagree. [Agent rules](/guide/agen
 the same layout, emitted from the `AGENTS.md` the scaffolder writes.
 
 **The instruction layer** — `AGENTS.md` (the rules) and `.substrat/playbook.md` (the build
-flow), plus a command stub per tool so Claude Code, Cursor and opencode all read the *same*
+flow). Among the rules: an app's pages call its API through the [generated
+client](/reference/cli#client), never a hand-written `fetch` to its own `/api`, and a page that
+shows data names the declared reads it shows and stays current through `@substrat-run/app-client`;
+a model call comes after the person's permission check, and its usage line is saved in the same
+transaction as the answer, by an operation only a role of the app's own holds. A command stub per tool makes Claude Code, Cursor and opencode all read the *same*
 two files (Claude Code's `CLAUDE.md` is a one-line import of `AGENTS.md`). A session-start
 hook points the agent at the docs matching the kernel version installed. This is the point of the scaffolder: the skeleton is small, but an agent that
 already knows the [three-layer rule](/guide/architecture) and the
 [module-code rules](/concepts/modules) is what makes the next hour productive.
 
 **The generated configs** — `package.json`, `tsconfig.json`, `vitest.config.ts`, `.gitignore`
-and a project `README.md`. The `package.json` carries the `substrat` block that
+and a project `README.md`, beside the template's `tsconfig.worker.json` (the worker's own
+typecheck, against the Workers types, which `pnpm typecheck` runs after the node one),
+`vitest.ui.config.ts` (`pnpm test:ui`, the live test dashboard on 127.0.0.1, refusing any request
+without the token vitest prints) and `pnpm-workspace.yaml`. The project is one pnpm package with
+one lockfile: `substrat push` warns about a lockfile below the project's root, for one release
+before it refuses one, since the root `pnpm install` would leave that directory empty. The `package.json` carries the `substrat` block that
 [`substrat push`](/reference/cli) reads — the permission surface it diffs at the promotion
 checkpoint, and the runtime needs it derives deploy config from. You never author wrangler
 config.

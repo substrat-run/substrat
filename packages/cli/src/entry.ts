@@ -1199,11 +1199,31 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: Readonly<Record<string, string>> } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
+  // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder, one
+  // sentence for each switch that differs) refuses only the app that declares what that switch decides: supervised
+  // scopes and a supervised broker (SCOPE_FACETS), the routes facet (ROUTES_FACETS), the platform's host (PLATFORM_HOST).
+  // The operator's instruction is in the log line; the author is told it is not theirs to change.
+  const declared: ReadonlyArray<readonly [string, boolean]> = [
+    ['SCOPE_FACETS', Boolean(supervisedScopesRefusal(decl) || supervisedBrokerRefusal(decl))],
+    ['ROUTES_FACETS', Boolean(routesFacetRefusal(decl))],
+    ['PLATFORM_HOST', decl.platformHost !== undefined],
+  ];
+  for (const [name, declares] of declared) {
+    const sentence = options.platformSettings?.[name];
+    if (declares && sentence) {
+      return {
+        line: `entry: refused\n  ✗ the platform's own settings differ: ${sentence}`,
+        refusal:
+          "this platform's build service is not set up to build the form of release this app declares. That is a setting of the " +
+          'platform, and nothing in the app changes it: the platform\'s operator has to, and then the push can be made again.',
+      };
+    }
+  }
   // RFC §6.4: the platform's own host as the main module rides a switch of its own (`platformHost`), as a
   // push asks the plane for it apart from the routes facet. First, since such an entry declares the facets too.
   if (!options.platformHost && decl.platformHost !== undefined) {
@@ -1211,7 +1231,8 @@ export async function entryVerdict(
       line: 'entry: refused\n  ✗ substrat.entry.platformHost is true, and this build is not told the platform uploads it',
       refusal:
         "the release runs on the platform's own host, and this build is not told the platform uploads one. " +
-        'Remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
+        "If the platform you push to does ship it, that is a setting of the platform's build service (PLATFORM_HOST), not a fault in the app: tell the platform's operator. " +
+        'If it does not ship it yet, remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
     };
   }
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
@@ -1223,7 +1244,7 @@ export async function entryVerdict(
   if (routesFacet) {
     return {
       line: 'entry: refused\n  ✗ substrat.entry.routesFacet is true, and this build is not told the platform ships it',
-      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} Remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
+      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} If the platform you push to does ship it, that is a setting of the platform's build service (ROUTES_FACETS), not a fault in the app: tell the platform's operator. If it does not ship it yet, remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
     };
   }
   const brokerSupervised = options.scopeFacets ? null : supervisedBrokerRefusal(decl);

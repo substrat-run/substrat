@@ -592,7 +592,7 @@ describe('the agent runs accepted builds from its alarm', () => {
 	});
 
 	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
-		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*const fresh = await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
+		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*const planeSwitches = req\.headers\.get\(PLATFORM_SWITCHES_HEADER\) \?\? undefined;\s*const fresh = await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.\(planeSwitches !== undefined \? \{ planeSwitches \} : \{\}\), \.\.\.build \}, streamed\);/);
 		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
 	});
 

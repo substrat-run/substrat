@@ -6,7 +6,8 @@ import type { Authenticator, LoginResult } from './store.js';
  * signs in.
  *
  * Four keys, each a decaying count of DECIDED failures (a password checked and found wrong), each
- * held at a ceiling so it recovers in a bounded time however long it was hammered. A success adds
+ * held at a ceiling so it recovers in a bounded time however long it was hammered; the pair also
+ * counts checks that did not decide (see "What is counted"), with a second count of those beside it. A success adds
  * nothing and takes nothing away, and an attempt refused before its password is checked adds nothing.
  *   - the pair (source, account) refuses (`throttled`) once it holds `pair.refuseAfter` failures,
  *     without the password being checked, until one of them has decayed. Its ceiling is that same
@@ -37,9 +38,12 @@ import type { Authenticator, LoginResult } from './store.js';
  * no more checks than the limit.
  *
  * What is counted: every password that reaches the check and does not sign in. A wrong password and
- * an unknown account count; so do a check that throws or outlasts `pair.checkMs` (both answered
- * `unavailable`) and one that answers any other refusal (passed on), so a check a stranger can make fail is no
- * way to try passwords for free. A success and an attempt refused before its check count nothing.
+ * an unknown account count on all four keys. A check that does not decide (it throws or outlasts
+ * `pair.checkMs`, both answered `unavailable`, or answers another refusal, passed on) counts on the
+ * pair alone: it spends the pair's room, so a check a stranger can make fail is no way to try
+ * passwords for free, and it slows nothing else, so an outage of the check leaves no one slowed after
+ * it. A pair full partly because of such checks is answered `unavailable`, never `throttled`. A
+ * success and an attempt refused before its check count nothing.
  *
  * Known pairs. A successful login marks its pair, kept `known.keepMs` from the last success. Only a
  * real login makes that mark. A known pair is judged by its own count alone and is never slowed by
@@ -167,7 +171,11 @@ export interface LoginLimits {
     decayMs: number;
     /** Attempts on one pair whose passwords are checked at once. */
     inFlight: number;
-    /** The longest a password check may run: one still running then is answered `unavailable` and counted as a wrong password. */
+    /**
+     * The longest a password check may run: one still running then is answered `unavailable` and
+     * counted on the pair. An app sets it above its own slowest password hash, with room for load, so
+     * a right password is never cut off.
+     */
     checkMs: number;
     /**
      * How long a reservation lasts if nothing gives it back (a lost process): longer than `checkMs` by
@@ -286,12 +294,14 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const ceiling = {
     pair: limits.pair.refuseAfter,
+    undecided: limits.pair.refuseAfter,
     source: limits.source.ceiling ?? ceilingOf(limits.source.slowAfter),
     network: limits.network.ceiling ?? ceilingOf(limits.network.slowAfter),
     account: limits.account.ceiling ?? ceilingOf(limits.account.slowAfter),
   };
-  const decay = { pair: limits.pair.decayMs, source: limits.source.decayMs, network: limits.network.decayMs, account: limits.account.decayMs };
+  const decay = { pair: limits.pair.decayMs, undecided: limits.pair.decayMs, source: limits.source.decayMs, network: limits.network.decayMs, account: limits.account.decayMs };
   const refused: LoginResult = { ok: false, reason: 'throttled' };
+  const unavailable: LoginResult = { ok: false, reason: 'unavailable' };
   const paused: LoginResult = { ok: false, reason: 'paused' };
   // A key holds `n` failures while its decayed score is above `n - 1`: each counted failure keeps the
   // key at that step for one decay period, which is what every limit below is judged by.
@@ -300,8 +310,9 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
   async function attempt(user: string, password: string, from: { address: string; connection: string }): Promise<LoginResult> {
     const account = user.trim().toLowerCase();
     const { source, network } = sourceKeys(from.address);
-    const [pairKey, sourceKey, accountKey, networkKey] = await Promise.all([
+    const [pairKey, undecidedKey, sourceKey, accountKey, networkKey] = await Promise.all([
       digest(`pair\n${source}\n${account}`),
+      digest(`undecided\n${source}\n${account}`),
       digest(`source\n${source}`),
       digest(`account\n${account}`),
       network === null ? null : digest(`network\n${network}`),
@@ -320,10 +331,17 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
     const hold = { id, ttlMs: limits.pair.holdMs, max: limits.pair.inFlight, atMost: limits.pair.refuseAfter - 1 };
 
     const tooMany = (row: AttemptRow | null) => holding(row) >= limits.pair.refuseAfter;
+    // A full pair is answered `throttled` only when its DECIDED failures alone fill it. The pair's
+    // count cannot tell them from checks that threw or ran out of time, so those are counted a second
+    // time on their own key, and the difference is what was decided: a pair full partly because of
+    // them is answered `unavailable`, so a right password checked too slowly is not told it guessed
+    // too often.
+    const refusal = (pair: AttemptRow | null, undecided: AttemptRow | null): LoginResult =>
+      Math.ceil((pair?.score ?? 0) - (undecided?.score ?? 0)) >= limits.pair.refuseAfter ? refused : unavailable;
 
     // The pair first: one already refused is refused here, adds nothing, and writes nothing.
-    let [pair = null] = await ask(o.store, [change('pair', pairKey)], now());
-    if (tooMany(pair)) return refused;
+    let [pair = null, undecided = null] = await ask(o.store, [change('pair', pairKey), change('undecided', undecidedKey)], now());
+    if (tooMany(pair)) return refusal(pair, undecided);
     const known = pair?.known === true;
     const [src = null, acct = null, net = null] = await ask(
       o.store,
@@ -349,7 +367,10 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
     for (;;) {
       [pair = null] = await ask(o.store, [change('pair', pairKey, { create: true, hold })], now());
       if (pair?.held) break;
-      if (tooMany(pair)) return refused;
+      if (tooMany(pair)) {
+        [undecided = null] = await ask(o.store, [change('undecided', undecidedKey)], now());
+        return refusal(pair, undecided);
+      }
       if (now() >= queueEnds) return paused;
       await sleep(limits.pair.pollMs);
     }
@@ -368,20 +389,28 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
         released = true;
         return r;
       }
-      // Anything but a success counts as a wrong password: a check that throws, outlasts `checkMs` or
-      // answers anything but `invalid` spends the same room, so it is no way to try passwords for free.
-      await ask(
-        o.store,
-        [
-          change('pair', pairKey, { add: 1, release: id }),
-          change('source', sourceKey, { add: 1, create: !netFull }),
-          change('account', accountKey, { add: 1, create: true }),
-          ...(networkKey === null ? [] : [change('network', networkKey, { add: 1, create: true })]),
-        ],
-        now(),
-      );
+      if (r !== 'undecided' && r.reason === 'invalid') {
+        // A wrong password (or an unknown account) counts on every key.
+        await ask(
+          o.store,
+          [
+            change('pair', pairKey, { add: 1, release: id }),
+            change('source', sourceKey, { add: 1, create: !netFull }),
+            change('account', accountKey, { add: 1, create: true }),
+            ...(networkKey === null ? [] : [change('network', networkKey, { add: 1, create: true })]),
+          ],
+          now(),
+        );
+        released = true;
+        return r;
+      }
+      // A check that did not decide (it threw, outlasted `checkMs`, or answered another refusal) spends
+      // the pair's room as a wrong password does, so it is no way to try passwords for free. It counts
+      // on the pair alone: it tells a stranger nothing about the password, so it slows no account,
+      // address or network, and an outage of the check leaves nobody slowed after it.
+      await ask(o.store, [change('pair', pairKey, { add: 1, release: id }), change('undecided', undecidedKey, { add: 1, create: true })], now());
       released = true;
-      return r === 'undecided' ? { ok: false, reason: 'unavailable' } : r;
+      return r === 'undecided' ? unavailable : r;
     } finally {
       // Whatever ended the attempt, its place is given back now rather than when it expires.
       if (!released) await o.store.add([change('pair', pairKey, { release: id })], now()).catch(() => {});

@@ -1,4 +1,4 @@
-import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, promoteReviewReasonIn, type PromoteCopySkip, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import { notMovedSentence } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
@@ -62,6 +62,11 @@ export interface Acks {
   exportBreak?: true;
   /** K-79: release it though its safety copy failed. */
   withoutCopy?: true;
+  /**
+   * K-79 (amended): release it without the copies of these installs, whose script serves a copy that
+   * holds none of their data. Always the list the checkpoint showed (`honour`), never one an answer names.
+   */
+  copySkipped?: string[];
 }
 
 /** What a promote sends: the acknowledgements given, and the review they answer (#2333). */
@@ -161,6 +166,11 @@ export interface Checkpoint {
    * `summary` is the refusal's own sentence. Never planned: only that refusal puts it here.
    */
   copyFailed?: { summary: string } | null;
+  /**
+   * K-79 (amended): the release would take no safety copy of these installs, so it was refused with
+   * nothing changed. `summary` is the refusal's sentence. Never planned: only that refusal puts it here.
+   */
+  copySkipped?: { summary: string; installs: PromoteCopySkip[] } | null;
   /** Kinds already acknowledged in this promote — shown as such, not asked for again. */
   acknowledged: Acks;
   /**
@@ -208,6 +218,8 @@ export type Refusal =
   | { kind: 'export-break'; summary: string }
   /** K-79: the data could not be copied before the release. */
   | { kind: 'copy-failed'; summary: string }
+  /** K-79 (amended): no copy can be taken of these installs, and nobody named them yet. */
+  | { kind: 'copy-skipped'; summary: string; installs: PromoteCopySkip[] }
   /** #2333: the review the acknowledgements were bound to is not the one prod would apply now. */
   | { kind: 'review-moved' };
 
@@ -222,9 +234,14 @@ const EXPORT_BREAK = 'promotion drops or re-versions';
  * no section for: it is surfaced as the error it is rather than guessed at, because the
  * guess is the click-through this file exists to end.
  */
-export function classifyRefusal(message: string, reason?: unknown): Refusal | 'unrecognised' | null {
+export function classifyRefusal(message: string, reason?: unknown, copySkipped?: unknown): Refusal | 'unrecognised' | null {
   // #2333: read off the problem's `reason`, never its sentence.
   if (promoteReviewReasonIn({ reason }) !== undefined) return { kind: 'review-moved' };
+  if (reason === PRE_PROMOTE_COPY_SKIPPED_REASON) {
+    // A list that cannot be read is no list to acknowledge: surfaced as the error it is.
+    const installs = prePromoteCopySkipsIn({ reason, copySkipped });
+    return installs ? { kind: 'copy-skipped', summary: message, installs } : 'unrecognised';
+  }
   if (isPrePromoteCopyRefusal({ reason })) return { kind: 'copy-failed', summary: message };
   const at = message.indexOf(EXPORT_BREAK);
   if (at >= 0) return { kind: 'export-break', summary: message.slice(at) };
@@ -241,6 +258,7 @@ export interface PerKind {
   migration: boolean;
   exportBreak: boolean;
   copyFailed: boolean;
+  copySkipped: boolean;
 }
 
 /** Whether a checkpoint asks for something no one has acknowledged yet. */
@@ -250,10 +268,11 @@ export function outstanding(c: Checkpoint): PerKind {
     migration: c.migration !== null && c.acknowledged.migrationChange !== true,
     exportBreak: (c.exportBreak ?? null) !== null && c.acknowledged.exportBreak !== true,
     copyFailed: (c.copyFailed ?? null) !== null && c.acknowledged.withoutCopy !== true,
+    copySkipped: (c.copySkipped ?? null) !== null && !c.copySkipped!.installs.every((x) => c.acknowledged.copySkipped?.includes(x.scopeId)),
   };
 }
 
-const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false };
+const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false, copySkipped: false };
 
 /**
  * Whether a promote may go ahead: every kind still outstanding has its box ticked. The ONE
@@ -265,7 +284,8 @@ export function readyToPromote(left: PerKind, ticked: PerKind = NONE_TICKED): bo
     (!left.permission || ticked.permission) &&
     (!left.migration || ticked.migration) &&
     (!left.exportBreak || ticked.exportBreak) &&
-    (!left.copyFailed || ticked.copyFailed)
+    (!left.copyFailed || ticked.copyFailed) &&
+    (!left.copySkipped || ticked.copySkipped)
   );
 }
 
@@ -280,6 +300,8 @@ export function honour(c: Checkpoint, answer: Acks): Acks {
   if (c.migration !== null && answer.migrationChange === true) out.migrationChange = true;
   if ((c.exportBreak ?? null) !== null && answer.exportBreak === true) out.exportBreak = true;
   if ((c.copyFailed ?? null) !== null && answer.withoutCopy === true) out.withoutCopy = true;
+  // The installs acknowledged are the ones shown, whatever list the answer carries.
+  if (c.copySkipped && answer.copySkipped !== undefined) out.copySkipped = c.copySkipped.installs.map((x) => x.scopeId);
   return out;
 }
 
@@ -303,6 +325,11 @@ const messageOf = (e: unknown): string => (e instanceof Error ? e.message : Stri
 const reasonOf = (e: unknown): unknown => {
   const err = e as { reason?: unknown; extensions?: { reason?: unknown }; body?: { reason?: unknown } | null } | null;
   return err?.reason ?? err?.extensions?.reason ?? err?.body?.reason;
+};
+/** K-79 (amended): the installs a skip refusal named, read where `reasonOf` reads its reason. */
+const copySkippedOf = (e: unknown): unknown => {
+  const err = e as { copySkipped?: unknown; extensions?: { copySkipped?: unknown }; body?: { copySkipped?: unknown } | null } | null;
+  return err?.copySkipped ?? err?.extensions?.copySkipped ?? err?.body?.copySkipped;
 };
 
 /**
@@ -336,7 +363,8 @@ export function promoteFailureToast(e: unknown): { title: string; detail: string
  *    kind in the same dialog and ask again. A refusal for a kind already acknowledged is not
  *    retried — the state moved under the person, and they are told.
  *    K-79: a release whose safety copy failed is refused the same way, and asked about the same way:
- *    going on without the copy is its own box, never one of the others.
+ *    going on without the copy is its own box, never one of the others. So is one that would take no
+ *    copy of some install (amended): its box lists the installs, and acknowledges exactly those.
  * 5. #2333: every promote carries the review's binding. If prod moved since the review was read
  *    (the registry refuses the binding, or a first promote's review meets a digest refusal),
  *    the review is read again and the new one asked from scratch: no tick given against the old
@@ -367,20 +395,20 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
     return 'cancelled';
   }
 
-  // Four kinds exist, so a fifth refusal is not a next step but a loop; and prod moving under
+  // Five kinds exist, so a sixth refusal is not a next step but a loop; and prod moving under
   // the review a third time is reported rather than chased. A move starts a new review, so it
   // does not count as one of the kinds' rounds.
   let moves = 0;
-  for (let round = 0; round < 5; ) {
+  for (let round = 0; round < 6; ) {
     const sent: SentAcks = { ...checkpoint.acknowledged, ...(review.review ? { review: review.review } : {}) };
     try {
-      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.review ? sent : undefined);
+      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.copySkipped || sent.review ? sent : undefined);
       return 'promoted';
     } catch (e) {
-      const refusal = classifyRefusal(messageOf(e), reasonOf(e));
+      const refusal = classifyRefusal(messageOf(e), reasonOf(e), copySkippedOf(e));
       if (refusal === null || refusal === 'unrecognised') throw e;
       // A first promote's review had nothing to diff; a digest refusal means something serves now.
-      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed');
+      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed' && refusal.kind !== 'copy-skipped');
       if (moved) {
         if (++moves > 2) throw new Error('Prod kept changing while this promotion was reviewed — reload and try again.');
         review = await deps.review();
@@ -394,6 +422,10 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
       } else if (refusal.kind === 'copy-failed') {
         if (sent.withoutCopy === true || !review.review) throw e;
         checkpoint = { ...checkpoint, copyFailed: { summary: refusal.summary } };
+      } else if (refusal.kind === 'copy-skipped') {
+        // A list that names an install the last answer did not is asked again, with the whole list.
+        if (!review.review || refusal.installs.every((x) => sent.copySkipped?.includes(x.scopeId))) throw e;
+        checkpoint = { ...checkpoint, copySkipped: { summary: refusal.summary, installs: refusal.installs } };
       } else {
         const flag = refusal.kind === 'permission' ? 'permissionChange' : 'migrationChange';
         if (sent[flag] === true) throw e;

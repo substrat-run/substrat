@@ -53,6 +53,7 @@ import {
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   wireEndpoint,
+  wirePlatformCallOnlyPath,
   wireReplayOf,
   wireRequestBinding,
   wireStateOf,
@@ -362,6 +363,9 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // The store is reached only at the claim: by then the verifier has held the signed scope to the
     // pin, so `pinned` is the scope the verified envelope names, never only the unverified one's.
     const keepsNonces = call && wireReplayOf(method, pathname) === 'nonce';
+    // A route the vertical holds to the platform's verified caller, with the signed platform switch on
+    // (`SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM`, exactly `on` around whitespace, as `supervisorSignedRelayOn` reads it).
+    const heldRoute = call && textOf(e['SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM']).trim() === 'on' && wirePlatformCallOnlyPath(pathname);
     // A streamed call's body is never read: what the marker binds is read off the request instead.
     const streamCall = call ? wireStreamCallOf(method, pathname) : undefined;
     const pinned = keepsNonces ? (claimed?.scopeId ?? undefined) : undefined;
@@ -407,6 +411,12 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // header the verifier decoded) are the verified ones, and the fault is the static one below.
         claims = claimed;
         noStore = true;
+      } else if (heldRoute && state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
+        // A route that asks for the platform's verified caller (`platformCallOnly`) cannot be served
+        // unrecorded: it would answer a final 403 the control plane never retries. The envelope passed
+        // every check but its nonce, so this is the store's failure, answered as `signed-only` answers it:
+        // a 503 the control plane resends. Any other route is served as today, below.
+        return faulted(error.fault, legacy.credential, error.thrown);
       } else if (state === 'dual' && legacy.credential === 'valid' && error instanceof GateFault && error.fault === 'nonce-store') {
         // A store that exists and failed (a scope object still starting, or at its cap), asked only at
         // the claim, so the envelope passed every other check. `dual` would have served this valid
@@ -445,6 +455,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         recordWireVerifiedCaller(proven, claims);
         return serve(proven, env, ctx);
       }
+      // The same for a held route: unrecorded, its own check could only refuse it for good.
+      if (heldRoute) return faulted(fault, legacy.credential);
       return staticFault(fault, servedAs(legacy.identity ?? claims));
     }
 

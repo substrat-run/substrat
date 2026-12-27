@@ -207,7 +207,9 @@ import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import { substratError, type RoleDefinition, type ScopeStatus, type TenantStatus } from '@substrat-run/contracts';
 import type { ScopeCopyMoveConfirmation, ScopeObjectReadInput } from '@substrat-run/kernel';
 import {
+  heldTriggerSql,
   MIRRORED_TABLES,
+  NOT_MIRRORED,
   mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
   quoteIdent,
@@ -217,6 +219,7 @@ import {
 } from './directory-mirror.js';
 import { leavesClaimWork } from './directory-mirror-claims.js';
 import { writeMirrorChange } from './directory-mirror-apply.js';
+import { tableExists } from './table-exists.js';
 import type { ComparisonReceipt, DirectoryVerify } from './directory-mirror-verify.js';
 import type { RoleFilterRows, RoleReservation, RoleRow } from './directory-tenant-roles.js';
 import type { TupleOp, TupleOpResult, TupleRead } from './directory-tenant-tuples.js';
@@ -300,6 +303,11 @@ export interface CutoverPreflight {
   tenantId: string;
   status: 'ready' | 'blocked' | 'on' | 'draining';
   reason: string | null;
+  /**
+   * The tenant's tables a flip neither compares nor moves, whatever its object holds of them: the directory
+   * keeps the only complete copy until K-68 3f moves each one's window (`RETIRED_MIRROR_ROUTES`).
+   */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 /** The flag as the registry records it (`directory_tenant_cutover`). */
@@ -561,8 +569,7 @@ export function owedAfterIn(sql: SqlStorage, appliedSeq: number): OwedWrite[] {
 /** The keys of `table` among `keys` that the object still owes the directory (in flight for 3d). */
 export function owedKeysIn(sql: SqlStorage, table: string, keys: readonly string[]): string[] {
   if (keys.length === 0) return [];
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'directory_mirror_owed'`).toArray().length > 0;
-  if (!has) return [];
+  if (!tableExists(sql, 'directory_mirror_owed')) return [];
   return (sql
     .exec(
       `SELECT DISTINCT json_extract(c.value, '$.key') AS k FROM directory_mirror_owed o, json_each(o.changes) c
@@ -1117,13 +1124,12 @@ export function cutoverTriggerSql(table: string): { name: string; sql: string }[
 
 /** Whether any tenant's flag is not off: a restore is refused, and the alarm has draining to do. */
 export function cutoverLive(sql: SqlStorage): boolean {
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
-  return has && sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
+  return tableExists(sql, FLAGS) && sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
 }
 
 /** Whether this directory ever built the registry's walk: it held a cut-over, whose verdicts a rewind must still fence. */
 function hasWalkIn(sql: SqlStorage): boolean {
-  return sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, WALK).toArray().length > 0;
+  return tableExists(sql, WALK);
 }
 
 /** The walk's row as `sql` holds it: the registry's epoch as this directory knows it, the fence, the cursor. */
@@ -1190,8 +1196,7 @@ export function cutoverFlagIn(sql: SqlStorage, tenantId: string): CutoverRow | n
 
 /** The flags' SELECT as this build's table holds them, or null when the table is not there. */
 function flagSelect(sql: SqlStorage): string | null {
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, FLAGS).toArray().length > 0;
-  if (!has) return null;
+  if (!tableExists(sql, FLAGS)) return null;
   // The `tables` column may be absent on a flag table from the first family's build: read it when there.
   const columns = new Set((sql.exec(`SELECT name FROM pragma_table_info('${FLAGS}')`).toArray() as { name: string }[]).map((c) => c.name));
   return `SELECT *${columns.has('tables') ? '' : ', NULL AS tables'} FROM ${FLAGS}`;
@@ -1438,10 +1443,10 @@ export class DirectoryCutover {
     // A crash between the marker's insert and its delete is impossible (one transaction), but a
     // restore copies nothing of it either way: the marker is never left standing.
     this.sql.exec(`DELETE FROM ${APPLYING}`);
+    const held = heldTriggerSql(this.sql, 'dcutover_*');
     for (const table of CUTOVER_TABLES) {
       for (const t of cutoverTriggerSql(table)) {
-        const held = this.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?`, t.name).toArray()[0] as { sql: string } | undefined;
-        if (held?.sql === t.sql) continue;
+        if (held.get(t.name) === t.sql) continue;
         this.sql.exec(`DROP TRIGGER IF EXISTS ${t.name}`);
         this.sql.exec(t.sql);
       }
@@ -1529,9 +1534,9 @@ export class DirectoryCutover {
 
   private preflightGate(tenantId: string): CutoverPreflight {
     const state = this.flag(tenantId)?.state;
-    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null };
+    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null, notMirrored: NOT_MIRRORED };
     const reason = this.refusal(tenantId);
-    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason };
+    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason, notMirrored: NOT_MIRRORED };
   }
 
   /** Ask the same gates as a flip on, without changing either object's marker or data. */
@@ -1542,8 +1547,8 @@ export class DirectoryCutover {
     // The local conditions can change while the tenant object answers. A real flip will check again.
     const after = this.preflightGate(tenantId);
     if (after.status !== 'ready') return after;
-    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read" };
-    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked) };
+    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read", notMirrored: NOT_MIRRORED };
+    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked), notMirrored: NOT_MIRRORED };
     return after;
   }
 

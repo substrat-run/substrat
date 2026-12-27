@@ -258,6 +258,18 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     });
   });
 
+  it('a look stored in the past with the alarm gone is run by the scope\'s next call: the supervisor pre-arms it', async () => {
+    const { t, s } = await pinnedScope();
+    await invoke(t, s, 'facets/touch', { noteId: 'second' });
+    expect(await stub(s).wakeNow()).toBe(true);
+    // What a failed wake left: the look due, and no alarm behind it.
+    await runInDurableObject(stub(s) as DurableObjectStub, (_i, state) => state.storage.deleteAlarm());
+    const before = kicks.filter((k) => k.body.scopeId === s).length;
+    await invoke(t, s, 'facets/touch', { noteId: 'third' });
+    await until(async () => kicks.filter((k) => k.body.scopeId === s).length, (n) => n > before, 5_000);
+    expect(kicks.filter((k) => k.body.scopeId === s).length).toBeGreaterThan(before);
+  });
+
   it('a commit hands off to the broker of this scope\'s own tenant and app, and no other tenant\'s', async () => {
     // Production's, as the control plane confirmed in its answer to the scope's kick.
     const { t, s } = await namedScope(undefined);
@@ -369,6 +381,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'isCleanRoomCopy',
       'keptCopy',
       'rewindProbe',
+      // Subject ids a coming restore owes, and no data: the load that names the stage clears the guard.
+      'stageOwedErasures',
       'importStateRead',
       'importApply',
       'importPushed',
@@ -391,6 +405,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'keptCopyPlatform',
       // A watermark's move: it brings nothing in.
       'importCursorMovePlatform',
+      'migrationBookmarksIfHeldPlatform',
       'endDumpCapturePlatform',
       // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
       'downloadLinkResolveReply',

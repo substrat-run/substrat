@@ -16,6 +16,8 @@ import type {
   BrokerSendNowTarget,
   AdminAction,
   EntityGrantRevoke,
+  QueryScopeInput,
+  ScopeQueryResult,
   AdminLogEntry,
   BuilderTurnDetail,
   SourceBuildRecord,
@@ -32,6 +34,7 @@ import type {
   DenialFilter,
   DenialSummary,
   DirectoryBackup,
+  DirectoryCopyReferenceReadout,
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
@@ -97,6 +100,7 @@ import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
+import type { RetirePlan } from './retire-plan.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
@@ -665,7 +669,11 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * ever deliver, because provision runs at install and never again.
    */
   reprovisionScope = (t: TenantId, s: ScopeId): Promise<ReprovisionedScope> => this.post(`/tenants/${t}/scopes/${s}/provision`);
-  archiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/archive`);
+  // #4696: the plan a retirement is confirmed against. Sent back as `plan` to the archive and the reap,
+  // which refuse when the family, a state or a name moved since; an archive given one answers the plan it left.
+  retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
+    this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
   unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a
@@ -678,7 +686,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   reapScope = (
     t: TenantId,
     s: ScopeId,
-    opts: { backup?: boolean } = { backup: true },
+    // #4696: `plan` holds the reap to what was confirmed; `releaseNames` lets it release the plan's names after its copy.
+    opts: { backup?: boolean; plan?: RetirePlan; releaseNames?: true } = { backup: true },
   ): Promise<Scope & { backup: ScopeBackup | null }> =>
     this.post(`/tenants/${t}/scopes/${s}/reap`, opts);
   // Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
@@ -726,6 +735,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // the alarm it is.
   listDirectoryBackups = (): Promise<DirectoryBackup[]> => this.call('/directory/backups');
   backupDirectory = (): Promise<DirectoryBackup> => this.post('/directory/backups');
+  /** #3389: can the last by-reference directory copy be relied on, and what is filed against it. */
+  directoryCopyReference = (): Promise<DirectoryCopyReferenceReadout> => this.call('/directory/backups/reference');
   // Hard-delete a SNAPSHOT fork (forkedFrom set): wipes its storage, hostnames, and the
   // row (unlike reap, which keeps a tombstone). Refused (409) on a non-fork primary scope.
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId }> =>
@@ -755,6 +766,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     s: ScopeId,
     revoke: Pick<EntityGrantRevoke, 'principalId' | 'permission' | 'entity'>,
   ): Promise<{ changed: boolean }> => this.json('DELETE', `/tenants/${t}/scopes/${s}/entity-grants`, revoke);
+
+  /**
+   * One read-only SQL statement against a scope's database, the route the SQL console (#219) has:
+   * audited as a delegated read with the statement, and refused unless the statement is read-only.
+   */
+  queryScope = (t: TenantId, s: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> =>
+    this.post(`/tenants/${t}/scopes/${s}/query`, input);
 
   // The hostname map (§4.7). `resolveHostname` is absent on purpose — that is the
   // router's per-request path, not a staff action, and it is not on this surface.

@@ -1,4 +1,4 @@
-import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
+import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PLATFORM_SWITCHES_HEADER, platformSwitchesHeaderValue, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -98,7 +98,13 @@ export class SourceBuildInterrupted extends ControlPlaneError {
 }
 
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
-export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService {
+export function sourceBuildService(
+  service: { fetch(request: Request): Promise<Response> } | undefined,
+  token: string | undefined,
+  // The control plane's own environment: which of the platform's switches are on is sent with every request,
+  // so the build service can refuse one it is not set for before it builds (PLATFORM_SWITCHES_HEADER).
+  switches?: Parameters<typeof platformSwitchesHeaderValue>[0],
+): SourceBuildService {
   const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
@@ -107,6 +113,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         ...Object.fromEntries(new Headers(init?.headers)),
         'x-service-token': token,
         'x-substrat-tenant': tenantId,
+        ...(switches ? { [PLATFORM_SWITCHES_HEADER]: platformSwitchesHeaderValue(switches) } : {}),
         ...(builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: builtForScope } : {}),
       },
     }));

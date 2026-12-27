@@ -78,7 +78,18 @@ export function memoryState(): { freePct: number; pressure: boolean } {
 
 /** Sockets in TIME_WAIT on this machine. Throws on what it cannot read: a count that is missing is not zero. */
 export function timeWaitCount(): number {
-  if (!linux) return countTimeWaitNetstat(execFileSync('netstat', ['-an', '-p', 'tcp'], { encoding: 'utf8', maxBuffer: 256 << 20 }));
+  if (!linux) {
+    // netstat sometimes answers with nothing while the machine's network memory is exhausted (seen under
+    // thousands of stuck sockets): three tries a second apart, and then it is still unreadable and stops the run.
+    for (let i = 1; ; i++) {
+      try {
+        return countTimeWaitNetstat(execFileSync('netstat', ['-an', '-p', 'tcp'], { encoding: 'utf8', maxBuffer: 256 << 20 }));
+      } catch (e) {
+        if (i >= 3) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+      }
+    }
+  }
   let v6 = 0;
   try {
     v6 = countTimeWaitProc(readFileSync('/proc/net/tcp6', 'utf8'));

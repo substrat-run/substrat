@@ -12,11 +12,14 @@ import {
   DEV_ACTOR_HEADER,
   firstBuilderAuth,
   mintPushToken,
+  mintTenantToken,
   pushActorFor,
   pushTokenBuilderAuth,
   SERVICE_TOKEN_HEADER,
   stableDeploymentRefFor,
+  tenantTokenAuth,
   UNSAFE_devPlatformActorAuth,
+  type BuilderIdentity,
   type VerticalClient,
 } from '../src/index.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
@@ -32,6 +35,9 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   const staff = platformActorId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const SECRET = 'copy-push-secret';
+  const TENANT_SECRET = 'copy-tenant-secret';
+  /** A builder sign-in as a reader hands it over, written into the request by the test. */
+  const BUILDER_HEADER = 'x-test-builder';
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
@@ -81,7 +87,11 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(SECRET)),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, platformActorId.parse(ulid())),
+      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(SECRET), (req) => {
+        const raw = req.headers.get(BUILDER_HEADER);
+        return raw ? (JSON.parse(raw) as BuilderIdentity) : null;
+      }),
       deployVertical: async (ref) => {
         if (uploadFails) throw new Error('the dispatch API did not answer');
         events.push(`serve ${ref}`);
@@ -368,5 +378,49 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     }
     // The same person who acknowledges the database change may go on without the copy.
     expect((await w.promote(v2.id, { ...ack, withoutCopy: true }, asBuilder)).status).toBe(200);
+  });
+
+  // K-79 (amended): a skipped copy is acknowledged by a person; a push token signs in no one.
+  it('a push token may not acknowledge a skipped copy', async () => {
+    const w = await world();
+    const s = await w.install();
+    const v2 = await w.push('0.2.0', 'g2');
+    const token = await mintPushToken(SECRET, { actor: await pushActorFor(w.t), tenantId: w.t, tenantSlug: w.slug.split('/')[0]! });
+    const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
+    expect(refused.status, await refused.clone().text()).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+  });
+
+  it('a tenant credential that names no person may not acknowledge a skipped copy', async () => {
+    const w = await world();
+    const s = await w.install();
+    const v2 = await w.push('0.2.0', 'g2');
+    const token = await mintTenantToken(TENANT_SECRET, { tenantId: w.t });
+    const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
+    expect(refused.status, await refused.clone().text()).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+    expect((await w.prod()).versionId).toBe(w.v1.id);
+  });
+
+  // The route gate answers a scope or build credential before this handler is reached; either way it
+  // acknowledges nothing. The same sign-in with a person and no bound is let through.
+  it('a builder sign-in bound to a scope or a build may not acknowledge a skipped copy', async () => {
+    const w = await world();
+    const s = await w.install();
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = { ...(await w.acked(v2.id)), copySkipped: [s] };
+    const signIn = async (bound: object) => ({
+      [BUILDER_HEADER]: JSON.stringify({ actor: await pushActorFor(w.t), tenantId: w.t, tenantSlug: w.slug.split('/')[0]!, person: { id: 'person-1' }, ...bound }),
+      'content-type': 'application/json',
+    });
+    const scope = { scope: { scopeId: s, issuer: 'https://issuer.example', sub: 'sub-1', verifiedEmail: null } };
+    const build = { build: { vertical: w.slug, revision: 'a'.repeat(40), version: '0.2.0', buildId: ulid() } };
+    for (const bound of [scope, build]) {
+      const refused = await w.promote(v2.id, ack, await signIn(bound));
+      expect(refused.status, await refused.clone().text()).toBe(403);
+      expect((await w.prod()).versionId).toBe(w.v1.id);
+    }
+    const res = await w.promote(v2.id, ack, await signIn({}));
+    expect(res.status, await res.clone().text()).toBe(200);
   });
 });

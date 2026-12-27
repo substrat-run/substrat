@@ -1,5 +1,59 @@
 # @substrat-run/model-view
 
+## 0.19.3
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [97be55e]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+  - @substrat-run/contracts@0.292.0
+
+## 0.19.2
+
+### Patch Changes
+
+- Updated dependencies [da86dc0]
+  - @substrat-run/contracts@0.291.0
+
+## 0.19.1
+
+### Patch Changes
+
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [22eb489]
+  - @substrat-run/contracts@0.290.0
+
+## 0.19.0
+
+### Minor Changes
+
+- 6fe27cc: A declared lifecycle edge may be performed by a registered event consumer: `onEvent` on a state, checked against the event types the module consumes (#3824)
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+
+## 0.18.7
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [7db3541]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/contracts@0.288.1
+
 ## 0.18.6
 
 ### Patch Changes

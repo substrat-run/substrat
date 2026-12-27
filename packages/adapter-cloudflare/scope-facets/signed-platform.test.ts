@@ -16,13 +16,14 @@
  *
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
-import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_LEDGER, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { CloudflareScopeHost } from '../src/host.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from '../src/supervisor-identity.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
@@ -75,14 +76,18 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(redact).redactSubjectLocal(s, 'person-b')).rejects.toThrow(FINALLY);
     await host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a');
     // A rewind to another bookmark, or forced; the signed one gets past the supervisor, to the facet's
-    // own refusal of a bookmark it never recorded before a migration.
+    // own refusal: of a rewind across the erasure just made (#37), which it judges before the bookmark.
     const rewind = await signed(t, s, post('/internal/rewind', { scopeId: s, bookmark: 'bm-1', force: false, tenantId: t }));
     // Each a definite refusal (`REWIND_REFUSED`), so the host drops the switch-hold claim it wrote for it.
     const definite = (refusal: RegExp) => new RegExp(`^rewind refused: .*${refusal.source}`);
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(definite(FINALLY));
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(definite(FINALLY));
     await expect(host.withPlatformProof(null).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(definite(FOR_NOW));
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/^rewind refused: a subject erasure reached this scope/);
+    // On a scope with no erasure, the same signed rewind meets the facet's refusal of a bookmark it never recorded.
+    const clean = await freshScope();
+    const cleanRewind = await signed(clean.t, clean.s, post('/internal/rewind', { scopeId: clean.s, bookmark: 'bm-1', force: false, tenantId: clean.t }));
+    await expect(host.withPlatformProof(cleanRewind).rewindScopeLocal(clean.s, 'bm-1', { tenantId: clean.t })).rejects.toThrow(/rewind refused: unknown bookmark/);
     // A restore's dump travels once, in the signed body: a call that carries a dump of its own (the
     // app's code asking the supervisor itself) is refused; the host's, which leaves it out, loads the signed one.
     const tables = await host.withPlatformProof(await signed(t, s, exportCall(s))).exportScopeLocal(s);
@@ -120,6 +125,48 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     }
   });
 
+  it('keeps no nonce for a read twin, and spends one for every other call, a GET that stamps or opens something included', async () => {
+    const { t, s } = await freshScope();
+    const nonces = () =>
+      runInDurableObject(e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)), async (_i, state) => {
+        const sql = state.storage.sql;
+        if (sql.exec(`SELECT 1 FROM sqlite_master WHERE name = ?`, WIRE_NONCE_LEDGER).toArray().length === 0) return 0;
+        return (sql.exec(`SELECT COUNT(*) AS c FROM ${WIRE_NONCE_LEDGER}`).toArray()[0] as { c: number }).c;
+      });
+    const before = await nonces();
+    // A read twin: admitted again with the same proof, and nothing written either time.
+    const read = await signed(t, s, { method: 'GET', target: `/internal/tables?scopeId=${s}` });
+    await host.withPlatformProof(read).introspectScopeTables(s);
+    await host.withPlatformProof(read).introspectScopeTables(s);
+    expect(await nonces()).toBe(before);
+    // A page that stamps the load, or opens a capture, answers a GET and is not a read twin: its proof is spent once.
+    const page = await signed(t, s, { method: 'GET', target: `/internal/export-page?scopeId=${s}&stamp=1&capture=cp1` });
+    await host.withPlatformProof(page).exportScopePageLocal(s, null, { stamp: true, capture: 'cp1' });
+    await expect(host.withPlatformProof(page).exportScopePageLocal(s, null, { stamp: true, capture: 'cp1' })).rejects.toThrow(FINALLY);
+    expect(await nonces()).toBe(before + 1);
+    // A write: its nonce is spent, so the proof is admitted once.
+    const redact = await signed(t, s, post('/internal/redact-subject', { scopeId: s, subjectId: 'person-a' }));
+    await host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a');
+    expect(await nonces()).toBe(before + 2);
+    await expect(host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
+  });
+
+  it('refuses a GET that names no scope, for each held route', async () => {
+    const { t, s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+    };
+    const gets = ROWS.filter((row) => row.call(t, s).method === 'GET');
+    expect(gets.length).toBeGreaterThan(10);
+    for (const row of gets) {
+      const call = row.call(t, s);
+      const url = new URL(call.target, 'https://door.invalid');
+      url.searchParams.delete('scopeId');
+      const proof = await signed(t, s, { method: 'GET', target: `${url.pathname}${url.search}` });
+      await expect(() => supervisor.serveSigned(row.method, row.args(t, s), null, proof), row.method).rejects.toThrow(FINALLY);
+    }
+  });
+
   it('spends the nonce of a settle: the same signed settle is refused when made again, after a re-drive as before it', async () => {
     const { t, s } = await freshScope();
     const id = (await (await host.getScope(owner, t, s)).invoke('facets/request', { slug: 'replayed' })) as string;
@@ -141,7 +188,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(null).exportAttachmentTextPageLocal(s, null)).rejects.toThrow(FOR_NOW);
     const proof = await signed(t, s, read(null));
     await expect(host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, 'other')).rejects.toThrow(FINALLY);
-    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null });
+    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null, followed: true });
     // The take is held to its signed rows and fence: other rows, or another `last`, are refused before the nonce is spent.
     const take = await signed(t, s, post('/internal/attachment-text', { scopeId: s, rows: [], first: true, last: true }));
     await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: false })).rejects.toThrow(FINALLY);
@@ -278,6 +325,17 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await vi.waitFor(() => expect(closes).toEqual([1012]), { timeout: 10_000 });
   });
 
+  it("leaves the app's own revoke and re-drive on its own host working, where the platform's routes want the signed call", async () => {
+    const { t, s } = await freshScope();
+    const staff = platformActorId.parse(ulid());
+    const capability = ulid() as never;
+    // The platform's door, called with no proof, is refused; the app's own code on its own host is not.
+    await expect(host.revokeCapabilityLocal(s, capability, staff, t)).rejects.toThrow(FOR_NOW);
+    expect(await host.revokeOwnCapabilityLocal(s, capability, staff)).toBeNull();
+    await expect(host.retryExecutorDeliveryLocal(t, s, 'e1', 'x1')).rejects.toThrow(FOR_NOW);
+    expect(await host.retryOwnExecutorDeliveryLocal(t, s, 'e1', 'x1')).toBe(false);
+  });
+
   it("holds a lifecycle, one entity grant's revoke and one capability's revoke to the control plane's signed call", async () => {
     const { t, s } = await freshScope();
     const staff = platformActorId.parse(ulid());
@@ -304,6 +362,56 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, ulid() as never, staff, t)).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
     expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
+
+    // The reads of one scope: unsigned refused, the signed arguments answered once, any other refused.
+    const at = (path: string, query = '') => ({ method: 'GET' as const, target: `${path}?scopeId=${s}${query}` });
+    await expect(host.withPlatformProof(null).introspectScopeTables(s)).rejects.toThrow(FOR_NOW);
+    const tablesRead = await signed(t, s, at('/internal/tables'));
+    expect((await host.withPlatformProof(tablesRead).introspectScopeTables(s)).length).toBeGreaterThan(0);
+    const pageOf = (table: string, limit: number, offset: number) => ({ table, limit, offset });
+    const tablePage = await signed(t, s, at('/internal/tables/_substrat_tuples', '&limit=5&offset=0&held=1'));
+    await expect(host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_tuples', 6, 0))).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_outbox', 5, 0))).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_tuples', 5, 0))).rows).toBeDefined();
+    const sqlRead = await signed(t, s, post('/internal/query', { scopeId: s, sql: 'SELECT 1 AS one' }));
+    await expect(host.withPlatformProof(sqlRead).introspectScopeQuery(s, { sql: 'SELECT 2 AS two' })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(sqlRead).introspectScopeQuery(s, { sql: 'SELECT 1 AS one' })).rows).toHaveLength(1);
+    const story = await signed(t, s, at('/internal/history', '&entityType=note&entityId=n1&limit=5'));
+    await expect(host.withPlatformProof(story).entityHistoryLocal(s, { entityType: 'note', entityId: 'n2', limit: 5 })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(story).entityHistoryLocal(s, { entityType: 'note', entityId: 'n1', limit: 5 }))).toBeDefined();
+    const applied = await signed(t, s, at('/internal/migrations'));
+    expect(Array.isArray(await host.withPlatformProof(applied).appliedMigrationsLocal(s))).toBe(true);
+    await expect(host.withPlatformProof(applied).databaseSizeLocal(s)).rejects.toThrow(FINALLY);
+    const size = await signed(t, s, at('/internal/database-size'));
+    expect(await host.withPlatformProof(size).databaseSizeLocal(s)).toBeGreaterThan(0);
+    const marks = await signed(t, s, at('/internal/bookmarks'));
+    await expect(host.withPlatformProof(null).migrationBookmarksLocal(s)).rejects.toThrow(FOR_NOW);
+    expect(Array.isArray(await host.withPlatformProof(marks).migrationBookmarksLocal(s))).toBe(true);
+    const ev = ulid();
+    const tree = await signed(t, s, at('/internal/effects', `&eventId=${ev}&maxNodes=10`));
+    await expect(host.withPlatformProof(tree).eventEffectsLocal(s, { eventId: ulid() as never, maxNodes: 10 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).eventEffectsLocal(s, { eventId: ev as never, maxNodes: 10 })).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(tree).eventEffectsLocal(s, { eventId: ev as never, maxNodes: 10 })).resolves.toBeDefined();
+    const dead = await signed(t, s, at('/internal/dead-letters', '&limit=7'));
+    await expect(host.withPlatformProof(dead).deadLettersLocal(s, { limit: 8 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(dead).deadLettersLocal(s, { limit: 7 })).resolves.toBeDefined();
+    const pending = await signed(t, s, at('/internal/undrained-events', '&limit=50&offset=0'));
+    await expect(host.withPlatformProof(pending).undrainedEventsLocal(s, 51, 0)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(pending).undrainedEventsLocal(s, 50, 0)).resolves.toBeDefined();
+    const inv = await signed(t, s, at('/internal/invocation', '&invocationId=call-1&limit=5'));
+    await expect(host.withPlatformProof(inv).invocationEventsLocal(s, { invocationId: 'call-2', limit: 5 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).invocationEventsLocal(s, { invocationId: 'call-1', limit: 5 })).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(inv).invocationEventsLocal(s, { invocationId: 'call-1', limit: 5 })).resolves.toBeDefined();
+    const why = await signed(t, s, at('/internal/cause', `&eventId=${ev}&maxDepth=3`));
+    await expect(host.withPlatformProof(why).eventCauseLocal(s, { eventId: ev as never, maxDepth: 4 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(why).eventCauseLocal(s, { eventId: ev as never, maxDepth: 3 })).resolves.toBeDefined();
+    const group = await signed(t, s, at('/internal/facets', '&groupBy=type&limit=5'));
+    await expect(host.withPlatformProof(group).facetEventsLocal(s, { groupBy: { kind: 'actor' }, limit: 5 } as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(group).facetEventsLocal(s, { groupBy: { kind: 'type' }, limit: 5 } as never)).resolves.toBeDefined();
+    const series = { moves: [{ entityType: 'note', operation: 'facets/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 };
+    const volume = await signed(t, s, post('/internal/operation-series', { scopeId: s, ...series }));
+    await expect(host.withPlatformProof(volume).operationSeriesLocal(s, { ...series, bucketMinutes: 30 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(volume).operationSeriesLocal(s, series)).resolves.toBeDefined();
 
     // A member's role move and the take-back of one seat: every argument is the signed one.
     const holder = ulid() as never;
@@ -400,6 +508,10 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2100-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
     await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t, { entityType: 'note', entityId: 'n1' })).rejects.toThrow(FINALLY);
     await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).resolves.toBeUndefined();
+    // The scope route's body that also names an entity is no scope grant at all, whatever the call asks for.
+    const named = await signed(t, s, post('/internal/connector-grant', { ...key, expiresAt: '2099-01-01T00:00:00.000Z', entity: { entityType: 'note', entityId: 'n1' } }));
+    await expect(grantOn(named).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
+    await expect(grantOn(named).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t, { entityType: 'note', entityId: 'n1' })).rejects.toThrow(FINALLY);
     const ref = { entityType: 'note', entityId: 'n1' };
     const onEntity = await signed(t, s, post('/internal/connector-entity-grant', { ...key, expiresAt: '2099-01-01T00:00:00.000Z', entity: ref }));
     await expect(grantOn(onEntity).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
@@ -431,6 +543,66 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     for (const move of [{ ...at, now: Date.now() + hour }, { ...at, now: 'soon' }, { ...at, replayId: ulid(), now: Date.now() }, { ...at, move: { ...at.move, reason: 'other' }, now: Date.now() }]) {
       await expect(() => supervisor.serveSigned('importCursorMovePlatform', [move], null, cursor)).rejects.toThrow(FINALLY);
     }
+  });
+
+  it("refuses every held method with no proof, and the plain name of a held read from anyone", async () => {
+    const { s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+      serveCall(method: string, args: unknown[], routedUnder: number): Promise<unknown>;
+    };
+    // The table decides what is sent: a held method added to it is sent here too, and one that answers is a hole.
+    for (const method of PLATFORM_HELD_SCOPE_METHODS) {
+      await expect(() => supervisor.serveSigned(method, [], null, null), method).rejects.toThrow(FOR_NOW);
+    }
+    // A name the lookup builds is no twin: only the fixed table's own keys are, whatever the caller names.
+    for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
+      await expect(() => supervisor.serveCall(plain, [], 0), plain).rejects.toThrow(/answered only through the control plane's signed call/);
+    }
+    for (const odd of ['constructor', '__proto__', 'toString']) {
+      expect(Object.hasOwn(PLATFORM_READ_TWINS, odd), odd).toBe(false);
+    }
+  });
+
+  it("holds a staff read's statements to the control plane's call of that route, on a supervised scope with the switch on, and leaves them as they were with it off", async () => {
+    const { t, s } = await freshScope();
+    const statement = 'SELECT COUNT(*) AS n FROM fixture_notes';
+    const route = `/internal/staff-read/probe?tenantId=${t}&scopeId=${s}`;
+    // On: no proof, a proof for another route, or another scope is refused; the call of this route runs any number of statements.
+    await expect(host.introspectScopeQuery(s, { sql: statement })).rejects.toThrow(/answered only through the control plane's signed call/);
+    const other = await signed(t, s, { method: 'GET', target: `/internal/tables?scopeId=${s}` });
+    await expect(host.withPlatformProof(other).introspectScopeQuery(s, { sql: statement })).rejects.toThrow(FINALLY);
+    const elsewhere = await signed(t, s, { method: 'GET', target: route }, { scopeId: ulid() });
+    await expect(host.withPlatformProof(elsewhere).introspectScopeQuery(s, { sql: statement })).rejects.toThrow(FINALLY);
+    const proof = await signed(t, s, { method: 'GET', target: route });
+    const run = host.withPlatformProof(proof);
+    expect((await run.introspectScopeQuery(s, { sql: statement })).rows).toHaveLength(1);
+    expect((await run.introspectScopeQuery(s, { sql: statement, params: [] })).rows).toHaveLength(1);
+    // That proof opens no other twin and no write.
+    await expect(run.introspectScopeTables(s)).rejects.toThrow(FINALLY);
+    await expect(run.redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
+    // Off: the same statement is answered with no proof, as before.
+    const off = platformHost(e.PLATFORM_SCOPE);
+    const t2 = tenantId.parse(ulid());
+    const s2 = scopeId.parse(ulid());
+    await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await (await off.getScope(owner, t2, s2)).invoke('facets/touch', { noteId: 'first' });
+    expect((await off.introspectScopeQuery(s2, { sql: statement })).rows).toHaveLength(1);
+  });
+
+  it("reads one person's data through the host's plain name, mapped to the twin where a proof is held, and refuses it with none", async () => {
+    const { t, s } = await freshScope();
+    const target = '/internal/read-subject';
+    const proof = await signed(t, s, post(target, { scopeId: s, subjectId: 'sub-1' }));
+    // With the proof the host names the twin; without one the plain name is refused, the switch being on.
+    expect(await host.withPlatformProof(proof).readSubjectLocal(s, 'sub-1')).toBeDefined();
+    await expect(host.readSubjectLocal(s, 'sub-1')).rejects.toThrow(/answered only through the control plane's signed call/);
+    // Off: the same call needs no proof, as before.
+    const off = platformHost(e.PLATFORM_SCOPE);
+    const t2 = tenantId.parse(ulid());
+    const s2 = scopeId.parse(ulid());
+    await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    expect(await off.readSubjectLocal(s2, 'sub-1')).toBeDefined();
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

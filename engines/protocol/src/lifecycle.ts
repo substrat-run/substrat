@@ -106,6 +106,8 @@ export const protocolLifecycles = defineLifecycles(
           'protocol/cancel-signatures': 'open',
           'protocol/void': 'voided',
         },
+        // A reminder moves nothing (#5268): the requests stay as they are.
+        allow: ['protocol/remind-signatures'],
       },
       /**
        * Attested and frozen. Counter-signing is legal here and moves nothing:

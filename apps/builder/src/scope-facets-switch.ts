@@ -1,3 +1,5 @@
+import { platformSwitchDisagreements, type PlatformSwitch } from '@substrat-run/contracts';
+
 /**
  * The builder's two Track B switches (#3466), kept apart (owner decision 2026-12-21).
  *
@@ -48,4 +50,16 @@ export function buildsRoutesFacets(env: ScopeFacetSwitches): boolean {
 /** May this builder build a release that runs on the platform's own host? */
 export function buildsPlatformHost(env: ScopeFacetSwitches): boolean {
 	return buildsRoutesFacets(env) && env.PLATFORM_HOST === 'on';
+}
+
+/**
+ * Where the control plane's switches (what it sent with a build request) and this builder's part company,
+ * for each switch that does. Empty: they agree, or the request carries none (a control plane from before
+ * the header). Each switch is judged on its own and by the declaration that needs it (`entryVerdict`).
+ */
+export function switchesDisagree(env: ScopeFacetSwitches, sent: string | null | undefined): Partial<Record<PlatformSwitch, string>> {
+	if (sent === null || sent === undefined) return {};
+	return platformSwitchDisagreements(sent, {
+		SCOPE_FACETS: env.SCOPE_FACETS === 'on', ROUTES_FACETS: env.ROUTES_FACETS === 'on', PLATFORM_HOST: env.PLATFORM_HOST === 'on',
+	});
 }

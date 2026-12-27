@@ -235,7 +235,9 @@ version was live**, not by pointing old code at current prod data. Rollback stra
 v(N-1) instance at its correct frontier to fall back to. A promote does this by itself
 ([K-79](../decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md)):
 it copies each owned install before the new code is served, into the platform's backup store, or as a fork
-where the data may not go there. `migration_digest` is already the
+where the data may not go there. An install whose script serves a copy marked as carried away has no data
+there to copy; the promote is refused, naming every such install, until a person acknowledges them by name
+(`acknowledge.copySkipped`, taken only from a person's sign-in). `migration_digest` is already the
 tracked quantity — `promoteVersion` refuses a migration change unless acknowledged — so the
 system already knows when a pairing crosses a migration boundary.
 

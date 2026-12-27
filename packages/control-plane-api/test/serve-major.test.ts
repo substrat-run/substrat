@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
 import {
   createWfpUploader,
@@ -78,22 +78,22 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
     );
   }
 
-  const manifest = (version: string) => ({
+  const manifest = (version: string, migration = 'g1') => ({
     version,
     entry: 'worker.js',
     compatibilityDate: '2025-01-01',
     doClasses: ['ScopeDO'],
     bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
-    digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+    digests: { manifest: 'm1', permission: 'p1', migration },
     registry: { permissions: [], roles: [], entityGrants: [] },
   });
   /** Pushed, and admitted by staff: a listed app's prod takes no self-admitted version (#2565). */
-  const release = async (version: string): Promise<{ id: string; verticalSlug: string }> => {
+  const release = async (version: string, migration = 'g1', name = 'shelf'): Promise<{ id: string; verticalSlug: string }> => {
     const fd = new FormData();
-    fd.set('manifest', JSON.stringify(await heldManifest(manifest(version))));
+    fd.set('manifest', JSON.stringify(await heldManifest(manifest(version, migration))));
     fd.set('tenant', 'majors');
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await app.request('/verticals/shelf/deploy', { method: 'POST', headers: auth, body: fd });
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     const v = (await res.json()) as { id: string; verticalSlug: string };
     if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
@@ -188,5 +188,33 @@ describe('a serving script per major (K-65, #3539 part 2)', () => {
     const two90 = majors[1]!;
     expect((Date.parse(two90.endsAt) - Date.parse(two90.supersededAt)) / 86_400_000).toBe(90);
     expect(Date.parse(two90.supersededAt)).toBeGreaterThanOrEqual(before);
+  });
+
+  // K-79 (amended): a release into an earlier major takes no copy, so one that changes the database there
+  // is refused until a person acknowledges how many installs in how many teams run on that major's script.
+  it('a release into an earlier major that changes the database asks for the counts; one that does not is not asked', async () => {
+    stubCloudflare();
+    const { verticalSlug: slug } = await release('0.0.1', 'g1', 'ledger');
+    await host.admin.setVerticalListed(staff, slug, true);
+    const one = await release('1.0.0', 'g1', 'ledger');
+    expect((await promote(slug, one.id)).status).toBe(200);
+    const team = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: team, slug: 'ledger-team', name: 'ledger-team' });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: team, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, team, s);
+    await host.admin.bindScopeVersion(staff, team, s, one.id);
+    await host.admin.setScopeServingRef(staff, team, s, stableDeploymentRefFor(slug));
+    const two = await release('2.0.0', 'g1', 'ledger');
+    expect((await promote(slug, two.id, { earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' })).status).toBe(200);
+
+    const same = await release('1.1.0', 'g1', 'ledger');
+    expect((await promote(slug, same.id, { earlierMajor: 1 })).status).toBe(200);
+    const changed = await release('1.2.0', 'g2', 'ledger');
+    const read = await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${changed.id}/migrations?base=${same.id}`, { headers: auth });
+    const review = ((await read.json()) as { review: object }).review;
+    const refused = await promote(slug, changed.id, { earlierMajor: 1, acknowledge: { migrationChange: true, review } });
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    expect(await refused.json()).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 1, teams: 1 } });
   });
 });

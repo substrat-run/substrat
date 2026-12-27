@@ -84,13 +84,16 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
   const code = await load.mock.calls[1]![1]();
   expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
-  expect(code.env).toEqual({});
+  // The region says what it does not offer in one plain value, and binds none of it: an app that asks
+  // whether a binding is there and degrades keeps finding it absent (#4648).
+  expect(code.env).toEqual({ SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' });
+  for (const name of ['AI', 'EMAIL', 'SUBSTRAT_SCOPE_WORK', 'SUBSTRAT_BROKER_TELEMETRY']) expect(code.env).not.toHaveProperty(name);
   expect(code.globalOutbound).toBeNull();
 });
 
 it('keeps the release active until the last response chunk is delivered', async () => {
   const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
-  const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: () => install }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const stream = new TransformStream<Uint8Array, Uint8Array>();
   const writer = stream.writable.getWriter();
@@ -120,7 +123,7 @@ it('refuses a delayed ref still installed for another scope, including on cold s
     ['install/["tenant","todo","other"]', a],
     ['install/["tenant","todo","moved"]', b],
   ]);
-  const env = { ROUTES: { get: (key: string) => rows.get(key) } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: (key: string) => rows.get(key) }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const get = vi.fn(() => ({ fetch: () => new Response(null) }));
   const ctx = { facets: { get, abort } } as unknown as DurableObjectState;
@@ -148,6 +151,7 @@ it('accepts only fresh publications for this region and never falls back to cach
       get: (key: string) => JSON.parse(rows.get(key) ?? 'null'),
       put: (key: string, value: string) => rows.set(key, value),
     },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => ({ fetch: (req: Request) => new Response(req.headers.get('x-substrat-placement')) }) },
     DIRECTORY: { getByName: () => writer },
   } as unknown as Parameters<typeof region.fetch>[1];
@@ -200,6 +204,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const env = {
     ...managedRegion(secret),
     ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => supervisor },
   } as unknown as Parameters<typeof region.fetch>[1];
   const supervisor = new AppSupervisor({
@@ -283,6 +288,35 @@ it('authenticates health probes and reports the same directory expiry used by ro
   }
 });
 
+it('answers incomplete, never ready, from a node that needs the region\'s addresses and lacks them; the directory\'s own states come first', async () => {
+  const secret = crypto.randomUUID();
+  const key = await fleetHealthKey('west', secret);
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [] };
+  const stateOf = async (extra: Record<string, unknown>, stored: unknown = snapshot) => {
+    const env = { REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, ROUTES: { get: async () => stored }, ...extra } as unknown as Parameters<typeof region.fetch>[1];
+    const body = await new EncryptJWT().setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('probe').setJti('c').setIssuedAt().setExpirationTime('30s').encrypt(key);
+    const response = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body, headers: { 'content-length': String(body.length) } }), env, {} as ExecutionContext);
+    return (await jwtDecrypt(await response.text(), key, { subject: 'health', audience: 'west' })).payload.state;
+  };
+  const four = '10.0.0.1,10.0.0.2,203.0.113.5,203.0.113.6';
+  // Not a node of a cluster (the list is not bound, egress off): nothing to know.
+  expect(await stateOf({})).toBe('ready');
+  // Bound by the node's config and left unset (workerd gives null), or short: two of four public addresses is not enough.
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: '10.0.0.1,10.0.0.2,203.0.113.5', REGION_NODE_COUNT: '2' })).toBe('incomplete');
+  expect(await stateOf({ REGION_EGRESS: 'on' })).toBe('incomplete');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' })).toBe('ready');
+  expect(await stateOf({ REGION_CLUSTER_ADDRESSES: null, REGION_NODE_COUNT: '2' }, null)).toBe('missing');
+  // The addresses are there, egress is on, and the network answers where it should refuse (a connect that is not "not allowed"):
+  // the node is not ready, and the state names it. A network that refuses every one is ready.
+  const net = (refuses: boolean) => ({ fetch: async () => { throw new Error(refuses ? 'Connection to the host is not allowed' : 'connect failed'); } });
+  const egress = { REGION_EGRESS: 'on', REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' };
+  expect(await stateOf({ ...egress, EGRESS_NET: net(false) })).toBe('egress-closed');
+  expect(await stateOf({ ...egress, EGRESS_NET: net(true) })).toBe('ready');
+  expect(await stateOf(egress)).toBe('egress-closed'); // egress on, no network bound: no outbound at all
+});
+
 it('only stages the regional seat for its own installation and local issuer', async () => {
   const secret = crypto.randomUUID();
   const issuer = 'https://issuer.example.test';
@@ -317,4 +351,61 @@ it('only stages the regional seat for its own installation and local issuer', as
   entries[1]!.target.tenantId = tenantId;
   expect((await deliver()).status).toBe(204);
   expect(await fetch.mock.calls[0]![0].json()).toMatchObject({ adoption: { owner: staged.owner, ownerEmail: staged.ownerEmail } });
+});
+
+it('waits, with Retry-After, when the directory owner does not answer: a request and the health probe both', async () => {
+  const secret = crypto.randomUUID();
+  const env = {
+    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    REGION_DIRECTORY_RETRY_MS: '0',
+    DIRECTORY: { getByName: () => ({ read: async () => { throw new Error('owner unreachable'); } }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const asked = await region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
+  expect([asked.status, asked.headers.get('retry-after')]).toEqual([503, '1']);
+
+  const probe = await new EncryptJWT({}).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('probe')
+    .setJti('n1').setIssuedAt().setExpirationTime('30s').encrypt(await fleetHealthKey('west', secret));
+  const health = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body: probe, headers: { 'content-length': String(probe.length) } }), env, {} as ExecutionContext);
+  expect([health.status, health.headers.get('retry-after')]).toEqual([503, '1']);
+});
+
+it('retries only its own directory read while the owner moves, and dispatches an app call at most once', async () => {
+  const target = { tenantId: 'team', scopeId: 'scope', primary: true, verticalSlug: 'todo', region: null, surface: 'app', deploymentRef: 'ref' };
+  const snapshot = { regionId: 'west', startedAt: Date.now(), entries: [{ hostname: 'app.example.test', target, release: 'r1' }] };
+  let failures = 2;
+  let reads = 0;
+  const appFetch = vi.fn(async (_request: Request): Promise<Response> => new Response('ok'));
+  const env = {
+    ...managedRegion(crypto.randomUUID() + crypto.randomUUID()),
+    DIRECTORY: { getByName: () => ({ read: async () => { reads++; if (failures-- > 0) throw new Error('owner moving'); return snapshot; } }) },
+    APPS: { getByName: () => ({ fetch: appFetch }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const ask = () => region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
+
+  const served = await ask();
+  expect([served.status, await served.text()]).toEqual([200, 'ok']);
+  expect(reads).toBe(3); // two failed reads retried, the third answered
+  expect(appFetch).toHaveBeenCalledTimes(1);
+
+  // A request with a body reaches the app whole after the retried reads: the body is not read before them.
+  // workerd's identity stream, which node lacks, is an ordinary transform here.
+  vi.stubGlobal('IdentityTransformStream', TransformStream);
+  failures = 2;
+  const posted = await region.fetch(new Request('https://app.example.test/', { method: 'POST', body: 'payload-body' }), env, { waitUntil: () => undefined } as unknown as ExecutionContext);
+  expect(posted.status).toBe(200);
+  expect(await appFetch.mock.calls.at(-1)![0].text()).toBe('payload-body');
+  vi.unstubAllGlobals();
+  expect(appFetch).toHaveBeenCalledTimes(2);
+
+  // A failure after dispatch is the app's: the call is not made a second time.
+  appFetch.mockRejectedValueOnce(new Error('node gone'));
+  const lost = await ask().catch((e: unknown) => e);
+  expect(lost instanceof Response ? lost.status : 'threw').not.toBe(200);
+  expect(appFetch).toHaveBeenCalledTimes(3);
+
+  // An owner that stays away costs the budget and no more: 503 with Retry-After, the app never called.
+  failures = Infinity;
+  const gone = await region.fetch(new Request('https://app.example.test/'), { ...env, REGION_DIRECTORY_RETRY_MS: '120' } as never, {} as ExecutionContext);
+  expect([gone.status, gone.headers.get('retry-after')]).toEqual([503, '1']);
+  expect(appFetch).toHaveBeenCalledTimes(3);
 });

@@ -129,6 +129,8 @@ export interface AcceptedBuild {
 	login?: StudioBuilderLogin;
 	/** The audited actor whose push it is, named at the hand-over so the release is recorded as theirs. */
 	pushedBy?: string;
+	/** The control plane's platform switches as it sent them with the request (`PLATFORM_SWITCHES_HEADER`), judged when the build runs. */
+	planeSwitches?: string;
 	/**
 	 * A pinned revision, or, for submitted source, the request with its snapshot taken out: the
 	 * snapshot is tens of MB and is kept in chunks of its own (`submitted`).
@@ -164,7 +166,7 @@ export interface AcceptedBuild {
 }
 
 /** A build as it is sent to be accepted. */
-export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'login' | 'pushedBy' | 'request'>;
+export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'login' | 'pushedBy' | 'planeSwitches' | 'request'>;
 
 /**
  * What a run of an accepted build came to. `finished`: it ended with an outcome on its record (a

@@ -83,6 +83,20 @@ function start(ctx, row): Order {
   assert.deepEqual(at(text), [8]);
 });
 
+test('a consumer writing a state asks about its event type, as an operation asks about its name (#3824)', () => {
+  const asked = `
+const consumers = {
+  'job.run-ended': async (ctx, event) => {
+    const row = ctx.sql.exec('SELECT status FROM shop_orders WHERE id = ?', [event.payload.id]).one();
+    const { to } = assertTransition(lc, 'order', row.status, 'job.run-ended');
+    ctx.sql.exec('UPDATE shop_orders SET status = ? WHERE id = ?', [to, event.payload.id]);
+  },
+};`;
+  assert.deepEqual(at(asked), []);
+  const unasked = asked.replace("    const { to } = assertTransition(lc, 'order', row.status, 'job.run-ended');\n", '').replace('[to,', "['done',");
+  assert.deepEqual(at(unasked), [5]);
+});
+
 test('a single writer helper is covered when every caller asks first', () => {
   const text = `
 function moveTo(ctx, row, state) {

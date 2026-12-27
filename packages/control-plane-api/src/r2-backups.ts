@@ -1,4 +1,4 @@
-import type { DrainedEvent } from '@substrat-run/contracts';
+import type { DirectoryCopyReferenceSummary, DrainedEvent } from '@substrat-run/contracts';
 /**
  * The Cloudflare R2 implementation of the `ScopeBackupStore` seam (#493) — the platform's
  * own backup bucket, bound on the control-plane worker.
@@ -12,6 +12,9 @@ import type { DrainedEvent } from '@substrat-run/contracts';
  */
 
 import {
+  directoryCopyReferenceSummary,
+  directoryCopyReferenceTable,
+  directoryCopyTableSize,
   directoryDump,
   mergeDumpPages,
   scopeDump,
@@ -20,6 +23,7 @@ import {
   scopeDumpTable,
   z,
   type DirectoryBackup,
+  type DirectoryCopyTableSize,
   type DirectoryDump,
   type ScopeBackup,
   type ScopeDumpTable,
@@ -104,6 +108,7 @@ function expiryKey(expiresAt: string, tenantId: string, scopeId: string, capture
  */
 const backupManifest = scopeDump.omit({ tables: true }).extend({
   format: z.literal('paged'),
+  erasureEpoch: z.number().int().nonnegative().optional(),
   stageId: z.string().min(1),
   entries: z.number().int().positive(),
   tables: z.number().int().nonnegative(),
@@ -129,11 +134,22 @@ const backupEntry = z.discriminatedUnion('kind', [
 /** Byte length, not string length: a size is the stored object's, and non-ASCII would under-report. */
 const byteLength = (body: string): number => new TextEncoder().encode(body).length;
 
+/** The names a listing's metadata carries, when it carries any and they parse. */
+function unreadableOf(raw: string | undefined): { unreadableIndexes?: string[] } {
+  if (!raw) return {};
+  try {
+    const names: unknown = JSON.parse(raw);
+    return Array.isArray(names) && names.every((n) => typeof n === 'string' && n.length > 0) && names.length > 0 ? { unreadableIndexes: names.slice(0, 10) } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
   const r2 = bucket as R2BucketLike;
 
   return {
-    begin({ vertical, header, written: before = {}, expiresAt }) {
+    begin({ vertical, header, written: before = {}, expiresAt, erasureEpoch }) {
       const { tenantId, scopeId, capturedAt } = header;
       // K-79: the end is filed before the first entry, so no part of a copy that has one can outlive
       // it, a copy cut off half-way included. A marker that cannot be written fails the entry.
@@ -207,9 +223,10 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size += stage.sizes[seq]!;
             }
           }
-          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries });
+          const body = JSON.stringify({ ...header, format: 'paged', stageId, entries, tables, storeEntries, ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) });
           size += byteLength(body);
-          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}) };
+          const leftOut = (header.unreadableIndexes ?? []).map((u) => u.name).slice(0, 10);
+          const backup: ScopeBackup = { tenantId, scopeId, vertical, capturedAt, size, tables, ...(expiresAt ? { expiresAt } : {}), ...(leftOut.length ? { unreadableIndexes: leftOut } : {}), ...(erasureEpoch !== undefined ? { erasureEpoch } : {}) };
           await fileEnd();
           await r2.put(backupKey(tenantId, scopeId, capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -223,6 +240,8 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
               size: String(size),
               ...(vertical ? { vertical } : {}),
               ...(expiresAt ? { expiresAt } : {}),
+              ...(leftOut.length ? { unreadable: JSON.stringify(leftOut) } : {}),
+              ...(erasureEpoch !== undefined ? { erasureEpoch: String(erasureEpoch) } : {}),
             },
           });
           return backup;
@@ -255,6 +274,8 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
             ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+            ...unreadableOf(meta.unreadable),
+            ...(meta.erasureEpoch !== undefined && /^\d+$/.test(meta.erasureEpoch) ? { erasureEpoch: Number(meta.erasureEpoch) } : {}),
           });
         }
         cursor = page.truncated ? page.cursor : undefined;
@@ -286,7 +307,7 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           },
         };
       }
-      const { format: _, stageId, entries, tables: __, storeEntries, ...header } = backupManifest.parse(raw);
+      const { format: _, stageId, entries, tables: __, storeEntries, erasureEpoch: ___, ...header } = backupManifest.parse(raw);
       const read = async (at: string, index: number): Promise<ScopeBackupEntry> => {
         const part = await r2.get(entryKey(tenantId, scopeId, capturedAt, at, index));
         if (!part) throw new Error(`backup ${capturedAt} of scope ${scopeId} is missing entry ${index} of ${at}`);
@@ -359,6 +380,9 @@ function directoryPageKey(capturedAt: string, stageId: string, seq: number): str
 
 const DIRECTORY_PREFIX = 'directory/';
 
+/** The bytes of a directory page's frame around its tables: `{"tables":[` and `]}`. */
+const PAGE_FRAME_BYTES = 13;
+
 /**
  * How old a copy's pages must be, with no manifest, before a commit sweeps them (#2868). A copy cut
  * off mid-write (its invocation's limits, an eviction) never reaches `discard`, and a pageful
@@ -377,6 +401,8 @@ const directoryManifest = z.object({
   entries: z.number().int().positive(),
   tables: z.number().int().nonnegative(),
   bookmark: z.string().min(1).optional(),
+  reference: directoryCopyReferenceSummary.optional(),
+  tableSizes: z.array(directoryCopyTableSize).optional(),
 });
 
 const directoryPage = z.object({ tables: z.array(scopeDumpTable) });
@@ -392,8 +418,10 @@ const directoryAttempt = z.object({
       byReference: z.enum(['off', 'verify', 'on']),
       stageId: z.string().min(1),
       sizes: z.array(z.number().int().nonnegative()).min(1),
+      tableSizes: z.array(directoryCopyTableSize).optional(),
       next: z.string().min(1),
       tables: z.array(z.string()),
+      reference: z.array(directoryCopyReferenceTable).optional(),
     })
     .optional(),
 });
@@ -421,6 +449,17 @@ async function sweepAbandonedPages(r2: R2BucketLike, before: string): Promise<vo
   await Promise.all(abandoned.map((p) => r2.delete(p.key).catch(() => undefined)));
 }
 
+/** The verdict a copy's metadata carries, or nothing when it carries none or an unreadable one. */
+function referenceOf(raw: string | undefined): { reference?: DirectoryCopyReferenceSummary } {
+  if (!raw) return {};
+  try {
+    const parsed = directoryCopyReferenceSummary.safeParse(JSON.parse(raw));
+    return parsed.success ? { reference: parsed.data } : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * The Cloudflare R2 implementation of `DirectoryBackupStore` (#40).
  *
@@ -437,15 +476,34 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
       // #3422: a copy resumed in a later pass keeps writing under its own stage, after its pages.
       const stageId = resume?.stageId ?? crypto.randomUUID();
       const sizes: number[] = [...(resume?.sizes ?? [])];
+      // Each table's rows and stored bytes, summed over the pages: one entry a table, however many pages. A copy
+      // resumed from a pause that carried none is not measured at all, rather than measured in part.
+      const measured: Map<string, { rows: number; bytes: number }> | null =
+        resume && !resume.tableSizes ? null : new Map((resume?.tableSizes ?? []).map((t) => [t.table, { rows: t.rows, bytes: t.bytes }]));
+      const tableSizes = (): DirectoryCopyTableSize[] | undefined =>
+        measured ? [...measured].map(([table, m]) => ({ table, rows: m.rows, bytes: m.bytes })) : undefined;
       return {
-        stage: () => ({ stageId, sizes: [...sizes] }),
+        stage: () => ({ stageId, sizes: [...sizes], ...(measured ? { tableSizes: tableSizes()! } : {}) }),
 
         async put(seq, tables) {
-          const body = JSON.stringify({ tables });
+          // The page is serialized once, a table at a time, so each table's bytes come with it. The body is the
+          // same text `JSON.stringify({ tables })` writes. The parts and the joined body are held together until the
+          // put, about twice one page's text at the peak: bounded by the host's page size, never by the copy's.
+          const parts = tables.map((t) => JSON.stringify(t));
+          const body = `{"tables":[${parts.join(',')}]}`;
           await r2.put(directoryPageKey(capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
           });
-          sizes[seq] = byteLength(body);
+          const partBytes = parts.map(byteLength);
+          sizes[seq] = PAGE_FRAME_BYTES + partBytes.reduce((a, b) => a + b, 0) + Math.max(0, parts.length - 1);
+          if (measured) {
+            tables.forEach((t, i) => {
+              const m = measured.get(t.name) ?? { rows: 0, bytes: 0 };
+              m.rows += t.rows.length;
+              m.bytes += partBytes[i]!;
+              measured.set(t.name, m);
+            });
+          }
         },
 
         async discard() {
@@ -454,17 +512,21 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
           );
         },
 
-        async commit({ entries, tables }) {
+        async commit({ entries, tables, reference }) {
           for (let seq = 0; seq < entries; seq++) {
             if (sizes[seq] === undefined) throw new Error(`directory backup page ${seq} of ${entries} was never written`);
           }
-          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}) });
+          const sized = tableSizes();
+          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}), ...(sized ? { tableSizes: sized } : {}) });
           const size = byteLength(body) + sizes.slice(0, entries).reduce((a, b) => a + b, 0);
           await r2.put(directoryKey(capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
             // Mirrored into custom metadata so `list` answers without fetching every manifest.
             // `size` too: the manifest is the smallest part of the copy.
-            customMetadata: { capturedAt, tables: String(tables), size: String(size), ...(bookmark ? { bookmark } : {}) },
+            customMetadata: {
+              capturedAt, tables: String(tables), size: String(size), ...(bookmark ? { bookmark } : {}),
+              ...(reference ? { reference: JSON.stringify(reference) } : {}),
+            },
           });
           // Best-effort, and after the manifest: the copy is committed now, and a failed sweep
           // must not reject the commit, or the caller's `discard` would delete a listed copy's pages.
@@ -473,7 +535,7 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
           } catch (err) {
             console.error('directory-backup: sweeping abandoned pages failed; the next commit tries again', err instanceof Error ? err.message : String(err));
           }
-          return { capturedAt, size, tables, ...(bookmark ? { bookmark } : {}) };
+          return { capturedAt, size, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}) };
         },
       };
     },
@@ -500,6 +562,7 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
             ...(meta.bookmark ? { bookmark: meta.bookmark } : {}),
+            ...referenceOf(meta.reference),
           });
         }
         cursor = page.truncated ? page.cursor : undefined;
@@ -525,6 +588,14 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
       }
       // The pages joined into one dump: for a reader that wants the whole copy. A restore reads `pages` instead (#3494).
       return { capturedAt, tables: mergeDumpPages(pages) };
+    },
+
+    async tableSizes({ capturedAt }) {
+      const obj = await r2.get(directoryKey(capturedAt));
+      if (!obj) return null;
+      const raw: unknown = JSON.parse(await obj.text());
+      if ((raw as { format?: unknown } | null)?.format !== 'paged') return null;
+      return directoryManifest.parse(raw).tableSizes ?? null;
     },
 
     async pages({ capturedAt }) {

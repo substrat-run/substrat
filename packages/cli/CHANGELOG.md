@@ -1,5 +1,77 @@
 # @substrat-run/cli
 
+## 0.112.1
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [97be55e]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+  - @substrat-run/contracts@0.292.0
+
+## 0.112.0
+
+### Minor Changes
+
+- 8c0ced8: `substrat environment rm --delete-data` lists what it will delete and asks for the environment's name; `--yes` skips the question for scripts.
+
+### Patch Changes
+
+- Updated dependencies [da86dc0]
+  - @substrat-run/contracts@0.291.0
+
+## 0.111.0
+
+### Minor Changes
+
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 22e6418: A version records which platform packages it was built with (`kernel`, `adapter-cloudflare`, `vertical-host`, `contracts`), as resolved at push and beside the version's origin. `substrat push` sends the installed versions, the platform's own build sends what it resolved in its workspace, and the control plane reads the list as data: names from a fixed list, a version's shape, anything else read as absent. A version that recorded none reads `unknown`. Older clients keep working.
+
+### Patch Changes
+
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [22eb489]
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
+## 0.110.0
+
+### Minor Changes
+
+- c520326: A promote that would take no safety copy of an install, because the install's script serves a copy carried away, is refused with nothing changed until a person names those installs (K-79, amended). The refusal (`pre_promote_copy_skipped`) lists every such install and why; `acknowledge.copySkipped` (`substrat promote --copy-skipped <id,…>`) names them, needs a current review, is taken only from a person's sign-in, and is recorded with the promote's acknowledgements. An install it does not name refuses again, and `withoutCopy` does not stand in for it.
+
+### Patch Changes
+
+- c8e76dd: The control plane says which of the platform's switches are on (`SCOPE_FACETS`, `ROUTES_FACETS`, `PLATFORM_HOST`) with every request to the build service, and a build service whose own part company refuses the build of an app that declares what the differing switch decides (supervised scopes, the routes facet or the platform's host), and no other build, with the operator's instruction in the log and a sentence that tells the author it is the platform's setting. Before, it refused such an app in words that told its author to remove a declaration. The entry's refusal now says that a build service not set for it is the platform's setting. A control plane or build service from before changes nothing.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/model-view@0.19.0
+  - @substrat-run/control-plane-client@0.29.0
+
+## 0.109.0
+
+### Minor Changes
+
+- 0ff83ca: `substrat preview create --empty --seed` asks for the version's own sample world in a clean room and says who can sign in and where; it is refused without `--empty` and together with `--keep-world` or `--source-scope`.
+
+### Patch Changes
+
+- dd154bd: Where the platform host is packaged, a release whose `@substrat-run/platform-host` is a newer minor or major than the app's own `@substrat-run/adapter-cloudflare` is refused, and the message gives one command, for the app's package manager, that raises every package of the fixed group the app declares to the host's version. A newer patch alone passes. The check runs when the host is packaged, which for an app the platform builds is its build after the upload; it does not run before the upload.
+- f934e95: An app whose routes run in their facet is refused at build when its routes call the platform's relay, naming the helper and what to use, instead of failing at the first request. The helpers (`listBindings`, `mailInAddress`, `listConnectLinks` and the rest) now say what is missing when they have no platform address.
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
 ## 0.108.1
 
 ### Patch Changes

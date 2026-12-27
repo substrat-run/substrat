@@ -50,7 +50,7 @@ async function movedScope() {
   const s = scopeId.parse(ulid());
   await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
   for (const noteId of ['a', 'b']) await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId });
-  await routed.moveScopeIntoFacetLocal(s, { tenantId: t });
+  await routed.moveScopeIntoFacetLocal(s);
   return { t, s };
 }
 

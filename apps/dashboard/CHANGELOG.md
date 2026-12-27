@@ -1,5 +1,148 @@
 # @substrat-run/dashboard
 
+## 0.59.6
+
+### Patch Changes
+
+- Updated dependencies [060463a]
+- Updated dependencies [761b652]
+- Updated dependencies [832af12]
+- Updated dependencies [6b91fd3]
+- Updated dependencies [32cc430]
+- Updated dependencies [59c46c2]
+- Updated dependencies [1d4b896]
+- Updated dependencies [97be55e]
+- Updated dependencies [8ea8c82]
+- Updated dependencies [e621ae5]
+- Updated dependencies [43e99d1]
+- Updated dependencies [59c46c2]
+- Updated dependencies [b355103]
+- Updated dependencies [2029a68]
+- Updated dependencies [9f153da]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [9dfe137]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/control-plane-api@0.304.0
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/adapter-cloudflare@0.304.0
+  - @substrat-run/kernel@0.304.0
+  - @substrat-run/vertical-host@0.304.0
+
+## 0.59.5
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [df8ed0d]
+- Updated dependencies [9f4b999]
+- Updated dependencies [7ad47f4]
+- Updated dependencies [2ffdc79]
+- Updated dependencies [2fba41e]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/adapter-cloudflare@0.303.0
+  - @substrat-run/control-plane-api@0.303.0
+  - @substrat-run/vertical-host@0.303.0
+
+## 0.59.4
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [565abf8]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [39f265a]
+- Updated dependencies [a468dc3]
+- Updated dependencies [0d18729]
+- Updated dependencies [da86dc0]
+- Updated dependencies [ee65afc]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [ba2d959]
+- Updated dependencies [2ee90bf]
+- Updated dependencies [f1d77c4]
+  - @substrat-run/adapter-cloudflare@0.302.0
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/control-plane-api@0.302.0
+  - @substrat-run/contracts@0.291.0
+  - @substrat-run/vertical-host@0.302.0
+
+## 0.59.3
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [01a5799]
+- Updated dependencies [0dc54e1]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [0b24e25]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [b1125b5]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [58d3319]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/control-plane-api@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/vertical-host@0.301.0
+  - @substrat-run/control-plane-client@0.30.0
+  - @substrat-run/engine-protocol@0.19.0
+
+## 0.59.2
+
+### Patch Changes
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [b85e9a8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [79e027d]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/control-plane-api@0.300.0
+  - @substrat-run/adapter-cloudflare@0.300.0
+  - @substrat-run/vertical-host@0.300.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/control-plane-client@0.29.0
+
+## 0.59.1
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [ef00fd1]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [7db3541]
+- Updated dependencies [d5989a4]
+- Updated dependencies [dd6af8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/vertical-host@0.299.0
+  - @substrat-run/control-plane-api@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/kernel@0.299.0
+
 ## 0.59.0
 
 ### Minor Changes

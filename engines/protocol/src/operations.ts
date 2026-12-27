@@ -54,6 +54,7 @@ import {
   protocolSignatureRequestRow,
   protocolSummary,
   protocolTemplateRow,
+  remindSignaturesResult,
   requestSignaturesResult,
   signResult,
 } from './schemas.js';
@@ -137,6 +138,16 @@ export const protocolOperations = defineOperations(protocolEntities, PROTOCOL_PE
     permission: { key: 'protocol:request-signature', entity: 'protocol', idFrom: 'instanceId' },
     input: cancelSignatureRequestsInput,
     output: protocolInstanceRow,
+  },
+
+  'protocol/remind-signatures': {
+    summary: 'Ask the signing provider to remind the parties who have not signed',
+    // The key that asks for the signatures also asks for the reminder: it reaches the same
+    // parties about the same request set (#5268). The order is an event; whether a reminder was
+    // sent is the connector's delivery, not this answer.
+    permission: { key: 'protocol:request-signature', entity: 'protocol', idFrom: 'instanceId' },
+    input: instanceId,
+    output: remindSignaturesResult,
   },
 
   'protocol/record-signature': {

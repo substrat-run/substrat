@@ -21,6 +21,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { connectionUsableBy, type ScopeHost } from '@substrat-run/kernel';
+import { sourceConnectionLive } from './source-connection-live.js';
 import { effectScope } from './connection-binding-relay.js';
 import type { SourcePresignPrepared } from './vertical-connectors.js';
 
@@ -208,7 +209,7 @@ export async function relaySourceItemPresign(
   // A proof minted for the app's server is never a link for a browser, which would skip the header check.
   if (redeemed.audience !== 'browser') return refuse(SOURCE_READ_REASON.readRefused);
 
-  if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
+  if (!sourceConnectionLive(connection) || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
   // v1 signs through an app-defined connector only; a first-party one declares no presign yet.
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.presigner(connection, scope.id);

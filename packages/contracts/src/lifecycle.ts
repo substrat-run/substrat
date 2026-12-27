@@ -91,9 +91,22 @@ type FieldNames<E> = E extends { fields: infer S }
  * the majority of them as transitions, which is worse than not describing them:
  * the emitted diagram would show edges that do not exist.
  */
-export interface StateDef<States extends string = string, Ops extends string = string> {
+export interface StateDef<States extends string = string, Ops extends string = string, Events extends string = string> {
   /** Operations that move the entity OUT of this state, to the named target. */
   readonly on?: Readonly<Partial<Record<Ops, States>>>;
+  /**
+   * Event types whose registered consumer moves the entity OUT of this state, to the named
+   * target (#3824). The state write of a job's outcome happens in the consumer of
+   * `job.run-ended`, not in an operation, so there is no operation to name; the consumer is
+   * the performer, and a consumer is registered per event type, so the event type names it.
+   *
+   * An edge all the same: it counts as one for `terminal`, is emitted beside `on`, and is
+   * asked of `assertTransition` / `transitionFor` with the event type where an operation
+   * passes its name. The event type must be one the module consumes — the optional third
+   * argument of `defineLifecycles` — and is refused otherwise. Absent everywhere in a
+   * lifecycle that declares none, which then emits exactly what it always did.
+   */
+  readonly onEvent?: [Events] extends [never] ? never : Readonly<Partial<Record<Events, States>>>;
   /** Operations legal in this state that change no state. A precondition, not an edge. */
   readonly allow?: readonly Ops[];
   /**
@@ -135,12 +148,12 @@ export interface LifecycleDef<States extends string = string, Ops extends string
  * the failure `defineEntities` documents at length and `test/lifecycle.test.ts`
  * exists to prove has not returned.
  */
-type LifecycleShape<Ent, Ops, Self> = Self extends { readonly field: infer F extends string }
+type LifecycleShape<Ent, Ops, Self, Ev extends string = never> = Self extends { readonly field: infer F extends string }
   ? {
       readonly field: F & FieldNames<Ent>;
       readonly initial: StateValues<Ent, F>;
       readonly states: {
-        readonly [S in StateValues<Ent, F>]: StateDef<StateValues<Ent, F>, keyof Ops & string>;
+        readonly [S in StateValues<Ent, F>]: StateDef<StateValues<Ent, F>, keyof Ops & string, Ev>;
       };
     }
   : never;
@@ -167,20 +180,37 @@ type LifecycleShape<Ent, Ops, Self> = Self extends { readonly field: infer F ext
  * });
  * ```
  */
-export function defineLifecycles<const E extends Record<string, EntityDef>, const O extends Record<string, unknown>>(
-  _entities: E,
-  _operations: O,
-) {
+export function defineLifecycles<
+  const E extends Record<string, EntityDef>,
+  const O extends Record<string, unknown>,
+  const C extends ConsumedEvents = readonly [],
+>(_entities: E, _operations: O, _consumed?: C) {
   return function declare<
     const L extends {
-      readonly [K in keyof L]: K extends keyof E ? LifecycleShape<E[K], O, L[K]> : never;
+      readonly [K in keyof L]: K extends keyof E ? LifecycleShape<E[K], O, L[K], ConsumedTypes<C>> : never;
     },
   >(lifecycles: L): L {
+    const consumed = consumedNames(_consumed);
     for (const [entity, lc] of Object.entries(lifecycles as Record<string, LifecycleDef>)) {
-      assertCoherent(entity, lc, declaredValues(_entities[entity], lc.field));
+      assertCoherent(entity, lc, declaredValues(_entities[entity], lc.field), consumed);
     }
     return lifecycles;
   };
+}
+
+/**
+ * What a module consumes, as `defineLifecycles` takes it (#3824): the event types as a list, or
+ * the module's own `consumers` map, whose keys are them. Passing the map ties the declaration to
+ * the registration; a list says the same where the map lives in a file this one cannot import.
+ */
+export type ConsumedEvents = readonly string[] | Readonly<Record<string, unknown>>;
+
+/** The event types a `ConsumedEvents` names. */
+export type ConsumedTypes<C> = C extends readonly (infer T)[] ? T & string : keyof C & string;
+
+function consumedNames(consumed: ConsumedEvents | undefined): readonly string[] {
+  if (consumed === undefined) return [];
+  return Array.isArray(consumed) ? (consumed as readonly string[]) : Object.keys(consumed);
 }
 
 /**
@@ -212,7 +242,13 @@ function declaredValues(entity: EntityDef | undefined, field: string): readonly 
  * records for `renamedFrom`. A check that reads like it works and does not is
  * worse than an absent one, so this one is where it can bite.
  */
-export function assertCoherent(entity: string, lc: LifecycleDef, allowed?: readonly string[]): void {
+export function assertCoherent(
+  entity: string,
+  lc: LifecycleDef,
+  allowed?: readonly string[],
+  /** #3824: the event types the module consumes. Absent: not judged (the emitters hold no module). */
+  consumed?: readonly string[],
+): void {
   const states = Object.keys(lc.states);
   if (allowed) {
     for (const name of states) {
@@ -236,16 +272,33 @@ export function assertCoherent(entity: string, lc: LifecycleDef, allowed?: reado
     throw new Error(`lifecycle: ${entity}.initial is '${lc.initial}', which is not a declared state`);
   }
   for (const [name, state] of Object.entries(lc.states)) {
-    const edges = Object.entries(state.on ?? {});
+    const eventEdges = Object.entries(state.onEvent ?? {});
+    const edges = [...Object.entries(state.on ?? {}), ...eventEdges];
     if (state.terminal && edges.length > 0) {
       throw new Error(
         `lifecycle: ${entity}.${name} is terminal but declares ${edges.length} transition(s) — ` +
           'a terminal state has no edges out. Drop `terminal` or drop the edges',
       );
     }
-    for (const [op, target] of edges) {
+    for (const [op, target] of Object.entries(state.on ?? {})) {
       if (!states.includes(target as string)) {
         throw new Error(`lifecycle: ${entity}.${name}.on['${op}'] targets '${target}', which is not a declared state`);
+      }
+    }
+    for (const [event, target] of eventEdges) {
+      if (!states.includes(target as string)) {
+        throw new Error(`lifecycle: ${entity}.${name}.onEvent['${event}'] targets '${target}', which is not a declared state`);
+      }
+      if (consumed && !consumed.includes(event)) {
+        throw new Error(
+          `lifecycle: ${entity}.${name}.onEvent names '${event}', which this module does not consume — ` +
+            'an event edge is performed by a registered consumer, so name an event type it registers' +
+            (consumed.length ? ` (${consumed.map((c) => `'${c}'`).join(', ')})` : ' (it registers none, or none was handed to defineLifecycles)'),
+        );
+      }
+      // The evaluator takes one name; an event type that is also an operation id here would be two answers.
+      if (event in (state.on ?? {}) || (state.allow ?? []).includes(event)) {
+        throw new Error(`lifecycle: ${entity}.${name} names '${event}' as both an event and an operation`);
       }
     }
     // An operation that both moves the entity and is declared inert in the same
@@ -285,7 +338,8 @@ export type Outcome = { readonly kind: 'transition'; readonly to: string } | { r
 export function transitionFor(lc: LifecycleDef, from: string, operation: string): Outcome | null {
   const state = lc.states[from];
   if (!state) return null;
-  const to = state.on?.[operation];
+  // An operation id, or — #3824 — an event type whose registered consumer performs the edge.
+  const to = state.on?.[operation] ?? state.onEvent?.[operation];
   if (to !== undefined) return { kind: 'transition', to };
   if (state.allow?.includes(operation)) return { kind: 'allowed' };
   return null;
@@ -348,7 +402,7 @@ export function assertTransition(
   // several (or none) leave it unknown rather than guessed.
   const targets = new Set(
     Object.values(lc.states).flatMap((s) => {
-      const t = (s as StateDef).on?.[operation as never];
+      const t = (s as StateDef).on?.[operation as never] ?? (s as StateDef).onEvent?.[operation as never];
       return t === undefined ? [] : [t as string];
     }),
   );
@@ -414,7 +468,7 @@ export function refusedTransitionOf(err: unknown): RefusedTransition | null {
   return r !== null && typeof r === 'object' ? (r as RefusedTransition) : null;
 }
 
-/** Every operation the declaration mentions, sorted. The join key for guards and docs. */
+/** Every operation the declaration mentions, sorted. The join key for guards and docs. Not the events (`eventsOf`). */
 export function operationsOf(lc: LifecycleDef): readonly string[] {
   const ops = new Set<string>();
   for (const state of Object.values(lc.states)) {
@@ -424,6 +478,13 @@ export function operationsOf(lc: LifecycleDef): readonly string[] {
   return [...ops].sort();
 }
 
+/** Every event type an edge of the declaration is performed on, sorted (#3824). */
+export function eventsOf(lc: LifecycleDef): readonly string[] {
+  const events = new Set<string>();
+  for (const state of Object.values(lc.states)) for (const e of Object.keys(state.onEvent ?? {})) events.add(e);
+  return [...events].sort();
+}
+
 // ---------------------------------------------------------------------------
 // The emitted form.
 // ---------------------------------------------------------------------------
@@ -431,6 +492,8 @@ export function operationsOf(lc: LifecycleDef): readonly string[] {
 /** One state, serialised. Absent optionals stay absent — a diff should show facts, not defaults. */
 export interface EmittedState {
   readonly on?: Record<string, string>;
+  /** #3824: event type → target, for an edge a registered consumer performs. Absent when none. */
+  readonly onEvent?: Record<string, string>;
   readonly allow?: readonly string[];
   readonly extensible?: true;
   readonly terminal?: true;
@@ -463,8 +526,14 @@ export function emitLifecycles(lifecycles: Record<string, LifecycleDef>): Record
         const target = (s.on as Record<string, string | undefined>)[op];
         if (target !== undefined) edges[op] = target;
       }
+      const onEvent: Record<string, string> = {};
+      for (const event of Object.keys(s.onEvent ?? {}).sort()) {
+        const target = (s.onEvent as Record<string, string | undefined>)[event];
+        if (target !== undefined) onEvent[event] = target;
+      }
       states[name] = {
         ...(Object.keys(edges).length ? { on: edges } : {}),
+        ...(Object.keys(onEvent).length ? { onEvent } : {}),
         ...(s.allow?.length ? { allow: [...s.allow].sort() } : {}),
         ...(s.extensible ? { extensible: true as const } : {}),
         ...(s.terminal ? { terminal: true as const } : {}),

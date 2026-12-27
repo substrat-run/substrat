@@ -1,5 +1,5 @@
 import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId, type StoreClassDiff } from '@substrat-run/contracts';
-import { ControlPlaneError, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
+import { ControlPlaneError, keptServingRefusal, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
 
 /**
  * The installs a vertical still backs — and what a builder may do about them (#1592).
@@ -232,6 +232,8 @@ export async function moveBoundScopes(
 export interface RetireOutcome {
   retired: string[];
   failure: { scopeId: string; message: string } | null;
+  /** Set when nothing was retired because a plugin is among the chosen and its export was not confirmed (D-84). */
+  needsExport?: { scopeId: string; name: string; /** False when the install has no app page here, so this dashboard cannot export it. Absent: an older answer, read as true. */ canExport?: boolean }[];
 }
 
 type RetirePlane = ReadPlane &
@@ -289,7 +291,7 @@ export async function retireBoundScopes(
     const id = s.id as ScopeId;
     let offline = false;
     try {
-      if (!s.fork && s.status !== 'archived') await cp.archiveScope(id);
+      if (!s.fork && s.status !== 'archived') await cp.archiveScope(id, { backup: true });
       // Names before the wipe: the plane refuses to reap a scope that still resolves one, and a
       // still-serving install must never be wiped by accident.
       await cp.unbindScopeHostnames(id);
@@ -298,7 +300,7 @@ export async function retireBoundScopes(
       retired.push(s.id);
     } catch (e) {
       if (!(e instanceof ControlPlaneError)) throw e;
-      return { retired, failure: { scopeId: s.id, message: offline ? wipeRefusal(e, s.id) : e.message } };
+      return { retired, failure: { scopeId: s.id, message: offline ? wipeRefusal(e, s.id) : (keptServingRefusal(e) ?? e.message) } };
     }
     await onRetired?.(s.id);
   }

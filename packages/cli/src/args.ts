@@ -47,7 +47,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
     environment: true,
     flags: env(
       'json', 'review-only', 'version', 'channel', 'review', 'ack-permissions', 'ack-migrations',
-      'ack-export-break', 'ack-entitlement-change', 'without-copy', 'earlier-major', 'earlier-major-ends',
+      'ack-export-break', 'ack-entitlement-change', 'without-copy', 'copy-skipped', 'no-copy', 'earlier-major', 'earlier-major-ends',
     ),
   },
   status: { environment: true, flags: env('json') },
@@ -89,11 +89,11 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
   },
   environment: {
     environment: true,
-    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl'),
+    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl', 'yes'),
   },
   env: {
     environment: true,
-    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl'),
+    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl', 'yes'),
   },
   // `dev` and `serve` reach a control plane only for the model relay, which needs a session.
   dev: { environment: true, flags: ['cp', 'tenant', 'no-trace', 'no-models', 'any-outbound', 'connectors'] },

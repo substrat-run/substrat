@@ -28,11 +28,11 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
-import { globalFetch, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, isPrimaryScope, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, SESSION_COOKIE, type EmailIdentityEnv, type SessionUser } from '@substrat-run/oidc-rp';
@@ -42,9 +42,10 @@ import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanc
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type OutsideClientsView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -82,6 +83,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
@@ -3830,7 +3832,8 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
   const { appRow } = await appIntegrationTarget(ctx, appScopeId);
   const declared =
     (await providerSpecsBySlug(host, c.env, node.tenantId, [appRow.vertical_slug])).get(appRow.vertical_slug) ?? [];
-  const rows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug, appScopeId);
+  const verticalRows = await connectionsFor(c.env, node.tenantId, node.principal, appRow.vertical_slug);
+  const rows = verticalRows.filter((r) => servesApp(r, appScopeId));
   // Declared providers first, then any live connection whose provider the vertical no
   // longer declares (still real — it can be disconnected here). A vertical-defined one has no
   // declaration left to render a form from, so it is listed formless, for withdrawing only.
@@ -3852,15 +3855,17 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
         if (choice) paysThrough.set(spec.provider, { chosen: choice.chosen, bound: choice.bound });
       }),
   );
-  const sync = await syncStanding(cp);
+  const [sync, perSpace] = await Promise.all([syncStanding(cp), perSpaceLists(ctx, appRow, specs, verticalRows, cp)]);
   return {
     ...(sync.unchecked ? { syncCheckFailed: true } : {}),
     providers: specs.map((spec) => {
       const p = spec.provider;
       const live = liveConnectionFor(rows, p);
       const pays = paysThrough.get(p);
+      const spaces = perSpace.get(p);
       return {
         ...(pays ? { paysThrough: pays } : {}),
+        ...(spaces ? { perSpace: spaces } : {}),
         ...providerForm(spec, c.env),
         required: declared.includes(spec),
         // The single-connection answer, kept for clients that predate the fleet.
@@ -3870,6 +3875,98 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
       };
     }),
   };
+}
+
+/** Rows the per-space lists name across all providers together; the rest are counted. Each may cost one read of its folder's mode. */
+const PER_SPACE_ROWS_MAX = 50;
+
+type PerSpaceRow = {
+  scopeId: string;
+  scopeName: string;
+  mode?: string | null;
+  state?: 'usable' | 'reconnect-to-upload' | 'not-usable';
+  account?: string | null;
+  folder?: string | null;
+};
+type PerSpaceList = { declared: boolean; details: boolean; rows: PerSpaceRow[]; more: number; archived?: number };
+
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, for its Integrations tab. A
+ * provider is listed so when its connector declares `connect: 'app-scope'` (`declared`: the list replaces
+ * the card's Connect), or when a live connection of it is owned by another of this app's scopes (the card
+ * stays as it is and the list comes under it), so an app deployed before the field existed reads right
+ * without a push and keeps any Connect it still needs.
+ *
+ * The app's scopes are its vertical's primary scopes (no preview, no copy) less its default scope and less
+ * another app's default scope: a sibling app's own connections stay its own (#3201). A scope that is not
+ * active is counted and not named, since the Data tab's switcher names only active ones to the same people.
+ *
+ * Read only: nothing here offers an action. A caller who may manage integrations (asked without refusing)
+ * is told each row's folder mode, whether it can be used, its account and folder, and how many scopes no
+ * longer active hold one; anyone else, the active scopes' names alone, and nothing is read for them.
+ * Text from the plane is shown as one line, any invisible or reordering character made visible.
+ */
+async function perSpaceLists(
+  ctx: TeamContext,
+  appRow: { app_scope_id: string; vertical_slug: string },
+  specs: ProviderSpec[],
+  verticalRows: Connection[],
+  cp: ReturnType<typeof controlPlaneFor>,
+): Promise<Map<string, PerSpaceList>> {
+  const lists = new Map<string, PerSpaceList>();
+  const elsewhere = verticalRows.filter((r) => r.status !== 'revoked' && (r.ownerScopeId ?? null) !== null && r.ownerScopeId !== appRow.app_scope_id);
+  // Nothing declared and nothing owned by another scope: the tab is as it was, at no extra read.
+  if (!specs.some((s) => s.connect === 'app-scope') && elsewhere.length === 0) return lists;
+  const dash = await ctx.host.getScope(ctx.node.principal, ctx.node.tenantId, ctx.node.scopeId);
+  // Best effort, as the tab's other reads beside the connections are: a plane that cannot list the
+  // scopes leaves the cards as they were rather than failing the tab.
+  const read = await Promise.all([cp.listScopes(appRow.vertical_slug), allApps(dash)]).catch(() => null);
+  if (!read) return lists;
+  const [scopes, apps] = read;
+  const siblings = new Set(apps.filter((a) => a.vertical_slug === appRow.vertical_slug && a.app_scope_id !== appRow.app_scope_id).map((a) => a.app_scope_id));
+  const appScopes = new Map(
+    (scopes ?? []).filter((s) => s.id !== appRow.app_scope_id && !siblings.has(s.id) && isPrimaryScope(s)).map((s) => [s.id, s]),
+  );
+  const owned = elsewhere.filter((r) => appScopes.has(r.ownerScopeId!));
+  const listed = specs.filter((s) => s.connect === 'app-scope' || owned.some((r) => r.provider === s.provider));
+  if (listed.length === 0) return lists;
+  const details = await dash.invoke<boolean>('dashboard/may-manage-integrations', {});
+  let budget = PER_SPACE_ROWS_MAX;
+  for (const spec of listed) {
+    const mine = owned.filter((r) => r.provider === spec.provider).map((r) => ({ r, scope: appScopes.get(r.ownerScopeId!)! }));
+    const active = mine
+      .filter(({ scope }) => scope.status === 'active' || scope.status === 'provisioning')
+      .sort((a, b) => a.scope.name.localeCompare(b.scope.name) || (a.r.id < b.r.id ? -1 : 1));
+    const archived = new Set(mine.filter(({ scope }) => scope.status !== 'active' && scope.status !== 'provisioning').map(({ scope }) => scope.id)).size;
+    const shown = active.slice(0, budget);
+    budget -= shown.length;
+    const rows = await Promise.all(
+      shown.map(async ({ r, scope }): Promise<PerSpaceRow> => {
+        // A caller who may not manage integrations is told the active spaces' names and nothing more, so
+        // nothing is read for them: no mode, no state, no account, no folder.
+        if (!details) return { scopeId: scope.id, scopeName: reviewLine(scope.name) };
+        let state: PerSpaceRow['state'] = r.status === 'expired' ? 'not-usable' : 'usable';
+        let mode: string | null = null;
+        let folder: string | null = null;
+        if (state === 'usable' && spec.uploads) {
+          try {
+            const view = await cp.connectionBindingMode(r.id, scopeId.parse(scope.id), ctx.node.principal);
+            mode = view.mode;
+            folder = view.folder;
+          } catch (e) {
+            // A plane with uploads off, or a folder not bound, says nothing about the row: it stays as read.
+            const reason = e instanceof ControlPlaneError ? problemReasonOf(e.body) : undefined;
+            if (reason === 'source_presign_unsupported') state = 'reconnect-to-upload';
+            else if (reason === 'source_disconnected') state = 'not-usable';
+          }
+        }
+        const account = r.externalAccountRef ?? r.label;
+        return { scopeId: scope.id, scopeName: reviewLine(scope.name), mode, state, account: reviewLine(account), folder: folder === null ? null : reviewLine(folder) };
+      }),
+    );
+    lists.set(spec.provider, { declared: spec.connect === 'app-scope', details, rows, more: active.length - shown.length, ...(details ? { archived } : {}) });
+  }
+  return lists;
 }
 
 /**
@@ -5263,6 +5360,15 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   // it signs in now, which the delivery above recorded, so only once that landed.
   if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
   if (delivered) await settleMachineClient(cp, appScope);
+  // An install that failed at this step is finished by the choice: Retry then marks the app active.
+  // Only once the choice truly reached the app, and never for an app whose deletion has begun. When that
+  // leaves no install step open and the scope is running, the app is whole and is marked active here.
+  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED) {
+    const whole = await settleIdentityStep(dash, appScope).catch(() => false);
+    if (whole && (await retryGroundOf(cp, appScope)).kind === 'in-place') {
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: appScope }).catch(() => {});
+    }
+  }
   return { delivered, ...(note ? { note } : {}) };
 }
 
@@ -5416,7 +5522,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
   // (staff, the console). Neither goes through this route; covering team deletion is a separate decision.
   if (live && !exportOffered) {
     await assertMayManageApps(host, node);
-    if ((await cp.pluginHosts()).has(live.app_scope_id)) {
+    if ((await cp.pluginInstalls()).has(live.app_scope_id)) {
       throw substratError('precondition_failed', `${live.name} is a plugin and its data is deleted with it: offer its export first (GET /apps/${live.app_scope_id}/export), then retry this delete with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
     }
   }
@@ -5455,11 +5561,48 @@ async function retryAppIn(
   const appRow = await appByScopeId(dash, failedScopeId);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   if (appRow.status !== 'failed') throw new HTTPException(409, { message: 'only a failed app can be retried' });
+  // A deletion that did not finish is finished by Delete: a retry would tear the app down and install a new one.
+  if (appRow.provision_result === DELETE_UNFINISHED) throw new HTTPException(409, { message: 'this app is being deleted: press Delete to finish it' });
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Retry normally tears down the old scope. A CLI install may have finished it
   // since the page loaded, even if nobody has refreshed the Apps list yet.
   const recovered = await recoverFinishedInstall(dash, cp, appRow);
   if (recovered) return recovered;
+  // What the scope really is decides, not the row: one that is running is finished where it stands and
+  // never replaced; a state that cannot be read changes nothing.
+  const ground = await retryGroundOf(cp, appRow.app_scope_id);
+  if (ground.kind === 'refuse') throw new HTTPException(409, { message: ground.message });
+  if (ground.kind === 'in-place') {
+    const inPlace = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+    if (inPlace.refused) throw new HTTPException(409, { message: `${inPlace.refused.code}: ${inPlace.refused.message}` });
+    const spec = await installSpecFor(host, appRow.vertical_slug, cp);
+    if (spec.issuer) await installerRecovery(dash, appRow.created_by, node.principal);
+    const owningTeam = await host.admin.getTenant(STAFF, node.tenantId);
+    try {
+      return await finishFailedApp(host, {
+        issuer: spec.issuer,
+        installBox: secretBoxFor(c.env),
+        node,
+        appScopeId: scopeId.parse(appRow.app_scope_id),
+        verticalSlug: appRow.vertical_slug,
+        name: appRow.name,
+        appEntitlements: spec.entitlements,
+        appOwnerGrants: spec.ownerGrants,
+        teamHandle: owningTeam?.name ? slugify(owningTeam.name) : undefined,
+        ...installBaseDomain(c.env),
+        controlPlane: cp,
+        tenantName: owningTeam?.name ?? 'Workspace',
+        ownerEmail: await installerAddress(c),
+        ...(inPlace.peopleMaster ? { peopleMaster: scopeId.parse(inPlace.peopleMaster) } : {}),
+        ...(inPlace.contracts ? { contracts: inPlace.contracts } : {}),
+      });
+    } catch (e) {
+      if (e instanceof InstallStepsLeft) {
+        throw new HTTPException(409, { message: `${e.message}. The app was not replaced; nothing was removed.${e.steps.includes('identity') ? ' Choose its sign-in under Settings, Identity, then press Retry.' : ''}` });
+      }
+      throw e;
+    }
+  }
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
@@ -5467,7 +5610,8 @@ async function retryAppIn(
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
   if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
-  return retryApp(host, {
+  try {
+    return await retryApp(host, {
     issuer,
     installBox: secretBoxFor(c.env),
     node,
@@ -5486,7 +5630,11 @@ async function retryAppIn(
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
-  });
+    });
+  } catch (e) {
+    if (e instanceof RetryRefused) throw new HTTPException(409, { message: e.message });
+    throw e;
+  }
 }
 
 /**
@@ -6877,6 +7025,17 @@ const teamPlane = ({ c, node }: TeamContext): TenantNarrowedControlPlane => cont
  * of the caller's own deployments before anything is promoted; the registry additionally refuses
  * non-admitted versions and unacknowledged digest changes below the seam.
  */
+/**
+ * K-79 (amended): a promote the plane refused for the safety copies it would skip, with every install
+ * it named. Answered by `onError` as a 412 carrying that list beside its reason, for the dialog's box.
+ */
+class CopySkipRefused extends Error {
+  constructor(message: string, readonly copySkipped: PromoteCopySkip[]) {
+    super(message);
+    this.name = 'CopySkipRefused';
+  }
+}
+
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
@@ -6897,6 +7056,10 @@ async function promoteDeploymentIn(
     const body = e instanceof ControlPlaneError ? e.body : undefined;
     const reason = promoteReviewReasonIn(body) ?? (isPrePromoteCopyRefusal(body) ? PRE_PROMOTE_COPY_REASON : undefined);
     if (reason) throw substratError('precondition_failed', e instanceof Error ? e.message : String(e), { reason });
+    // K-79 (amended): one that would take no copy of some installs, with every one of them, which the
+    // dialog lists and the person acknowledges by name.
+    const copySkipped = prePromoteCopySkipsIn(body);
+    if (copySkipped) throw new CopySkipRefused(e instanceof Error ? e.message : String(e), copySkipped);
     // Track B: a version without the supervisor class, refused while installs live in facets (a
     // rollback is where a team meets it). Its reason rides along, so the page says what to do.
     if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
@@ -7100,10 +7263,43 @@ async function moveScopesIn(
   return asHttp(() => moveBoundScopes(cp, { vertical: slug, ...body }));
 }
 
-async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string }) {
+async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
+  // D-84, as `removeAppIn` asks of a single delete, and by the same reading (`pluginInstalls`): a plugin's
+  // data goes with it, so retiring one carries the confirmation that its export was offered. Judged before
+  // the first install is taken down, so the answer changes nothing. It is an answer and not an error: the
+  // dialog lists the plugins and offers each one's export, and an older page shows the failure's words.
+  const { exportOffered, ...retire } = body;
+  if (!exportOffered) {
+    const plugins = await cp.pluginInstalls();
+    const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
+    if (asked.length > 0) {
+      const rows = new Map((await asHttp(() => readBoundScopes(cp, slug))).scopes.map((s) => [s.id, s.name]));
+      // Whether the dashboard can export it: the export reads the app's own page, which an install made elsewhere has none of.
+      const needsExport = await Promise.all(
+        asked.map(async (id) => ({ scopeId: id, name: rows.get(id) ?? id, canExport: (await appByScopeId(dash, id)) !== undefined })),
+      );
+      const names = needsExport.map((p) => p.name).join(', ');
+      const many = needsExport.length > 1;
+      return {
+        retired: [] as string[],
+        failure: {
+          scopeId: needsExport[0]!.scopeId,
+          message:
+            `${names} ${many ? 'are plugins' : 'is a plugin'}: ${many ? 'their' : 'its'} data is deleted with ${many ? 'them' : 'it'}. ` +
+            (needsExport.every((p) => p.canExport)
+              ? `Export ${many ? 'them' : 'it'} from the app page first, or confirm retiring without an export. `
+              : needsExport.some((p) => p.canExport)
+                ? `${needsExport.filter((p) => !p.canExport).map((p) => p.name).join(', ')} ${needsExport.filter((p) => !p.canExport).length > 1 ? 'have' : 'has'} no app page in this dashboard and cannot be exported from here; export the others from their app pages first, and confirm retiring without an export only if you do not need the data. `
+                : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
+            'Nothing was retired.',
+        },
+        needsExport,
+      };
+    }
+  }
   return asHttp(() =>
-    retireBoundScopes(cp, { vertical: slug, ...body }, async (id) => {
+    retireBoundScopes(cp, { vertical: slug, ...retire }, async (id) => {
       // An app this dashboard installed has a row of its own; close it, or the Apps list
       // keeps showing an app whose storage is gone. A scope with no row (a fork, or an
       // install from before the dashboard tracked them) answers "no app" — nothing to close.
@@ -8499,7 +8695,7 @@ function membershipCopyDeps(env: Env): MembershipCopiesOwedDeps & RedriveCopyDep
       const executorId = membershipCopyExecutorId();
       // First, so the sweeper knows the scope by the time the copy is due.
       await enrollTeamScope(env, at.tenantId, at.scopeId);
-      const moved = await host.retryExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
+      const moved = await host.retryOwnExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
       await host.admin.recordDeliveryRedrive(STAFF, { ...at, eventId, executorId, moved });
       return moved;
     },
@@ -8863,6 +9059,9 @@ app.onError((err, c) => {
   }
   // D-88 (#3186): a new team refused for want of a card names the same reason the plane's change gate does.
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
+  if (err instanceof CopySkipRefused) {
+    return problem(c, 412, m, { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: err.copySkipped });
+  }
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream
   // fault (e.g. the CF observability token 403 that the plane surfaces as a 500 `internal error`)

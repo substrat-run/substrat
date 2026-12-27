@@ -2,8 +2,9 @@
  * The bridge's admission limits, applied before any upgrade (docs/rfc/region-tcp-bridge.md §7).
  * Pure: no sockets, an explicit clock.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
+import { office, person, wide } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
@@ -12,7 +13,6 @@ const limits: Limits = {
   perPrefix: 100,
   newPerPrefixPerMinute: 1000,
   preAuthShare: 1,
-  preAuthGroupShare: 0.1,
   bufferBudget: 1000,
   total: 3,
   sources: 50_000,
@@ -130,12 +130,12 @@ describe('admission', () => {
   });
 
   describe('when the share or the total is full, a newcomer makes room', () => {
-    // Share of 20 (total 80). A crowd is more than 10 connections from one /24 or /48.
+    // Share of 20 (total 80).
     const mk = (over: Partial<Limits> = {}) =>
       new Admission({ ...limits, total: 80, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.25, sources: 100_000, ...over });
     const ev = (t: unknown) => (t as Ticket).evicted;
 
-    it('closes the oldest of a crowd from one source, and refuses a newcomer from that source', () => {
+    it('closes the oldest of the source holding most, and a newcomer from another address in that /24 closes one of its own', () => {
       const a = mk();
       const flood = Array.from({ length: 20 }, (_, i) => a.admit(`203.0.113.${i + 1}`, i, 'imaps')); // one /24: the whole share
       const user = a.admit('192.0.2.7', 20, 'imaps');
@@ -143,33 +143,52 @@ describe('admission', () => {
       expect(a.preAuthMadeRoom).toBe(1);
       expect(ev(flood[0])).toBe(true);
       expect(ev(flood[1])).toBe(false);
-      expect(a.admit('203.0.113.99', 21, 'imaps')).toBe('pre-auth'); // the crowd's own /24 holds most: refused, no one else is closed
-      expect(a.preAuthRefused).toBe(1);
-      expect(ev(user)).toBe(false);
+      expect(a.admit('203.0.113.99', 21, 'imaps')).not.toBeTypeOf('string'); // the flood's own /24 holds most: it closes its own oldest
+      expect(ev(flood[1])).toBe(true);
+      expect(ev(user)).toBe(false); // never the person's
+      expect(a.preAuthRefused).toBe(0);
     });
 
-    it('does not turn against a few people behind one address when strangers come one from each network', () => {
-      // After the share is full of strangers each from its own /24, arrivals go on; count how many
-      // arrivals after the first person each person survives. Three behind one address live as long as one alone.
-      const survival = (people: number): number[] => {
-        const a = mk();
-        for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
-        const mine = Array.from({ length: people }, (_, i) => a.admit(`192.0.2.${i + 1}`, 100 + i, 'imaps') as Ticket);
-        const out: number[] = mine.map(() => -1);
-        for (let n = 1; n <= 60; n++) {
-          a.admit(`10.2.${n}.1`, 200 + n, 'imaps');
-          mine.forEach((t, k) => {
-            if (out[k] === -1 && t.evicted) out[k] = n;
-          });
-        }
-        return out;
-      };
-      const [alone] = survival(1);
-      const three = survival(3);
-      expect(alone).toBeGreaterThan(0);
-      // First in, first out, whoever they are: the three are closed one after another, the last after
-      // as many arrivals as one alone, never ahead of their turn because they share an address.
-      expect(three).toEqual([alone! - 2, alone! - 1, alone!]);
+    it('chooses top down, the biggest /24, then the address in it holding most, then the oldest; IPv6 from the /32', () => {
+      const a = mk();
+      const t = (ip: string, at: number) => a.admit(ip, at, 'imaps') as Ticket;
+      const quiet = t('192.0.2.9', 0); // oldest of all, alone in its /24
+      const x1 = t('203.0.113.1', 1); // the /24 holding most: 3 and 4 below
+      const y1 = t('203.0.113.2', 2);
+      const y2 = t('203.0.113.2', 3);
+      const y3 = t('203.0.113.2', 4);
+      for (let i = 0; i < 15; i++) t(`198.51.${i}.1`, 5 + i);
+      expect(a.admit('10.9.9.9', 30, 'imaps')).not.toBeTypeOf('string');
+      expect([ev(quiet), ev(x1), ev(y1), ev(y2), ev(y3)]).toEqual([false, false, true, false, false]); // the address holding most, its oldest
+      // IPv6: the /32 holding most is where the room is made, whatever the /48s in it.
+      const b = mk();
+      const u = (ip: string, at: number) => b.admit(ip, at, 'imaps') as Ticket;
+      const lone = u('2001:db9:1::1', 0);
+      const wideSet = Array.from({ length: 10 }, (_, i) => u(`2001:db8:${i + 1}::1`, 1 + i)); // ten /48s, one /32
+      for (let i = 0; i < 9; i++) u(`2001:${(0xa00 + i).toString(16)}::1`, 20 + i);
+      expect(b.admit('2001:dbc::1', 40, 'imaps')).not.toBeTypeOf('string');
+      expect(ev(lone)).toBe(false);
+      expect(ev(wideSet[0]!)).toBe(true);
+    });
+
+    it('refuses a newcomer whose own source holds as much as the one that would pay, and closes no one', () => {
+      const a = mk();
+      for (let i = 0; i < 10; i++) a.admit(`10.1.${i}.1`, i, 'imaps'); // ten sources, one each
+      const mine = Array.from({ length: 10 }, (_, i) => a.admit('192.0.2.1', 10 + i, 'imaps') as Ticket); // one address, ten: the most
+      expect(a.admit('192.0.2.1', 30, 'imaps')).toBe('pre-auth'); // its own retry: refused, not closing its own oldest
+      expect(mine.some((t) => t.evicted)).toBe(false);
+      expect(a.preAuthMadeRoom).toBe(0);
+      expect(a.admit('192.0.2.2', 31, 'imaps')).not.toBeTypeOf('string'); // another address in the /24 holds none: it closes the oldest of the biggest
+      expect(mine[0]!.evicted).toBe(true);
+    });
+
+    it('among sources holding one each the oldest goes, so a person arriving last is closed last', () => {
+      const a = mk();
+      for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
+      const me = a.admit('192.0.2.1', 100, 'imaps') as Ticket;
+      let n = 0;
+      while (!me.evicted && n < 100) a.admit(`10.2.${++n}.1`, 200 + n, 'imaps');
+      expect(n).toBe(20); // the twenty before them, one a closure each; then it is their turn
     });
 
     it('closes an unsigned connection for a newcomer when the total is full, and never a signed-in one', () => {
@@ -253,11 +272,78 @@ describe('admission', () => {
       expect(r.signedIn).toBe(r.tried);
     });
 
-    it('stops helping when the strangers come from more sources, faster than the share turns over', () => {
-      // 5,000 sources, 40 a second: the share of 20 turns over in half a second, so the oldest,
-      // the person's, is closed before they can sign in in 3 s. No source is a crowd.
+    it('does not help against strangers from very many sources, none holding more than the person', () => {
       const r = run(5000, 40);
       expect(r.signedIn).toBeLessThan(r.tried);
+    });
+  });
+
+  describe('without any memory of who did what (simulated in load/share-sim.ts, against the production limits)', () => {
+    const ok = (o: Parameters<typeof person>[0]) => person({ at: 1000, ...o }).signed;
+
+    it('lets a person with one connection sign in against churning and rotating sources, and on a busy node', () => {
+      expect(ok({ n: 100, cycleMs: 200, fresh: true })).toBe(1); // 100 sources, each moving to new /24s every 0.2 s
+      expect(ok({ n: 20, signedIn: 950 })).toBe(1); // the total is nearly full of signed-in connections
+    });
+
+    it('gives a person opening ten connections what the sources trying leave them, more than none', () => {
+      expect(ok({ n: 20, k: 10 })).toBe(10);
+      const among100 = ok({ n: 100, k: 10 });
+      expect(among100).toBeGreaterThan(0);
+      expect(among100).toBeLessThan(10);
+    });
+
+    it('a person with ten connections whose client reconnects the closed ones is not closed by their own retries: all signed in within 15 s', () => {
+      const r = person({ at: 1000, n: 50, k: 10, retryMs: 1000 });
+      expect(r.times.filter((x) => x <= 15_000)).toHaveLength(10);
+    });
+
+    it('a retry fares no worse than the first try: a person who retries every 5 s is in as soon as they could be', () => {
+      const r = person({ at: 1000, n: 200, retryMs: 5000, cycleMs: 200, fresh: true });
+      expect(r.firstMs).toBe(2000);
+    });
+
+    it('a person in the same /24 as a stranger, on another address, is not closed for it', () => {
+      expect(ok({ n: 20, cycleMs: 500, personAddr: '10.0.0.77', coAddrs: ['10.0.0.1', '10.0.0.2', '10.0.0.3'] })).toBe(1);
+    });
+
+    it('leaves a calm node alone: an office of 200 is back within 3 s', () => {
+      expect(office({ n: 0 })).toBe(200);
+    });
+
+    it('counts every /48 of one /32 as one source', () => {
+      expect(wide(1000, (i) => `2001:db8:${i.toString(16)}::1`)).toBe(true);
+    });
+
+    it('shows every place free before the first connection, and none once the total is taken', () => {
+      const a = new Admission({ ...limits, total: 8, preAuthShare: 0.5 });
+      expect(a.freePlaces).toBe(4);
+    });
+
+    it('with few places free, still closes the oldest of the source holding most and never a signed-in connection', () => {
+      const a = new Admission({ ...limits, total: 20, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.5 });
+      const signed = Array.from({ length: 14 }, (_, i) => {
+        const t = a.admit(`198.51.${i}.1`, i, 'imaps') as Ticket;
+        a.signIn(t);
+        return t;
+      });
+      const flood = Array.from({ length: 6 }, (_, i) => a.admit('203.0.113.1', 20 + i, 'imaps') as Ticket); // the total is full
+      expect(a.freePlaces).toBe(0);
+      const user = a.admit('192.0.2.7', 30, 'imaps');
+      expect(user).not.toBeTypeOf('string');
+      expect(flood[0]!.evicted).toBe(true);
+      expect(signed.some((t) => t.evicted)).toBe(false);
+    });
+
+    it('lets the rate refuse before any room is made: a refused attempt closes no one', () => {
+      const a = new Admission({ ...limits, total: 4, preAuthShare: 1, perAddress: 2, newPerAddressPerMinute: 1 });
+      const held = [1, 2, 3, 4].map((i) => a.admit(`10.0.${i}.1`, 0, 'imaps') as Ticket);
+      for (let i = 0; i < 2; i++) a.release(a.admit('192.0.2.9', 0, 'imaps') as Ticket); // spends the bucket's two tokens
+      const closed = held.filter((t) => t.evicted).length;
+      const choose = vi.spyOn(a as unknown as { whoMakesRoom: () => unknown }, 'whoMakesRoom');
+      expect(a.admit('192.0.2.9', 1, 'imaps')).toBe('rate');
+      expect(choose).not.toHaveBeenCalled(); // who would pay is not even worked out
+      expect(held.filter((t) => t.evicted)).toHaveLength(closed);
     });
   });
 });

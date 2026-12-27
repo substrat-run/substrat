@@ -69,6 +69,14 @@ export function parseModel(parsed: unknown, sourceLabel: string): EmittedModel {
         if (!def || typeof def !== 'object' || Array.isArray(def)) {
           throw new Error(`${sourceLabel}: state '${state}' of the '${entity}' lifecycle is not an object`);
         }
+        const onEvent = (def as { onEvent?: unknown }).onEvent;
+        if (onEvent !== undefined) {
+          if (!onEvent || typeof onEvent !== 'object' || Array.isArray(onEvent) || Object.values(onEvent).some((t) => typeof t !== 'string')) {
+            throw new Error(
+              `${sourceLabel}: state '${state}' of the '${entity}' lifecycle declares 'onEvent' as something other than a map of event to target state`,
+            );
+          }
+        }
         const on = (def as { on?: unknown }).on;
         if (on !== undefined) {
           if (!on || typeof on !== 'object' || Array.isArray(on)) {
@@ -291,9 +299,15 @@ function renderEntity(name: string, entity: EmittedEntity): string {
 function renderLifecycles(lifecycles: Record<string, EmittedLifecycle>): string {
   const blocks = Object.entries(lifecycles).map(([entity, lc]) => {
     const states = Object.entries(lc.states).map(([state, def]) => {
-      const edges = Object.entries((def as { on?: Record<string, string> }).on ?? {}).map(
-        ([op, target]) => `<li><code>${escapeHtml(op)}</code> → ${escapeHtml(target)}</li>`,
-      );
+      const edges = [
+        ...Object.entries((def as { on?: Record<string, string> }).on ?? {}).map(
+          ([op, target]) => `<li><code>${escapeHtml(op)}</code> → ${escapeHtml(target)}</li>`,
+        ),
+        // #3824: an edge a registered event consumer performs
+        ...Object.entries((def as { onEvent?: Record<string, string> }).onEvent ?? {}).map(
+          ([event, target]) => `<li><code>${escapeHtml(event)}</code> → ${escapeHtml(target)} <span class="opt">event</span></li>`,
+        ),
+      ];
       const initial = state === lc.initial ? '<span class="mark pk" title="initial state">INITIAL</span>' : '';
       return (
         `<div class="state"><h4>${escapeHtml(state)} ${initial}</h4>` +

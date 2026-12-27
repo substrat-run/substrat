@@ -115,6 +115,8 @@ describe('a copy marked as carried away is refused as a source', () => {
       resolveVerticalRef: async (ref) => clientFor(ref),
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
       scopeBackups: backups,
+      // A staff request is a person's sign-in only when it says so; any other is the service token.
+      humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
     });
   });
   afterAll(async () => {
@@ -153,9 +155,11 @@ describe('a copy marked as carried away is refused as a source', () => {
     const v1 = await push('0.1.0', 'g1');
     const slug = v1.verticalSlug;
     const stable = stableDeploymentRefFor(slug);
-    const promote = (versionId: string, acknowledge?: object) =>
+    const promote = (versionId: string, acknowledge?: object, opts: { asToken?: boolean } = {}) =>
       app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
-        method: 'POST', headers: auth, body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
+        method: 'POST',
+        headers: opts.asToken ? auth : { ...auth, 'x-test-staff-person': '1' },
+        body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
       });
     const acked = async (versionId: string) => {
       const base = (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
@@ -241,7 +245,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       const sealed = await w.install('sealed', { legacy: true });
       const plain = await w.install('plain', { legacy: true });
       const v2 = await w.push('0.2.0', 'g2');
-      const res = await w.promote(v2.id, await w.acked(v2.id));
+      const res = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [sealed.s] });
       expect(res.status, await res.clone().text()).toBe(200);
       const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string }[] };
       expect(body.installsNotMoved?.map((x) => x.scopeId)).toEqual([sealed.s]);
@@ -357,28 +361,79 @@ describe('a copy marked as carried away is refused as a source', () => {
       twoClass.delete(w.stable);
     });
 
-    // K-79: the repair of a sealed install is a promote of the version that serves both classes
-    // again. Its copy cannot be taken from the sealed copy, and refusing it would block the repair.
-    it('a promote skips the safety copy of a sealed install, says so, and still copies the rest', async () => {
+    // K-79 (amended): a sealed install's copy cannot be taken from the sealed copy. The promote is
+    // refused, naming every such install, until a person acknowledges them by name.
+    it('a promote that would skip a safety copy is refused with every such install named, and nothing changed', async () => {
       const w = await world();
       const sealed = await w.install('sealed');
       const pinned = await w.install('sealed', { jurisdiction: 'eu' });
       const plain = await w.install('plain');
       const v2 = await w.push('0.2.0', 'g2');
       const res = await w.promote(v2.id, await w.acked(v2.id));
+      expect(res.status, await res.clone().text()).toBe(412);
+      const body = (await res.json()) as { reason?: string; copySkipped?: { scopeId: string; reason: string }[] };
+      expect(body.reason).toBe('pre_promote_copy_skipped');
+      expect(body.copySkipped?.map((x) => x.scopeId).sort()).toEqual([sealed.s, pinned.s].sort());
+      for (const skipped of body.copySkipped ?? []) expect(skipped.reason).toContain("moved into the scope's facet");
+      expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(w.v1.id);
+      for (const { s } of [sealed, pinned, plain]) {
+        expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ verticalVersionId: w.v1.id });
+      }
+      expect(await backups.list({ tenantId: w.t, scopeId: plain.s })).toEqual([]);
+    });
+
+    it('the acknowledgement covers the installs it names and no more; `withoutCopy` stands in for none', async () => {
+      const w = await world();
+      const sealed = await w.install('sealed');
+      const pinned = await w.install('sealed', { jurisdiction: 'eu' });
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = await w.acked(v2.id);
+      for (const partial of [{ ...ack, copySkipped: [sealed.s] }, { ...ack, withoutCopy: true }]) {
+        const res = await w.promote(v2.id, partial);
+        expect(res.status, await res.clone().text()).toBe(412);
+        expect(((await res.json()) as { copySkipped?: { scopeId: string }[] }).copySkipped?.map((x) => x.scopeId).sort()).toEqual([sealed.s, pinned.s].sort());
+      }
+      expect(await host.admin.getScopeRecord(staff, w.t, sealed.s)).toMatchObject({ verticalVersionId: w.v1.id });
+    });
+
+    // The way out stays open: the promote is how a sealed install is served from its data again.
+    it('an acknowledged promote serves the sealed installs, copies the rest, and records the installs it named', async () => {
+      const w = await world();
+      const sealed = await w.install('sealed');
+      const pinned = await w.install('sealed', { jurisdiction: 'eu' });
+      const plain = await w.install('plain');
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = { ...(await w.acked(v2.id)), copySkipped: [sealed.s, pinned.s] };
+      // A service token is not a person: the same acknowledgement from it is refused, with nothing changed.
+      const fromToken = await w.promote(v2.id, ack, { asToken: true });
+      expect(fromToken.status, await fromToken.clone().text()).toBe(403);
+      expect(await host.admin.getScopeRecord(staff, w.t, sealed.s)).toMatchObject({ verticalVersionId: w.v1.id });
+      const res = await w.promote(v2.id, ack);
       expect(res.status, await res.clone().text()).toBe(200);
-      const body = (await res.json()) as {
-        safetyCopies?: PromoteSafetyCopy[];
-        safetyCopiesSkipped?: { scopeId: string; reason: string }[];
-      };
+      const body = (await res.json()) as { safetyCopies?: PromoteSafetyCopy[]; safetyCopiesSkipped?: { scopeId: string }[] };
       expect(body.safetyCopiesSkipped?.map((x) => x.scopeId).sort()).toEqual([sealed.s, pinned.s].sort());
-      for (const skipped of body.safetyCopiesSkipped ?? []) expect(skipped.reason).toContain("moved into the scope's facet");
       expect(body.safetyCopies?.map((x) => x.scopeId)).toEqual([plain.s]);
       expect(await backups.list({ tenantId: w.t, scopeId: sealed.s })).toEqual([]);
       expect(await w.forksOf(pinned.s)).toEqual([]);
       for (const { s } of [sealed, pinned, plain]) {
         expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ verticalVersionId: v2.id });
       }
+      const audit = (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(v2.id));
+      expect(audit.map((e) => (e.after as { acknowledged?: { copySkipped?: string[] } }).acknowledged?.copySkipped)).toEqual([ack.copySkipped]);
+    });
+
+    // A mark the read before the copies did not see (it answered 404) is still found by the copy, and
+    // an install no person acknowledged is refused there, not skipped.
+    it('an install the copy finds marked, that the acknowledgement does not name, refuses the promote', async () => {
+      const w = await world();
+      const sealed = await w.install('sealed');
+      const v2 = await w.push('0.2.0', 'g2');
+      markFails.set(sealed.s, [404]);
+      const res = await w.promote(v2.id, await w.acked(v2.id));
+      markFails.delete(sealed.s);
+      expect(res.status, await res.clone().text()).toBe(412);
+      expect(await res.json()).toMatchObject({ reason: 'pre_promote_copy_skipped', copySkipped: [{ scopeId: sealed.s }] });
+      expect(await host.admin.getScopeRecord(staff, w.t, sealed.s)).toMatchObject({ verticalVersionId: w.v1.id });
     });
 
     it('a promote whose read of the mark fails refuses as a failed copy, and skips nothing', async () => {
@@ -394,6 +449,31 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: w.v1.id });
       expect(await w.forksOf(pinned.s)).toEqual([]);
       markFails.delete(pinned.s);
+    });
+
+    // The way out of that refusal: a person releasing without copies names the install, since the
+    // release may be what repairs it. The audit row names only the installs in fact skipped.
+    it('with `withoutCopy`, an install whose mark cannot be read is listed as skipped, and goes through when named', async () => {
+      const w = await world();
+      const pinned = await w.install('plain', { jurisdiction: 'eu' });
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = { ...(await w.acked(v2.id)), withoutCopy: true };
+      markFails.set(pinned.s, [500, 500, 500]);
+      const refused = await w.promote(v2.id, ack);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      expect(await refused.json()).toMatchObject({
+        reason: 'pre_promote_copy_skipped',
+        copySkipped: [{ scopeId: pinned.s, reason: 'whether its data is there could not be checked' }],
+      });
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: w.v1.id });
+      markFails.set(pinned.s, [500, 500, 500]);
+      const other = scopeId.parse(ulid());
+      const res = await w.promote(v2.id, { ...ack, copySkipped: [pinned.s, other] });
+      markFails.delete(pinned.s);
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: v2.id });
+      const audit = (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(v2.id));
+      expect(audit.map((e) => (e.after as { acknowledged?: { copySkipped?: string[] } }).acknowledged?.copySkipped)).toEqual([[pinned.s]]);
     });
 
     it('a transient failure of that read is asked again, and the copy is taken', async () => {

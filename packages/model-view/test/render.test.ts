@@ -41,7 +41,7 @@ const MODEL = {
     },
   },
   lifecycles: {
-    item: { field: 'state', initial: 'open', states: { open: { on: { closeItem: 'done' } }, done: {} } },
+    item: { field: 'state', initial: 'open', states: { open: { on: { closeItem: 'done' }, onEvent: { 'job.run-ended': 'done' } }, done: {} } },
   },
 };
 
@@ -54,6 +54,8 @@ describe('model-view', () => {
     expect(html).toContain('ERASABLE');
     expect(html).toMatch(/last_error.*OUTSIDE/s);
     expect(html).toContain('closeItem');
+    // #3824: the edge an event consumer performs is drawn, and named as an event
+    expect(html).toMatch(/job\.run-ended<\/code>.*event/s);
     expect(html).toContain('INITIAL');
   });
 

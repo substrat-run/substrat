@@ -369,7 +369,7 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for up to a day |
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
-Only `slack-v0` signs a time, so only it has an age bound. Before any of it, each source and each
+Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
 connection id is held to a per-minute limit, and an id the directory did not know is answered from
 memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs no body read.
 
@@ -391,7 +391,7 @@ lands, as `sweepConnection` does, and the platform lands it. A delivery writes n
 deliveries run side by side under no lease; the sweep keeps the cursors. The sweep is the floor for
 what a delivery misses only when the connector declares one (`sweep` or `sweepConnection`): a connector
 with a webhook and no sweep has nothing that recovers a missed delivery, so one that must not miss any
-declares a sweep too.
+declares a sweep too. A scope that is not active is not carried in a delivery and is named in the run's `held` list, so for a connector with a webhook and no sweep that delivery is not recovered once the scope is active.
 
 The signing secret is withheld only from a version that declares the webhook. A version of the same
 connector that does not (an install on an earlier major) is handed the field like any other secret field.

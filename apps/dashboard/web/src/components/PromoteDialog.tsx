@@ -40,14 +40,18 @@ export function PromoteDialog({
   const [migrationTicked, setMigrationTicked] = useState(false);
   const [exportBreakTicked, setExportBreakTicked] = useState(false);
   const [withoutCopyTicked, setWithoutCopyTicked] = useState(false);
+  const [copySkippedTicked, setCopySkippedTicked] = useState(false);
   const left = outstanding(checkpoint);
-  const ready = readyToPromote(left, { permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked });
+  const ready = readyToPromote(left, {
+    permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked, copySkipped: copySkippedTicked,
+  });
 
   const answer = (): Acks => ({
     ...(left.permission && permissionTicked ? { permissionChange: true as const } : {}),
     ...(left.migration && migrationTicked ? { migrationChange: true as const } : {}),
     ...(left.exportBreak && exportBreakTicked ? { exportBreak: true as const } : {}),
     ...(left.copyFailed && withoutCopyTicked ? { withoutCopy: true as const } : {}),
+    ...(left.copySkipped && copySkippedTicked && checkpoint.copySkipped ? { copySkipped: checkpoint.copySkipped.installs.map((x) => x.scopeId) } : {}),
   });
 
   return (
@@ -117,6 +121,28 @@ export function PromoteDialog({
               />
             ) : (
               <Acknowledged>You agreed to release without a copy.</Acknowledged>
+            )}
+          </Section>
+        )}
+        {checkpoint.copySkipped && (
+          <Section title="No safety copy of these installs">
+            <div style={muted}>{checkpoint.copySkipped.summary}</div>
+            <ul style={{ ...muted, margin: 0, paddingLeft: 18 }}>
+              {checkpoint.copySkipped.installs.map((x) => (
+                <li key={x.scopeId}>
+                  <span style={mono}>{x.scopeId}</span>: {x.reason}
+                </li>
+              ))}
+            </ul>
+            {left.copySkipped ? (
+              <Checkbox
+                label={`Release it without a copy of ${checkpoint.copySkipped.installs.length === 1 ? 'this install' : `these ${checkpoint.copySkipped.installs.length} installs`}`}
+                description="Their data is changed with no copy of it from before this version. Releasing it is how such an install is served from its data again."
+                checked={copySkippedTicked}
+                onChange={setCopySkippedTicked}
+              />
+            ) : (
+              <Acknowledged>You agreed to release without a copy of these installs.</Acknowledged>
             )}
           </Section>
         )}

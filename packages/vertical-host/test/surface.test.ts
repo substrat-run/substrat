@@ -594,6 +594,13 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const older = fakeHost({ pruneDrainedEventsLocal: undefined });
     expect((await post(older, { scopeId: SCOPE, drainedBefore: '2026-09-16T00:00:00.000Z', limit: 500 })).status).toBe(501);
     expect(older.calls).toHaveLength(0);
+    // #3540: a pass that compares gets the scope's alarm prune beside its own; a host without the
+    // comparing verb prunes plainly, which reads on the platform's side as an older bundle.
+    const compare = { scopeId: SCOPE, drainedBefore: '2026-09-16T00:00:00.000Z', limit: 500, alarmCompare: true };
+    const comparing = fakeHost({ pruneDrainedEventsComparedLocal: async () => ({ pruned: 3, alarm: { state: 'armed' } }) });
+    expect(await (await post(comparing, compare)).json()).toEqual({ pruned: 3, alarm: { state: 'armed' } });
+    expect(comparing.calls).toEqual([]);
+    expect(await (await post(host, compare)).json()).toEqual({ pruned: 3 });
   });
 
   // #1722: the fenced wipe of a carried copy. Its own route, so a deployment built before it
@@ -904,9 +911,10 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
   // shape is a 500, never passed on.
   it('registers, reads, withdraws and rolls back a scope move behind the gate, and 501s on a host that cannot', async () => {
     const tenant = '01KTENANT0000000000000000A';
+    const moving = { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 };
     const host = fakeHost({
       requestFacetMoveLocal: async (s) => ({ registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } }),
-      facetMoveStateLocal: async () => ({ class: 'object', registration: null }),
+      facetMoveStateLocal: async () => ({ class: 'object', registration: moving, progress: { phase: 'loading', try: 1, copy: 2, pages: 40, loadSteps: 3, lastEventAt: '2026-12-16T00:00:01.000Z' } }),
       withdrawFacetMoveLocal: async () => ({ refused: 'in-flight' }),
       rollbackScopeFromFacetLocal: async (_s, opts) => ({ class: 'object', attempt: opts?.tenantId === tenant ? 1 : 0, pages: 2, batches: 1, check: {} } as never),
     });
@@ -916,7 +924,12 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await (await post(app, '/internal/facet-move', { scopeId: SCOPE })).json()).toEqual({
       registered: { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 },
     });
-    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({ class: 'object', registration: null });
+    // How far a move under way has come crosses with it.
+    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({
+      class: 'object',
+      registration: moving,
+      progress: { phase: 'loading', try: 1, copy: 2, pages: 40, loadSteps: 3, lastEventAt: '2026-12-16T00:00:01.000Z' },
+    });
     expect(await (await post(app, '/internal/facet-move/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'in-flight' });
     expect(await (await post(app, '/internal/facet-rollback', { scopeId: SCOPE, tenantId: tenant })).json()).toEqual({ class: 'object', attempt: 1, pages: 2, batches: 1 });
     expect((await app.request('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) }, ENV)).status).toBe(403);

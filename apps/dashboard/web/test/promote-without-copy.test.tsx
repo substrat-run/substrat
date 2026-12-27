@@ -64,3 +64,27 @@ it('shows the accepted copy waiver when a later prompt asks about an export brea
   await act(async () => button('Promote')!.click());
   expect(onAnswer).toHaveBeenCalledWith({ exportBreak: true });
 });
+
+it('a release that would skip copies lists every install, and its box acknowledges exactly those (K-79, amended)', async () => {
+  const onAnswer = vi.fn();
+  const installs = [
+    { scopeId: 's1', reason: 'its script serves a copy that holds none of its data' },
+    { scopeId: 's2', reason: 'its script serves a copy that holds none of its data' },
+  ];
+  await act(async () =>
+    root.render(
+      <PromoteDialog
+        slug="acme/helpdesk"
+        servingLabel="0.2.0"
+        incomingLabel="0.3.0"
+        checkpoint={{ permission: null, migration: null, copySkipped: { summary: 'No safety copy can be taken.', installs }, acknowledged: { migrationChange: true } }}
+        onAnswer={onAnswer}
+      />,
+    ),
+  );
+  for (const { scopeId } of installs) expect(document.body.textContent).toContain(scopeId);
+  expect(disabled(button('Promote')!)).toBe(true);
+  await act(async () => check(document.querySelector('wa-checkbox')!, true));
+  await act(async () => button('Promote')!.click());
+  expect(onAnswer).toHaveBeenCalledWith({ copySkipped: ['s1', 's2'] });
+});

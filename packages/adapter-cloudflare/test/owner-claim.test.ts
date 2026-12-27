@@ -187,6 +187,9 @@ describe('owner claim link as a become capability (#1686)', () => {
       revokedBy: { platform: actor },
     });
     expect(await host.revokeCapabilityLocal(s, capabilityId.parse(ulid()), actor)).toBeNull();
+    // The app's own revoke (what the claim link calls on its own host) answers the same, switch off.
+    expect(await host.revokeOwnCapabilityLocal(s, capabilityId.parse(cap!.id), actor)).toMatchObject({ id: cap!.id, revokedBy: { platform: actor } });
+    expect(await host.revokeOwnCapabilityLocal(s, capabilityId.parse(ulid()), actor)).toBeNull();
   });
 
   it('a become secret that is not the current link is refused WITHOUT spending its use', async () => {

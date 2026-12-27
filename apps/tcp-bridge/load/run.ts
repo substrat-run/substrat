@@ -9,7 +9,7 @@
  *   tsx load/run.ts takeover [--n 1000] [--mode planned|hard]
  *   tsx load/run.ts limits
  *   tsx load/run.ts cycles   [--n 1000] [--rounds 4]
- *   tsx load/run.ts readers  [--n 1000] [--budget 32] [--msg 1024] [--hold 30]   (signed-in clients that never read; --budget 0 = off)
+ *   tsx load/run.ts readers  [--n 1000] [--budget 32] [--msg 1024] [--hold 30] [--rounds 1]   (signed-in clients that never read; --budget 0 = off)
  *
  * Every scenario also takes --max (4000), --min-free (25) and --churn-cap (12000). An unknown or
  * malformed option, or a reading the guards cannot take, stops the run: a brake never reads as off.
@@ -22,6 +22,8 @@
  * in the shell that runs this, never system-wide.
  */
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { judge, readScope, type RoundFigures } from './rounds.js';
 import { Client, pct } from './client.js';
 import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
 import { cores, memoryState, sample, timeWaitCount, type Sample } from './probe.js';
@@ -47,6 +49,7 @@ const SPECS: Record<string, Record<string, OptionSpec>> = {
     budget: { kind: 'int', min: 0, max: 4096, def: 32 },
     msg: { kind: 'int', min: 256, max: 4096, def: 1024 },
     hold: { kind: 'int', min: 1, max: 600, def: 30 },
+    rounds: { kind: 'int', min: 1, max: 12, def: 1 },
   },
   cycles: { ...common, n: { kind: 'int', min: 1, max: 2000, def: 1000 }, rounds: { kind: 'int', min: 1, max: 50, def: 4 } },
 };
@@ -550,6 +553,33 @@ async function cycles(): Promise<void> {
   }
 }
 
+/** Memory the kernel holds for sockets, which a process's resident size does not show but the node still pays for. */
+function kernelNet(): Record<string, number | string> {
+  try {
+    if (process.platform === 'linux') {
+      const m = /TCP: inuse \d+ orphan \d+ tw \d+ alloc \d+ mem (\d+)/.exec(readFileSync('/proc/net/sockstat', 'utf8'));
+      return { kernelTcpMB: m ? r1((Number(m[1]) * 4096) / 1048576) : -1 };
+    }
+    const out = execFileSync('netstat', ['-m'], { encoding: 'utf8' });
+    return { networkKB: Number(/(\d+) KB allocated to network/.exec(out)?.[1] ?? -1), memoryDenied: Number(/(\d+) requests for memory denied/.exec(out)?.[1] ?? -1) };
+  } catch {
+    return { kernelNet: 'unreadable' };
+  }
+}
+
+/** Where a process's resident memory sits, from the OS: macOS `vmmap -summary` rows, Linux smaps_rollup. Not heap against external: workerd does not expose that. */
+function regions(pid: number): string[] {
+  try {
+    if (process.platform === 'linux') return readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8').split('\n').filter((l) => /^(Rss|Pss_Anon|Pss_File|Private_Dirty|Anonymous):/.test(l)).map((l) => l.replace(/\s+/g, ' '));
+    return execFileSync('vmmap', ['-summary', String(pid)], { encoding: 'utf8', timeout: 20_000 })
+      .split('\n')
+      .filter((l) => /^(TOTAL|MALLOC|VM_ALLOCATE|mapped file|WebKit Malloc)/.test(l))
+      .map((l) => l.replace(/\s+/g, ' '));
+  } catch {
+    return ['unreadable'];
+  }
+}
+
 /**
  * Signed-in clients that ask for a message and never read it, beside a few that do their work. Each
  * stuck reader fills its kernel buffers and then the bridge's window of 256 KiB; the node-wide budget
@@ -591,75 +621,88 @@ async function readers(): Promise<void> {
   const base = sample(node.pid, true);
   record({ step: 0, bridgeRssMB: r1(base.rssMB), backendRssMB: r1(sample(world.backend.pid).rssMB) });
 
-  const stuck: Client[] = [];
-  let failed = 0;
-  let next = 0;
-  const peak = new Peak(node.pid);
-  await Promise.all(
-    Array.from({ length: 50 }, async () => {
-      while (next++ < n) {
-        guard();
-        await gate();
-        try {
-          const c = await Client.open(node.port, w.ca);
-          clients.add(c);
-          await c.login(w.user, w.password);
-          c.send(`f1 UID FETCH ${uid} (BODY.PEEK[])\r\n`);
-          c.sock.pause(); // never read again
-          stuck.push(c);
-        } catch {
-          failed++;
-        }
-      }
-    }),
-  );
-
-  const lat: number[] = [];
-  let noopFailed = 0;
-  const t0 = performance.now();
-  let tick = 0;
-  while (performance.now() - t0 < hold) {
-    guard();
+  const rounds = opt.rounds as number;
+  const figures: RoundFigures[] = [];
+  for (let round = 1; round <= rounds; round++) {
+    const stuck: Client[] = [];
+    let failed = 0;
+    let next = 0;
+    const peak = new Peak(node.pid);
     await Promise.all(
-      healthy.map(async (c, i) => {
-        const t = performance.now();
-        try {
-          await c.cmd(`n${tick}x${i}`, 'NOOP', 10_000);
-          lat.push(performance.now() - t);
-        } catch {
-          noopFailed++;
+      Array.from({ length: 50 }, async () => {
+        while (next++ < n) {
+          guard();
+          await gate();
+          try {
+            const c = await Client.open(node.port, w.ca);
+            clients.add(c);
+            await c.login(w.user, w.password);
+            c.send(`f1 UID FETCH ${uid} (BODY.PEEK[])\r\n`);
+            c.sock.pause(); // never read again
+            stuck.push(c);
+          } catch {
+            failed++;
+          }
         }
       }),
     );
-    tick++;
-    await sleep(1000);
+
+    const lat: number[] = [];
+    let noopFailed = 0;
+    const t0 = performance.now();
+    let tick = 0;
+    while (performance.now() - t0 < hold) {
+      guard();
+      await Promise.all(
+        healthy.map(async (c, i) => {
+          const t = performance.now();
+          try {
+            await c.cmd(`n${tick}x${i}`, 'NOOP', 10_000);
+            lat.push(performance.now() - t);
+          } catch {
+            noopFailed++;
+          }
+        }),
+      );
+      tick++;
+      await sleep(1000);
+    }
+    const h = await wide();
+    const s = sample(node.pid, true);
+    record({
+      round,
+      readers: n,
+      budgetMB,
+      messageKiB: msgKiB,
+      openFailed: failed,
+      stuckStillOpen: stuck.filter((c) => !c.closed).length,
+      bridgeOpen: h.open,
+      bufferedMB: r1(h.buffered / 1048576),
+      closedForBudget: h.bufferEvicted,
+      bridgeRssMB: r1(s.rssMB),
+      bridgePeakMB: peak.stop(),
+      backendRssMB: r1(sample(world.backend.pid).rssMB),
+      healthyClients: healthy.length,
+      healthyStillOpen: healthy.filter((c) => !c.closed).length,
+      noopOk: lat.length,
+      noopFailed,
+      noopP50ms: Math.round(pct(lat, 50)),
+      noopP95ms: Math.round(pct(lat, 95)),
+    });
+    const wave = readScope(node.pid);
+    record({ round, afterWave: { kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: wave ?? 'unreadable' } });
+    await closeAll(stuck, 1000);
+    await sleep(20_000);
+    // What stays after everything is closed: memory the process keeps, not memory in use. A level is acceptable across rounds, a rise is not.
+    const closed = readScope(node.pid);
+    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
+    figures.push({ round, wave, closed, open: (await wide()).open, keptOpen: healthy.length });
   }
-  const h = await wide();
-  const s = sample(node.pid, true);
-  record({
-    readers: n,
-    budgetMB,
-    messageKiB: msgKiB,
-    openFailed: failed,
-    stuckStillOpen: stuck.filter((c) => !c.closed).length,
-    bridgeOpen: h.open,
-    bufferedMB: r1(h.buffered / 1048576),
-    closedForBudget: h.bufferEvicted,
-    bridgeRssMB: r1(s.rssMB),
-    bridgePeakMB: peak.stop(),
-    backendRssMB: r1(sample(world.backend.pid).rssMB),
-    healthyClients: healthy.length,
-    healthyStillOpen: healthy.filter((c) => !c.closed).length,
-    noopOk: lat.length,
-    noopFailed,
-    noopP50ms: Math.round(pct(lat, 50)),
-    noopP95ms: Math.round(pct(lat, 95)),
-  });
   await closeAll(healthy);
-  await closeAll(stuck, 1000);
-  await sleep(20_000);
-  // What stays after everything is closed: memory the process keeps, not memory in use.
-  record({ afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open } });
+  // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
+  const problems = judge(figures, n);
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems });
+  if (problems.length > 0) process.exitCode = 1;
 }
 
 const scenarios: Record<string, () => Promise<void>> = { idle, active, rate, takeover, limits, cycles, readers };

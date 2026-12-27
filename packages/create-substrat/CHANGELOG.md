@@ -1,5 +1,72 @@
 # create-substrat
 
+## 0.21.47
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.304.0`
+  - `@substrat-run/contracts`: `^0.292.0`
+  - `@substrat-run/dev-issuer`: `^0.18.8`
+  - `@substrat-run/attachment-extractors`: `^0.2.165`
+  - `@substrat-run/model-emit`: `^0.41.3`
+  - `@substrat-run/cli`: `^0.112.1`
+
+## 0.21.46
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.303.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.164`
+
+## 0.21.45
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.302.0`
+  - `@substrat-run/contracts`: `^0.291.0`
+  - `@substrat-run/dev-issuer`: `^0.18.7`
+  - `@substrat-run/attachment-extractors`: `^0.2.163`
+  - `@substrat-run/model-emit`: `^0.41.2`
+  - `@substrat-run/cli`: `^0.112.0`
+
+## 0.21.44
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.301.0`
+  - `@substrat-run/contracts`: `^0.290.0`
+  - `@substrat-run/dev-issuer`: `^0.18.6`
+  - `@substrat-run/attachment-extractors`: `^0.2.162`
+  - `@substrat-run/model-emit`: `^0.41.1`
+  - `@substrat-run/cli`: `^0.111.0`
+
+## 0.21.43
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.300.0`
+  - `@substrat-run/contracts`: `^0.289.0`
+  - `@substrat-run/dev-issuer`: `^0.18.5`
+  - `@substrat-run/attachment-extractors`: `^0.2.161`
+  - `@substrat-run/model-emit`: `^0.41.0`
+  - `@substrat-run/cli`: `^0.110.0`
+
+## 0.21.42
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.299.0`
+  - `@substrat-run/contracts`: `^0.288.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.160`
+  - `@substrat-run/model-emit`: `^0.40.2`
+  - `@substrat-run/cli`: `^0.109.0`
+
 ## 0.21.41
 
 ### Patch Changes

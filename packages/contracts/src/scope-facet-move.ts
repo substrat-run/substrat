@@ -49,8 +49,71 @@ export const facetMoveRegistration = z.object({
 });
 export type FacetMoveRegistrationWire = z.infer<typeof facetMoveRegistration>;
 
-/** Where one scope's move stands. */
-export const facetMoveState = z.object({ class: scopeClass, registration: facetMoveRegistration.nullable() });
+/**
+ * How far a move under way has come, read from what the move keeps anyway: nothing is written to say it.
+ * `phase`: `waiting` (registered: before its first wake, or between two tries), `copying` (pages, then the
+ * change batches since, read from the scope), `loading` (the target takes the copy in steps, then the
+ * attachment text), `checking` (loaded: the count check and the seal are next, in one run, with no boundary
+ * between them), `sealed` (past the seal, the point of no return: the route moves next), and `unknown` (a
+ * phase a later adapter names, which this reader does not know). `run`: `running` (a wake holds the scope's
+ * transition claim now; after a reset it reads so until the claim's lease lapses), `held` (a rollback holds
+ * the claim, and the move waits for it), `idle` (no claim is held: between two wakes). `try` is the try
+ * under way or next (the failed ones plus one), `copy` the copy within it (it copies again from the start
+ * when a write lands after its final batch). `pages`, `batches` and `loadSteps` count what this copy did; no
+ * total is kept. `sourceReadAt` is when the copy last read the scope (a page or a batch; the load reads it
+ * not), `lastEventAt` when the scope last emitted an event. A write of an app's usually emits one, but module
+ * SQL can write without one, so a recent `lastEventAt` is a sign of writing and its silence no proof of
+ * quiet. Absent when the move has stopped or no move is registered.
+ *
+ * Read leniently, because the state read stands in front of every rollback a control plane runs: a phase
+ * or a `run` it does not know reads as `unknown` or is left out, and a progress of another shape is left
+ * out, while the rest of the answer stands. A later adapter adds a phase without failing an older reader.
+ */
+export const facetMoveRunProgress = z.object({
+  phase: z.enum(['waiting', 'copying', 'loading', 'checking', 'sealed', 'unknown']).catch('unknown'),
+  run: z.enum(['running', 'held', 'idle']).optional().catch(undefined),
+  try: z.number().int().positive(),
+  copy: z.number().int().positive().optional(),
+  pages: z.number().int().nonnegative().optional(),
+  batches: z.number().int().nonnegative().optional(),
+  loadSteps: z.number().int().nonnegative().optional(),
+  sourceReadAt: z.string().optional(),
+  lastEventAt: z.string().optional(),
+});
+export type FacetMoveRunProgress = z.infer<typeof facetMoveRunProgress>;
+
+/**
+ * The `conflict` reason a rollback answers when the facet is sealed toward the scope's object form and the
+ * route did not move back: the scope is served by neither until a person acts (`routeBack` says why).
+ */
+export const FACET_ROUTE_REFUSED = 'facet_route_refused';
+
+/**
+ * A facet sealed toward the scope's object form whose route has not moved back, and why the object form
+ * refuses it: `no-rows`, `loading` or `other-load`, with the state in words. Read live, never stored.
+ */
+export const facetRouteBackHeld = z.object({ refused: z.string().min(1), state: z.string() });
+export type FacetRouteBackHeld = z.infer<typeof facetRouteBackHeld>;
+
+/**
+ * The last time the scope's own wake moved its route, and to which class. A move or rollback by the platform's
+ * call is in the admin log instead, and clears it. Absent means not known (an older adapter, or no wake has
+ * moved the route since the platform's call last did), never that no wake moved it.
+ */
+export const facetRouteByWake = z.object({ to: scopeClass, at: z.string(), by: z.literal('wake') });
+export type FacetRouteByWake = z.infer<typeof facetRouteByWake>;
+
+/** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
+export const facetMoveState = z.object({
+  class: scopeClass,
+  registration: facetMoveRegistration.nullable(),
+  progress: facetMoveRunProgress.optional().catch(undefined),
+  /** A rollback's route that the object form refuses after the facet's seal. Absent means no refusal is known
+   *  (an older adapter, or a facet that did not answer the read), never that the route is not held. */
+  routeBack: facetRouteBackHeld.optional().catch(undefined),
+  /** The route's last move by the scope's own wake (`facetRouteByWake`). */
+  lastWakeRoute: facetRouteByWake.optional().catch(undefined),
+});
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 
 /**

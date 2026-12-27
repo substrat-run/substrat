@@ -187,6 +187,8 @@ stateMod.operations = declaredWithNoInput(stateMod.operations!.handlers);
  *   aside and creates the new one, the second copies the rows — binned ones included — across.
  * - `0007` rebuilds `rb_search`, which is searchable: its index is kept in step by triggers on
  *   the table, which subject erasure relies on to take rewritten text out of it.
+ * - `0008` creates `rb_tri`, searchable with the substring tokenizer, so a case can be held for
+ *   each tokenizer's index.
  */
 export const rebuildModManifest = moduleManifest.parse({
   id: '@test/rebuild',
@@ -201,7 +203,10 @@ export const rebuildModManifest = moduleManifest.parse({
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [],
   entitlementKey: 'rebuild',
-  searchables: [{ entityType: 'rbsearch', fields: ['title'], table: 'rb_search', idColumn: 'id' }],
+  searchables: [
+    { entityType: 'rbsearch', fields: ['title'], table: 'rb_search', idColumn: 'id' },
+    { entityType: 'rbtri', fields: ['title'], table: 'rb_tri', idColumn: 'id', tokenizer: 'substring' },
+  ],
   lists: [
     { entityType: 'rbnote', sortable: ['title'], table: 'rb_notes', idColumn: 'id' },
     { entityType: 'rbcut', sortable: ['title'], table: 'rb_cut', idColumn: 'id' },
@@ -215,7 +220,7 @@ export const rebuildModManifest = moduleManifest.parse({
   ],
 });
 
-const RB_TABLES = { rbnote: 'rb_notes', rbcut: 'rb_cut', rbplain: 'rb_plain', rbsplit: 'rb_split', rbsearch: 'rb_search' } as const;
+const RB_TABLES = { rbnote: 'rb_notes', rbcut: 'rb_cut', rbplain: 'rb_plain', rbsplit: 'rb_split', rbsearch: 'rb_search', rbtri: 'rb_tri' } as const;
 const rbRef = (input: unknown): EntityRef => {
   const i = input as { entityType: string; id: string };
   return { entityType: i.entityType, entityId: i.id };
@@ -268,6 +273,10 @@ export const rebuildMod: ModuleRegistration = {
       sql: `CREATE TABLE rb_search_new AS SELECT * FROM rb_search ORDER BY id DESC;
             DROP TABLE rb_search;
             ALTER TABLE rb_search_new RENAME TO rb_search;`,
+    },
+    {
+      version: '0008-tri',
+      sql: `CREATE TABLE rb_tri (id TEXT PRIMARY KEY, title TEXT NOT NULL);`,
     },
   ],
   ...testOperations({

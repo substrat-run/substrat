@@ -30,8 +30,10 @@
  * cap (`PLATFORM_REQUEST_HOLD_CEILING`), counted `crowded`: `ctx.requestPlatform` refuses at the
  * cap, and a hold must not be what fills it.
  *
- * The pass's walk is unchanged in this phase: replacing it with the safety net's query over a due
- * index is the next PR, once the `rescued` counts have been watched.
+ * The pass's walk is unchanged in this phase. The due index it would be replaced by is noted and
+ * compared behind `INTENT_DRAIN_NET=compare` (#3540, `intent-drain-net.ts` in control-plane-api): each
+ * selected scope's drain object notes its oldest pending intent, and the pass logs what a read of the
+ * index would have found beside its walk. Replacing the walk (`on`) waits on that comparison.
  */
 
 /**
@@ -111,6 +113,8 @@ export interface IntentCheckTally {
    */
   rescued: number;
   rescuedIntents: number;
+  /** The first {@link RESCUED_SCOPES_NAMED} of them, by id, so a scope rescued pass after pass can be found. */
+  rescuedScopes: string[];
   /**
    * #3461: scopes with intents no ask of their own wake covered, run by the pass as before check
    * mode. Mostly verticals on an adapter that does not wake itself: what has to reach about zero
@@ -131,18 +135,22 @@ export interface IntentCheckReport {
   crowded?: number;
 }
 
-/** A counter the pass's intent drain adds each scope's answer to. */
-export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckReport): void } {
+/** How many rescued scopes the check line names. */
+export const RESCUED_SCOPES_NAMED = 10;
+
+/** A counter the pass's intent drain adds each scope's answer to; `scopeId` names it if the pass rescued it. */
+export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckReport, scopeId?: string): void } {
   const tally = {
     held: 0,
     heldIntents: 0,
     rescued: 0,
     rescuedIntents: 0,
+    rescuedScopes: [] as string[],
     unwoken: 0,
     unwokenIntents: 0,
     crowded: 0,
     crowdedIntents: 0,
-    add(r: IntentCheckReport) {
+    add(r: IntentCheckReport, scopeId?: string) {
       const count = (n: number | undefined, scopes: 'held' | 'rescued' | 'unwoken' | 'crowded') => {
         if (!n) return;
         tally[scopes] += 1;
@@ -150,6 +158,7 @@ export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckRepor
       };
       count(r.leftToScope, 'held');
       count(r.overdue, 'rescued');
+      if (r.overdue && scopeId !== undefined && tally.rescuedScopes.length < RESCUED_SCOPES_NAMED) tally.rescuedScopes.push(scopeId);
       count(r.unwoken, 'unwoken');
       count(r.crowded, 'crowded');
     },
@@ -171,6 +180,8 @@ export function scopeWakeCheckLogOf(intents: IntentCheckTally | null): Record<st
       heldIntents: intents.heldIntents,
       rescued: intents.rescued,
       rescuedIntents: intents.rescuedIntents,
+      // Only when there is one: the line of a pass with none reads as it always did.
+      ...(intents.rescuedScopes.length > 0 ? { rescuedScopes: intents.rescuedScopes } : {}),
       unwoken: intents.unwoken,
       unwokenIntents: intents.unwokenIntents,
       crowded: intents.crowded,

@@ -24,7 +24,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type ScopeHost } from '@substrat-run/kernel';
+import { executableSqlStatements, searchIndexMigrations, ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { rebuildMod } from './entity-state-module.js';
 
@@ -114,16 +114,54 @@ export function entityStateMigrationContractSuite(
       `ALTER TABLE ${table}_new RENAME TO ${table}`,
     ];
 
-    it('still lists a scope whose search index outlived its content table', async () => {
-      const { s } = await scopeWith('rbsearch');
+    // Both tokenizers: the substring one (trigram) keeps a `_docsize` shadow as the prefix one does.
+    it.each([
+      ['prefix', 'rbsearch', 'rb_search'],
+      ['substring', 'rbtri', 'rb_tri'],
+    ] as const)('still lists a scope whose %s search index outlived its content table', async (_tokenizer, entityType, table) => {
+      const { s, stub } = await freshScope();
+      await stub.invoke('rb/add', { entityType, id: ulid(), title: 'kept' });
+      await stub.invoke('rb/add', { entityType, id: ulid(), title: 'binned' });
       // What a withdrawn searchable leaves: DROP TABLE takes the triggers and not the index, and
       // an external-content index reads that table for COUNT(*).
-      await raw.sql(t, s, 'DROP TABLE rb_search');
+      await raw.sql(t, s, `DROP TABLE ${table}`);
 
       const tables = await host.admin.listScopeTables(staff, t, s);
-      const index = tables.find((table) => /^_substrat_search_.*rbsearch$/.test(table.name));
+      const index = tables.find((x) => x.name === `_substrat_search_test_rebuild_${entityType}`);
       expect(index).toMatchObject({ rowCount: 2, system: true });
-      expect(tables.some((table) => table.name === 'rb_search')).toBe(false);
+      expect(tables.some((x) => x.name === table)).toBe(false);
+    });
+
+    // A searchable the module stopped declaring: no migration of its own ever drops the index, so the
+    // pass does. Planted as the kernel built it, under a name no registered module declares.
+    it.each([
+      ['kept', false],
+      ['dropped after the searchable was withdrawn', true],
+    ] as const)('the next migration pass removes the index of a withdrawn searchable, its table %s', async (_case, dropTable) => {
+      const { s } = await freshScope();
+      const withdrawn = searchIndexMigrations(MODULE, [
+        { entityType: 'rbgone', fields: ['title'], table: 'rb_gone', idColumn: 'id', tokenizer: 'substring' },
+      ])[0]!;
+      await rawAll(s, [
+        'CREATE TABLE rb_gone (id TEXT PRIMARY KEY, title TEXT NOT NULL)',
+        `INSERT INTO rb_gone (id, title) VALUES ('g1', 'gone')`,
+        ...executableSqlStatements(withdrawn.sql),
+        ...(dropTable ? ['DROP TABLE rb_gone'] : []),
+      ]);
+      const searchObjects = async () =>
+        (await raw.sql(t, s, `SELECT name FROM sqlite_master WHERE name LIKE '\\_substrat\\_search\\_%' ESCAPE '\\' ORDER BY name`)).map((r) =>
+          String(r['name']),
+        );
+      const before = await searchObjects();
+      expect(before).toContain('_substrat_search_test_rebuild_rbgone');
+
+      await raw.forget(t, s, MODULE, '0004-rebuild-plain');
+      expect(await host.migrateScope(t, s)).toMatchObject({ status: 'migrated' });
+
+      // Every object of the withdrawn index is gone, and every other search object stays.
+      expect(await searchObjects()).toEqual(before.filter((n) => !n.startsWith('_substrat_search_test_rebuild_rbgone')));
+      expect((await host.admin.listScopeTables(staff, t, s)).map((x) => x.name)).not.toContain('_substrat_search_test_rebuild_rbgone');
+      if (!dropTable) expect(await raw.sql(t, s, 'SELECT id FROM rb_gone')).toEqual([{ id: 'g1' }]);
     });
 
     it('puts back the guard triggers and list indexes a rebuild dropped, and the guard holds after it', async () => {

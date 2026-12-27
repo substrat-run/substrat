@@ -32,4 +32,6 @@ export interface Handler<S> {
   drain(c: Connection<S>): Promise<void>;
   notify(c: Connection<S>, topic: string, payload: unknown): Promise<void>;
   timeout(c: Connection<S>): Promise<void>;
+  /** The connection has ended, for whatever cause; called at most once, after the last event, and not guaranteed. */
+  closed?(c: Connection<S>, reason: string): Promise<void>;
 }
