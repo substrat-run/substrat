@@ -148,6 +148,10 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_RUN_LIVE_PASSES_SQL,
+  takePassSlot,
+  releaseFreeSlots,
+  type PassSlot,
+  type PassSlotSql,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassPageArgs,
@@ -12062,13 +12066,18 @@ function scopeClass(
       // A compare-and-set on `running` (#1632) and on the pass's lease (#2034) — see
       // `JOB_RUN_PATCH_SQL`. `owner` is optional: a coordinator from before leases
       // sends none, and patches the unleased rows it drives.
-      return this.withJobRunEnd(scope, (announce, passEnded) => {
+      let freed = 0;
+      const out = await this.withJobRunEnd(scope, (announce, passEnded) => {
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         // D-85: a pass's end that is not a commit is its failure (`failOutcome`).
         this.closePassRecord(id, owner, 'failed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
+        freed = this.freeSlots(id, patch);
         return true;
       });
+      // The runs the end made due are driven by this scope's alarm.
+      if (freed > 0) await this.armAlarmBy(Date.now());
+      return out;
     }
 
     /**
@@ -12289,17 +12298,22 @@ function scopeClass(
       // `transactionSync` with both statements inline — NOT `await
       // this.jobRunPatch(...)` then the delete. The await is an output-gate
       // boundary, which is precisely the gap this method exists to close.
-      return this.withJobRunEnd(scope, (announce, passEnded) => {
+      let freed = 0;
+      const out = await this.withJobRunEnd(scope, (announce, passEnded) => {
         // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
         // not empty the ledger of the pass that took the run over.
         if (this.sql.exec(JOB_RUN_PATCH_SQL, ...this.jobPatchArgs(id, patch, owner)).rowsWritten === 0) return false;
         this.closePassRecord(id, owner, 'committed', scope, passEnded);
         if (patch.status !== 'running') announce(id);
+        freed = this.freeSlots(id, patch);
         // §6 row 30: after the end is announced, which reads the steps this drops; an ended process
         // keeps the rows that name a person (`JOB_STEPS_DROP_SQL`).
         this.sql.exec(JOB_STEPS_DROP_SQL, id, id);
         return true;
       });
+      // The runs the end made due are driven by this scope's alarm.
+      if (freed > 0) await this.armAlarmBy(Date.now());
+      return out;
     }
 
     /**
@@ -12366,6 +12380,30 @@ function scopeClass(
     async jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number> {
       const [row] = this.sql.exec(JOB_RUN_LIVE_PASSES_SQL, new Date().toISOString(), moduleId, job, exceptRunId).toArray();
       return Number((row as { n: number } | undefined)?.n ?? 0);
+    }
+
+    /** #3823: a slot of the job for a run (`takePassSlot`), by this object's clock. */
+    async jobPassSlot(moduleId: string, job: string, runId: string, max: number): Promise<PassSlot> {
+      return this.revision.transactionSync(() => takePassSlot(this.passSlotSql(), new Date().toISOString(), moduleId, job, runId, max));
+    }
+
+    /** #3823: the waiting runs of the job that fit its free slots are due now (`releaseFreeSlots`): the scope's one look before a drive. */
+    async jobSlotsRelease(moduleId: string, job: string, max: number): Promise<number> {
+      return this.revision.transactionSync(() => releaseFreeSlots(this.passSlotSql(), new Date().toISOString(), moduleId, job, max));
+    }
+
+    /** #3823: a write that ends a container pass frees its slot, inside that write's transaction. Answers how many runs became due. */
+    private freeSlots(id: string, patch: JobRunPatch): number {
+      if (patch.releaseSlots === undefined) return 0;
+      const r = this.sql.exec('SELECT module_id, job FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as { module_id: string; job: string } | undefined;
+      return r ? releaseFreeSlots(this.passSlotSql(), new Date().toISOString(), r.module_id, r.job, patch.releaseSlots) : 0;
+    }
+
+    private passSlotSql(): PassSlotSql {
+      return {
+        first: <T>(sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray()[0] as T | undefined,
+        run: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).rowsWritten,
+      };
     }
 
     /** D-85: a page of this scope's pass records (`JOB_PASS_LIST_SQL`). */
@@ -14841,6 +14879,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN lease_began_at TEXT',
         // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN admission_misses INTEGER',
+        // #3823: when a run first waited for a slot of its job. NULL = not waiting, right for every run already there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN queued_at TEXT',
         // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
         'ALTER TABLE _substrat_job_runs ADD COLUMN definition_version INTEGER',
         // Track C process v0: the starter and the hold. NULL = not a process and no hold, which is

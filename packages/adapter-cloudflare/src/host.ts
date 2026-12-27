@@ -396,6 +396,7 @@ import {
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   containerPassRegistration,
+  releaseParkedPasses,
   registeredContainerPasses,
   serveContainerPassDoor,
   passDoorRequestOf,
@@ -414,6 +415,7 @@ import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
+import { orAbsentOnOlderCallee } from './older-callee.js';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
@@ -2557,6 +2559,8 @@ interface ScopeStubRpc {
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
   /** #3823: a job's passes running now, other than one run's — a container pass's slot. */
   jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number>;
+  jobPassSlot(moduleId: string, job: string, runId: string, max: number): Promise<{ admitted: boolean; live: number; ahead: number }>;
+  jobSlotsRelease(moduleId: string, job: string, max: number): Promise<number>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
   jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
@@ -4282,6 +4286,20 @@ async function compensatingRefusal<T>(
 }
 
 /**
+ * #3823: the two slot questions a scope object answers, asked of one that may predate them (or sit behind a
+ * supervisor that does). An older callee reads as: no answer to `passSlot`, which makes the caller ask
+ * `livePasses` and park nothing, and nothing freed by `releaseSlots`.
+ */
+export function jobSlotCalls(
+  stub: Pick<ScopeStubRpc, 'jobPassSlot' | 'jobSlotsRelease'>,
+): Pick<JobRunStore, 'passSlot' | 'releaseSlots'> {
+  return {
+    passSlot: (moduleId, job, runId, max) => orAbsentOnOlderCallee(() => stub.jobPassSlot(moduleId, job, runId, max), null),
+    releaseSlots: (moduleId, job, max) => orAbsentOnOlderCallee(() => stub.jobSlotsRelease(moduleId, job, max), 0),
+  };
+}
+
+/**
  * Ask the scope's write gate before a streamed body is read (#2516). A scope DO from before the
  * verb exists cannot answer it, and a missing answer is never a pass: the call fails closed with a
  * retryable `unavailable` that says to redeploy, rather than skipping the gate and reading the body.
@@ -5227,6 +5245,8 @@ export class CloudflareScopeHost implements ScopeHost {
       listPasses: (page) => stub.jobPassList(page),
       // #3823: the job's passes running now, by the scope object's clock.
       livePasses: (moduleId, job, exceptRunId) => stub.jobLivePasses(moduleId, job, exceptRunId),
+      // #3823: a slot in the order the runs asked, and the next waiter due when a pass ends.
+      ...jobSlotCalls(stub),
       recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
@@ -5378,6 +5398,12 @@ export class CloudflareScopeHost implements ScopeHost {
       }
       return door;
     };
+    // #3823: the scope's one look: the waiting runs that fit the slots nothing reported free.
+    await releaseParkedPasses(
+      this.containerPasses ?? registeredContainerPasses(),
+      this.jobStore(tenantId, scopeId),
+      [...this.declaredJobs].map(([job, d]) => ({ moduleId: d.moduleId, job })),
+    );
     return runDueJobRuns({
       store: this.jobStore(tenantId, scopeId),
       handlerFor: (run) =>

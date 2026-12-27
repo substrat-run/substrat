@@ -287,13 +287,17 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_PASS_LIST_SQL',
   'JOB_PASS_OPEN_SQL',
   'JOB_PASS_STAMP_SQL',
+  'JOB_RUN_AHEAD_SQL',
   'JOB_RUN_BEGIN_SQL',
   'JOB_RUN_CLAIM_SQL',
   'JOB_RUN_DDL',
   'JOB_RUN_DUE_AT',
+  'JOB_RUN_DUE_BEFORE_SQL',
   'JOB_RUN_LIVE_PASSES_SQL',
   'JOB_RUN_MISS_SETTLE_SQL',
   'JOB_RUN_MISS_SQL',
+  'JOB_RUN_NEXT_PARKED_SQL',
+  'JOB_RUN_PARK_MS',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
   'JOB_STEPS_DROP_SQL',
@@ -1734,9 +1738,11 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  'releaseFreeSlots',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'releaseKeySql',
   'releaseNoticeVersionIds',
+  'releaseParkedPasses',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   // A scope that ends releases its hostnames: both adapters' forced reap and the control plane's reaps run it.
@@ -2014,6 +2020,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tablesWritten',
   // Track B: the target of a scope class move takes the text it carries, one page at a time.
   'takeAttachmentTextPage',
+  'takePassSlot',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',
