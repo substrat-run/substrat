@@ -160,6 +160,12 @@ export interface ConnectorDefinition {
    */
   oauth?: ConnectorOAuth;
   /**
+   * #4315: `'app-scope'` says the app connects this provider from inside itself, one connection per
+   * scope. The dashboard then lists the connections of the app's scopes instead of offering a Connect
+   * of its own. Display only: nothing about permissions or routing changes.
+   */
+  connect?: 'app-scope';
+  /**
    * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
    * `secretField` the credential field the signing secret is typed into: secret, required and sent
    * nowhere (`sentTo: { hosts: [] }`). The platform reads that field, verifies the call, refuses a stale
@@ -376,6 +382,8 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.upload ? { upload: { limits: d.upload.limits, conditionalCreate: d.upload.conditionalCreate } } : {}),
           // #4806: present only when the provider calls back.
           ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
+          // #4315: present only when the app connects the provider from inside, per scope.
+          ...(d.connect === 'app-scope' ? { connect: 'app-scope' as const } : {}),
         })),
       );
     },

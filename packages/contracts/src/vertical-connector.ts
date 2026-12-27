@@ -141,6 +141,10 @@ export const verticalConnectorDeclaration = z
     // #4806: the provider calls back, signed by this scheme with the secret in `secretField`, which the
     // platform verifies and the code never reads. Optional, so a manifest without it reads as before.
     webhook: connectorWebhookDeclaration.optional(),
+    // #4315: where the app connects this provider. `'app-scope'`: from inside the app, one connection per
+    // scope, so the dashboard lists them and offers no Connect of its own. Display only: it changes no
+    // permission and no routing. Optional, so a manifest without it reads as before.
+    connect: z.literal('app-scope').optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
