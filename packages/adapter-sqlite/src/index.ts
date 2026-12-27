@@ -747,6 +747,9 @@ import {
   JOB_STEP_RECORD_SQL,
   JOB_PASS_OPEN_SQL,
   JOB_RUN_LIVE_PASSES_SQL,
+  takePassSlot,
+  releaseFreeSlots,
+  type PassSlotSql,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_LIST_SQL,
   jobPassOf,
@@ -878,6 +881,7 @@ import {
   OWED_ERASURES_DDL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -1355,6 +1359,7 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  SERVING_PAYERS_DUE_OF_SQL,
   refuseUnderDeletedManager,
   refuseWhileManaging,
   replayStoreErasures,
@@ -1459,7 +1464,7 @@ import {
   newMarkupRow,
   type MarkupScheduleRecord,
 } from '@substrat-run/kernel';
-import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, jobKeySeats, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
+import { prePromoteSnapshotExpiresAt, jobSystemKeysOf, jobKeySeats, platformCalledOfferKeysOf, platformCalledOffererOf, containerPassRegistration, releaseParkedPasses, type ContainerPassLauncher, type SystemAttachments } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releasedEarlierMajorJson, releaseWithinMajorRefusal, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
@@ -10586,12 +10591,22 @@ export class SqliteScopeHost implements ScopeHost {
       );
       return r;
     });
+    // #3823: a write that ends a container pass frees its slot in the same transaction: the waiting runs that
+    // fit the job's free slots become due. Exactly that many, so two ends cannot start more than the cap.
+    const freeSlots = (id: string, p: JobRunPatch): void => {
+      if (p.releaseSlots === undefined) return;
+      // A failed pass is not waiting: a run in backoff is no longer in the queue (`JobRunPatch.leavesQueue`).
+      if (p.leavesQueue) db.prepare('UPDATE _substrat_job_runs SET queued_at = NULL WHERE id = ? AND queued_at IS NOT NULL').run(id);
+      const r = db.prepare('SELECT module_id, job FROM _substrat_job_runs WHERE id = ?').get(id) as { module_id: string; job: string } | undefined;
+      if (r) releaseFreeSlots(passSlotSql(db), now(), r.module_id, r.job, p.releaseSlots);
+    };
     const commitPassTx = db.transaction((id: string, p: JobRunPatch, owner: string): boolean => {
       // #2034: the ledger goes only with a patch that applied — a stale holder's commit must
       // not empty the ledger of the pass that took the run over.
       if (patchRun.run(...patchArgs(id, p, owner)).changes === 0) return false;
       endPass(id, owner, 'committed');
       if (p.status !== 'running') announceEnd(id);
+      freeSlots(id, p);
       // After the end is announced (§6 row 30): the announcement reads the steps this drops.
       dropSteps.run(id, id);
       return true;
@@ -10601,6 +10616,7 @@ export class SqliteScopeHost implements ScopeHost {
       // A pass's end that is not a commit is its failure (`failOutcome`).
       endPass(id, owner, 'failed');
       if (p.status !== 'running') announceEnd(id);
+      freeSlots(id, p);
       return true;
     });
     // #2034: the claim, and whether it took over a lease, read in the same transaction.
@@ -10716,6 +10732,10 @@ export class SqliteScopeHost implements ScopeHost {
       // #3823: the job's passes running now, by this store's clock: what a container pass's slot is judged by.
       livePasses: (moduleId: string, job: string, exceptRunId: string) =>
         turn(() => (db.prepare(JOB_RUN_LIVE_PASSES_SQL).get(now(), moduleId, job, exceptRunId) as { n: number }).n),
+      // #3823: a slot in the order the runs asked, and the next waiter due when a pass ends.
+      passSlot: (moduleId: string, job: string, runId: string, max: number) =>
+        turn(() => takePassSlot(passSlotSql(db), now(), moduleId, job, runId, max)),
+      releaseSlots: (moduleId: string, job: string, max: number) => turn(() => releaseFreeSlots(passSlotSql(db), now(), moduleId, job, max)),
       // D-85, K-70: off, nothing is counted (no record is open to count it on).
       recordPassEgress: (runId: string, owner: string, host: string, bytes: number, requests?: number) =>
         turn(() => passRecords && recordJobPassEgress(passDb, runId, owner, host, bytes, requests)),
@@ -10805,6 +10825,12 @@ export class SqliteScopeHost implements ScopeHost {
         this.attachmentExtractors,
       ),
     };
+    // #3823: the scope's one look: the waiting runs that fit the slots nothing reported free.
+    await releaseParkedPasses(
+      this.containerPasses,
+      this.jobStore(rt),
+      [...this.declaredJobs].map(([job, d]) => ({ moduleId: d.moduleId, job })),
+    );
     let ended = false;
     const report = await runDueJobRuns({
       store: this.jobStore(rt, () => {
@@ -16014,6 +16040,9 @@ export class SqliteScopeHost implements ScopeHost {
               AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
             ORDER BY serving_checked_at, tenant_id`,
         ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
+      servingPayersDueOf: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        (this.directory.prepare(SERVING_PAYERS_DUE_OF_SQL).all(JSON.stringify(tenantIds), notBefore) as { tenantId: TenantId; payer: TenantId }[])
+          .map((r) => ({ tenantId: r.tenantId, payer: r.payer })),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       setBackgroundPause: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
@@ -16885,11 +16914,15 @@ export class SqliteScopeHost implements ScopeHost {
           return owed;
         })();
       },
-      dueOwedErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit) as OwedErasureRow[];
-        this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, rows.length);
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit)
+          : this.directory.prepare(OWED_ERASURE_SQL.dueOf).all(tenantId, now, limit)) as OwedErasureRow[];
+        this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map(dueOwedErasureOf);
       },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until),
       owedErasures: async (actor, tenantId) => {
         const erasures = (this.directory.prepare(OWED_ERASURE_LIST_SQL).all(tenantId) as OwedErasureRow[]).map(owedErasureOf);
         const dependents = (this.directory.prepare(DEPENDENT_ERASURE_LIST_SQL).all(tenantId) as (Omit<OwedErasureRow, 'actors'> & { vertical: string })[]).map((r) => ({
@@ -21085,6 +21118,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'lease_began_at', 'lease_began_at TEXT');
     // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
     this.ensureColumn(db, '_substrat_job_runs', 'admission_misses', 'admission_misses INTEGER');
+    // #3823: when a run first waited for a slot of its job. NULL = not waiting, right for every run already there.
+    this.ensureColumn(db, '_substrat_job_runs', 'queued_at', 'queued_at TEXT');
     // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
     this.ensureColumn(db, '_substrat_job_runs', 'definition_version', 'definition_version INTEGER');
     // Track C process v0: the starter and the hold, on a scope DB built before them. NULL = not a
@@ -21471,3 +21506,11 @@ function scopedSql(
 }
 
 const schemaVersion = (db: Database.Database): number => db.pragma('schema_version', { simple: true }) as number;
+
+/** #3823: this adapter's SQL as the slot functions read it. */
+function passSlotSql(db: Database.Database): PassSlotSql {
+  return {
+    first: <T>(sql: string, ...params: unknown[]) => db.prepare(sql).get(...params) as T | undefined,
+    run: (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params).changes,
+  };
+}

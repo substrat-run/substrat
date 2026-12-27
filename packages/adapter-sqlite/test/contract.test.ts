@@ -982,6 +982,11 @@ containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
       db.prepare('DELETE FROM _substrat_tuples WHERE subject = ?').run(`system:${moduleId}`);
       db.close();
     },
+    abandonRun: async (tenant, scope, runId) => {
+      const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
+      db.prepare("UPDATE _substrat_job_runs SET status = 'failed', lease_owner = NULL, lease_began_at = NULL, ended_at = updated_at WHERE id = ?").run(runId);
+      db.close();
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

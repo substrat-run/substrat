@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
-import { localContainerPasses, ulid, type JobStarted, type LocalContainerPasses, type ScopeHost } from '@substrat-run/kernel';
+import { JOB_RUN_PARK_MS, localContainerPasses, ulid, type JobStarted, type LocalContainerPasses, type ScopeHost } from '@substrat-run/kernel';
 import { containerPass } from '@substrat-run/kernel/container-pass';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 
@@ -25,6 +25,11 @@ import type { ScopeHostFixture } from './scope-host-suite.js';
 export interface ContainerPassFixture extends ScopeHostFixture {
   /** Delete every tuple `system:<module>` holds on the scope, straight from its own store. */
   forgetJobSeats(tenantId: string, scopeId: string, moduleId: string): Promise<void>;
+  /**
+   * #3823: end a run straight in the scope's own store, with no write that frees its slot: the run is no
+   * longer live and nothing reported it, which is the slot the scope's look before a drive has to find.
+   */
+  abandonRun(tenantId: string, scopeId: string, runId: string): Promise<void>;
 }
 import { CONTAINER_PASS_MODULE_ID, CP_ENTITY, CP_FILE, CP_JOB, CP_START, containerPassMod } from './container-pass-module.js';
 
@@ -51,7 +56,7 @@ export function containerPassContractSuite(
       jobs: {
         [CP_JOB]: {
           placement: { runtime: 'node24', instance: 'lite', passDeadlineMs: 60_000, retry: { maxAttempts: 3, baseDelayMs: 0 }, maxConcurrent: 1 },
-          entry: containerPass<{ episodeId: string; sourceId: string; failOnce?: boolean; hold?: boolean }>(async (pass) => {
+          entry: containerPass<{ episodeId: string; sourceId: string; failOnce?: boolean; failAlways?: boolean; hold?: boolean }>(async (pass) => {
             entered += 1;
             if (pass.payload.hold) await held;
             const source = await pass.files.open(pass.payload.sourceId);
@@ -60,6 +65,7 @@ export function containerPassContractSuite(
               encodes += 1;
               return text.toUpperCase();
             });
+            if (pass.payload.failAlways) throw new Error('the encoder always crashes');
             if (pass.payload.failOnce && !crashed.has(pass.run.id)) {
               crashed.add(pass.run.id);
               throw new Error('the encoder crashed');
@@ -211,6 +217,80 @@ export function containerPassContractSuite(
       held = new Promise<void>((resolve) => (release = resolve));
       const statuses = [(await runOf(s, first.runId))!.status, (await runOf(s, second.runId))!.status].sort();
       expect(statuses).toEqual(['done', 'running']);
+    });
+
+    it('starts the waiting runs in the order they asked, each when a pass ends, and walks none while they wait', async () => {
+      const s = await newScope();
+      const a = await begin(s, { episodeId: 'ep-6', hold: true });
+      const b = await begin(s, { episodeId: 'ep-7' });
+      const c = await begin(s, { episodeId: 'ep-8' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ detached: 1, deferred: 2 });
+      // Parked for an hour, not walked each minute: a drive that comes before any pass ends finds them nothing to do.
+      const waiting = async () => (await host.jobRuns(t, s)).filter((r) => r.job === CP_JOB && r.status === 'running' && r.leaseOwner === null);
+      for (const r of await waiting()) expect(Date.parse(r.nextAttemptAt!) - Date.now()).toBeGreaterThan(JOB_RUN_PARK_MS - 60_000);
+      expect(await host.runDueJobs(t, s)).toMatchObject({ attempted: 0 });
+      // `ep-6` ends through the door: in that write, exactly one slot is free, and `ep-7` (asked before `ep-8`) is due now.
+      release();
+      await launcher.settled();
+      held = new Promise<void>((resolve) => (release = resolve));
+      expect((await runOf(s, a.runId))!.status).toBe('done');
+      const parkedFor = async (id: string) => Date.parse((await runOf(s, id))!.nextAttemptAt!) > Date.now();
+      expect([await parkedFor(b.runId), await parkedFor(c.runId)]).toEqual([false, true]);
+      // No clock moved. `ep-7` runs, and its end makes `ep-8` due.
+      expect(await drive(s)).toMatchObject({ detached: 1, deferred: 0 });
+      expect((await runOf(s, b.runId))!.status).toBe('done');
+      expect(await runOf(s, c.runId)).toMatchObject({ status: 'running', attempts: 0, lastError: null });
+      expect(await drive(s)).toMatchObject({ detached: 1 });
+      expect((await runOf(s, c.runId))!.status).toBe('done');
+    });
+
+    it('frees a slot in the write that ends a failed pass too, and gives it to the run it retries before one asked later', async () => {
+      const s = await newScope();
+      const x = await begin(s, { episodeId: 'ep-9', failOnce: true });
+      const y = await begin(s, { episodeId: 'ep-10' });
+      expect(await drive(s)).toMatchObject({ detached: 1, deferred: 1 });
+      // `ep-9` failed through the door and retries at once: it is due and asked first, so `ep-10` is not released.
+      expect(await runOf(s, x.runId)).toMatchObject({ status: 'running', attempts: 1 });
+      expect(Date.parse((await runOf(s, y.runId))!.nextAttemptAt!)).toBeGreaterThan(Date.now());
+      expect(await drive(s)).toMatchObject({ detached: 1 });
+      expect((await runOf(s, x.runId))!.status).toBe('done');
+      expect(Date.parse((await runOf(s, y.runId))!.nextAttemptAt!)).toBeLessThanOrEqual(Date.now());
+      await drive(s);
+      expect((await runOf(s, y.runId))!.status).toBe('done');
+    });
+
+    it('frees a slot in the write that ends a pass for good, on a failure no retry follows', async () => {
+      const s = await newScope();
+      const x = await begin(s, { episodeId: 'ep-11', failAlways: true });
+      const y = await begin(s, { episodeId: 'ep-12' });
+      expect(await drive(s)).toMatchObject({ detached: 1, deferred: 1 });
+      // Each failure leaves `ep-11` due and first in line, so `ep-12` waits: the slot is the retry's.
+      for (let attempt = 1; attempt < 3; attempt += 1) {
+        expect(await runOf(s, x.runId)).toMatchObject({ status: 'running', attempts: attempt });
+        expect(Date.parse((await runOf(s, y.runId))!.nextAttemptAt!)).toBeGreaterThan(Date.now());
+        await drive(s);
+      }
+      // The third failure exhausts the run. Nothing else frees the slot for `ep-12`: that write does.
+      expect(await runOf(s, x.runId)).toMatchObject({ status: 'failed' });
+      expect(Date.parse((await runOf(s, y.runId))!.nextAttemptAt!)).toBeLessThanOrEqual(Date.now());
+      await drive(s);
+      expect((await runOf(s, y.runId))!.status).toBe('done');
+    });
+
+    it('finds a slot no end reported, in the look before the next drive, and starts the waiting run before its hour', async () => {
+      const s = await newScope();
+      const a = await begin(s, { episodeId: 'ep-13', hold: true });
+      const b = await begin(s, { episodeId: 'ep-14' });
+      expect(await host.runDueJobs(t, s)).toMatchObject({ detached: 1, deferred: 1 });
+      // `ep-13`'s container is gone: its run is over and nothing wrote that end, so `ep-14` is still parked for the hour.
+      await fixture.abandonRun(t, s, a.runId);
+      expect(Date.parse((await runOf(s, b.runId))!.nextAttemptAt!)).toBeGreaterThan(Date.now() + JOB_RUN_PARK_MS - 60_000);
+      // The scope's look at its free slots, before the drive, is what makes `ep-14` due and lets this drive take it.
+      expect(await host.runDueJobs(t, s)).toMatchObject({ detached: 1 });
+      release();
+      await launcher.settled();
+      held = new Promise<void>((resolve) => (release = resolve));
+      expect((await runOf(s, b.runId))!.status).toBe('done');
     });
   });
 }

@@ -176,6 +176,7 @@ import {
   PASS_RECORDS_ON,
   retryOwedDependentErasures,
   DEPENDENT_ERASURE_PASS_MAX,
+  type DueOwedErasure,
   AccessSummarySlot,
   type KeptAccessSummary,
   type PeerIntentAnswer,
@@ -5418,7 +5419,7 @@ function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (!env.TENANT_DUE_WORK) return false;
   const reach = !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge') return reach;
+  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge' || kind === 'erasures') return reach;
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
@@ -5881,6 +5882,47 @@ export function noteFirstSelected(setting: string | undefined, tenant: string): 
   return !!selected && (selected === 'all' || selected === tenant);
 }
 
+/**
+ * #37 with K-69: arm the `erasures` item of each tenant among the pass's due rows, at its earliest. A tenant
+ * whose object cannot be reached is logged and left to the pass, which tries its rows anyway.
+ */
+async function armOwedErasuresMet(env: Env, due: readonly DueOwedErasure[]): Promise<void> {
+  if (due.length === 0 || !tenantOwnsDueWork(env, 'erasures')) return;
+  const earliest = new Map<string, number>();
+  for (const row of due) {
+    const at = Date.parse(row.nextAt);
+    if (Number.isFinite(at)) earliest.set(row.tenantId, Math.min(earliest.get(row.tenantId) ?? at, at));
+  }
+  for (const [tenant, dueAt] of earliest) {
+    await ensureTenantDueWork(env, tenant, [{ kind: 'erasures', unit: tenant, dueAt }])
+      .catch((err: unknown) => console.error('owed erasures: the tenant item could not be armed; the pass tries its rows', { tenantId: tenant, err }));
+  }
+}
+
+/** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
+const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
+
+/**
+ * #37 with K-69: the tenant alarm's `erasures` item. It tries the tenant's owed subject erasures due now,
+ * at most the pass's batch, through the pass's own retry (`retryOwedErasures`: the same rows, the same
+ * guard, each claimed first, so the pass and this item at once try a row once), and wakes again at the
+ * earliest row left. Nothing owed: the item is done, and an idle tenant holds no row. A failure is the
+ * alarm's back-off; the pass keeps its own phase meanwhile.
+ *
+ * The dependents' ledger (K-63) is its second ledger, to be tried here once its retry takes one tenant.
+ */
+async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>, tenant: TenantId): Promise<'done' | { at: number }> {
+  const admin = host.admin;
+  if (!admin.dueOwedErasures) return 'done';
+  const due = await admin.dueOwedErasures(SWEEP_ACTOR, new Date().toISOString(), DEPENDENT_ERASURE_PASS_MAX, tenant);
+  if (due.length > 0) {
+    const owed = await createControlPlaneApi(controlPlaneApiOptionsFor(env, host)).retryOwedErasures({ actor: SWEEP_ACTOR, due });
+    console.log(JSON.stringify({ event: 'tenant-owed-erasures', tenantId: tenant, ...owed }));
+  }
+  const [earliest] = await admin.dueOwedErasures(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant);
+  return earliest ? { at: Date.parse(earliest.nextAt) } : 'done';
+}
+
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
@@ -5926,6 +5968,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         ...(onActivated ? { onActivated } : {}),
       }, t, row.unit);
     }
+    if (row.kind === 'erasures') return runTenantOwedErasures(env, host, t);
     if (row.kind === 'lifecycle') {
       // One retry of the scope's failed delivery, its first after a restore, or a hold's delivery to
       // the deployment that serves it now; the directory's back-off says when the next is.
@@ -8294,6 +8337,9 @@ export default {
       // the next pass's, and is logged.
       try {
         const due = (await host.admin.dueOwedErasures?.(SWEEP_ACTOR, new Date().toISOString(), DEPENDENT_ERASURE_PASS_MAX)) ?? [];
+        // K-69: each tenant whose due row the pass meets gets its alarm's `erasures` item, before the pass tries it,
+        // so a row held before this version, or one whose arm was lost, is not left to the pass alone.
+        await armOwedErasuresMet(env, due);
         if (due.length > 0) {
           const owed = await createControlPlaneApi(controlPlaneApiOptionsFor(env, host)).retryOwedErasures({ actor: SWEEP_ACTOR, due });
           console.log(JSON.stringify({ owedErasures: owed }));

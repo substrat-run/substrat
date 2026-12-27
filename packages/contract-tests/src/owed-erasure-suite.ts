@@ -7,7 +7,9 @@
  * - a try still owed counts up and moves the next try up the ladder, with an admin row;
  * - a settle removes the row, with an admin row only when the row had been tried before;
  * - the actors a request named come back to the retry as they were held, an empty list included;
- * - the tenant's list carries what it is owed at its scopes and at its masters' dependents.
+ * - the tenant's list carries what it is owed at its scopes and at its masters' dependents;
+ * - one tenant's due read answers that tenant's rows only, and of two starters claiming a row read
+ *   at the same `next_at`, one has it, the try is counted and the row moves to the claimed rung.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
@@ -81,6 +83,27 @@ export function owedErasureContractSuite(name: string, makeFixture: () => Promis
       expect(owed).toEqual(expect.arrayContaining([named, none]));
       expect(owed).not.toEqual(expect.arrayContaining([landed]));
       expect(owed).not.toEqual(expect.arrayContaining([refused]));
+    });
+
+    it("reads one tenant's due rows, and gives a row read once to one claim of two", async () => {
+      const other = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: other, slug: `owed-${ulid().toLowerCase()}`, name: 'Owed other' });
+      const scope = scopeId.parse(ulid());
+      const subject = ulid();
+      const held = await host.admin.holdOwedErasure!(staff, other, scope, subject, null);
+      await host.admin.holdOwedErasure!(staff, tenant, scopeId.parse(ulid()), ulid(), null);
+      const at = later(DEPENDENT_ERASURE_RETRY_MS + 60_000);
+      expect(await host.admin.dueOwedErasures!(staff, at, 100, other)).toEqual([held]);
+
+      const until = later(3 * DEPENDENT_ERASURE_RETRY_MS);
+      const claims = await Promise.all([
+        host.admin.claimOwedErasure!(staff, other, scope, subject, held.nextAt, until),
+        host.admin.claimOwedErasure!(staff, other, scope, subject, held.nextAt, until),
+      ]);
+      expect(claims.sort()).toEqual([false, true]);
+      // Claimed: the try is counted, it is not due before its rung, and its first ask is as it was.
+      expect(await host.admin.dueOwedErasures!(staff, at, 100, other)).toEqual([]);
+      expect(await host.admin.dueOwedErasures!(staff, until, 100, other)).toEqual([{ ...held, attempts: 1, nextAt: until }]);
     });
 
     it("lists the dependents a tenant's masters are owed beside its own", async () => {

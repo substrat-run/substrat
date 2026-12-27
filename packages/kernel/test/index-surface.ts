@@ -287,13 +287,17 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_PASS_LIST_SQL',
   'JOB_PASS_OPEN_SQL',
   'JOB_PASS_STAMP_SQL',
+  'JOB_RUN_AHEAD_SQL',
   'JOB_RUN_BEGIN_SQL',
   'JOB_RUN_CLAIM_SQL',
   'JOB_RUN_DDL',
   'JOB_RUN_DUE_AT',
+  'JOB_RUN_DUE_BEFORE_SQL',
   'JOB_RUN_LIVE_PASSES_SQL',
   'JOB_RUN_MISS_SETTLE_SQL',
   'JOB_RUN_MISS_SQL',
+  'JOB_RUN_NEXT_PARKED_SQL',
+  'JOB_RUN_PARK_MS',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
   'JOB_STEPS_DROP_SQL',
@@ -540,6 +544,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
+  // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
+  'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
@@ -878,6 +884,8 @@ export const INDEX_VALUE_EXPORTS = [
   'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
+  // #37 with K-69: the claim that lets the pass and the tenant alarm try an owed erasure once; both adapters run it.
+  'claimOwedErasureIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
@@ -1449,6 +1457,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideReleaseHoldersIn',
   // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
   'owedErasureBackoffMs',
+  // #37 with K-69: the rung a claimed owed erasure is left on, shared by every starter.
+  'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
@@ -1736,9 +1746,11 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  'releaseFreeSlots',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'releaseKeySql',
   'releaseNoticeVersionIds',
+  'releaseParkedPasses',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   // A scope that ends releases its hostnames: both adapters' forced reap and the control plane's reaps run it.
@@ -2016,6 +2028,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tablesWritten',
   // Track B: the target of a scope class move takes the text it carries, one page at a time.
   'takeAttachmentTextPage',
+  'takePassSlot',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',

@@ -222,6 +222,11 @@ deliberately won't let you bind for yourself:
   reset or a sign-in link, pass `clearOnSettle: true`. Once the send is over (sent, refused or
   given up), the platform removes the subject and both bodies from the queued send, in the same
   step that records the result. The record of who was written to, when, and how it ended stays.
+  Say how long the link or code works with `expiresAt` (a time at most 48 hours ahead). The mail then waits
+  for the platform's daily mail quota for as long as it is valid, and is not sent once it has passed. Without
+  it a mail the quota refuses is tried for about three hours and then given up. With it, the link or code stays in
+  the waiting request until the mail is sent or its time passes, and is removed then. Set it only once the platform
+  you run on has it: an older platform refuses the mail for good.
   Add `clearAlso: ['fromName']` (or `'attachments'`, `'about'`) to remove those too. Until the
   send is over the message is kept, because the platform reads it to send, so a backup taken in
   that window still holds it.

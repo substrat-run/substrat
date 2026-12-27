@@ -23,7 +23,7 @@ describe('the owed-erasure ledger, in rows written', () => {
       const seen: { table: string | null; due: boolean; cursor: { rowsWritten: number; rowsRead: number } }[] = [];
       sql.exec = ((q: string, ...bindings: SqlStorageValue[]) => {
         const cursor = exec(q, ...bindings);
-        seen.push({ table: WRITE.exec(q)?.[1] ?? null, due: q.includes('FROM _substrat_owed_erasures WHERE next_at <='), cursor });
+        seen.push({ table: WRITE.exec(q)?.[1] ?? null, due: /FROM _substrat_owed_erasures WHERE (?:tenant_id = \? AND )?next_at <=/.test(q), cursor });
         return cursor;
       }) as typeof sql.exec;
       try {
@@ -84,5 +84,29 @@ describe('the owed-erasure ledger, in rows written', () => {
     expect(second.written._substrat_owed_erasures).toBe(2);
     // An admin row costs what every admin row does: the row, its indexes, and what its triggers write.
     expect(second.written).toEqual({ _substrat_owed_erasures: 2, _substrat_admin_log: 7 });
+  });
+
+  it("one tenant's due read writes nothing and reads that tenant's rows; a claim moves the row and its due entry", async () => {
+    const [t, s, subject] = [ulid(), ulid(), ulid()];
+    // Other tenants' rows, due at the same time, which the tenant's read must not walk.
+    for (let i = 0; i < 6; i++) await counted((cp) => cp.holdOwedErasure(ulid(), ulid(), ulid(), null));
+    const held = await counted((cp) => cp.holdOwedErasure(t, s, subject, null));
+    const at = new Date(Date.parse(held.result.nextAt) + 1).toISOString();
+    const idle = await counted((cp) => cp.dueOwedErasures(new Date().toISOString(), 50, t));
+    expect(idle.result).toEqual([]);
+    expect(idle.written).toEqual({});
+    // The tenant's own entry on the key, its row, and the probe past it: never the other tenants'.
+    expect(idle.dueRead).toBeLessThanOrEqual(3);
+    const due = await counted((cp) => cp.dueOwedErasures(at, 50, t));
+    expect(due.result).toMatchObject([{ tenantId: t, subjectId: subject }]);
+    expect(due.written).toEqual({});
+    expect(due.dueRead).toBeLessThanOrEqual(3);
+
+    const until = new Date(Date.parse(at) + 30 * 60_000).toISOString();
+    const won = await counted((cp) => cp.claimOwedErasure(t, s, subject, held.result.nextAt, until));
+    const lost = await counted((cp) => cp.claimOwedErasure(t, s, subject, held.result.nextAt, until));
+    expect([won.result, lost.result]).toEqual([true, false]);
+    // The row and its due entry; a claim another starter has already taken writes nothing.
+    expect({ won: won.written, lost: lost.written }).toEqual({ won: { _substrat_owed_erasures: 2 }, lost: {} });
   });
 });

@@ -125,7 +125,7 @@ export {
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
-export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
+export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
@@ -1608,9 +1608,11 @@ export {
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   nextOwedErasureAt,
+  owedErasureClaimUntil,
   owedErasureOf,
   recordOwedErasureIn,
   type DueOwedErasure,
@@ -1688,6 +1690,12 @@ export {
   PASS_RECORDS_ON,
   JOB_PASS_OPEN_SQL,
   JOB_RUN_LIVE_PASSES_SQL,
+  JOB_RUN_AHEAD_SQL,
+  JOB_RUN_DUE_BEFORE_SQL,
+  JOB_RUN_NEXT_PARKED_SQL,
+  JOB_RUN_PARK_MS,
+  takePassSlot,
+  releaseFreeSlots,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_CLOSE_SQL,
   JOB_PASS_LIST_SQL,
@@ -1716,6 +1724,8 @@ export type {
   JobRunRow,
   JobRunStatus,
   JobRunStore,
+  PassSlot,
+  PassSlotSql,
   JobStepRow,
   StartJobRunInput,
 } from './job-run.js';
@@ -1813,6 +1823,7 @@ export {
   CONTAINER_PASSES_KEY,
   CONTAINER_PASS_DOOR_HOST,
   containerPassRegistration,
+  releaseParkedPasses,
   localContainerPasses,
   passDoorRequestOf,
   registeredContainerPasses,
