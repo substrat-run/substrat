@@ -107,6 +107,8 @@ export function templates() {
 export const TEMPLATE_LIST = [
   { id: 'sample', dir: CHECK_DIR, outDir: TEMPLATE, rel: 'packages/create-substrat/template', name: TEMPLATE_NAME },
 ];
+// A list that is empty would leave every tool that loops over it checking nothing and saying nothing.
+if (TEMPLATE_LIST.length === 0) throw new Error('template-sync: TEMPLATE_LIST is empty, so no tool would check a template');
 
 export function syncTemplate() {
   if (!existsSync(join(TEMPLATE, 'src'))) {

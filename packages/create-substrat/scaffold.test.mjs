@@ -46,6 +46,7 @@ test('no tool names the template directory itself, but those that read one file 
     'concept-lint.mts': 'the scaffold constant: its Decisions log wording rule, for the template with a concept',
     'concept-lint.test.mts': 'the same, in its test',
     'playbook-sync.mts': "the sample's playbook is the one copy, which every template shares",
+    'launch-emit.mts': "the sample's .claude/launch.json is the one copy, which every template shares",
     'plugin-emit.mts': "the sample's session-start hook is the one copy, which every template shares",
     'problem-refusals.test.mjs': 'a route file of the sample, read as a fixture',
     'scaffold-check.mjs': 'a message about where a repair belongs, and the registry install of the default scaffold',
@@ -55,11 +56,33 @@ test('no tool names the template directory itself, but those that read one file 
   const tools = fileURLToPath(new URL('../../tools/', import.meta.url));
   const named = readdirSync(tools)
     .filter((f) => /\.(m?js|mts|ts|json)$/.test(f) && f !== 'playbook-sync.json')
-    .filter((f) => readFileSync(join(tools, f), 'utf8').includes('create-substrat/template'));
+    .filter((f) => /create-substrat['"`]?\s*,\s*['"`]template|create-substrat\/template/.test(readFileSync(join(tools, f), 'utf8')));
   assert.deepEqual(
     named.filter((f) => !(f in reads)),
     [],
     'a tool names packages/create-substrat/template itself: loop over templates() or TEMPLATE_LIST from tools/template-sync.mjs instead, or add it to `reads` here with the reason',
   );
   assert.deepEqual(Object.keys(reads).filter((f) => !named.includes(f)), [], 'a tool listed in `reads` no longer names the template: remove it from the list');
+});
+
+// The other half of the test above: a tool that is meant to read every template must still read the list.
+// One that stopped (a path written back in, or the loop dropped) would check the sample and say nothing.
+test('each tool that reads every template reads the list', () => {
+  const tools = fileURLToPath(new URL('../../tools/', import.meta.url));
+  const readers = [
+    'boundary-lint.mjs',
+    'entry-emit.mts',
+    'host-permissions.mjs',
+    'invocation-log.mjs',
+    'model-diff.mts',
+    'package-registrations.mts',
+    'permission-diff.mts',
+    'schedule-sweeper.mts',
+    'worker-entries.mjs',
+  ];
+  for (const file of readers) {
+    const text = readFileSync(join(tools, file), 'utf8');
+    assert.match(text, /\b(templates\(\)|TEMPLATE_LIST)/, `${file} no longer reads the template list`);
+    assert.match(text, /from '\.\/template-sync\.mjs'|import\('\.\/template-sync\.mjs'\)/, `${file} no longer imports tools/template-sync.mjs`);
+  }
 });
