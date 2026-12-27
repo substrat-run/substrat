@@ -1671,11 +1671,11 @@ Cloudflare applying a dispatch's parameters to a fetch made inside a loopback en
 held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
 
 The trusted table holds every build published from 0.287.0 on. The fixture to push is `examples/platform-host`
-(one entity, two declared operations and a route of its own, which answers the caller and the routed tenant and
-scope from the routes facet), installed from npm like `examples/supervised-broker`; it runs as uploaded in local
+(one entity, three operations and two routes of its own: one answers the caller and the routed tenant and scope
+from the routes facet, the other reads the scope's mail-in address through `door.platform`), installed from npm like `examples/supervised-broker`; it runs as uploaded in local
 workerd with the published 0.304.0 host, a trusted build. Before a TEST trial, these are still needed:
 
-- An app on the host, pushed. Nothing has pushed the fixture, or Tock, anywhere.
+- An app on the host, pushed: the fixture above.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
   `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
   `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the

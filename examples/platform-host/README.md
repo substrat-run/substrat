@@ -7,9 +7,10 @@ their facet (`substrat.entry.routesFacet`), and the script's main module is the 
 so a person can push it to TEST under an owned slug and see the app's own route answer from its facet on a
 deployed script, with no external account and no customer.
 
-One entity (a note), two declared operations and two routes of its own. It installs from npm and is **not**
+One entity (a note), three operations (two over HTTP) and two routes of its own. It installs from npm and is **not**
 a workspace member, so no workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered
-by `substrat entry`; on a push the host takes its place, and the entry's declarations travel as data.
+by `substrat entry` (`pnpm run entry`), which a push checks too; the workspace's `pnpm lint:entry`, named in its
+header, does not read `examples/`. On a push the host takes its place, and the entry's declarations travel as data.
 
 Use a brand-new slug: the scope fence refuses a supervisor over a scope an object already holds.
 
