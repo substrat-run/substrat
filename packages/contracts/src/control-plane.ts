@@ -794,6 +794,13 @@ export const subjectShredStillOwed = z.object({
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
   notReachedUnread: z.string().min(1).optional(),
+  /**
+   * K-63: the admin record the answer rests on (this scope's erasure rows, the tenant's rows of the apps that take their
+   * people from it, a dependent scope's erasure rows) was read back page by page to the page cap without reaching the
+   * time the answer needs, so what the erasure leaves open is not known in full: what was not read, in words. Never
+   * `done` while present. Absent when every read reached its time.
+   */
+  recordUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 

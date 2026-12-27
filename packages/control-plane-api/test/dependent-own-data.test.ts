@@ -86,6 +86,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const noDoor = new Set<string>();
   /** Its door knows the person only on the first ask: a repeat finds them gone, as a real door does. */
   const onceOnly = new Set<string>();
+  /** Its door holds no one under the id: 200 with zero counts. */
+  const knowsNone = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   /** Every door ask, answered or not. */
@@ -99,6 +101,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
       if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
+      if (knowsNone.has(input.scopeId)) return { logins: 0, seats: 0 };
       if (onceOnly.has(input.scopeId) && asksFor.filter((a) => a === `${input.scopeId}:${input.principal}`).length > 1) return { logins: 0, seats: 0 };
       return { logins: 1, seats: 1 };
     },
@@ -517,6 +520,62 @@ describe("an erasure at the master erases each dependent's own data, after its d
       void mid;
     } finally {
       onceOnly.delete(end);
+    }
+  });
+
+  /** `count` admin rows for other people, newer than anything before, in one batch: as a busy tenant's later erasures leave them. */
+  const plantOthers = (count: number, row: { action: string; tenant: string; scope?: ScopeId }) => {
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at)
+         SELECT ? || printf('%012d', i), ?, ?, ?, ?, json_object('subjectId', 'other-' || i, 'dependents', json_array()), ? FROM n`,
+      ).run(count, `${ulid().slice(0, 10)}ZZZZ`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
+    } finally {
+      db.close();
+    }
+  };
+  /** The same API over the same host, reading the admin log back two rows a page, two pages at most. */
+  const shortReader = () => createControlPlaneApi({
+    host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: {}, resolveVerticalRef: async () => deployment, erasureStatusLog: { page: 2, pages: 2 },
+  });
+
+  it("keeps a not-found line in view however many rows of other people's erasures come after it, or says the record was not read far enough", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('busy-tenant');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    knowsNone.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      plantOthers(201, { action: 'eraseAtDependents', tenant: tn });
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining('the apps that take their people from here') } });
+    } finally {
+      knowsNone.delete(end);
+    }
+  });
+
+  it("keeps a dependent's own receipt in view however many erasures of other people its scope has had since, or says it was not read far enough", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('busy-dependent');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    knowsNone.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      plantOthers(201, { action: 'shredSubject', tenant: tn, scope: end });
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining(`the erasure rows of scope ${end}`) } });
+    } finally {
+      knowsNone.delete(end);
     }
   });
 });

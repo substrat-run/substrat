@@ -527,7 +527,10 @@ id of its own, and the reason on the line says so. The erasure's status names su
 walk takes the person's id to be the same down the chain, so `not-found` is not proof that the app
 holds nothing about the person: only that it holds nothing under that id. An erasure with such a
 line stays `done-here` for good, even where the person truly never reached that app, so a caller
-waiting for `done` should read `unconfirmed` rather than wait.
+waiting for `done` should read `unconfirmed` rather than wait. That holds however many erasures of
+other people follow: the status reads the record back page by page, to the person's previous erasure
+at that scope (or to the record's start), and when a busy tenant's record is longer than it reads,
+it answers `done-here` with `stillOwed.recordUnread`, saying what it did not read, never `done`.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
