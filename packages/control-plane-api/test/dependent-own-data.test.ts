@@ -206,6 +206,47 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
+  it("holds a dependent's own data in the pass when the request stopped between its door and its own-data row, its door still owed", async () => {
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    const real = host.admin.holdOwedErasure!;
+    let dependentHolds = 0;
+    let skipped: string | undefined;
+    // The second dependent's own-data hold fails once: its door row is held, its own-data row is not.
+    host.admin.holdOwedErasure = async (actor, tenant, scope, subj, actors) => {
+      if (subj === subject && scope !== master && ++dependentHolds === 2) {
+        skipped = scope;
+        throw new ControlPlaneError(503, 'the ledger did not answer');
+      }
+      return real.call(host.admin, actor, tenant, scope, subj, actors);
+    };
+    try {
+      await app.request(`/tenants/${t}/scopes/${master}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    } finally {
+      host.admin.holdOwedErasure = real;
+    }
+    expect(skipped).toBeDefined();
+    expect(await owedAt(subject)).not.toContain(skipped);
+    expect((await status(subject)).state).not.toBe('done');
+
+    // Its door stays down for a run: the master lands and settles, and the missing own-data row is held, to wait for the door.
+    doorDown.add(skipped!);
+    try {
+      await pass(subject);
+      expect(await owedAt(subject)).toEqual([skipped]);
+      expect((await status(subject)).state).not.toBe('done');
+      expect(calls).not.toContain(`redact:${skipped}`);
+    } finally {
+      doorDown.delete(skipped!);
+    }
+    // The door answers: the next run asks it, then erases the own data.
+    await pass(subject);
+    expect(calls.indexOf(`door:${skipped}`)).toBeGreaterThan(-1);
+    expect(calls.indexOf(`door:${skipped}`)).toBeLessThan(calls.indexOf(`redact:${skipped}`));
+    expect(await owedAt(subject)).toEqual([]);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
+  });
+
   it("erases a dependent's own data at once while its app runs no door, once more after a kept sign-in has run out, and once more when the door first answers", async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;

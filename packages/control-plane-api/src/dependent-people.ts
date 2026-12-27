@@ -9,7 +9,7 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, type DependentErasure, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { peopleOfManifestJson, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -35,11 +35,18 @@ const VERSION_PAGE = 100;
  * version has run no door, and holds no one's rows. A reaped scope (an app uninstalled) holds nothing and is not one, but
  * it is still a link: the version it last ran is read, and the apps that take their people from its app are reached
  * through it. An app whose every install is gone from the directory altogether is no link.
+ *
+ * A link through the past (an uninstalled install's last version, or every version of an app whose running one cannot be
+ * read) counts only while no live install of the same app names a different master: the app's people now come from
+ * elsewhere, so the walk does not follow the old one. Such a link is named in `notReached` (when given) and not walked,
+ * and a scope judged by its past versions further down than the master's own dependents is not reached either. The
+ * master's own dependents are judged as before.
  */
 export async function dependentsOf(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions' | 'getTenant'>,
   actor: PlatformActorId,
   master: Pick<Scope, 'id' | 'tenantId' | 'vertical'>,
+  notReached?: DependentNotReached[],
 ): Promise<DependentScope[]> {
   if (!master.vertical) return [];
   const masterApp = master.vertical;
@@ -73,20 +80,27 @@ export async function dependentsOf(
     return anyVersion.get(vertical)!;
   };
 
-  // What each scope of the tenant takes its people from, read once.
-  const candidates: { scope: Scope; masters: string[]; link: boolean }[] = [];
+  // What each scope of the tenant takes its people from, read once. `past`: judged by a version that no longer runs.
+  const candidates: { scope: Scope; masters: string[]; link: boolean; past: boolean }[] = [];
+  /** What the live installs of each app name as their master now, by the version each runs. */
+  const liveMasters = new Map<string, string[]>();
   for (const scope of await admin.listScopes(actor, { tenantId: master.tenantId })) {
     if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp) continue;
     if (scope.status === 'reaped') {
       const last = scope.verticalVersionId ? await masterOf(scope.vertical, scope.verticalVersionId) : undefined;
-      if (last !== undefined) candidates.push({ scope, masters: [last], link: true });
+      if (last !== undefined) candidates.push({ scope, masters: [last], link: true, past: true });
       continue;
     }
     const { versionId } = await runningVersionOf(admin, actor, scope);
-    const masters = versionId
-      ? [await masterOf(scope.vertical, versionId)].filter((m): m is string => m !== undefined)
-      : scope.servingRef ? await anyVersionMasters(scope.vertical) : [];
-    if (masters.length > 0) candidates.push({ scope, masters, link: false });
+    if (versionId) {
+      const now = await masterOf(scope.vertical, versionId);
+      if (now === undefined) continue;
+      liveMasters.set(scope.vertical, [...(liveMasters.get(scope.vertical) ?? []), now]);
+      candidates.push({ scope, masters: [now], link: false, past: false });
+      continue;
+    }
+    const masters = scope.servingRef ? await anyVersionMasters(scope.vertical) : [];
+    if (masters.length > 0) candidates.push({ scope, masters, link: false, past: true });
   }
 
   // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once.
@@ -95,11 +109,24 @@ export async function dependentsOf(
   const apps = [masterApp];
   for (let i = 0; i < apps.length; i += 1) {
     const app = apps[i]!;
-    for (const { scope, masters, link } of candidates) {
+    for (const { scope, masters, link, past } of candidates) {
       if (reached.has(scope.id) || scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
       reached.add(scope.id);
+      // A past link a live install of the same app contradicts: not followed, and named.
+      const moved = past && (liveMasters.get(scope.vertical!) ?? []).some((m) => !samePeerVertical(app, m, tenantSlug));
+      if (moved && (link || i > 0)) {
+        notReached?.push({
+          vertical: scope.vertical!,
+          scopeId: scope.id,
+          via: app,
+          reason: link
+            ? `uninstalled: its last version took its people from ${app}, but a live install of ${scope.vertical} takes them from another app now, so the apps behind it were not reached through it`
+            : `its running version cannot be read and an earlier one took its people from ${app}, but a live install of ${scope.vertical} takes them from another app now, so it was not reached`,
+        });
+        continue;
+      }
       if (!link) dependents.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
-      if (!apps.includes(scope.vertical!)) apps.push(scope.vertical!);
+      if (!moved && !apps.includes(scope.vertical!)) apps.push(scope.vertical!);
     }
   }
   return dependents;
@@ -120,14 +147,13 @@ export function erasePersonAtScope(deps: {
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
     const outcome = await deployment.erasePerson({ tenantId, scopeId, principal }).catch((err: unknown) => {
-      // A deployment with no door (501: its version wires none; a 404 that is not the door's own problem document:
-      // pushed before the route existed) is told apart from one that is down, by a mark at the head of the reason the
-      // ledger keeps (`ownDataWaitOf`). A 404 the door answers itself is its word that it holds no one under the id:
-      // done, so a person nobody holds is not owed for ever.
-      if (err instanceof ControlPlaneError && (err.status === 501 || (err.status === 404 && !isProblemDocument(err)))) {
+      // A deployment with no door (501: its version wires none; 404: pushed before the route existed) is told apart
+      // from one that is down, by a mark at the head of the reason the ledger keeps (`ownDataWaitOf`). Every 404 is a
+      // missing door, a problem document or not: the door's word that it holds no one under the id is its 200 with
+      // zero counts, never a 404.
+      if (err instanceof ControlPlaneError && (err.status === 501 || err.status === 404)) {
         throw new Error(`${DOOR_MISSING}: ${err.message}`);
       }
-      if (err instanceof ControlPlaneError && err.status === 404) return { logins: 0, seats: 0 };
       throw err;
     });
     // The person's rows in the dependent scope changed, so its erasure epoch moves — after the
@@ -136,11 +162,6 @@ export function erasePersonAtScope(deps: {
     await deps.admin.bumpScopeErasureEpoch(deps.actor, tenantId as TenantId, scopeId as ScopeId);
     return outcome;
   };
-}
-
-/** A refusal the app's own error envelope wrote (`application/problem+json`), not a plain-text miss of a route it lacks. */
-function isProblemDocument(err: ControlPlaneError): boolean {
-  return (err.headers?.get('content-type') ?? '').toLowerCase().includes('application/problem+json');
 }
 
 /** K-63: why a dependent's own data waits: its door has not answered, and the door goes first. */

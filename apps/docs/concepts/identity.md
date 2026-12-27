@@ -488,8 +488,8 @@ so the data is erased once more on the next try, which comes after that window, 
 a version with the door first answers. That last round runs at the next scheduled try after the
 door answers, which may be up to a day later; by then the data has been erased twice, the second
 time after the window closed. Until then the door stays owed, the line stays `owed`, and
-staff are told after a few tries. A door that answers 404 itself has no one under that id, which
-counts as answered. Only
+staff are told after a few tries. Every 404 or 501 from the door is a missing door: a door that
+holds no one under the id answers 200 with zero counts, which counts as answered. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
 
 **A plugin of a plugin is reached too, to the end of the chain.** An app may take its people from a
@@ -500,7 +500,12 @@ own line on the receipt, and `via` names the app it takes its people from. The c
 the apps' declarations before anything is erased, so an app in the middle that is down holds up
 nobody behind it: it stays `outstanding` and is retried, and the ones behind it are erased. Two apps
 that name each other end the walk where it began. An archived app in the middle is erased like any
-other, and an uninstalled one, which holds nothing, is passed through to the apps behind it. A
+other, and an uninstalled one, which holds nothing, is passed through to the apps behind it. A link
+the chain knows only from the past (an uninstalled app's last version, or the earlier versions of an
+app whose running version cannot be read) is followed only while no live install of the same app
+takes its people from a different app: if one does, the people now come from elsewhere, so the walk
+stops there and the receipt names the link under `notReached`. The other app's own plugins are
+judged as before. A
 further app whose door knew no login and no seat under the person's id, and whose own erasure found
 nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
 id of its own, and the reason on the line says so. The erasure's status names such an app under

@@ -19,7 +19,7 @@ import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
 import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, erasureRemainder, unreachedEntity } from './subject-erasure.js';
-import { dependentErasure } from './people.js';
+import { dependentErasure, dependentNotReached } from './people.js';
 import { hostnameBinding } from './routing.js';
 import {
   connectLinkId,
@@ -669,6 +669,11 @@ export const subjectShredReceipt = z.object({
    * dependents were reached, or for an app nothing depends on, carries none.
    */
   dependents: z.array(dependentErasure).default([]),
+  /**
+   * K-63: apps further down the chain left out because the link to them is in the past (`dependentNotReached`): no
+   * door asked, nothing erased there. Absent when none was.
+   */
+  notReached: z.array(dependentNotReached).optional(),
   /**
    * What the erasure left in the scope (`erasureRemainder`): files on the records it reached, files
    * uploaded under the person's id, and the free-text columns a blank keeps. Absent: not counted, as

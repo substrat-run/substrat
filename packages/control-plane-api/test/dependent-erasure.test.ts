@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
+import { dataSubjectId, platformActorId, scopeId, tenantId, type DependentNotReached, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
   createControlPlaneApi,
@@ -129,16 +129,19 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
   });
 
   // K-63: a deployment with no door route is told from a door that answered it holds no one, so neither stays owed wrongly.
+  // Every 404 is a missing door, a problem document too: the door's own 'no one here' is its 200 with zero counts.
   it.each<[string, number, string, 'missing' | 'done' | 'down']>([
     ['a 501 from a version that wires no door', 501, 'application/problem+json', 'missing'],
     ['a plain 404 from a deployment pushed before the route', 404, 'text/plain', 'missing'],
-    ["the door's own 404 problem document", 404, 'application/problem+json', 'done'],
+    ['a 404 problem document', 404, 'application/problem+json', 'missing'],
+    ["the door's 200 with zero counts", 200, 'application/json', 'done'],
     ['a 503', 503, 'application/problem+json', 'down'],
   ])('reads %s', async (_name, status, type, read) => {
-    const refusing = { erasePerson: async () => {
+    const answering = { erasePerson: async () => {
+      if (status === 200) return { logins: 0, seats: 0 };
       throw new ControlPlaneError(status, 'refused', undefined, { body: '', statusText: '', headers: new Headers({ 'content-type': type }) });
     } } as unknown as VerticalClient;
-    const erase = erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => refusing });
+    const erase = erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => answering });
     const asked = erase({ tenantId: t, scopeId: notes }, dataSubjectId.parse(ulid()));
     if (read === 'done') await expect(asked).resolves.toEqual({ logins: 0, seats: 0 });
     else if (read === 'missing') await expect(asked).rejects.toThrow(/^door-missing: /);
@@ -286,6 +289,35 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
 
   it('and is not one when no version of its app ever did', async () => {
     expect(await dependentsOf(admin([scope({ servingRef: 'notes-old', verticalVersionId: null })], []), staff, master)).toEqual([]);
+  });
+
+  it('follows an uninstalled link only while no live install of its app names another master, and names it when not', async () => {
+    // A (todo) is the master. B (notes) once took its people from A; that install is gone, and the live B takes them from
+    // Z (zed). C (board) takes its people from B.
+    const manifests: Record<string, string | undefined> = { b1: 'todo', b2: 'zed', c1: 'notes' };
+    const bound = (vertical: string, version: string, over: Record<string, unknown> = {}) =>
+      scope({ vertical, servingRef: null, verticalVersionId: version, ...over });
+    const directory = (scopes: unknown[]) => ({
+      listScopes: async () => scopes,
+      getTenant: async () => undefined,
+      verticalServing: async () => null,
+      listVersions: async () => [],
+      versionManifest: async (_a: unknown, _s: string, id: string) =>
+        JSON.stringify(manifests[id] ? { people: { master: manifests[id] } } : {}),
+    }) as never;
+    const gone = bound('notes', 'b1', { status: 'reaped' });
+    const live = bound('notes', 'b2');
+    const behind = bound('board', 'c1');
+    const z = bound('zed', 'z1');
+
+    const notReached: DependentNotReached[] = [];
+    expect(await dependentsOf(directory([gone, live, behind, z]), staff, master, notReached)).toEqual([]);
+    expect(notReached).toEqual([{ vertical: 'notes', scopeId: gone.id, via: 'todo', reason: expect.stringContaining('uninstalled') }]);
+
+    // With no live install of B naming another master, the old link still leads to C.
+    const none: DependentNotReached[] = [];
+    expect(await dependentsOf(directory([gone, behind]), staff, master, none)).toEqual([{ vertical: 'board', scopeId: behind.id, via: 'notes' }]);
+    expect(none).toEqual([]);
   });
 
   it('skips a scope never bound to a version: no door has run there', async () => {

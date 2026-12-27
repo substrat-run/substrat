@@ -417,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -13054,8 +13054,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     // They are held as owed only once every check that may refuse has passed (below).
-    const chain = walk === 'none' ? [] : await dependentsOf(c.var.admin, c.get('actor'), scope);
-    const dependents = walk === 'new' ? await holdingNothing(c, tenantId, subjectId, chain) : chain;
+    /** The apps a past link named that the walk did not follow (`dependentsOf`), for the receipt. */
+    const notReached: DependentNotReached[] = [];
+    const chain = walk === 'none' ? [] : await dependentsOf(c.var.admin, c.get('actor'), scope, notReached);
+    // `dependents`: the apps whose door this try holds and asks. `ownDataOf`: the apps whose own data it holds as owed.
+    // A request holds both for every app of the chain; the pass only what an app is missing (`stillToHold`).
+    const { dependents, ownDataOf } = walk === 'new' ? await stillToHold(c, tenantId, subjectId, chain) : { dependents: chain, ownDataOf: chain };
     const eraseAt = erasePersonAtScope({
       admin: c.var.admin,
       actor: c.get('actor'),
@@ -13069,6 +13073,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      */
     const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
       ...receipt,
+      ...(notReached.length > 0 ? { notReached } : {}),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
         actor: c.get('actor'),
@@ -13136,10 +13141,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // here too, in the owed-erasure ledger its own scope's erasure uses, so a failure anywhere after this leaves it
     // for the scheduled pass. A host without that ledger reaches no dependent's own data, and the receipt says
     // nothing of it.
-    if (dependents.length > 0 && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
+    // Held after the doors, never before: an own-data row whose door is not owed is tried without waiting for one.
+    // A stop between the two leaves a door with no own-data row, which the pass holds (`stillToHold`).
+    if (ownDataOf.length > 0 && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
       const hold = c.var.admin.holdOwedErasure;
       ownDataHeld = new Map();
-      for (const d of dependents) {
+      for (const d of ownDataOf) {
         ownDataHeld.set(d.scopeId, await hold(c.get('actor'), tenantId, d.scopeId, subjectId, null).catch(relayHostRefusal));
       }
     }
@@ -13198,20 +13205,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * K-63: the apps of `chain` that hold nothing for the person yet: no door owed, no erasure owed and no tombstone.
-   * The scheduled pass reaches only these, so an app already held is tried by its own rows, and one erased already is
-   * not walked into again. A host that keeps no ledgers reaches every one, as a request does.
+   * K-63: what the scheduled pass still has to hold for the person at each app of `chain`, ledger by ledger. An app
+   * with a tombstone is erased already and skipped; so is one that holds both its rows, which are tried as they are.
+   * - `dependents`: the apps with neither row owed. Their doors are held and asked here. A door owed already is asked by
+   *   the dependents' pass, which the scheduled run makes just before, and one with only its own-data row owed was
+   *   held before that row and has answered since, so neither is asked again here.
+   * - `ownDataOf`: the apps with no own-data row owed, held here. That heals an erasure that stopped between its door
+   *   holds and its own-data holds, which would otherwise leave the app's own data never owed.
+   * A host that keeps no ledgers holds every one, as a request does.
    */
-  const holdingNothing = async (c: ReqCtx, tenantId: TenantId, subjectId: string, chain: readonly DependentScope[]): Promise<DependentScope[]> => {
-    if (chain.length === 0 || !c.var.admin.owedErasures) return [...chain];
+  const stillToHold = async (c: ReqCtx, tenantId: TenantId, subjectId: string, chain: readonly DependentScope[]): Promise<{ dependents: DependentScope[]; ownDataOf: DependentScope[] }> => {
+    if (chain.length === 0 || !c.var.admin.owedErasures) return { dependents: [...chain], ownDataOf: [...chain] };
     const ledgers = await c.var.admin.owedErasures(c.get('actor'), tenantId);
-    const held = new Set([...ledgers.erasures, ...ledgers.dependents].filter((o) => o.subjectId === subjectId).map((o) => o.scopeId as string));
-    const fresh: DependentScope[] = [];
+    const of = (rows: readonly { subjectId: string; scopeId: string }[]) => new Set(rows.filter((o) => o.subjectId === subjectId).map((o) => o.scopeId as string));
+    const doors = of(ledgers.dependents);
+    const owned = of(ledgers.erasures);
+    const dependents: DependentScope[] = [];
+    const ownDataOf: DependentScope[] = [];
     for (const d of chain) {
-      if (held.has(d.scopeId) || (await hasTombstone(c, tenantId, d.scopeId, subjectId))) continue;
-      fresh.push(d);
+      if (doors.has(d.scopeId) && owned.has(d.scopeId)) continue;
+      if (await hasTombstone(c, tenantId, d.scopeId, subjectId)) continue;
+      if (!doors.has(d.scopeId) && !owned.has(d.scopeId)) dependents.push(d);
+      if (!owned.has(d.scopeId)) ownDataOf.push(d);
     }
-    return fresh;
+    return { dependents, ownDataOf };
   };
 
   /**
