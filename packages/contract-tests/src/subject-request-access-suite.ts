@@ -4,7 +4,8 @@
  * theirs, decided by what each row STORES. Nothing that signs someone in or acts for them reaches a
  * page: a mail its sender marked is withheld while its row holds the message, whatever the row's state;
  * a cleared one says it was cleared; an erased one says it was erased; every web address shown is
- * replaced. A request with no `subjectId`, or another person's, is not found.
+ * replaced. What a row holds and its entry does not show is named, never shown. An entry that shows
+ * free text is marked for review. A request with no `subjectId`, or another person's, is not found.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -68,6 +69,7 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       ids['refused'] = await mail({ to: 'eve@example.test', subjectId: eve });
       ids['link'] = (await (await host.getScope(app, t, s)).invoke('sreq/link', {
         provider: 'fortnox', to: 'eve@example.test', subject: 'Connect your books', message: 'Approve at the provider.', subjectId: eve,
+        returnUrl: 'https://shop.example.test/back', subjectRef: 'books-ref-1',
       })) as PlatformRequestId;
       ids['nobody'] = await mail({ to: 'eve@example.test' });
       ids['fay'] = await mail({ to: 'fay@example.test', subjectId: fay });
@@ -86,7 +88,7 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       expect(byId(read, 'plain')).toEqual({
         id: ids['plain'], kind: 'send-email', status: 'pending', attempts: 0, requestedAt: expect.any(String), settledAt: null,
         content: 'shown', to: 'eve@example.test', fromName: 'Shop [link withheld]', review: 'message', lastError: null,
-        subject: 'Order at [link withheld]', text: 'See [link withheld] or [link withheld].',
+        subject: 'Order at [link withheld]', text: 'See [link withheld] or [link withheld].', notShown: ['html'],
       });
       expect(JSON.stringify(read)).not.toContain('<p>');
       expect(await walk(fay)).toEqual([expect.objectContaining({ id: ids['fay'] })]);
@@ -98,6 +100,9 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       // expiresAt alone clears nothing at settle: the row still holds it, so it is withheld.
       expect(byId(read, 'expiring')).toEqual(expect.objectContaining({ status: 'done', content: 'withheld' }));
       expect(byId(read, 'cleared')).toEqual(expect.objectContaining({ status: 'done', content: 'cleared', to: 'eve@example.test' }));
+      // The clear took the HTML part with the rest of the message, so nothing is named as held.
+      expect(byId(read, 'cleared')).not.toHaveProperty('notShown');
+      expect(byId(read, 'expiring')).toEqual(expect.objectContaining({ notShown: ['html'] }));
       for (const key of ['marked', 'expiring', 'cleared']) {
         expect(byId(read, key)).not.toHaveProperty('text');
         expect(byId(read, key)).not.toHaveProperty('subject');
@@ -110,7 +115,10 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       const read = await walk(eve);
       expect(byId(read, 'link')).toEqual(expect.objectContaining({
         kind: 'connect-link-send', content: 'shown', subject: 'Connect your books', text: 'Approve at the provider.', linkNotStored: true,
+        notShown: ['return-address', 'subject-ref'], review: 'message',
       }));
+      expect(JSON.stringify(read)).not.toContain('books-ref-1');
+      expect(JSON.stringify(read)).not.toContain('/back');
       expect(byId(read, 'refused')).toEqual(expect.objectContaining({ status: 'failed', lastError: 'refused, see [link withheld]' }));
     });
 
@@ -125,7 +133,11 @@ export function subjectRequestAccessContractSuite(adapterName: string, makeFixtu
       for (const r of read) {
         expect(r.content).toBe('erased');
         expect(r).not.toHaveProperty('to');
+        expect(r).not.toHaveProperty('notShown');
+        // An error is free text, so an entry that shows one is marked; one that shows none is not.
+        expect(r.review).toBe(r.lastError === null ? undefined : 'message');
       }
+      expect(read.some((r) => r.lastError !== null)).toBe(true);
     });
   });
 }

@@ -35,6 +35,8 @@ import {
   type SubjectRecords,
   type SubjectRun,
   type SubjectStoredRequest,
+  type SubjectRequestHeld,
+  type SubjectRunHeld,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { FILE_EVENT_TYPES } from '@substrat-run/kernel';
@@ -48,13 +50,21 @@ export const SUBJECT_ACCESS_LIMITS = [
   'free-text',
   'unclassified-events',
   'events-without-subject',
-  // A run started with no declared subject is found by nobody's read; one the person started is
-  // found by its end event, which is keyed to its starter.
+  // A run with neither a declared subject nor a person as its starter is found by nobody's read.
   'runs-without-subject',
   // A stored request (a mail, a connect link) whose payload names no subjectId names nobody.
   'requests-without-subject',
   'request-logs',
 ] as const;
+
+/**
+ * The handling note at the top of every package and its page, for the person who assembles it. The
+ * package shows the app's own text as stored (event payloads, record rows, run output), and the
+ * platform cannot tell a sign-in link or a code in free text, so the rule is said once, here, and the
+ * entries it applies to most are marked `review`.
+ */
+export const SUBJECT_ACCESS_HANDLING =
+  'Before handing this over, read every entry marked for review, and remove any link, code or token that signs someone in or acts for them, and any data about other people. Events and record rows are shown as stored, so the same holds for them.';
 
 /** Where copies of a scope's data live, and for how long: listed, never read (§3.2). */
 export const SUBJECT_ACCESS_STORAGE = [
@@ -98,8 +108,10 @@ export type PackageFileEvent =
   | (PackageEvent & { via: 'record'; review?: 'file-name' })
   | Extract<SubjectFileEvent, { via: 'named' }>;
 
-/** A run whose declared subject is the person, its end event masked as an event is. */
-export type PackageRun = Omit<SubjectRun, 'ended'> & { ended?: PackageEvent };
+/** A run the person is in; on a `subject` entry, its end event masked as an event is. */
+export type PackageRun =
+  | (Omit<Extract<SubjectRun, { via: 'subject' }>, 'ended'> & { ended?: PackageEvent })
+  | Extract<SubjectRun, { via: 'started' }>;
 
 export interface PackageRecords {
   module: string;
@@ -124,6 +136,8 @@ export interface SubjectAccessPackage {
   vertical: { slug: string | null; versionId: string | null };
   generatedAt: string;
   reference: string;
+  /** `SUBJECT_ACCESS_HANDLING`: what the person assembling the package does before handing it over. */
+  handling: typeof SUBJECT_ACCESS_HANDLING;
   events: PackageEvent[];
   records: PackageRecords[];
   fileEvents: PackageFileEvent[];
@@ -316,7 +330,7 @@ export async function assembleSubjectAccess(
     }
   }
   const recordFiles = folded.fileEvents.filter((e): e is Extract<SubjectFileEvent, { via: 'record' }> => e.via === 'record');
-  const runEnds = folded.runs.flatMap((r) => (r.ended ? [r.ended] : []));
+  const runEnds = folded.runs.flatMap((r) => (r.via === 'subject' && r.ended ? [r.ended] : []));
   for (const e of [...folded.events, ...recordFiles, ...runEnds]) {
     if (typeof e.actor === 'string' && e.actor !== subjectId) others.add(e.actor);
     for (const x of filePeopleOf(e.type, e.payload)) if (x.id !== subjectId) others.add(x.id);
@@ -358,7 +372,11 @@ export async function assembleSubjectAccess(
     erased: e.erased,
   });
   const events: PackageEvent[] = folded.events.map(packageEvent);
-  const runs: PackageRun[] = folded.runs.map(({ ended, ...run }) => ({ ...run, ...(ended ? { ended: packageEvent(ended) } : {}) }));
+  const runs: PackageRun[] = folded.runs.map((r) => {
+    if (r.via === 'started') return r;
+    const { ended, ...run } = r;
+    return { ...run, ...(ended ? { ended: packageEvent(ended) } : {}) };
+  });
   const fileEvents: PackageFileEvent[] = folded.fileEvents.map((e) =>
     e.via === 'record' ? { ...packageEvent(e), via: 'record' as const, ...(e.review ? { review: e.review } : {}) } : e,
   );
@@ -383,6 +401,7 @@ export async function assembleSubjectAccess(
     vertical: input.vertical,
     generatedAt: input.generatedAt,
     reference: input.reference,
+    handling: SUBJECT_ACCESS_HANDLING,
     events,
     records,
     fileEvents,
@@ -424,6 +443,44 @@ const escapeHtml = (s: string): string =>
 const cell = (v: unknown): string =>
   v === null || v === undefined ? '<span class="none">—</span>' : escapeHtml(typeof v === 'string' ? v : JSON.stringify(v));
 
+/** The review mark in words, for a controller who works from the page alone. */
+const reviewCell = (review: string | undefined): string =>
+  review === undefined ? '<span class="none">—</span>' : `<strong>review</strong> (${escapeHtml(review)})`;
+
+/** What a run holds and its entry does not show, in words. */
+const RUN_HELD_WORDS: Record<SubjectRunHeld, string> = {
+  'start-input': 'what it was started with',
+  steps: 'what its steps returned or why one failed',
+  progress: 'how far it has got',
+};
+
+/** What a stored request holds and its entry does not show, in words. */
+const REQUEST_HELD_WORDS: Record<SubjectRequestHeld, string> = {
+  html: 'the HTML version of the message',
+  attachments: 'the files it sends',
+  about: 'the record it is about',
+  'return-address': 'where the provider sends you back',
+  'subject-ref': "the app's reference for the connection",
+};
+
+function runRow(r: PackageRun): string {
+  const what = `<td>${cell(`${r.module} / ${r.job}`)}</td>`;
+  const times = `<td>${cell(r.status)}</td><td>${cell(r.startedAt)}</td><td>${cell(r.endedAt)}</td>`;
+  if (r.via === 'started') {
+    return `<tr>${what}<td>you started it; it is about someone or something else, so its own text is not shown</td>` +
+      `<td>${cell(null)}</td>${times}<td>${cell(null)}</td><td>${cell(null)}</td><td>${cell(null)}</td><td>${reviewCell(undefined)}</td></tr>`;
+  }
+  const output = (v: unknown): string => (r.erased ? '<em>erased</em>' : cell(v));
+  const held = (r.notShown ?? []).map((h) => RUN_HELD_WORDS[h]).join('; ');
+  // An erasure empties the run's row, but not an end event that is not keyed to the person.
+  const ended = r.ended
+    ? `<tr><td colspan="10">${r.erased ? "This run's row is erased; its end event is still held: " : 'Its end event: '}${cell(r.ended.payload)}</td></tr>`
+    : '';
+  return `<tr>${what}<td>about you</td><td>${cell(r.instance)}</td>${times}` +
+    `<td>${output(r.result)}</td><td>${output(r.lastError)}</td>` +
+    `<td>${held ? escapeHtml(held) : cell(null)}</td><td>${reviewCell(r.review)}</td></tr>${ended}`;
+}
+
 /**
  * The package as one self-contained HTML page for the person: no script, no external resource. It
  * uses the entity and field names the model declares, because the model declares no display
@@ -448,19 +505,11 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
     .join('');
   const fileRows = pkg.fileEvents
     .map((e) =>
-      e.via === 'record'
+      (e.via === 'record'
         ? `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entity.entityType)}</td>` +
-          `<td>${cell(e.actor.kind)}</td><td>${e.erased ? '<em>erased</em>' : cell(e.payload)}</td></tr>`
+          `<td>${cell(e.actor.kind)}</td><td>${e.erased ? '<em>erased</em>' : cell(e.payload)}</td>`
         : `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entityType)} (a record not matched to you)</td>` +
-          `<td>${cell(`you, as ${e.role}`)}</td><td>${cell(e.file)}</td></tr>`,
-    )
-    .join('');
-  const runRows = pkg.runs
-    .map(
-      (r) =>
-        `<tr><td>${cell(`${r.module} / ${r.job}`)}</td><td>${cell(r.instance)}</td><td>${cell(r.status)}</td>` +
-        `<td>${cell(r.startedAt)}</td><td>${cell(r.endedAt)}</td>` +
-        `<td>${r.erased ? '<em>erased</em>' : cell(r.result ?? r.lastError)}</td></tr>`,
+          `<td>${cell(`you, as ${e.role}`)}</td><td>${cell(e.file)}</td>`) + `<td>${reviewCell(e.review)}</td></tr>`,
     )
     .join('');
   const requestWords: Record<SubjectStoredRequest['content'], string> = {
@@ -476,9 +525,13 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
       const said = r.content === 'shown'
         ? `${cell(r.subject)}<br>${cell(r.text)}${r.linkNotStored ? '<br><em>The link this mail carried is not stored and is not in this copy.</em>' : ''}`
         : `<em>${escapeHtml(requestWords[r.content])}</em>`;
-      return `<tr><td>${cell(r.kind)}</td><td>${cell(r.status)}</td><td>${cell(r.requestedAt)}</td><td>${cell(r.to)}</td><td>${said}</td><td>${cell(r.lastError)}</td></tr>`;
+      const from = r.fromName !== undefined ? `${r.fromName}${r.from !== undefined ? ` <${r.from}>` : ''}` : r.from;
+      const held = (r.notShown ?? []).map((h) => REQUEST_HELD_WORDS[h]).join('; ');
+      return `<tr><td>${cell(r.kind)}</td><td>${cell(r.status)}</td><td>${cell(r.requestedAt)}</td><td>${cell(from)}</td><td>${cell(r.to)}</td>` +
+        `<td>${said}</td><td>${cell(r.lastError)}</td><td>${held ? escapeHtml(held) : cell(null)}</td><td>${reviewCell(r.review)}</td></tr>`;
     })
     .join('');
+  const runRows = pkg.runs.map(runRow).join('');
   const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
@@ -487,9 +540,10 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
 <style>
 body{font:14px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:72rem;padding:0 1rem;color:#1d1d1f}
 table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}th,td{border:1px solid #d2d2d7;padding:.35rem .5rem;text-align:left;vertical-align:top;word-break:break-word}
-th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem}
+th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem}.handling{border:1px solid #d2d2d7;padding:.5rem .75rem}
 </style></head><body>
 <h1>Personal data held about ${escapeHtml(pkg.subjectId)}</h1>
+<p class="handling"><strong>Handling.</strong> ${escapeHtml(pkg.handling)}</p>
 <p>Generated ${escapeHtml(pkg.generatedAt)}. Reference ${escapeHtml(pkg.reference)}.</p>
 <h2>Records</h2>${records || '<p>No records.</p>'}
 <h2>Events</h2>${
@@ -499,17 +553,17 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
   }
 <h2>Files</h2>${
     pkg.fileEvents.length
-      ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th></tr></thead><tbody>${fileRows}</tbody></table>`
+      ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th><th>Review</th></tr></thead><tbody>${fileRows}</tbody></table>`
       : '<p>No file events beyond those above.</p>'
   }${(pkg.notSearched ?? []).map((n) => `<p><strong>Not searched.</strong> ${escapeHtml(n.text)}</p>`).join('')}
 <h2>Runs about you</h2>${
     pkg.runs.length
-      ? `<table><thead><tr><th>What</th><th>Instance</th><th>Status</th><th>Started</th><th>Ended</th><th>Result or error</th></tr></thead><tbody>${runRows}</tbody></table>`
+      ? `<table><thead><tr><th>What</th><th>Your part</th><th>Instance</th><th>Status</th><th>Started</th><th>Ended</th><th>Result</th><th>Error</th><th>Held, not shown</th><th>Review</th></tr></thead><tbody>${runRows}</tbody></table>`
       : '<p>No runs.</p>'
   }
 <h2>Stored requests about you</h2>${
     pkg.requests.length
-      ? `<table><thead><tr><th>What</th><th>Status</th><th>Requested</th><th>To</th><th>Message</th><th>Error</th></tr></thead><tbody>${requestRows}</tbody></table>`
+      ? `<table><thead><tr><th>What</th><th>Status</th><th>Requested</th><th>From</th><th>To</th><th>Message</th><th>Error</th><th>Held, not shown</th><th>Review</th></tr></thead><tbody>${requestRows}</tbody></table>`
       : '<p>No stored requests.</p>'
   }
 <h2>Categories of data</h2><p>${escapeHtml(pkg.categories.entities.map((c) => `${c.entityType}: ${c.fields.join(', ')}`).join('; ') || 'No records.')}</p>

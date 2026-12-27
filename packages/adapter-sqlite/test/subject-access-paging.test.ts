@@ -22,7 +22,7 @@ describe('subject access record paging (#3303)', () => {
         ('2026-01-01', 3, 'someone-else', 'x');
       CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY, type TEXT, occurred_at TEXT, entity_type TEXT, entity_id TEXT,
         pii_class TEXT, subject_id TEXT, payload TEXT);
-      CREATE TABLE _substrat_job_runs (id TEXT PRIMARY KEY, subject_id TEXT, started_at TEXT);
+      CREATE TABLE _substrat_job_runs (id TEXT PRIMARY KEY, subject_id TEXT, started_by TEXT, started_at TEXT);
       CREATE TABLE _substrat_platform_requests (id TEXT PRIMARY KEY, kind TEXT, payload TEXT, status TEXT, attempts INTEGER,
         last_error TEXT, requested_at TEXT, settled_at TEXT);`);
     const entity: EntityErasure = {

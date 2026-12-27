@@ -1,7 +1,7 @@
 /**
  * The second guard on a stored request's text in a person's access package (`withholdLinks`): every web
- * address replaced, with a scheme in any letter case or without one when a path or a query follows, in
- * time linear in what is stored.
+ * address replaced, with any scheme in any letter case, or without one when a path, a query or a fragment
+ * follows its host (with or without a port), in time linear in what is stored.
  */
 import { describe, expect, it } from 'vitest';
 import { LINK_WITHHELD, withholdLinks } from '../src/subject-requests.js';
@@ -14,27 +14,47 @@ describe('withholdLinks', () => {
     ['open app.example.test?token=abc, then', `open ${LINK_WITHHELD}, then`],
     ['(see https://a.example.test/b)', `(see ${LINK_WITHHELD})`],
     ['<a href="https://a.example.test/b">here</a>', `<a href="${LINK_WITHHELD}">here</a>`],
-    ['word.https://a.example.test/b', `word.${LINK_WITHHELD}`],
+    // A scheme may hold dots, so the word before it goes with it.
+    ['word.https://a.example.test/b', LINK_WITHHELD],
+    // A host with a port and no scheme, a fragment, and an app's own scheme.
+    ['go to app.example.test:8443/x?t=1 now', `go to ${LINK_WITHHELD} now`],
+    ['open app.example.test#token=abc', `open ${LINK_WITHHELD}`],
+    ['tap myapp://login?t=1 to continue', `tap ${LINK_WITHHELD} to continue`],
+    ['tap My-App+2.x://login?t=1', `tap ${LINK_WITHHELD}`],
+    // A quote or a backtick inside an address does not end it; one closing it at its very end is given back.
+    ["https://x.test/a?n='abc&t=SECRET", LINK_WITHHELD],
+    ['https://x.test/a?n=`abc&t=SECRET`', `${LINK_WITHHELD}\``],
+    ["see 'https://x.test/a?t=1'.", `see '${LINK_WITHHELD}'.`],
   ])('replaces the address in %j', (input, expected) => {
     expect(withholdLinks(input)).toBe(expected);
   });
 
   it.each([
     'Your order example.test is ready.',
+    'Is it example.test? Yes.',
     'Version 1.2/3 of the plan',
     'Order 1234, total 12.50 / month',
     'mail eve@example.test',
+    'at 10:30 on a.b:1',
   ])('leaves %j as it is', (input) => {
     expect(withholdLinks(input)).toBe(input);
   });
 
   it('takes time linear in the text, whatever it repeats', () => {
-    // Shapes a backtracking pattern stalls on: long host runs with no path, and many near-schemes.
-    for (const unit of ['a.', 'http:/', 'www.x', 'a-']) {
-      const text = unit.repeat(200_000);
+    // Shapes a backtracking pattern, or a scan that is thrown away, stalls on. Doubling the text must
+    // not much more than double the time: a quadratic scan would quadruple it. Wall time on a loaded
+    // runner is noisy, so the bound is a wide ratio of two runs, not a number of milliseconds.
+    const time = (text: string): number => {
       const started = performance.now();
       withholdLinks(text);
-      expect(performance.now() - started).toBeLessThan(500);
+      return performance.now() - started;
+    };
+    for (const unit of ['a.', 'http:/', 'www.x', 'a-', 'http://)', 'a://', 'a.b:1', '1/', 'a.bc? ', "x.test/'"]) {
+      const n = 100_000;
+      time(unit.repeat(n)); // warm
+      const once = Math.max(time(unit.repeat(n)), 1);
+      const twice = time(unit.repeat(2 * n));
+      expect(twice / once, unit).toBeLessThan(6);
     }
   });
 });

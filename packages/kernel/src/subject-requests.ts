@@ -15,7 +15,8 @@
  * - a mail that holds an HTML message and no text: `html-only`, not shown;
  * - otherwise the subject line and the text, every web address in them replaced (`withholdLinks`).
  *
- * The HTML part is never shown. The sender's display name and the stored error go through the same
+ * The HTML part is never shown; what the row holds and the entry does not show is named without
+ * content (`notShown`). The sender's display name and the stored error go through the same
  * replacement. A `connect-link-send` row holds only the app's own words: the platform appends the link
  * when it sends and never stores it, which the entry says.
  *
@@ -26,6 +27,7 @@ import {
   SEND_EMAIL_KIND,
   connectLinkSendRequest,
   sendEmailRequest,
+  type SubjectRequestHeld,
   type SubjectScan,
   type SubjectStoredRequest,
 } from '@substrat-run/contracts';
@@ -39,25 +41,25 @@ export const LINK_WITHHELD = '[link withheld]';
 const isHostChar = (c: number): boolean =>
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 /* - */ || c === 46; /* . */
 
-/** Where a URL ends: whitespace, or a character that closes it in text or markup. */
-const endsUrl = (c: number): boolean =>
-  c <= 32 || c === 34 /* " */ || c === 39 /* ' */ || c === 60 /* < */ || c === 62 /* > */ || c === 96; /* ` */
+/** A character a scheme name may hold (RFC 3986: a letter, then letters, digits, `+`, `-`, `.`). */
+const isSchemeChar = (c: number): boolean => isHostChar(c) || c === 43; /* + */
+const isLetter = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isDigit = (c: number): boolean => c >= 48 && c <= 57;
 
-/** Punctuation a sentence puts after a URL, given back to the text. */
-const TRAILING = '.,;:!?)]}';
+/** The longest scheme name looked back over, so a long word before `://` costs a bounded look. */
+const SCHEME_MAX = 32;
+/** The most digits a port has. */
+const PORT_MAX = 5;
 
-/** Whether `s` has `prefix` at `at`, in any letter case. */
-function startsWithCi(s: string, at: number, prefix: string): boolean {
-  if (at + prefix.length > s.length) return false;
-  for (let k = 0; k < prefix.length; k++) {
-    const a = s.charCodeAt(at + k);
-    const lower = a >= 65 && a <= 90 ? a + 32 : a;
-    if (lower !== prefix.charCodeAt(k)) return false;
-  }
-  return true;
-}
+/**
+ * Where an address ends: whitespace, `"`, `<` or `>`, none of which an address holds unencoded. A `'` or
+ * a `` ` `` is legal inside one (`?n='abc&t=…`), so it does not end it: an address runs on past it, and
+ * over-withholding is the safe side.
+ */
+const endsUrl = (c: number): boolean => c <= 32 || c === 34 /* " */ || c === 60 /* < */ || c === 62; /* > */
 
-const schemeAt = (s: string, at: number): boolean => startsWithCi(s, at, 'https://') || startsWithCi(s, at, 'http://');
+/** Punctuation and closing quotes a sentence puts after an address, given back to the text from its very end. */
+const TRAILING = ".,;:!?)]}'`";
 
 /** A host name: dot-separated non-empty labels, the last one letters, at least two. */
 function looksLikeHost(token: string): boolean {
@@ -66,7 +68,7 @@ function looksLikeHost(token: string): boolean {
   return /^[A-Za-z]{2,}$/.test(labels[labels.length - 1]!);
 }
 
-/** The end of a URL begun at `from`, its trailing sentence punctuation left out. */
+/** The end of an address begun at `from`, its trailing sentence punctuation left out. */
 function urlEnd(s: string, from: number): number {
   let j = from;
   while (j < s.length && !endsUrl(s.charCodeAt(j))) j++;
@@ -74,48 +76,73 @@ function urlEnd(s: string, from: number): number {
   return j;
 }
 
+/** Whether a path, a query or a fragment begins at `at`: what makes a host with no scheme an address. */
+const pathAt = (s: string, at: number): boolean => s[at] === '/' || s[at] === '?' || s[at] === '#';
+
 /**
- * `text` with every web address replaced by `[link withheld]`: one with a scheme (`http`, `https`, in any
- * letter case), and one written without a scheme when a path or a query follows its host
- * (`www.example.test/x?t=1`). One pass over the text, each character looked at a bounded number of
- * times, and no backtracking pattern (the only pattern checks one host label), so the time is linear
- * in what is stored.
+ * `text` with every web address replaced by `[link withheld]`:
+ *
+ * - one with a scheme, any scheme (`https://`, `HTTP://`, an app's own `myapp://login?t=1`): wherever
+ *   `://` stands, the scheme letters before it (at most `SCHEME_MAX`) and everything after it;
+ * - one written without a scheme when a path, a query or a fragment follows its host, with or without a
+ *   port (`www.example.test/x?t=1`, `app.example.test:8443/x`, `app.example.test#token=abc`).
+ *
+ * An address ends at whitespace, `"`, `<` or `>`, and gives back only the punctuation and closing quotes
+ * at its very end. One pass over the text: each character is looked at a bounded number of times (a
+ * host run once, a scheme's letters at most `SCHEME_MAX` more, a port's digits at most `PORT_MAX`), and
+ * no backtracking pattern (the only pattern checks one host label), so the time is linear in what is
+ * stored.
  *
  * The second guard, never the rule: a mail that carries a sign-in link or code is withheld whole by the
  * mark its sender set, and a bare code with no address in an unmarked mail is the controller's to judge
  * (the entry's `review`).
  */
 export function withholdLinks(text: string): string {
-  let out = '';
+  // What is not withheld is the text itself: `plain` is where the stretch copied as it is began, and it
+  // is written out only when an address ends it, so nothing already written is taken back.
+  const parts: string[] = [];
+  let plain = 0;
+  const withhold = (from: number, to: number): void => {
+    parts.push(text.slice(plain, from), LINK_WITHHELD);
+    plain = to;
+  };
   let i = 0;
   const n = text.length;
   while (i < n) {
-    if (schemeAt(text, i)) {
-      const end = urlEnd(text, i);
-      if (end > i) {
-        out += LINK_WITHHELD;
+    if (text.startsWith('://', i)) {
+      // The scheme's letters, at most SCHEME_MAX, in the stretch not yet withheld; it starts with a letter.
+      let k = i;
+      while (k > plain && i - k < SCHEME_MAX && isSchemeChar(text.charCodeAt(k - 1))) k--;
+      while (k < i && !isLetter(text.charCodeAt(k))) k++;
+      const end = Math.max(urlEnd(text, i), i + 3);
+      withhold(k, end);
+      i = end;
+      continue;
+    }
+    if (isHostChar(text.charCodeAt(i))) {
+      let j = i;
+      while (j < n && isHostChar(text.charCodeAt(j))) j++;
+      let after = j;
+      if (text[j] === ':' && !text.startsWith('://', j)) {
+        let d = j + 1;
+        while (d < n && d - j - 1 < PORT_MAX && isDigit(text.charCodeAt(d))) d++;
+        if (d > j + 1) after = d;
+      }
+      // The host is judged first, so the scan to the address's end runs only when it is consumed, bar the
+      // case where all it found was a sentence's punctuation ("example.test? Yes"), which is not an address.
+      const end = pathAt(text, after) && looksLikeHost(text.slice(i, j)) ? urlEnd(text, after) : after;
+      if (end > after) {
+        withhold(i, end);
         i = end;
         continue;
       }
-    }
-    if (isHostChar(text.charCodeAt(i))) {
-      // A run of host characters, stopping where a scheme begins so it is not swallowed as a host.
-      let j = i;
-      while (j < n && isHostChar(text.charCodeAt(j)) && !(j > i && schemeAt(text, j))) j++;
-      const next = j < n ? text[j] : '';
-      if ((next === '/' || next === '?') && looksLikeHost(text.slice(i, j))) {
-        out += LINK_WITHHELD;
-        i = urlEnd(text, j);
-        continue;
-      }
-      out += text.slice(i, j);
       i = j;
       continue;
     }
-    out += text[i];
     i++;
   }
-  return out;
+  parts.push(text.slice(plain));
+  return parts.join('');
 }
 
 const REQUEST_KINDS = [SEND_EMAIL_KIND, CONNECT_LINK_SEND_KIND] as const;
@@ -135,12 +162,33 @@ interface RequestRow {
   payload: string | null;
 }
 
+/** What a parsed payload holds that no entry shows, named without content. */
+function heldOf(payload: Record<string, unknown>): SubjectRequestHeld[] {
+  const held: SubjectRequestHeld[] = [];
+  if (text(payload['html']) !== undefined) held.push('html');
+  if (Array.isArray(payload['attachments']) && payload['attachments'].length > 0) held.push('attachments');
+  if (payload['about'] !== undefined) held.push('about');
+  if (payload['returnUrl'] !== undefined) held.push('return-address');
+  if (payload['subjectRef'] !== undefined) held.push('subject-ref');
+  return held;
+}
+
 /**
  * The entry for a row of one of the two kinds, or null when it is not about the subject. A payload that
  * parses names its subject in `subjectId`; one that does not is the subject's when its text holds their
  * id, which is how erasure finds a row, and is then said to be held and unreadable.
+ *
+ * Every entry that shows free text (an address, a display name, the message or an error) is marked
+ * `review`; one that shows none is not.
  */
 function requestOf(row: RequestRow, subjectId: string): SubjectStoredRequest | null {
+  const entry = contentOf(row, subjectId);
+  if (entry === null) return null;
+  const free = entry.to ?? entry.from ?? entry.fromName ?? entry.subject ?? entry.text ?? entry.lastError;
+  return free === undefined || free === null ? entry : { ...entry, review: 'message' };
+}
+
+function contentOf(row: RequestRow, subjectId: string): SubjectStoredRequest | null {
   const raw = row.payload ?? '';
   const base = {
     id: row.id,
@@ -160,11 +208,12 @@ function requestOf(row: RequestRow, subjectId: string): SubjectStoredRequest | n
   }
   if (!isRecord(payload)) return raw.includes(subjectId) ? { ...base, content: 'unreadable' } : null;
   if (payload['subjectId'] !== subjectId) return null;
+  const held = heldOf(payload);
   const envelope = {
     ...(text(payload['to']) !== undefined ? { to: text(payload['to'])! } : {}),
     ...(text(payload['from']) !== undefined ? { from: text(payload['from'])! } : {}),
     ...(text(payload['fromName']) !== undefined ? { fromName: withholdLinks(text(payload['fromName'])!) } : {}),
-    review: 'message' as const,
+    ...(held.length ? { notShown: held } : {}),
   };
   if (payload[CLEARED_EMAIL_MARKER] !== undefined) return { ...base, ...envelope, content: 'cleared' };
   if (row.kind === SEND_EMAIL_KIND) {

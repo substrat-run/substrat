@@ -65,10 +65,11 @@ describe("the subject access read's walk over the scope's stored requests", () =
     const wrongShape = w.plant('send-email', JSON.stringify({ to: 'eve@example.test', subject: 7, text: 'x', html: 'x', subjectId: eve }));
     const htmlOnly = w.plant('send-email', JSON.stringify({ to: 'eve@example.test', subject: 'Hi', html: '<p>https://a.example.test</p>', subjectId: eve }));
     const requests = (await w.walk(eve)).flatMap((p) => p.requests ?? []);
-    expect(requests.map((r) => [r.id, r.content])).toEqual([
-      [broken, 'unreadable'],
-      [wrongShape, 'unreadable'],
-      [htmlOnly, 'html-only'],
+    // An unreadable row shows no free text, so it is not marked; the HTML-only mail shows its address and names its HTML.
+    expect(requests.map((r) => [r.id, r.content, r.review ?? null, r.notShown ?? null])).toEqual([
+      [broken, 'unreadable', null, null],
+      [wrongShape, 'unreadable', null, null],
+      [htmlOnly, 'html-only', 'message', ['html']],
     ]);
     // Nothing of an unreadable row, and no HTML, reaches the page.
     expect(requests[0]).not.toHaveProperty('to');
