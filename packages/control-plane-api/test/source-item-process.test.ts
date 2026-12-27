@@ -97,6 +97,12 @@ describe('relaySourceItemProcess (#4315, §4.11)', () => {
     expect(w.settled).toEqual([{ scopeId: SCOPE, readId: 'R1', outcome: 'issued', size: 2048 }]);
   });
 
+  it('runs the task through a connection in error, whose last use failed', async () => {
+    const w = world({ conn: { status: 'error' } });
+    expect(await w.run()).toEqual({ landed: 1 });
+    expect(w.runs).toHaveLength(1);
+  });
+
   it('lands nothing when the item the connector read lies outside the folder, and answers it as gone', async () => {
     const w = world({ answer: { ok: true, resolved: { ...resolved, path: 'other/report.pdf' }, land: [landing] } });
     expect(await reasonOf(w.run())).toBe('source_item_gone');
@@ -107,7 +113,8 @@ describe('relaySourceItemProcess (#4315, §4.11)', () => {
   it.each([
     ['a browser proof', { redeemed: { audience: 'browser' as const } }, 'extract-text', 'source_read_refused', false],
     ['a task the connector does not declare', {}, 'thumbnail', 'source_presign_unsupported', false],
-    ['an inactive connection', { conn: { status: 'revoked' as Connection['status'] } }, 'extract-text', 'source_disconnected', false],
+    ['a withdrawn connection', { conn: { status: 'revoked' as Connection['status'] } }, 'extract-text', 'source_disconnected', false],
+    ['a connection whose grant lapsed', { conn: { status: 'expired' as Connection['status'] } }, 'extract-text', 'source_disconnected', false],
     ["the connector's refusal", { answer: { ok: false as const, refused: 'credential' as const } }, 'extract-text', 'source_credential_refused', true],
     ['a call that did not complete', { answer: 'failed' as const }, 'extract-text', 'source_unreachable', true],
   ])('refuses %s, settling the row with its reason', async (_, over, task, reason, asked) => {

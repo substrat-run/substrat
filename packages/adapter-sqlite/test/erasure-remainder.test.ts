@@ -1,0 +1,202 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  dataSubjectId,
+  defineEntities,
+  KEPT_TEXT_RULE,
+  manifestEntities,
+  moduleManifest,
+  platformActorId,
+  principalId,
+  scopeId,
+  tenantId,
+  z,
+} from '@substrat-run/contracts';
+import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox, type ModuleRegistration } from '@substrat-run/kernel';
+import { SqliteScopeHost } from '../src/index.js';
+
+/**
+ * What an erasure leaves in the scope, on its receipt (`remaining`, `remainingNotes`): the files on
+ * the records it reached, the files uploaded under the person's id elsewhere, and the free-text
+ * columns a blank keeps. Counted on a real SQLite before the erasure writes, and never a reason for
+ * the erasure or its receipt to fail.
+ */
+const EXTRA = ['x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9'];
+const nullableText = z.string().nullable();
+const cardFields = z.object({
+  id: z.string(),
+  owner: nullableText,
+  nickname: nullableText,
+  notes: nullableText,
+  status: z.string(),
+  list_id: nullableText,
+  created_at: z.string(),
+  ...Object.fromEntries(EXTRA.map((x) => [x, nullableText])),
+});
+// Kept text is every column that is not declared as a number, a boolean, a date or a time and is not
+// named as an id, a time or an actor: `blobby`, `untyped`, `meta` and `kind` (ENUM, not a number) are kept;
+// `amount`, `price`, `due`, `big`, `seen`, `list_id` and `created_at` are not. `"free text"` is kept and counted, never named.
+const CARD_DDL = `CREATE TABLE rm_cards (id TEXT PRIMARY KEY, owner TEXT, nickname TEXT, notes TEXT, status TEXT NOT NULL,
+  blobby BLOB, untyped, meta JSON, kind ENUM, amount INTEGER, big UNSIGNED BIG INT, seen TIMESTAMP, price REAL, due DATE, list_id TEXT, created_at TEXT NOT NULL,
+  "free text" TEXT, ${EXTRA.map((x) => `${x} TEXT`).join(', ')});`;
+const STASH_DDL = 'CREATE TABLE rm_stash (id TEXT PRIMARY KEY, owner TEXT, memo TEXT);';
+const RATING_DDL = 'CREATE TABLE rm_ratings (id TEXT PRIMARY KEY, comment TEXT);';
+const PAIR_DDL = 'CREATE TABLE rm_pairs (a TEXT NOT NULL, b TEXT NOT NULL, owner TEXT, memo TEXT, PRIMARY KEY (a, b));';
+// Its declared key names a column the table does not have, so the file count over it fails.
+const GHOST_DDL = 'CREATE TABLE rm_ghosts (id TEXT PRIMARY KEY, owner TEXT, memo TEXT);';
+
+type Variant = 'plain' | 'pair' | 'ghost';
+
+const remainderMod = (variant: Variant): ModuleRegistration => ({
+  manifest: moduleManifest.parse({
+    id: '@test/remainder',
+    version: '1.0.0',
+    kernelContract: '^0.0.1',
+    permissions: [],
+    events: { emits: [], consumes: [] },
+    migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+    entitlementKey: 'remainder',
+    ...manifestEntities(defineEntities({
+      card: { table: 'rm_cards', fields: cardFields, erasable: ['nickname'], erasure: { subjects: ['owner'] } },
+      stash: {
+        table: 'rm_stash',
+        fields: z.object({ id: z.string(), owner: nullableText, memo: nullableText }),
+        erasable: ['memo'],
+        erasure: { subjects: ['owner'], mode: 'delete' as const },
+      },
+      rating: {
+        table: 'rm_ratings',
+        fields: z.object({ id: z.string(), comment: nullableText }),
+        erasable: ['comment'],
+        erasure: { mode: 'custom' as const },
+      },
+      ...(variant === 'pair'
+        ? {
+          pair: {
+            table: 'rm_pairs',
+            fields: z.object({ a: z.string(), b: z.string(), owner: nullableText, memo: nullableText }),
+            primaryKey: ['a', 'b'],
+            erasable: ['memo'],
+            erasure: { subjects: ['owner'], mode: 'delete' as const },
+          },
+        }
+        : {}),
+      ...(variant === 'ghost'
+        ? {
+          ghost: {
+            table: 'rm_ghosts',
+            fields: z.object({ ghost_key: z.string(), owner: nullableText, memo: nullableText }),
+            primaryKey: ['ghost_key'],
+            erasable: ['memo'],
+            erasure: { subjects: ['owner'] },
+          },
+        }
+        : {}),
+    }), {}),
+  }),
+  migrations: [{
+    version: '0001-init',
+    sql: [CARD_DDL, STASH_DDL, RATING_DDL, ...(variant === 'pair' ? [PAIR_DDL] : []), ...(variant === 'ghost' ? [GHOST_DDL] : [])].join(' '),
+  }],
+  // The custom entity's hook: it is what reaches `rating`, which the count names as not counted.
+  onSubjectErased: () => undefined,
+});
+
+const world = async (variant: Variant) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-remainder-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  host.registerModule(remainderMod(variant));
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const staff = platformActorId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: `rm-${t.toLowerCase()}`, name: 'Remainder' });
+  await host.admin.grantEntitlement(staff, t, 'remainder');
+  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'remainder' });
+  await host.admin.activateScope(staff, t, s);
+  await host.getScope(principalId.parse(ulid()), t, s);
+  const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown } } } }).runtime(t, s).db;
+  const who = dataSubjectId.parse(ulid());
+  const other = ulid();
+  const card = db.prepare(`INSERT INTO rm_cards (id, owner, nickname, notes, status, created_at) VALUES (?, ?, 'Nick', 'free text', 'open', '2026-01-01')`);
+  card.run('c1', who);
+  card.run('c2', other);
+  db.prepare(`INSERT INTO rm_stash (id, owner, memo) VALUES ('st1', ?, 'm')`).run(who);
+  const file = db.prepare(`INSERT INTO _substrat_attachments (id, entity_type, entity_id, filename, content_type, size, sha256, visibility, created_by, created_at)
+    VALUES (?, ?, ?, 'f.txt', 'text/plain', 1, 'x', 'private', ?, '2026-01-01')`);
+  file.run(ulid(), 'card', 'c1', who); // theirs, on their record
+  file.run(ulid(), 'card', 'c1', other); // someone else's, on their record
+  file.run(ulid(), 'card', 'c2', who); // theirs, on someone else's record
+  // Someone else's, on a record the erasure DELETES: counted only if the count reads before the delete.
+  file.run(ulid(), 'stash', 'st1', other);
+  if (variant === 'pair') {
+    db.prepare(`INSERT INTO rm_pairs (a, b, owner, memo) VALUES ('p', 'q', ?, 'm')`).run(who);
+    file.run(ulid(), 'pair', 'p', who);
+  }
+  if (variant === 'ghost') {
+    db.prepare(`INSERT INTO rm_ghosts (id, owner, memo) VALUES ('g1', ?, 'm')`).run(who);
+    file.run(ulid(), 'ghost', 'g1', who);
+  }
+  const close = async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return {
+    shred: () => host.admin.shredSubject(staff, t, s, who),
+    adminRows: async () => (await host.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'shredSubject' })).map((e) => e.after),
+    close,
+  };
+};
+
+describe('an erasure receipt says what stays in the scope', () => {
+  const opened: (() => Promise<void>)[] = [];
+  afterAll(async () => {
+    for (const close of opened) await close();
+  });
+
+  it('counts the files on reached records before it writes, the uploads elsewhere once, and names the kept text columns', async () => {
+    const w = await world('plain');
+    opened.push(w.close);
+    const receipt = await w.shred();
+    expect(receipt.remaining).toEqual({
+      attachmentsOnReached: [
+        { module: '@test/remainder', entityType: 'card', mode: 'blank', files: 2 },
+        { module: '@test/remainder', entityType: 'stash', mode: 'delete', files: 1 },
+      ],
+      notCounted: [{ module: '@test/remainder', entityType: 'rating', mode: 'custom' }],
+      uploaded: { total: 2, outsideReached: 1 },
+      keptText: [{ module: '@test/remainder', entityType: 'card', columns: ['notes', 'status', 'blobby', 'untyped', 'meta', 'kind', ...EXTRA.slice(0, 4)], more: 6 }],
+    });
+    expect(receipt.remainingNotes).toEqual([
+      "2 files on the person's card records were kept.",
+      "1 file on the person's stash records, which the erasure deleted, was kept.",
+      "2 files uploaded under the person's id are kept in the scope, 1 of them on records not counted above.",
+      "Text kept on the person's card records: notes, status, blobby, untyped, meta, kind, x1, x2, x3, x4 and 6 more.",
+      KEPT_TEXT_RULE,
+      'Files and text on rating records were not counted: the app erases that record type in its own way.',
+    ]);
+    expect(await w.adminRows()).toEqual([expect.objectContaining({ remaining: receipt.remaining, remainingNotes: receipt.remainingNotes })]);
+  });
+
+  it('says a count was not made, never zero, for an entity with no single-column key', async () => {
+    const w = await world('pair');
+    opened.push(w.close);
+    const receipt = await w.shred();
+    expect(receipt.remaining?.attachmentsOnReached).toContainEqual({ module: '@test/remainder', entityType: 'pair', mode: 'delete', files: null });
+    expect(receipt.remaining?.uploaded).toEqual({ total: 3, outsideReached: null });
+    expect(receipt.remainingNotes).toContain(
+      "Files on the person's pair records, which the erasure deleted, were not counted: that record has no single-column key a file can name.",
+    );
+  });
+
+  it('erases, writes its receipt and its admin row, and says not counted, when a read of the count fails', async () => {
+    const w = await world('ghost');
+    opened.push(w.close);
+    const receipt = await w.shred();
+    expect(receipt.remaining).toBeUndefined();
+    expect(receipt.remainingNotes).toEqual([expect.stringMatching(/^Files and kept text were not counted/)]);
+    expect(receipt.verticalRows).toContainEqual({ module: '@test/remainder', entityType: 'ghost', mode: 'blank', rows: 1 });
+    expect(await w.adminRows()).toEqual([expect.objectContaining({ remainingNotes: receipt.remainingNotes, keyDestroyed: receipt.keyDestroyed })]);
+  });
+});

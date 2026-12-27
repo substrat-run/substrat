@@ -34,6 +34,8 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type {
   DirectoryBackup,
   DirectoryCopyByReference,
+  DirectoryCopyReferenceSummary,
+  DirectoryCopyTableSize,
   DirectoryDump,
   ScopeBackup,
   ScopeDump,
@@ -121,8 +123,9 @@ export interface ScopeBackupStore {
    * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).
    * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
    * even a copy that never finished goes then. Without it the copy is kept while its scope lives.
+   * `erasureEpoch`: the scope's erasure epoch, read before the copy's first page and kept in its manifest.
    */
-  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string }): ScopeBackupWriter;
+  begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string; erasureEpoch?: number }): ScopeBackupWriter;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */
@@ -220,6 +223,11 @@ export interface DirectoryBackupStore {
    * fails the restore there, before the restore commits. Null when no such copy is held.
    */
   pages?(input: { capturedAt: string }): Promise<AsyncIterable<ScopeDumpTable[]> | null>;
+  /**
+   * One copy's size per table, as its writer counted them, read from its manifest alone. Null when no such copy
+   * is held or it carries none (written before sizes were kept).
+   */
+  tableSizes?(input: { capturedAt: string }): Promise<DirectoryCopyTableSize[] | null>;
   /** Drop one copy, its pages included — how the retention window is enforced. Missing is not an error. */
   delete(input: { capturedAt: string }): Promise<void>;
   /**
@@ -251,12 +259,19 @@ export interface DirectoryCopyPause extends DirectoryCopyStage {
   next: string;
   /** The tables the pages written so far hold. */
   tables: string[];
+  /** #3389: each table read by reference with its rows at the copy's instant, and the rows the pages so far hold of it. */
+  reference?: { table: string; kind: 'append-only' | 'log'; expected: number; read: number }[];
 }
 
 /** The pages of one copy written so far (#3422): its stage and each page's size, in order. */
 export interface DirectoryCopyStage {
   stageId: string;
   sizes: number[];
+  /**
+   * Each table's rows and stored bytes in the pages written so far, so a resumed copy goes on counting. Absent
+   * from a pause written before sizes were kept: such a copy is stored without sizes, never with a part of them.
+   */
+  tableSizes?: DirectoryCopyTableSize[];
 }
 
 /** One directory copy being written (#2868). */
@@ -266,7 +281,7 @@ export interface DirectoryBackupWriter {
   /** Drop every page written; the copy was not finished. */
   discard(): Promise<void>;
   /** Finish the copy of `entries` pages and `tables` tables, and return its metadata. */
-  commit(input: { entries: number; tables: number }): Promise<DirectoryBackup>;
+  commit(input: { entries: number; tables: number; reference?: DirectoryCopyReferenceSummary }): Promise<DirectoryBackup>;
   /** The pages written so far, what `begin` takes back to resume this copy in a later pass (#3422). */
   stage(): DirectoryCopyStage;
 }

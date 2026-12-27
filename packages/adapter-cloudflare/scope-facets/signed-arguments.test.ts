@@ -179,6 +179,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/export-page': () => none.exportScopePageLocal(s, null),
       '/internal/export-changes': () => none.exportScopeChangesLocal(s, 'c1', 1),
       '/internal/stage': () => none.stageScopePageLocal(s, 'stage-1', 0, []),
+      '/internal/owe-erasures': () => none.stageOwedErasuresLocal(s, '01JG0000000000000000000000', ['person-a']),
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),
@@ -224,6 +225,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/operation-series': () => none.operationSeriesLocal(s, {} as never),
       '/internal/query': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
       '/internal/staff-read/:name': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
+      '/internal/read-subject': () => none.readSubjectLocal(s, 'sub-1'),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.

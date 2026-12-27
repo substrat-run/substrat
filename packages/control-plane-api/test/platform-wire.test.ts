@@ -379,6 +379,7 @@ describe('every call a client makes, resolved for a scope', () => {
     undrainedEvents: [S, 5],
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],
+    pruneDrainedEventsCompared: [S, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
     sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
@@ -390,7 +391,7 @@ describe('every call a client makes, resolved for a scope', () => {
   /** The methods that send nothing of their own: each is reached through the ones above. */
   const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
     'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
-    'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer'];
+    'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer', 'owedErasureFields'];
 
   it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {
     const methods = Object.getOwnPropertyNames(VerticalClient.prototype).filter((name) => name !== 'constructor' && !HELPERS.includes(name));

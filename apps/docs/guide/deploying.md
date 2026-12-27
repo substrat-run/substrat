@@ -625,6 +625,11 @@ It is taken only from a person signed in to the CLI or the dashboard. A push tok
 or a deploy from CI is refused, so such a deploy goes red and prints the command a person runs. The
 installs named are recorded with the acknowledgements.
 
+A listed app's installs get no copy at a release, and neither do those on an earlier major. A release
+of either that changes the database is refused until a person acknowledges how many installs, in how
+many teams, go without a copy (`--no-copy <installs>:<teams>`). The refusal gives counts only and names
+no team, and it asks again if either count has grown.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must
@@ -890,11 +895,16 @@ if (!res.ok) throw new Error(`the file was not read: ${res.status} ${res.headers
 | **Reads at once** | A running read counts at its `maxBytes` until it ends, so with 2 GiB at most five run together |
 | **`Content-Length`** | Kept when the host sends the body unencoded, which the platform asks for. A body that ends short of it fails the read |
 
-Two things to know before you build an import on it:
+Three things to know before you build an import on it:
 
 - **Read from your app's worker, not from a job or a schedule.** Those run inside a Durable Object, whose
   requests the platform's exit does not see. The line's address resolves nowhere else, so such a read
   fails and nothing is sent.
+- **A slow source is cut off, and you are told.** The ten minutes are for the whole read, so a file of
+  2 GiB needs a source that sends it at a steady few megabytes a second. A source that has not answered
+  by then gives your worker a `504`; one that is still sending when the time is up ends your body stream
+  with an error, never a clean end, so a file cut short is not taken for a whole one. A host that says
+  the file is larger than your `maxBytes` is a `413` before a byte is read.
 - **Use the line, not `fetch(url)`.** A plain `fetch` to a host you declare is an ordinary declared
   request: none of the limits above apply. It also puts the address, with any signature in it, in your
   app's traces. Never log the address or store it. The platform's own errors name the host alone.

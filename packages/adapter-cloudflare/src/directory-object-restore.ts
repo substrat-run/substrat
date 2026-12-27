@@ -51,7 +51,7 @@ const CROSSINGS = '_substrat_directory_crossings';
 const OBJECT_OWN: ReadonlySet<string> = new Set([
   '_substrat_directory_self', '_substrat_directory_bookmarks', '_substrat_directory_schema',
   '_substrat_directory_outbox', '_substrat_directory_capture', '_substrat_directory_archive', '_substrat_directory_prune_cursor',
-  'directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_releases', 'directory_mirror_owed', 'directory_mirror_owed_seq',
+  'directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_removed', 'directory_mirror_releases', 'directory_mirror_owed', 'directory_mirror_owed_seq',
 ]);
 
 /**
@@ -164,6 +164,11 @@ function valueOf(cell: unknown): SqlStorageValue {
 /**
  * Load an export into the object, in the caller's one transaction. `placed` is every table placed in a
  * tenant's object. Every refusal throws before the first write, or rolls the caller's transaction back.
+ *
+ * #37: this per-tenant load keeps the subject-key tombstones across it. The scopes' erasure epochs, the owed
+ * erasures, the erasures owed to dependents and the admin-archive key tombstones are decided by the directory,
+ * whose whole restore holds them all (`reapplyKeyTombstones`); this load holds them too before any of these
+ * families moves to the object.
  */
 export function loadTenantExport(
   sql: SqlStorage,

@@ -4,8 +4,9 @@ export {
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
   servingCeilingOf,
+  wholeCopySinceArchive,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export type { ControlPlaneApi, ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
 export {
   SERVING_CEILING_USD_DEFAULT,
   SERVING_CEILING_WARN_SHARE,
@@ -75,7 +76,29 @@ export {
   connectCredentialDrainHandler,
   connectCredentialExpiry,
 } from './connect-credential.js';
-export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
+export type {
+  ConnectCredentialAnswer,
+  ConnectCredentialDeps,
+  ConnectCredentialFirstUploadQuestion,
+  ConnectCredentialStored,
+  ConnectCredentialUploadQuestion,
+} from './connect-credential.js';
+export {
+  CONNECT_CREDENTIAL_ACTION_FIELD,
+  CONNECT_CREDENTIAL_BOUND_FIELD,
+  CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_WITHDRAW_UPLOAD,
+} from './connect-credential.js';
+export {
+  adoptSourceUploadPending,
+  withdrawSourceUploadPending,
+  writeSourceUploadPending,
+  type SourceUploadAdoption,
+  type SourceUploadWithdrawal,
+} from './source-upload-pending.js';
+export { GENERATION_UNREADABLE, raiseCredentialGeneration } from './credential-generation.js';
+// #4315: a person's upload choice for a scope's bound folder, asked for by writing, made on the platform's page.
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {
@@ -212,6 +235,40 @@ export type { PreviewAuthDeps, WirePreviewAuthInput } from './preview-auth.js';
 export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from './scope-deployment.js';
 // #2995: a parent's children, reaped before it by every path that reaps it.
 export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
+// A platform request pending long past what its kind waits for: filed once per scope and kind.
+export {
+  fileStaleIntents,
+  shownIntentKind,
+  staleIntentAfterMs,
+  staleIntentOperation,
+  STALE_INTENT_AFTER_MS,
+  STALE_INTENT_AFTER_MS_BY_KIND,
+  STALE_INTENT_KIND_CHARS,
+  STALE_INTENT_MARGIN_MS,
+  type StaleIntentsFiled,
+} from './stale-intents.js';
+// K-69 (#3540): the intent drain's net, noted in the tenant due index, and the pass's comparison with it.
+export {
+  INTENT_DRAIN_NET_NAMED,
+  INTENT_DRAIN_NET_SETTING,
+  intentDrainNetCompare,
+  intentDrainNetOf,
+  intentDrainNetSelects,
+  noteScopeDue,
+  SCOPE_DUE_NOTED_KEY,
+  SCOPE_DUE_NOTE_TIMEOUT_MS,
+  scopeDueOf,
+  scopeScriptKey,
+  unreachedRowFate,
+  type IntentDrainNet,
+  type IntentDrainNetComparison,
+  type ScopeDue,
+  type ScopeDueIndex,
+  type ScopeDueRef,
+  type ScopeDueRow,
+  type ScopeDueStore,
+  type ScopeDueWalked,
+} from './intent-drain-net.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
@@ -228,6 +285,7 @@ export {
   runIntentStep,
   type IntentStep,
   type IntentStepWhere,
+  type StaleIntentKind,
   ENVIRONMENT_PEER_UNPAIRED,
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
@@ -486,9 +544,23 @@ export {
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export type { AppSelection } from './app-selection.js';
+export {
+  LAKE_CUTOFF_SKEW_MS,
+  LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_SETTING,
+  LakePassNetTally,
+  lakePassNetOf,
+  lakePassNetSelects,
+  lakePassWouldSkip,
+  lakePruneDifference,
+  type LakePassNet,
+  type LakePassNetVisit,
+  type LakePruneDifference,
+} from './lake-pass-net.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,
@@ -786,6 +858,8 @@ export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
+  type DirectoryLakeRetention,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,

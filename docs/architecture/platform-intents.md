@@ -177,6 +177,17 @@ has landed in the directory, which is where it is read, so the scope's copy goes
 (`pruneSweepReports`), at most 500 rows each time the scope files a new one. A pending report, a failed
 one and every other kind stay.
 
+**A report is filed for a schedule's idle run once a window, not once a run.** A schedule run that went
+ok, emitted no event and asked the platform for nothing is held back by the scope that files the
+report: while the last row it filed for that schedule is younger than the window, the run writes nothing.
+The window is an hour (`SWEEP_IDLE_HOLD_MS`, less one pass) when the report says its sweeper pulses a
+scope whose pass ran only such runs (`idlePulse`), so the scope's liveness is the pulse and not a filed
+row, and ten minutes (`SWEEP_IDLE_HOLD_LEGACY_MS`) otherwise. A failed run, a run that did something, a
+first run and a new version are filed at once. The customer dashboard's schedule panel reads the newest
+row, so a schedule that stopped while its sweeper keeps running is shown overdue after its cadence plus
+about an hour (`overdueGraceMinutes`), not its cadence plus fifteen minutes; a stopped sweeper is silent
+after 32 minutes, as before.
+
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.
 

@@ -132,8 +132,9 @@ export { derivedMod, DERIVED_MODULE_ID } from './derived-module.js';
 export { derivedHandlersContractSuite } from './derived-suite.js';
 export { updatedStampsContractSuite } from './stamps-suite.js';
 export { subjectErasureContractSuite, type RawScopeQuery } from './subject-erasure-suite.js';
+export { restoreErasureContractSuite, type RestoreErasureProbes } from './restore-erasure-suite.js';
 export { subjectAccessContractSuite } from './subject-access-suite.js';
-export { erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
+export { erasureMod, erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
 export { scheduleContractSuite } from './schedule-suite.js';
 export { scheduleOverlapContractSuite, type ScheduleOverlapOptions } from './schedule-overlap-suite.js';
 // #2005: forks and previews cause no outbound effects — the in-scope doors.
@@ -285,6 +286,8 @@ export {
   PRE_GUARD_REFUSALS_DDL,
   TEST_LIFECYCLE,
 } from './modules.js';
+// The purge horizon whose purges enqueue platform requests (#2440), for a host's own suite of its schedules.
+export { PURGE_REQUEST_DAYS, PURGE_REQUEST_MODULE_ID, purgeRequestMod, QUIET_PURGE_ROW } from './schedule-purge-request-module.js';
 export {
   connectorCalls,
   connectorTestFetch,
@@ -297,6 +300,8 @@ export { SPLIT_CASES } from './split-cases.js';
 export { migrationCommentsContractSuite } from './migration-comments-suite.js';
 export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
+export { generatedColumnsContractSuite } from './generated-columns-suite.js';
+export { generatedColumnsMod } from './generated-columns.js';
 export { moduleObjectsMod } from './module-objects.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
@@ -322,3 +327,4 @@ export { shapeReconcilePlans } from './shape-reconcile-plan.js';
 // #3136: what every commerce-source connector does, whichever store platform it reads.
 export { commerceSourceSuite, type CommerceSourceHarness } from './commerce-source-suite.js';
 export { dependentErasureContractSuite } from './dependent-erasure-suite.js';
+export { owedErasureContractSuite } from './owed-erasure-suite.js';

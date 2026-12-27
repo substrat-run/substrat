@@ -64,7 +64,9 @@ export const STORE_PROOF_HOST = { permissions: { modules: [storeProofMod], store
 
 const registered = new WeakSet<object>();
 const entitled = new WeakMap<object, Set<string>>();
-const STAFF = platformActorId.parse(ulid());
+// Made on first use: a module's global scope may not draw random values on workerd.
+let staffActor: ReturnType<typeof platformActorId.parse> | undefined;
+const staff = () => (staffActor ??= platformActorId.parse(ulid()));
 
 /**
  * The host's store door, with a proof minted for each call by `sp/mint` as the same principal: what
@@ -96,12 +98,12 @@ export function withStoreProofs(host: ScopeHost, options: { via?: ScopeHost } = 
       // The tenant takes the module, and the principal holds `sp:call`, once each: a host with the
       // real checker asks for it, and one with the allow-all checker is not changed by it.
       if (!tenants.has(tenantId)) {
-        await minter.admin.grantEntitlement(STAFF, tenantId, 'sp');
-        await minter.admin.defineRole(STAFF, tenantId, { key: 'sp-caller', permissions: [SP_CALL], source: 'vertical' });
+        await minter.admin.grantEntitlement(staff(), tenantId, 'sp');
+        await minter.admin.defineRole(staff(), tenantId, { key: 'sp-caller', permissions: [SP_CALL], source: 'vertical' });
         tenants.add(tenantId);
       }
       if (!tenants.has(`${tenantId}/${principal}`)) {
-        await minter.admin.assignRole(STAFF, { principalId: principal, roleKey: 'sp-caller', node: { tenantId, scopeId: null } });
+        await minter.admin.assignRole(staff(), { principalId: principal, roleKey: 'sp-caller', node: { tenantId, scopeId: null } });
         tenants.add(`${tenantId}/${principal}`);
       }
       const proofFor = async (operation: string): Promise<StoreProof | string> => {

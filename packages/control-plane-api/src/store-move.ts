@@ -69,6 +69,8 @@ export interface StoreRequestBudget {
   ms: number;
   /** Default a real wait. A test injects none. */
   sleep?: (ms: number) => Promise<void>;
+  /** The clock `ms` is read from; `Date.now` unless the caller judges time on a clock of its own (K-79). */
+  now?: () => number;
 }
 
 export const STORE_REQUEST_BUDGET: StoreRequestBudget = { pages: 300, ms: 20_000 };
@@ -200,9 +202,12 @@ export async function stepStoreMoves(
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** A move past one request's budget with nothing to go on in: the data is too large for the request, not broken. */
+export class StoreMoveOverBudget extends ControlPlaneError {}
+
 /** The refusal a move past one request's budget answers where nothing can go on with it. */
 const overBudgetRefusal = (what: string, budget: StoreRequestBudget): ControlPlaneError =>
-  new ControlPlaneError(
+  new StoreMoveOverBudget(
     409,
     `${what} take more than one request's budget of ${budget.pages} pages or ${budget.ms / 1000} s to move, so nothing was changed`,
   );
@@ -218,8 +223,9 @@ export async function moveStoresOrHandOff(
   stores: readonly DeclaredScopeStore[],
   budget: StoreRequestBudget = STORE_REQUEST_BUDGET,
 ): Promise<StoreMoveStep> {
-  const startedAt = Date.now();
-  const yieldAt: StoreMoveYield = (plan, wait) => plan.pages >= budget.pages || Date.now() + wait - startedAt >= budget.ms;
+  const now = budget.now ?? Date.now;
+  const startedAt = now();
+  const yieldAt: StoreMoveYield = (plan, wait) => plan.pages >= budget.pages || now() + wait - startedAt >= budget.ms;
   let plan = newStoreMovePlan(stores);
   try {
     return await stepStoreMoves(endsOf, plan, { yieldAt, sleep: budget.sleep ?? realSleep, track: (at) => { plan = at; } });

@@ -126,6 +126,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listScopeBackups: [(c) => c.listScopeBackups(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/backups`],
   backupScope: [(c) => c.backupScope(T as never, S as never, '2026-12-11T10:00:00.000Z'), 'POST', `/tenants/${T}/scopes/${S}/backups`, { capturedAt: '2026-12-11T10:00:00.000Z' }],
   listDirectoryBackups: [(c) => c.listDirectoryBackups(), 'GET', '/directory/backups'],
+  directoryCopyReference: [(c) => c.directoryCopyReference(), 'GET', '/directory/backups/reference'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],

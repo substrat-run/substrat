@@ -406,6 +406,35 @@ export const admittedBundleAudit = (
  * comparison here, where today it is a person remembering to look — and per §4 of the
  * plan, a checkpoint that can be skipped is not a checkpoint.
  */
+/** The platform packages a version's build records (see `versionOrigin.packages`). */
+export const BUILD_PACKAGE_NAMES = [
+  '@substrat-run/kernel',
+  '@substrat-run/adapter-cloudflare',
+  '@substrat-run/vertical-host',
+  '@substrat-run/contracts',
+] as const;
+export type BuildPackageName = (typeof BUILD_PACKAGE_NAMES)[number];
+
+const BUILD_PACKAGE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+
+/**
+ * Lenient on purpose, like the rest of `origin`: a `packages` value that does not hold is read as
+ * absent, whole, so a bad claim costs only itself and never fails the origin it rides in. Names come
+ * from the fixed list and a version has a version's shape. Nothing here is a trust boundary; it keeps
+ * the stored column to data a screen can show.
+ */
+export const buildPackages = z
+  .array(z.object({ name: z.enum(BUILD_PACKAGE_NAMES), version: z.string().regex(BUILD_PACKAGE_VERSION) }).strict())
+  .min(1)
+  .max(BUILD_PACKAGE_NAMES.length)
+  .refine((list) => new Set(list.map((p) => p.name)).size === list.length, 'a package is named once');
+export type BuildPackages = z.infer<typeof buildPackages>;
+
+/** What a screen shows for a version's build packages: `kernel 0.3.1 · vertical-host 0.3.1`, or `unknown` when none were recorded. */
+export function buildPackagesLabel(packages: BuildPackages | null | undefined): string {
+  return packages && packages.length > 0 ? packages.map((p) => `${p.name.replace('@substrat-run/', '')} ${p.version}`).join(' · ') : 'unknown';
+}
+
 /**
  * Where ONE pushed version's code came from — self-reported by the CLI at push time.
  * `git` is a push from CI (the generated deploy workflow runs `substrat push` inside
@@ -450,6 +479,20 @@ export const versionOrigin = z.object({
     z.object({ status: z.literal('none') }),
     z.object({ status: z.literal('skipped'), reason: z.string().min(1).max(500) }),
   ]).optional(),
+  /**
+   * The platform packages this version was built with, as the build RESOLVED them (names and
+   * installed versions, never the range a package.json asks for). A deployed app keeps the code it was
+   * built with until it is pushed again, so this is the record staff read to find the apps that may
+   * still run code from before a fix.
+   *
+   * A HINT, not proof. It is self-reported: the pushing CLI reads the project's installed
+   * `node_modules`, and the platform build reads the one in the sandbox that ran the project's own
+   * install, so neither is a reading of what the bundle holds, and a package a project reaches only
+   * through another may be missing. ABSENT means unknown, which covers a CLI from before this, a
+   * package the build could not find and a read that failed: it is never read as "not affected" and
+   * never guessed. A bad value is dropped, whole, rather than failing the origin.
+   */
+  packages: buildPackages.optional().catch(undefined),
 });
 export type VersionOrigin = z.infer<typeof versionOrigin>;
 
@@ -682,6 +725,23 @@ export const promotionAcknowledgement = z.object({
    */
   copySkipped: z.array(z.string().min(1).max(64)).min(1).max(1000).optional(),
   /**
+   * K-79 (amended 2026-12-26): release a version that changes the database onto installs that get no
+   * safety copy at all (a listed app's, an earlier major's, a platform-owned app's past the copy cap),
+   * acknowledged in the counts its refusal named (`pre_promote_no_copy`): this many installs in this
+   * many teams. A promote that would now migrate more of either refuses again, and so does one that
+   * names more of either than the release migrates, so it is never a yes in advance. Counts only, so it
+   * names no team. Needs a current review, is taken only from a person's sign-in, and is recorded.
+   */
+  noCopy: z.object({
+    installs: z.number().int().positive(),
+    teams: z.number().int().positive(),
+    /**
+     * What the control plane counted when it took the acknowledgement, written by it into the audit
+     * row beside what the person gave. A value a client sends is replaced.
+     */
+    counted: z.object({ installs: z.number().int().nonnegative(), teams: z.number().int().nonnegative() }).strict().optional(),
+  }).strict().optional(),
+  /**
    * #2333: the review these acknowledgements were given against. A promote review is computed
    * from the version being promoted over the channel's CURRENT version, and a concurrent promote
    * between showing it and acknowledging it changes that base — so a bare flag would acknowledge
@@ -725,6 +785,32 @@ export function isPrePromoteCopyRefusal(body: unknown): boolean {
  * such install with why, in one answer.
  */
 export const PRE_PROMOTE_COPY_SKIPPED_REASON = 'pre_promote_copy_skipped' as const;
+
+/**
+ * K-79 (amended 2026-12-26): the `reason` on a promote refused because it would migrate installs that
+ * get no safety copy at all, and the person did not acknowledge how many (`acknowledge.noCopy`).
+ * Nothing was changed. The problem document carries `noCopy`: `{ installs, teams }`, counts only.
+ */
+export const PRE_PROMOTE_NO_COPY_REASON = 'pre_promote_no_copy' as const;
+
+/** How many installs, in how many teams, a promote migrates with no safety copy (K-79). */
+export const promoteNoCopy = z.object({ installs: z.number().int().positive(), teams: z.number().int().positive() });
+export type PromoteNoCopy = z.infer<typeof promoteNoCopy>;
+
+/** The counts the refusal above names, from a problem body (raw text, or parsed), or null when it is not that refusal. */
+export function prePromoteNoCopyIn(body: unknown): PromoteNoCopy | null {
+  let parsed = body;
+  if (typeof body === 'string') {
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return null;
+    }
+  }
+  if (reasonIn(parsed, { none: PRE_PROMOTE_NO_COPY_REASON }) === undefined) return null;
+  const counted = promoteNoCopy.safeParse((parsed as { noCopy?: unknown }).noCopy);
+  return counted.success ? counted.data : null;
+}
 
 /** One install a promote takes no safety copy of, and why. */
 export const promoteCopySkip = z.object({ scopeId: z.string().min(1), reason: z.string().min(1) });
