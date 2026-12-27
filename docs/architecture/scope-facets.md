@@ -593,7 +593,8 @@ triggers. A load keeps a module's trigger only when it is a guard (#2836), so a 
 whose module has any other, before its first page: the source's check names each index or trigger a load would leave
 out, with its table (`dropsObjects`), and the operator reads which, where the scope still serves, and what to do. One
 the load leaves out anyway (added since, or a source too old to say) refuses the try at the last step, before the
-seal (`move-module-triggers.test.ts`). The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
+seal (`move-module-triggers.test.ts`). A source whose dump the load would refuse whole is refused at the start too
+(`objectsRefused`), so no page of it is staged. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
 the step's transaction, so a step asked again after an eviction goes on from there and doubles nothing;
 the wake records only how many steps it has seen (`loading`). From the first step to the last the facet
 serves nothing: every call that reaches its store is refused, and the supervisor sends a caller that
