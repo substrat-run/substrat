@@ -1,0 +1,18 @@
+/**
+ * The fixture's provisioning surface: its one module, its one role, and the permission surface
+ * `substrat push` reads (`substrat.permissions` in package.json). The owner seat takes `operator`.
+ */
+import { definePermissions, type RoleDefinition } from '@substrat-run/contracts';
+import { FIXTURE_PERMISSIONS } from '../spec/model.js';
+import { FIXTURE_PERM, fixtureModule } from './module.js';
+
+export const MODULES = [fixtureModule];
+
+export const ROLES: RoleDefinition[] = [{ key: 'operator', permissions: [FIXTURE_PERM.write], source: 'vertical' }];
+
+export const permissions = definePermissions({
+  modules: MODULES,
+  roles: ROLES,
+  entityGrants: [],
+  keys: FIXTURE_PERMISSIONS,
+});
