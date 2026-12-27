@@ -139,6 +139,8 @@
       { "name": "WAKE_SCOPE", "class_name": "WakeScopeDO" },
       // #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts.
       { "name": "PURGE_DUE_SCOPE", "class_name": "PurgeDueScopeDO" },
+      // A scope with a searchable module, for the migration stamp's index check — migration-proof.test.ts.
+      { "name": "SEARCH_PROOF_SCOPE", "class_name": "SearchProofScopeDO" },
       { "name": "PURGE_DUE_SWEEPER", "class_name": "PurgeDueSweeperDO" },
       // K-69: scopes whose ordinary schedules run from their own alarm too — cadence-due.test.ts.
       { "name": "CADENCE_DUE_SCOPE", "class_name": "CadenceDueScopeDO" },
@@ -435,6 +437,10 @@
     },
     {
       "tag": "v58",
+      "new_sqlite_classes": ["SearchProofScopeDO"]
+    },
+    {
+      "tag": "v59",
       "new_sqlite_classes": ["ErasureCursorScopeDO"]
     }
   ],

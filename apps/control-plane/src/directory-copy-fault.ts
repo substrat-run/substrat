@@ -38,16 +38,37 @@ export function differingTablesOf(faults: readonly DirectoryCopyReferenceCheck[]
     .join(', ');
 }
 
+/**
+ * What every fault says about the switch. Turning it `off` is not the safe way back: the next copy would then
+ * snapshot every table in one transaction, which is not shown to be safe for a large directory.
+ */
+const KEEP_THE_MODE =
+  'Leave DIRECTORY_BACKUP_BY_REFERENCE as it is and report it: the copies already stored are kept. Turning it off ' +
+  'makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.';
+
+/**
+ * The row's text: the head, the cause with its detail, then the advice. Only the detail is shortened to fit
+ * `TEXT_CHARS`, so a long error never cuts the advice off.
+ */
 function textOf(cause: DirectoryCopyFaultCause, day: string, detail: string): string {
   const head = `directory copy of ${day} (by reference):`;
-  switch (cause) {
-    case 'differs':
-      return `${head} a by-reference read would have differed from the snapshot in append-only tables: ${detail}. This copy was taken whole, from the snapshot. Leave DIRECTORY_BACKUP_BY_REFERENCE off until a person has explained it.`;
-    case 'refused':
-      return `${head} a table read by reference changed while the copy was read, so the copy was not stored: ${detail}. The next try takes a new copy. If this repeats on the next day, something is pruning or rebuilding the table nightly; find it before the switch stays on.`;
-    case 'read-failed':
-      return `${head} the copy could not be read: ${detail}. It is tried again within hours. If no copy is stored within a day, set DIRECTORY_BACKUP_BY_REFERENCE back to off and report it.`;
-  }
+  const parts = ((d: string): [string, string] => {
+    switch (cause) {
+      case 'differs':
+        return [`${head} a by-reference read would have differed from the snapshot in append-only tables: ${d}.`,
+          `This copy was taken whole, from the snapshot. Do not turn the switch on until a person has explained it. ${KEEP_THE_MODE}`];
+      case 'refused':
+        return [`${head} a table read by reference changed while the copy was read, so the copy was not stored: ${d}.`,
+          'The next try, within hours, takes a new copy. If this repeats on the next day, something is pruning or ' +
+            `rebuilding the table nightly: find it. ${KEEP_THE_MODE}`];
+      case 'read-failed':
+        return [`${head} the copy could not be read: ${d}.`,
+          `It is tried again within hours. ${KEEP_THE_MODE}`];
+    }
+  });
+  const room = Math.max(0, TEXT_CHARS - parts('').join(' ').length);
+  const clipped = detail.length > room ? `${detail.slice(0, Math.max(0, room - 1))}…` : detail;
+  return parts(clipped).join(' ');
 }
 
 /** Files the row for `day`'s copy and `cause` unless it is already filed. Resolves true when it filed one. */
@@ -62,7 +83,7 @@ export async function fileDirectoryCopyFault(input: {
 }): Promise<boolean> {
   if (input.mode === 'off') return false;
   try {
-    const message = textOf(input.cause, input.day, input.detail).slice(0, TEXT_CHARS);
+    const message = textOf(input.cause, input.day, input.detail);
     const prefix = `directory copy of ${input.day} (by reference):`;
     const filed = await input.admin.listOpsFailures(input.actor, {
       operation: DIRECTORY_COPY_REFERENCE_OPERATION,

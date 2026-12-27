@@ -7127,13 +7127,24 @@ async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: 
     const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
     if (asked.length > 0) {
       const rows = new Map((await asHttp(() => readBoundScopes(cp, slug))).scopes.map((s) => [s.id, s.name]));
-      const needsExport = asked.map((id) => ({ scopeId: id, name: rows.get(id) ?? id }));
+      // Whether the dashboard can export it: the export reads the app's own page, which an install made elsewhere has none of.
+      const needsExport = await Promise.all(
+        asked.map(async (id) => ({ scopeId: id, name: rows.get(id) ?? id, canExport: (await appByScopeId(dash, id)) !== undefined })),
+      );
       const names = needsExport.map((p) => p.name).join(', ');
+      const many = needsExport.length > 1;
       return {
         retired: [] as string[],
         failure: {
           scopeId: needsExport[0]!.scopeId,
-          message: `${names} ${needsExport.length === 1 ? 'is a plugin' : 'are plugins'}: ${needsExport.length === 1 ? 'its' : 'their'} data is deleted with ${needsExport.length === 1 ? 'it' : 'them'}. Export ${needsExport.length === 1 ? 'it' : 'them'} from the app page first, or confirm retiring without an export. Nothing was retired.`,
+          message:
+            `${names} ${many ? 'are plugins' : 'is a plugin'}: ${many ? 'their' : 'its'} data is deleted with ${many ? 'them' : 'it'}. ` +
+            (needsExport.every((p) => p.canExport)
+              ? `Export ${many ? 'them' : 'it'} from the app page first, or confirm retiring without an export. `
+              : needsExport.some((p) => p.canExport)
+                ? `${needsExport.filter((p) => !p.canExport).map((p) => p.name).join(', ')} ${needsExport.filter((p) => !p.canExport).length > 1 ? 'have' : 'has'} no app page in this dashboard and cannot be exported from here; export the others from their app pages first, and confirm retiring without an export only if you do not need the data. `
+                : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
+            'Nothing was retired.',
         },
         needsExport,
       };

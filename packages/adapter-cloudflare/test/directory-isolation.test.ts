@@ -78,6 +78,8 @@ const SHARED_SCOPES = [
   'REMOVED_PEER_SCOPE',
   // #2993 part 3: scopes of a class that declares scope types (scope-types.test.ts) — the worker's own directory.
   'SCOPE_TYPES_SCOPE',
+  // The migration proof stamp (migration-proof.test.ts): a CP-less host, so no directory is read.
+  'SEARCH_PROOF_SCOPE',
   'SET_CHECK_SCOPE',
   // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-mode.test.ts).
   'SHADOW_BROKER_SCOPE',
