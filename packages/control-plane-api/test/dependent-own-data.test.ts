@@ -339,6 +339,10 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(receipt.notReached).toEqual([{ vertical: 'board', scopeId: behind, via: 'notes', reason: expect.stringContaining('erase them at the app notes takes its people from now') }]);
     const read = async () => (await (await app.request(`/tenants/${t2}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
     expect(await read()).toMatchObject({ state: 'done-here', stillOwed: { forks: [], dependents: [], notReached: [{ scopeId: behind }] } });
+    // Staff do what the reason says and erase the person at that app itself: it is no longer named, and the erasure is done.
+    const there = await app.request(`/tenants/${t2}/scopes/${behind}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(there.status, await there.clone().text()).toBe(200);
+    expect(await read()).toMatchObject({ state: 'done' });
 
     // The installs cannot be read: the status says it cannot tell what was left out, and is not done.
     const listScopes = host.admin.listScopes;

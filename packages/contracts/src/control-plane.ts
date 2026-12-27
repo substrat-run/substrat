@@ -783,8 +783,9 @@ export const subjectShredStillOwed = z.object({
   unconfirmed: z.array(scopeId).optional(),
   /**
    * K-63: the apps only a contradicted past link leads to (`dependentNotReached`), which the erasure did not reach and
-   * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran.
-   * The status is never `done` while one is named. Absent when there is none.
+   * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran; one
+   * where the person has been erased since (its key a tombstone) is not named. The status is never `done` while one is
+   * named. Absent when there is none.
    */
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
