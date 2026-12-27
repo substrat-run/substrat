@@ -222,6 +222,7 @@ import {
   streamPosition,
   rowSequencesOf,
   outboxSubscribersOf,
+  outboxAlarmPruned,
   pruneDrainedOutbox,
   prunableOutbox,
   outboxPruneHourStart,
@@ -230,6 +231,7 @@ import {
   outboxSubscriberDigest,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
   type OutboxPruneHandOffAnswer,
   type SwitchedOff,
@@ -909,15 +911,18 @@ import {
   OUTBOX_PRUNE_ALARM_KEY,
   OUTBOX_PRUNE_HANDOFF_KEY,
   OUTBOX_PRUNE_LAP_KEY,
+  OUTBOX_PRUNE_REPORT_KEY,
   outboxPruneAlarmStateOf,
   outboxPruneHandOffRefusal,
   outboxPruneLapDays,
   outboxPruneLateDays,
   outboxPruneLeaseUntil,
   outboxPruneNextHour,
+  outboxPruneReportAfter,
   outboxPruneWakeWanted,
   type OutboxPruneAlarmState,
   type OutboxPruneHandOff,
+  type OutboxPruneReport,
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
@@ -4851,11 +4856,34 @@ function scopeClass(
       executors: readonly OutboxSubscriber[],
       due = true,
     ): Promise<number> {
+      return (await this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due)).pruned;
+    }
+
+    /**
+     * `pruneDrainedEvents`, with what this scope's alarm deleted since a visit last answered it (#3540 (c)): a plain
+     * visit forgets the alarm prune's state, so what that state's run deleted is answered here first.
+     *
+     * The one read that says this scope ever took part in the alarm prune is the state's own key, which a plain prune
+     * has always read; a scope with none holds no hand-over, no lap key and no report, and is pruned by exactly what
+     * pruned it before the alarm prune existed: nothing more is read, nothing is written or deleted beyond the prune.
+     */
+    async pruneDrainedEventsReporting(
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+    ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
       const handedOffThrough = await this.pruneHandedOffThrough();
-      const pruned = await this.queue.enqueue(() =>
+      const held = (await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined;
+      const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
-          // (c): a pass that prunes here holds the prune itself: a hand-over goes in the same transaction.
-          this.dropOutboxPruneHandOff();
+          // (c): a pass that prunes here holds the prune itself: a hand-over, a lap's start and the report go in the same transaction.
+          let alarmPruned: OutboxAlarmPruned | undefined;
+          if (held) {
+            this.dropOutboxPruneHandOff();
+            if (runtime !== 'facet') this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
+            alarmPruned = this.takeOutboxPruneReport();
+          }
           const sql = this.switchSql();
           const n = pruneDrainedOutbox(sql, {
             drainedBefore,
@@ -4866,14 +4894,25 @@ function scopeClass(
             subscribers: [...outboxSubscribersOf(this.modulesRun(), []), ...executors],
             exportTypes: this.crossVertical.exportTypes(),
           });
-          this.noteOutboxPruneLap(sql, Date.now());
-          return n;
+          return { n, alarmPruned };
         }),
       );
-      if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
-        await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
-      }
-      return pruned;
+      if (held) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      return { pruned: done.n, ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }) };
+    }
+
+    /**
+     * (c): what this scope's alarm deleted since a visit of the pass last answered it, read and removed inside the
+     * caller's transaction. Undefined where it deleted nothing since, or a visit has answered it. A facet holds none.
+     */
+    private takeOutboxPruneReport(): OutboxAlarmPruned | undefined {
+      if (runtime === 'facet') return undefined;
+      const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+      if (report === undefined) return undefined;
+      this.ctx.storage.kv.delete(OUTBOX_PRUNE_REPORT_KEY);
+      // A value that does not parse is dropped, never answered: the rows are in the lake either way.
+      const parsed = outboxAlarmPruned.safeParse(report);
+      return parsed.success ? parsed.data : undefined;
     }
 
     /**
@@ -4920,7 +4959,8 @@ function scopeClass(
      * #3540: the pass's prune, as `pruneDrainedEvents`, with this scope's alarm prune set beside it. A
      * compare visit arms the alarm prune where nothing has, and in the same transaction, over the same rows,
      * judges what the alarm's own inputs (its retention cutoff, its hour, its subscribers) would take next to
-     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing.
+     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing. It also
+     * answers what the alarm deleted under an earlier hand-over (`alarmPruned`), once, and drops that hand-over.
      */
     async pruneDrainedEventsCompared(
       drainedBefore: string,
@@ -4986,11 +5026,13 @@ function scopeClass(
             };
           }
           this.dropOutboxPruneHandOff();
+          const alarmPruned = this.takeOutboxPruneReport();
           const pruned = pruneDrainedOutbox(sql, passInput);
-          return { pruned, compare, lapDays: this.noteOutboxPruneLap(sql, now) };
+          return { pruned, compare, lapDays: this.noteOutboxPruneLap(sql, now), alarmPruned };
         }),
       );
       if (done.compare) answer.compare = done.compare;
+      if (done.alarmPruned !== undefined) answer.alarmPruned = done.alarmPruned;
       if (done.lapDays !== undefined) answer.lapDays = done.lapDays;
       return { pruned: done.pruned, alarm: answer };
     }
@@ -5034,6 +5076,7 @@ function scopeClass(
       limit: number,
       executors: readonly OutboxSubscriber[],
       due = true,
+      retentionDays?: number,
     ): Promise<OutboxPruneHandOffAnswer> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       const handedOffThrough = await this.pruneHandedOffThrough();
@@ -5055,7 +5098,7 @@ function scopeClass(
         : 'unavailable' in alarmIn ? alarmIn.unavailable
         : outboxPruneAlarmStateOf(state, now) === 'overdue' ? 'its alarm prune is overdue'
         : outboxPruneHandOffRefusal(
-            { versionId, digest: passDigest, leaseUntil, grantedAt: now },
+            { versionId, digest: passDigest, leaseUntil, grantedAt: now, ...(retentionDays === undefined ? {} : { retentionDays }) },
             { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now },
           );
       const exportTypes = this.crossVertical.exportTypes();
@@ -5079,18 +5122,20 @@ function scopeClass(
             const pruned = alarmDeletedThisHour
               ? 0
               : pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
-            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now } satisfies OutboxPruneHandOff);
-            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
+            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now, retentionDays } satisfies OutboxPruneHandOff);
+            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned: this.takeOutboxPruneReport() };
           }
           this.dropOutboxPruneHandOff();
+          const alarmPruned = this.takeOutboxPruneReport();
           const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
-          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
+          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned };
         }),
       );
       const refused = refusal ?? done.inactive;
       const lap = {
         ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
         ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
+        ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }),
       };
       if (refused !== null) {
         const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
@@ -5109,7 +5154,8 @@ function scopeClass(
      * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
      * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
      * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
-     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction.
+     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction;
+     * then it deletes by the retention the pass handed over, and keeps what it deleted for the next visit to answer.
      * Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
@@ -5141,20 +5187,33 @@ function scopeClass(
           const judged = await this.queue.enqueue(() =>
             this.revision.transactionSync(() => {
               const sql = this.switchSql();
-              const ids = prunableOutbox(sql, input);
               // (c): it deletes only under the pass's hand-over, every check of it made here, in the delete's
-              // own transaction. Without one it judges, and the pass prunes.
+              // own transaction, and by the retention the pass handed over with it (`retentionDays`), never a
+              // shorter one. Without a hand-over it judges by the default retention, and the pass prunes.
               // A copy carried away, and a scope that is not active, delete nothing, whatever hand-over they hold.
+              const handOff = this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY);
               const refused =
                 (this.carriedAwayCopy ? 'this copy of the scope was carried away' : null) ??
                 lifecycleRefusal(readLifecycle(sql)) ??
-                outboxPruneHandOffRefusal(this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY), {
+                outboxPruneHandOffRefusal(handOff, {
                   versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
                   digest: alarmIn.digest,
                   nowMs: now,
                 });
+              const used =
+                refused === null && handOff?.retentionDays !== undefined
+                  ? { ...input, drainedBefore: new Date(now - handOff.retentionDays * 86_400_000).toISOString() }
+                  : input;
+              const ids = prunableOutbox(sql, used);
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
-              const deleted = pruneDrainedOutbox(sql, input);
+              const deleted = pruneDrainedOutbox(sql, used);
+              // Recorded here, with the delete, for the next visit of the pass to answer: no call or wake is made for it.
+              if (deleted > 0) {
+                this.ctx.storage.kv.put(
+                  OUTBOX_PRUNE_REPORT_KEY,
+                  outboxPruneReportAfter(this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY), deleted, used.drainedBefore, new Date(now).toISOString()),
+                );
+              }
               this.noteOutboxPruneLap(sql, now);
               return { ids, deleted, lapOpen: outboxPruneLapOpen(sql) };
             }),

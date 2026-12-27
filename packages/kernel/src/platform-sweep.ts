@@ -2833,6 +2833,8 @@ async function runPlatformSweepPass(
             drainedBefore,
             limit: OUTBOX_PRUNE_BATCH,
             due,
+            // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
+            retentionDays,
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;

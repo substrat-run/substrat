@@ -1,6 +1,6 @@
 /**
  * #3540 (K-69, the lake phase): a scope judges its own outbox prune from its alarm, beside the pass's prune,
- * and deletes nothing. The pass's prune is what deletes, as before; `pruneDrainedEventsCompared` is that prune
+ * and, with no hand-over from the pass, deletes nothing (what it does under one is `outbox-prune-handoff.test.ts`). The pass's prune is what deletes, as before; `pruneDrainedEventsCompared` is that prune
  * with the alarm's judgement set beside it over the same rows, in the same transaction. The alarm names its
  * executors through the host its vertical registers (`SCOPE_DUE_HOST_KEY`), here the purge-due scope's.
  */

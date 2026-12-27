@@ -235,7 +235,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   rollBackStoreKind: NONE,
   // The event drain and the directory's own drains.
   drainEvents: after('drained', 'requested', 'drainedAt'),
-  pruneEvents: after('pruned', 'drainedBefore'),
+  // `by` names the scope's own alarm where it, not the pass, deleted (#3540 (c)); `at` is when its last run did.
+  pruneEvents: after('pruned', 'drainedBefore', 'by', 'at'),
   redrainEvents: after('intent', 'drainedBefore', 'delegated', 'redrained'),
   drainAccessLog: after('drained', 'upToId', 'drainedAt'),
   pruneAccessLog: after('pruned'),

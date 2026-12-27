@@ -169,7 +169,7 @@ it('under `on`, hands a marked scope its prune in its own hour, calls none outsi
     LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 8 * DAY).toISOString().slice(0, 10),
   });
   expect(refused).toEqual([]);
-  expect(prunes.get(scopes.handIn)).toEqual([expect.objectContaining({ due: true, handOff: { versionId: expect.any(String), leaseMs: 26 * 3_600_000 } })]);
+  expect(prunes.get(scopes.handIn)).toEqual([expect.objectContaining({ due: true, handOff: { versionId: expect.any(String), leaseMs: 26 * 3_600_000, retentionDays: 90 } })]);
   expect(prunes.get(scopes.handOut)).toBeUndefined();
   expect(prunes.get(scopes.owned)).toEqual([expect.objectContaining({ alarmCompare: true })]);
   expect(line).toEqual([

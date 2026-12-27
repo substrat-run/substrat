@@ -715,6 +715,8 @@ export interface VerticalScopeHost {
    * reason: a host built before it answers 501 here, and the platform skips the scope.
    */
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
+  /** #3540 (c): the same prune, also answering what the scope's own alarm deleted since a visit last answered it. */
+  pruneDrainedEventsReportingLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: unknown }>;
   /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
   pruneDrainedEventsComparedLocal?(
     scopeId: ScopeId,
@@ -725,11 +727,11 @@ export interface VerticalScopeHost {
   /** #3540 (c): the same prune handed to the scope's own alarm (`handOff`), or done here where the scope refuses it. */
   takeOutboxPruneHandOffLocal?(
     scopeId: ScopeId,
-    handOff: { versionId: string; leaseMs: number },
+    handOff: { versionId: string; leaseMs: number; retentionDays?: number },
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; handedOver: boolean; reason?: string }>;
+  ): Promise<{ pruned: number; handedOver: boolean; reason?: string; alarmPruned?: unknown }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -2857,7 +2859,7 @@ export function mountPlatformSurface<Env extends object>(
     // answer without `handedOver` tells the pass it did.
     const handOff = (raw as { handOff?: unknown }).handOff;
     if (handOff !== undefined && host.takeOutboxPruneHandOffLocal) {
-      const parsed = z.object({ versionId: z.string().min(1).max(64), leaseMs: z.number().int().positive().max(7 * 86_400_000) }).strict().safeParse(handOff);
+      const parsed = z.object({ versionId: z.string().min(1).max(64), leaseMs: z.number().int().positive().max(7 * 86_400_000), retentionDays: z.number().int().min(1).max(3650).optional() }).strict().safeParse(handOff);
       if (!parsed.success) return refuseStatus(c, 400, 'handOff: expected { versionId, leaseMs }');
       return c.json(await host.takeOutboxPruneHandOffLocal(scope, parsed.data, body.drainedBefore, body.limit, body.due));
     }
@@ -2865,6 +2867,8 @@ export function mountPlatformSurface<Env extends object>(
       const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
       return c.json({ pruned, alarm });
     }
+    // (c): a visit that forgets the alarm prune's state answers what that alarm deleted, so the pass can record it.
+    if (host.pruneDrainedEventsReportingLocal) return c.json(await host.pruneDrainedEventsReportingLocal(scope, body.drainedBefore, body.limit, body.due));
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
   });
   // The stamp's inverse. No audit here, as with the stamp: the platform's `redrainEvents`

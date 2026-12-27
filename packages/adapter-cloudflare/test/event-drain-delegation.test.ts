@@ -142,3 +142,60 @@ describe('event-drain delegation (#1334)', () => {
     expect(seen.read).toHaveLength(before);
   });
 });
+
+/**
+ * #3540 (c): what a scope's alarm deleted under the pass's hand-over comes back on the answer of the next visit,
+ * and the host records it as its own row, beside the pass's, so the log says who deleted, how many, and up to when.
+ */
+describe('a prune visit that answers what the scope alarm deleted (#3540 c)', () => {
+  beforeAll(() => warmControlPlane(env.CONTROL_PLANE));
+
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const through = '2026-09-01T00:00:00.000Z';
+  const at = '2026-09-17T03:00:00.000Z';
+  let answer: number | { pruned: number; alarmPruned?: { count: number; through: string; at: string } } = 0;
+  const hostFor = () =>
+    new CloudflareScopeHost({
+      scope: env.SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      eventDrainDelegation: {
+        readUndrained: async () => [],
+        markDrained: async () => 0,
+        redrain: async () => 0,
+        prune: async () => answer as never,
+      },
+    });
+  const rows = async () =>
+    (await hostFor().admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'pruneEvents' })).map((r) => r.after);
+
+  beforeAll(async () => {
+    const host = hostFor();
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'docs' });
+    await host.admin.activateScope(staff, t, s);
+  });
+
+  it('writes one row for a plain count, two when the alarm also deleted, and only the alarm\'s when the visit deleted nothing', async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    answer = 4;
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(4);
+    expect(await rows()).toEqual([{ pruned: 4, drainedBefore: input.drainedBefore }]);
+
+    answer = { pruned: 2, alarmPruned: { count: 7, through, at } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(2);
+    answer = { pruned: 0, alarmPruned: { count: 5, through, at } };
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+
+    const all = await rows();
+    expect(all).toHaveLength(1 + 2 + 1);
+    expect(all).toEqual(
+      expect.arrayContaining([
+        { pruned: 2, drainedBefore: input.drainedBefore },
+        { pruned: 7, drainedBefore: through, by: 'scope-alarm', at },
+        { pruned: 5, drainedBefore: through, by: 'scope-alarm', at },
+      ]),
+    );
+  });
+});

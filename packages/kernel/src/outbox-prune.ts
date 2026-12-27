@@ -114,6 +114,12 @@ export const pruneDrainedEventsInput = z.object({
   limit: z.number().int().min(1).max(1000),
   /** Start a new lap when none is in progress (`outboxPruneDue`). Omitted: start one now. */
   due: z.boolean().optional(),
+  /**
+   * The retention `drainedBefore` was cut with, in whole days (`outboxRetentionDays`). A pass that hands a scope its prune
+   * (#3540 (c)) hands this over with it, so the scope's alarm deletes by the same retention and never a shorter one; absent,
+   * a scope that is asked to take the hand-over refuses it.
+   */
+  retentionDays: z.number().int().min(1).optional(),
 });
 export type PruneDrainedEventsInput = z.input<typeof pruneDrainedEventsInput>;
 
@@ -163,8 +169,23 @@ export const outboxPruneSummary = z.object({
 export type OutboxPruneSummary = z.infer<typeof outboxPruneSummary>;
 
 /**
+ * #3540 (c): what a scope's own alarm deleted from its outbox under the pass's hand-over, since a visit of the pass last
+ * answered it. The scope keeps it in its own storage, written in the delete's own transaction, and the next visit the pass
+ * already makes answers it once and clears it: no call or wake is made for it. `through` is the cutoff the alarm deleted up to
+ * (the latest of its runs), `at` when the last run deleted. The pass records it as an admin row of its own (`pruneEvents`, by
+ * `scope-alarm`), beside the pass's own.
+ */
+export const outboxAlarmPruned = z.object({
+  count: z.number().int().min(1),
+  through: instant,
+  at: instant,
+});
+export type OutboxAlarmPruned = z.infer<typeof outboxAlarmPruned>;
+
+/**
  * #3540: what a scope answers about its own alarm's prune, beside a pass's prune it was asked to compare
- * with. The alarm deletes nothing yet: it judges, with the same condition, what it would.
+ * with. The alarm judges, with the same condition, what it would prune; it deletes only under a hand-over
+ * (`takeOutboxPruneHandOff`), and what it deleted comes back as `alarmPruned`.
  * - `state`: `never` (no compare visit armed it), `armed` (armed, not yet run), `ran` (its dry run ran,
  *   and the next is not late), `overdue` (its hour and the day's grace after it passed with no run).
  * - `unavailable`: why this scope cannot name the subscribers its alarm would judge with (no host in
@@ -196,12 +217,15 @@ export const outboxPruneAlarmAnswer = z.object({
   lateDays: z.number().int().min(0).optional(),
   /** (c): whole days the scope's prune lap has stayed open after this visit; absent where none is open. */
   lapDays: z.number().int().min(0).optional(),
+  /** (c): what the scope's alarm deleted since a visit last answered it, reported once. */
+  alarmPruned: outboxAlarmPruned.optional(),
 });
 export type OutboxPruneAlarmAnswer = z.infer<typeof outboxPruneAlarmAnswer>;
 
 /**
- * #3540 (c): a scope's answer to the pass handing it its outbox prune. Taken, it pruned nothing (its alarm
- * prunes); refused, it pruned as the pass would, in the same call. `lapDays` and `lateDays` say how far
+ * #3540 (c): a scope's answer to the pass handing it its outbox prune. Taken, it prunes the day's batch only where its alarm
+ * has not yet deleted in this hour (its alarm prunes after); refused, it pruned as the pass would, in the same call.
+ * `alarmPruned` is what its alarm deleted since a visit last answered it. `lapDays` and `lateDays` say how far
  * behind it is, as in {@link outboxPruneAlarmAnswer}.
  */
 export const outboxPruneHandOffAnswer = z.object({
@@ -212,6 +236,7 @@ export const outboxPruneHandOffAnswer = z.object({
   lateDays: z.number().int().min(0).optional(),
   /** Whole hours its oldest event not yet shipped to the lake has waited, where that is an hour or more. */
   undrainedHours: z.number().int().min(0).optional(),
+  alarmPruned: outboxAlarmPruned.optional(),
 });
 export type OutboxPruneHandOffAnswer = z.infer<typeof outboxPruneHandOffAnswer>;
 

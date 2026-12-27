@@ -696,6 +696,48 @@ describe('VerticalClient.pruneDrainedEvents (#1334)', () => {
   });
 });
 
+describe('VerticalClient.pruneDrainedEventsReporting (#3540 c)', () => {
+  // What the scope's alarm deleted rides the answer of a plain visit: read when it parses, dropped when it
+  // does not (never trusted), and a deployment without the route is `null` as for the plain prune.
+  const reported = { count: 7, through: '2026-09-01T00:00:00.000Z', at: '2026-09-17T03:00:00.000Z' };
+  it.each([
+    [200, JSON.stringify({ pruned: 2 }), { pruned: 2 }],
+    [200, JSON.stringify({ pruned: 2, alarmPruned: reported }), { pruned: 2, alarmPruned: reported }],
+    [200, JSON.stringify({ pruned: 2, alarmPruned: { count: 'many' } }), { pruned: 2 }],
+    [404, '{}', null],
+    [501, '{}', null],
+  ])('answers %i as %s', async (status, body, expected) => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    await expect(client.pruneDrainedEventsReporting(s, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true }]);
+  });
+
+  it('carries the retention in the hand-over, and reads what the alarm deleted off a refused or taken answer', async () => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify({ pruned: 0, handedOver: true, alarmPruned: reported }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    const handOff = { versionId: '01JTESTVRSN0000000000000AA', leaseMs: 93_600_000, retentionDays: 365 };
+    await expect(client.takeOutboxPruneHandOff(s, handOff, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(
+      expect.objectContaining({ handedOver: true, alarmPruned: reported }),
+    );
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, handOff }]);
+  });
+});
+
 /**
  * #1524: a scope's database size, read through the deployment that holds it. The answer
  * lands in a sum, so anything that is not a size must throw here rather than read as 0,

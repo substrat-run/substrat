@@ -219,9 +219,9 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer } from '@substrat-run/kernel';
+import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
@@ -3377,10 +3377,35 @@ export class VerticalClient {
   }
 
   /**
+   * #3540 (c): `pruneDrainedEvents`, answering also what the scope's own alarm deleted since a visit last answered it
+   * (`alarmPruned`), which the pass records. A deployment older than the field answers none; one whose field does not
+   * parse answers none too (its count is then lost, and the rows are in the lake).
+   */
+  async pruneDrainedEventsReporting(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned } | null> {
+    try {
+      const answer = await this.postInternal<{ pruned: number; alarmPruned?: unknown }>(
+        '/internal/prune-drained',
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }) },
+        'prune-drained',
+      );
+      const reported = answer.alarmPruned === undefined ? undefined : outboxAlarmPruned.safeParse(answer.alarmPruned);
+      return { pruned: answer.pruned, ...(reported?.success ? { alarmPruned: reported.data } : {}) };
+    } catch (err) {
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
+  }
+
+  /**
    * #3540: `pruneDrainedEvents`, with the scope's alarm prune set beside it (`alarmCompare`). The prune is
    * the same call: a deployment older than the field strips it at its body parse and prunes as before,
    * answering no `alarm`, which reads as `undefined` here; one whose answer does not parse is `unreadable`.
-   * The scope's alarm judges and deletes nothing either way.
+   * The compare visit itself deletes nothing of the alarm's; it answers what the alarm deleted earlier (`alarm.alarmPruned`).
    */
   async pruneDrainedEventsCompared(
     scopeId: ScopeId,
@@ -3404,13 +3429,14 @@ export class VerticalClient {
   }
 
   /**
-   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`). `handedOver` true: the scope
-   * took it, deleted nothing, and its alarm prunes. False: it refused (`reason`) and pruned as the plain call
+   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`), with the retention it cut its own
+   * with (`retentionDays`; without it the scope refuses). `handedOver` true: the scope took it, deleted at most
+   * the day's batch where its alarm had not deleted this hour, and its alarm prunes. False: it refused (`reason`) and pruned as the plain call
    * does. A deployment older than the field strips it and prunes plainly: no `handedOver`, read as refused.
    */
   async takeOutboxPruneHandOff(
     scopeId: ScopeId,
-    handOff: { versionId: string; leaseMs: number },
+    handOff: { versionId: string; leaseMs: number; retentionDays?: number },
     drainedBefore: string,
     limit: number,
     due?: boolean,

@@ -682,6 +682,7 @@ import {
   type UndrainedEvents,
   type UndrainedRead,
   type OutboxSubscriber,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
   type OutboxPruneHandOffAnswer,
   outboxSubscribersOf,
@@ -3125,6 +3126,13 @@ interface ScopeStubRpc {
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  /** #3540 (c): the same prune, answering also what the scope's alarm deleted since a visit last answered it. */
+  pruneDrainedEventsReporting(
+    drainedBefore: string,
+    limit: number,
+    executors: readonly OutboxSubscriber[],
+    due?: boolean,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }>;
   /** #3540 (c): the prune handed to the scope's own alarm, or done here where the scope refuses it. */
   takeOutboxPruneHandOff(
     versionId: string,
@@ -3133,6 +3141,7 @@ interface ScopeStubRpc {
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
+    retentionDays?: number,
   ): Promise<OutboxPruneHandOffAnswer>;
   pruneDrainedEventsCompared(
     drainedBefore: string,
@@ -3736,7 +3745,9 @@ export interface EventDrainDelegation {
     drainedBefore: string;
     limit: number;
     due?: boolean;
-  }): Promise<number | null>;
+    /** The retention `drainedBefore` was cut with (`outboxRetentionDays`), for a scope that is handed its prune. */
+    retentionDays?: number;
+  }): Promise<number | null | { pruned: number; alarmPruned?: OutboxAlarmPruned }>;
 }
 
 export interface CloudflareScopeHostOptions {
@@ -6746,11 +6757,20 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
-   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`): taken, the scope's alarm
-   * prunes and this deletes nothing; refused, this prunes as `pruneDrainedEventsLocal` does.
+   * #3540 (c): `pruneDrainedEventsLocal`, answering also what the scope's own alarm deleted since a visit of the pass
+   * last answered it (`alarmPruned`), for the pass to record: the plain visit forgets the alarm prune's state.
    */
-  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number }, drainedBefore: string, limit: number, due?: boolean) {
-    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due);
+  async pruneDrainedEventsReportingLocal(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due);
+  }
+
+  /**
+   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`), with the retention it cut its own with:
+   * taken, the scope's alarm prunes by that retention (and this call only the day's batch, where the alarm has not
+   * deleted this hour); refused, this prunes as `pruneDrainedEventsLocal` does. Without a retention it is refused.
+   */
+  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number; retentionDays?: number }, drainedBefore: string, limit: number, due?: boolean): Promise<OutboxPruneHandOffAnswer> {
+    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due, handOff.retentionDays);
   }
 
   /**
@@ -13306,7 +13326,7 @@ export class CloudflareScopeHost implements ScopeHost {
         const input = pruneInputOf(raw, new Date().toISOString());
         const record = await this.scopeRecordForRead(tenantId, scopeId);
         // Delegated on the stamp's rule: the rows live in the vertical's deployment.
-        const pruned =
+        const answered =
           this.eventDrainDelegation && record.vertical
             ? ((await this.eventDrainDelegation.prune?.({
                 tenantId,
@@ -13315,8 +13335,11 @@ export class CloudflareScopeHost implements ScopeHost {
                 drainedBefore: input.drainedBefore,
                 limit: input.limit,
                 ...(input.due === undefined ? {} : { due: input.due }),
+                ...(input.retentionDays === undefined ? {} : { retentionDays: input.retentionDays }),
               })) ?? null)
             : await this.scopeStub(scopeId).pruneDrainedEvents(input.drainedBefore, input.limit, this.executorSubscribers(), input.due);
+        const pruned = answered === null || typeof answered === 'number' ? answered : answered.pruned;
+        const byAlarm = answered !== null && typeof answered === 'object' ? answered.alarmPruned : undefined;
         // Deleting a tenant's events is a mutation, so it is audited, and only when something went.
         // Written after the delete, with no intent row: a lost answer or a failed write leaves a
         // deletion unrecorded, accepted because the rows are already in the lake and a rerun is a no-op.
@@ -13324,6 +13347,16 @@ export class CloudflareScopeHost implements ScopeHost {
           await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
             pruned,
             drainedBefore: input.drainedBefore,
+          });
+        }
+        // (c): what the scope's own alarm deleted under the pass's hand-over, answered by this visit: its own row, naming
+        // who deleted it, how many, and up to when (the cutoff it deleted up to, which the pass's row does not carry).
+        if (byAlarm !== undefined) {
+          await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
+            pruned: byAlarm.count,
+            drainedBefore: byAlarm.through,
+            by: 'scope-alarm',
+            at: byAlarm.at,
           });
         }
         return pruned;

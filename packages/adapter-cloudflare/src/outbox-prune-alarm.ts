@@ -1,10 +1,11 @@
 /**
- * #3540, K-69: the outbox prune from a scope's own alarm, first part. The alarm deletes nothing: once a
- * pass's compare visit has armed it (`LAKE_PASS_NET=compare` in the control plane), it judges once a day,
- * with the kernel's own condition (`prunableOutbox`), what it would prune by itself, and each compare visit
- * sets that beside what the pass's prune really takes, in one transaction over the same rows. A plain
- * prune visit forgets the state, so switching compare off is the way back. The real delete, and the
- * switch value that lets the pass stop visiting, come later, behind a mark the pass writes.
+ * #3540, K-69: the outbox prune from a scope's own alarm. Once a pass's compare visit has armed it
+ * (`LAKE_PASS_NET=compare` in the control plane), it judges once a day, with the kernel's own condition
+ * (`prunableOutbox`), what it would prune by itself, and each compare visit sets that beside what the pass's
+ * prune really takes, in one transaction over the same rows. A plain prune visit forgets the state, so
+ * switching compare off is the way back. It DELETES only under a hand-over the pass granted it
+ * (`LAKE_PASS_NET=on`, below), by the retention the pass handed over with it, and what it deleted is kept in
+ * the scope's own storage until the next visit the pass makes answers it (`OUTBOX_PRUNE_REPORT_KEY`).
  *
  * The alarm shares the scope's one alarm slot (`armAlarmBy`, earliest wins). Its work is not
  * time-critical, so it asks for a wake of its own only when nothing else is due within a day
@@ -85,6 +86,32 @@ export function outboxPruneWakeWanted(current: number | null, nowMs: number): bo
  */
 export const OUTBOX_PRUNE_HANDOFF_KEY = 'substrat:outbox-prune-handoff';
 
+/**
+ * (c): what the scope's alarm deleted since a visit of the pass last answered it, written in the same
+ * transaction as the delete (synchronous key-value storage) and read and removed in the transaction of the visit
+ * that answers it. Absent: the alarm deleted nothing since, or it has been answered. Nothing is ever sent for it:
+ * an idle scope makes no call and no wake on its account.
+ */
+export const OUTBOX_PRUNE_REPORT_KEY = 'substrat:outbox-prune-alarm-report';
+
+export interface OutboxPruneReport {
+  /** Rows deleted since the last answer, over every run of the alarm. */
+  count: number;
+  /** The latest cutoff a run deleted up to. */
+  through: string;
+  /** When the last run that deleted did, by the scope's clock (ISO). */
+  at: string;
+}
+
+/** The report after a run that deleted `deleted` rows up to `through`, added to what an earlier run left unanswered. */
+export function outboxPruneReportAfter(before: OutboxPruneReport | undefined, deleted: number, through: string, at: string): OutboxPruneReport {
+  return {
+    count: (before?.count ?? 0) + deleted,
+    through: before !== undefined && Date.parse(before.through) > Date.parse(through) ? before.through : through,
+    at,
+  };
+}
+
 export interface OutboxPruneHandOff {
   /** The version the pass saw the scope run when it granted this; any other version holds no hand-over. */
   versionId: string;
@@ -94,6 +121,11 @@ export interface OutboxPruneHandOff {
   leaseUntil: number;
   /** When the scope's own clock granted it: a clock read before this has gone back, and holds none. */
   grantedAt: number;
+  /**
+   * The retention the pass cut its own prune with, in whole days, handed over with the rest: the alarm deletes by this
+   * and never by a shorter one. Absent (a hand-over written before it was kept): the alarm deletes nothing.
+   */
+  retentionDays?: number;
 }
 
 /**
@@ -111,6 +143,7 @@ export function outboxPruneHandOffRefusal(
   at: { versionId: string | null; digest: string | null; nowMs: number },
 ): string | null {
   if (!handOff) return 'not handed over';
+  if (!Number.isInteger(handOff.retentionDays) || (handOff.retentionDays as number) < 1) return 'no retention was handed over';
   if (at.versionId === null || at.versionId !== handOff.versionId) return 'another version runs than the one handed over';
   if (at.nowMs >= handOff.leaseUntil) return 'the hand-over lapsed';
   if (!(at.nowMs >= handOff.grantedAt)) return 'the clock reads before the hand-over was granted';

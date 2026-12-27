@@ -183,6 +183,7 @@ import {
   type ScopeAttachments,
   isActiveContentType,
   outboxPruneHour,
+  type OutboxAlarmPruned,
   type ServingPointer,
 } from '@substrat-run/kernel';
 import {
@@ -1865,7 +1866,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * counts what a pass leaving such scopes to their alarms would have skipped. Visits and deletes are
    * unchanged: the scope's alarm judges and deletes nothing. `on:` (#3540 c) hands such a scope whose
    * version carries the push mark its prune in its own hour and makes no call outside it; the scope's alarm
-   * then deletes. Honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`; without it `on:` reads as `compare:`,
+   * then deletes, up to the retention the pass hands over, and the next visit answers what it deleted, which
+   * the host records as its own admin row. Honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`; without it `on:` reads as `compare:`,
    * with a line saying so. Unset (the default): none.
    */
   LAKE_PASS_NET?: string;
@@ -4856,14 +4858,14 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         if (handOff && a.due) {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
-          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
+          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due);
           // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
           if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
             net.behindAdd.delete(a.scopeId);
             net.behindRemove.add(a.scopeId);
           }
           net.tally.add({ scopeId: a.scopeId, owned, on: taken });
-          return taken ? taken.pruned : null;
+          return taken ? withAlarmPruned(taken.pruned, taken.alarmPruned) : null;
         }
         const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due) : undefined;
         net.tally.add({
@@ -4872,11 +4874,18 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }),
           ...(behind !== null ? { on: { behind } } : owned && net.net.mode === 'on' ? { on: 'unmarked' as const } : {}),
         });
-        if (owned) return answer ? answer.pruned : null;
+        if (owned) return answer ? withAlarmPruned(answer.pruned, typeof answer.alarm === 'object' ? answer.alarm.alarmPruned : undefined) : null;
       }
-      return client.pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due);
+      // A plain visit forgets the scope's alarm prune, so it answers what that alarm deleted: the pass records it.
+      const plain = await client.pruneDrainedEventsReporting(a.scopeId, a.drainedBefore, a.limit, a.due);
+      return plain ? withAlarmPruned(plain.pruned, plain.alarmPruned) : null;
     },
   };
+}
+
+/** (c) #3540: a prune's count, with what the scope's own alarm deleted under a hand-over when a visit answered it. */
+function withAlarmPruned(pruned: number, alarmPruned: OutboxAlarmPruned | undefined): number | { pruned: number; alarmPruned: OutboxAlarmPruned } {
+  return alarmPruned === undefined ? pruned : { pruned, alarmPruned };
 }
 
 /**
