@@ -120,7 +120,9 @@ describe('what `trustBrowserCas` trusts (the setting the generator writes for ht
 
   it('refuses a self-signed certificate: the browsers\' authorities and no more', async () => {
     const answer = await secure(env.NET_TLS_BROWSER_CAS, env.TLS_GOOD_PORT);
-    expect(answer).toMatch(/TLS handshake failed.*not trusted/); // the address was allowed: it is the certificate that is refused
+    // The address was allowed: it is the certificate that is refused. The words differ with how the runner's openssl made the certificate
+    // (an unknown issuer, or a certificate that is a CA used as a server's), so the test holds the refusal at the handshake and no more.
+    expect(answer).toMatch(/TLS handshake failed.*(not trusted|invalid peer certificate)/);
   });
 
   it('refuses a certificate for another name even when it is trusted, and serves one for this name when trusted: the refusal is the name', async () => {
