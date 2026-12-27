@@ -108,3 +108,21 @@ it('moves once for a transaction whose first write wrote nothing and whose secon
     }),
   ).toEqual({ 'no row, then a row': 1, 'rolled back': 0 });
 });
+
+it('a DELETE without WHERE and an INSERT ... SELECT into an empty table, which SQLite may shortcut, report their rows and move the revision', async () => {
+  const inTx = (run: (h: Handle) => void) => (h: Handle) => h.revision.transactionSync(() => run(h));
+  expect(
+    await moves({
+      setup: (h) => {
+        h.sql.exec('CREATE TABLE t_src (id INTEGER PRIMARY KEY, n INTEGER)');
+        h.sql.exec('CREATE TABLE t_dst (id INTEGER PRIMARY KEY, n INTEGER)');
+        h.sql.exec('CREATE TABLE t_all (id INTEGER PRIMARY KEY, n INTEGER)');
+        h.sql.exec('INSERT INTO t_src VALUES (1, 1), (2, 2), (3, 3)');
+        h.sql.exec('INSERT INTO t_all VALUES (1, 1), (2, 2), (3, 3)');
+      },
+      'delete with no where': inTx((h) => h.sql.exec('DELETE FROM t_all')),
+      'insert select into an empty table': inTx((h) => h.sql.exec('INSERT INTO t_dst SELECT * FROM t_src')),
+      'delete with no where from an empty table': inTx((h) => h.sql.exec('DELETE FROM t_all')),
+    }),
+  ).toEqual({ setup: 1, 'delete with no where': 1, 'insert select into an empty table': 1, 'delete with no where from an empty table': 0 });
+});
