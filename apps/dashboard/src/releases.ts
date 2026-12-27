@@ -73,7 +73,10 @@ export function deriveReleases(input: {
   const pinned = new Map<string, number>();
   let tracking = 0;
   for (const s of scopes) {
-    if (s.archivedAt !== null) continue;
+    // By status, not the archive time: an archive whose retention clock is held has none, and a reaped
+    // scope's tombstone is no adoption either. Provisioning, active, suspended and archiving are counted on
+    // purpose: an archiving scope still holds its version until the archive completes.
+    if (s.status === 'archived' || s.status === 'reaped') continue;
     if (s.verticalVersionId === null || s.verticalVersionId === undefined) tracking += 1;
     else pinned.set(s.verticalVersionId, (pinned.get(s.verticalVersionId) ?? 0) + 1);
   }

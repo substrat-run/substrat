@@ -52,10 +52,10 @@ describe('reading the catalog', () => {
   };
 
   it('names archive, serving, environment and unfinished-copy scripts, once each, and says when the copy ledger overflowed its page', async () => {
-    const { admin: a } = admin({ pending: ['fork-1'], kept: ['fork-1', 'preview-copy'] });
+    const { admin: a } = admin({ pending: ['fork-1'], kept: ['fork-1', 'preview-copy'], stranded: ['reaped-copy'] });
     const read = await readCatalogScripts(a, ACTOR);
     expect(read.archives.map((x) => x.ref)).toEqual(['crm-b']);
-    expect([...read.current].sort()).toEqual(['crm', 'crm_e1', 'crm_m1', 'fork-1', 'preview-copy']);
+    expect([...read.current].sort()).toEqual(['crm', 'crm_e1', 'crm_m1', 'fork-1', 'preview-copy', 'reaped-copy']);
     expect(read.truncated).toBe(false);
     const big = admin({ eligible: Array.from({ length: 1_000 }, (_, i) => `c${i}`) });
     expect((await readCatalogScripts(big.admin, ACTOR)).truncated).toBe(true);

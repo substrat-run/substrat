@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import type { RetirePlan } from '@substrat-run/control-plane-api/browser';
-import { retireScope } from '../src/lib/retire';
+import { bulkRetireApart, retireOutcomeOf, retireOutcomeWords, retireScope, type RetireOutcome } from '../src/lib/retire';
 import { afterWrite } from '../src/lib/write-cycle';
 
 /** #4696: every console retirement is held to the plan the person confirmed. */
@@ -83,5 +83,43 @@ describe('retireScope', () => {
     reapDown = false;
     expect(await retire()).toMatchObject({ ok: true });
     expect(calls).toEqual(['archive', 'reap', 'reap']);
+  });
+});
+
+/** #5537: storage the plane could not reach or wipe, and an answer it did not confirm, are never a plain success. */
+describe('what a retirement left', () => {
+  const planOf = (plan: string): RetirePlan => ({ plan, family: [], hostnames: [] }) as unknown as RetirePlan;
+
+  it('reads the reap and the fork delete answers: done, stranded storage, or not confirmed', () => {
+    const cases: [unknown, 'reaped' | 'deleted', RetireOutcome][] = [
+      [{ status: 'reaped' }, 'reaped', 'done'],
+      [{ status: 'reaped', storageStranded: true }, 'reaped', 'stranded'],
+      [{ status: 'archived' }, 'reaped', 'unconfirmed'],
+      [undefined, 'reaped', 'unconfirmed'],
+      [{ deleted: 'S' }, 'deleted', 'done'],
+      [{ deleted: 'S', storageStranded: true }, 'deleted', 'stranded'],
+      [{ deleted: 'X' }, 'deleted', 'unconfirmed'],
+    ];
+    for (const [answer, expect_, outcome] of cases) expect(retireOutcomeOf(answer, 'S', expect_), JSON.stringify(answer)).toBe(outcome);
+    expect(retireOutcomeWords('done', 's')).toBeNull();
+    expect(retireOutcomeWords('stranded', 's')).toMatchObject({ title: 'Retired, storage stranded', detail: expect.stringContaining('Failures, scope.reap · storage-stranded') });
+    expect(retireOutcomeWords('unconfirmed', 's')).toMatchObject({ title: 'Retirement not confirmed' });
+  });
+
+  it('retireScope answers what the reap left, and a bulk run names failures, stranded and unconfirmed apart', async () => {
+    const p = {
+      archiveScope: async () => ({ plan: planOf('p2') }),
+      unbindHostname: async () => undefined,
+      reapScope: async () => ({ status: 'reaped', storageStranded: true }),
+      deleteScope: async () => ({ deleted: 'S' }),
+      retirePlan: async () => planOf('p1'),
+    } as unknown as Parameters<typeof retireScope>[0];
+    const primary = { id: 'S', tenantId: 'T', forkedFrom: null } as unknown as Scope;
+    expect(await retireScope(p, primary, { archived: true, plan: planOf('p1') })).toBe('stranded');
+    expect(await retireScope(p, { ...primary, forkedFrom: 'P' } as unknown as Scope, { archived: false, plan: planOf('p1') })).toBe('done');
+    expect(bulkRetireApart({ failed: 0, stranded: 0, unconfirmed: 0 })).toBeNull();
+    expect(bulkRetireApart({ failed: 1, stranded: 2, unconfirmed: 1 })).toBe(
+      '1 failed · 2 retired with storage stranded (see Failures, scope.reap · storage-stranded) · 1 not confirmed (reload and check)',
+    );
   });
 });

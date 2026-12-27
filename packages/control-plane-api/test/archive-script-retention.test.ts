@@ -57,8 +57,8 @@ describe('archiveScriptDeleteRefusal', () => {
     expect(archiveScriptDeleteRefusal({ slug, version, holds, now, ...change })).toContain(reason);
   });
 
-  it('holds nothing for a reaped scope or a done copy', () => {
-    const reaped = { ...holds, scopes: [{ ...scope, status: 'reaped' as const, servingRef: ref, verticalVersionId: id }], copies: [{ scopeId: scope.id, scriptRef: ref, state: 'done' as const }] };
+  it('holds nothing for a reaped scope, a done copy or a stranded one (#5537: deleting the script ends it)', () => {
+    const reaped = { ...holds, scopes: [{ ...scope, status: 'reaped' as const, servingRef: ref, verticalVersionId: id }], copies: [{ scopeId: scope.id, scriptRef: ref, state: 'done' as const }, { scopeId: scope.id, scriptRef: ref, state: 'stranded' as const }] };
     expect(archiveScriptDeleteRefusal({ slug, version, holds: reaped, now })).toBeNull();
   });
 });

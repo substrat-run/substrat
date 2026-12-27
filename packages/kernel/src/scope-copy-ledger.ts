@@ -289,6 +289,22 @@ export const copyRestoreFenceLapsed = (fence: CopyRestoreFence, now: number): bo
 /** The refusal a lapsed fence answers with, the same words on every host. */
 export const COPY_RESTORE_FENCE_LAPSED = "the copy move's lease ran out before its restore; nothing was loaded (#1722)";
 
+/**
+ * #5537: a copy a reap could not wipe, because the script holding it predates the delete call. The scope is
+ * gone from the directory, so nothing routes to it and nothing can reach it through a platform verb; the row
+ * is kept, unlike a `done` one, so that what is left stays named. It is no live copy: it holds no script
+ * the way a pending, eligible, retained or kept copy does, and no move, erasure or reap acts on it.
+ */
+export const STRANDED_COPY_STATE = 'stranded';
+
+/**
+ * Whether a ledger entry is a live copy: one a move, an erasure or a reap must still reach, and one that
+ * keeps its script from being deleted. Neither a settled (`done`) entry nor a stranded one is.
+ */
+export function isLiveCopyState(state: string): boolean {
+  return state !== 'done' && state !== STRANDED_COPY_STATE;
+}
+
 /** A ledger row as both adapters read it. */
 export interface ScopeScriptCopyRow {
   tenant_id: string;
