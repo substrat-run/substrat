@@ -141,6 +141,7 @@ import {
   type StoreDriverAttestationRecord,
   type StoreDriverGoodRolloutRecord,
   ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsAfter,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
   type OutsideConnectorReleaseFilter,
@@ -2379,6 +2380,18 @@ export const BACKFILL_OPERATION = 'directory.version-migrations-backfill';
  */
 export const BACKFILL_FAILURES_KEY = 'versionMigrationsBackfillFailures';
 
+/** Where the admin-record catch-ups' stamp is kept (`ControlPlaneDO.catchUpStampAfter`). */
+export const CATCH_UP_STAMP_KEY = 'adminRecordCatchUpStamp';
+/** How many admin rows a start may catch up after the stamp before it moves the stamp. */
+export const CATCH_UP_STAMP_STEP = 500;
+/** The catch-ups this code runs, whole and after a rowid: a stamp written by other ones is not trusted. */
+const CATCH_UP_STATEMENTS = [...ALL_ADMIN_RECORD_CATCH_UPS, ...adminRecordCatchUpsAfter(0)].join('\n');
+interface CatchUpStamp {
+  statements: string;
+  rowid: number;
+  id: string;
+}
+
 /** How long the backfill waits after its `failures`-th failure in a row: doubling, capped. */
 export function backfillBackoffMs(failures: number): number {
   return Math.min(BACKFILL_PAUSE_MS * 2 ** failures, BACKFILL_BACKOFF_MAX_MS);
@@ -3827,11 +3840,39 @@ export class ControlPlaneDO extends DurableObject {
     }
     // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
     this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
-    // K-70: every record an admin row is the source of, caught up the same way.
-    for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.sql.exec(stmt);
+    // K-70: every record an admin row is the source of, caught up the same way: the whole log once, then
+    // at each start only the rows after the last one caught up (`catchUpStampAfter`).
+    const after = this.catchUpStampAfter();
+    for (const stmt of after === null ? ALL_ADMIN_RECORD_CATCH_UPS : adminRecordCatchUpsAfter(after)) this.sql.exec(stmt);
+    this.keepCatchUpStamp(after);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
+  }
+
+  /**
+   * The rowid every admin row at or below which the records are caught up with, or null where the whole
+   * log must be read: no stamp, a stamp from code whose catch-ups differ from these (a deploy that changes
+   * one reads the whole log once), or a stamp whose row is not the one it named (the log was replaced).
+   * A restore and an import clear it in their unit (`loadDump`); a rewind of this object's storage takes
+   * the stamp back with the rows it describes.
+   */
+  private catchUpStampAfter(): number | null {
+    const stamp = this.ctx.storage.kv.get<CatchUpStamp>(CATCH_UP_STAMP_KEY);
+    if (!stamp || stamp.statements !== CATCH_UP_STATEMENTS || !Number.isSafeInteger(stamp.rowid)) return null;
+    const row = this.sql.exec('SELECT id FROM _substrat_admin_log WHERE rowid = ?', stamp.rowid).toArray()[0] as { id: string } | undefined;
+    return row?.id === stamp.id ? stamp.rowid : null;
+  }
+
+  /**
+   * Stamp the log's newest row after a whole catch-up, and after a partial one once the rows after the
+   * stamp exceed `CATCH_UP_STAMP_STEP`: a start between writes nothing, and reads at most that many rows.
+   */
+  private keepCatchUpStamp(after: number | null): void {
+    const newest = this.sql.exec('SELECT rowid AS rowid, id FROM _substrat_admin_log ORDER BY rowid DESC LIMIT 1').toArray()[0] as { rowid: number; id: string } | undefined;
+    if (!newest) return;
+    if (after !== null && newest.rowid - after <= CATCH_UP_STAMP_STEP) return;
+    this.ctx.storage.kv.put<CatchUpStamp>(CATCH_UP_STAMP_KEY, { statements: CATCH_UP_STATEMENTS, rowid: newest.rowid, id: newest.id });
   }
 
   /**
@@ -4556,6 +4597,8 @@ export class ControlPlaneDO extends DurableObject {
     opts: { requireEmpty?: boolean } = {},
   ): Promise<void> {
     await this.ctx.storage.transaction(async () => {
+      // The log is replaced: the next start reads it whole (`catchUpStampAfter`).
+      this.ctx.storage.kv.delete(CATCH_UP_STAMP_KEY);
       // #3494: the paged restore's consent, judged in the unit that replaces the directory. Its pages
       // took a while to stage, and a tenant created meanwhile is not one anyone agreed to drop.
       if (opts.requireEmpty && this.sql.exec('SELECT 1 FROM tenants LIMIT 1').toArray().length > 0) {
