@@ -20,6 +20,11 @@ import {
   facetMoveSizeRefusal,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  FACET_COPY_KEY,
+  KEPT_COPY_KEY,
+  KEPT_COPY_MS,
+  keptCopyDueAt,
+  type KeptCopyTimer,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { ScopeDO, type FixtureEnv } from './fixture/worker.js';
@@ -196,7 +201,18 @@ it('stops a move at once, in its first try, when its last steps outlast the 50 m
   const stub = e.OBJECT_SCOPE_SHORT_HOLD.get(e.OBJECT_SCOPE_SHORT_HOLD.idFromName(s));
   await runDurableObjectAlarm(stub);
   expect(await held.facetMoveStateLocal(s)).toEqual(state);
-  expect(await runInDurableObject(stub, (_i, st) => st.storage.getAlarm())).toBeNull();
+  const after = await runInDurableObject(stub, async (_i, st) => ({
+    alarm: await st.storage.getAlarm(),
+    marked: st.storage.kv.get(FACET_COPY_KEY) !== undefined,
+    timer: st.storage.kv.get<KeptCopyTimer>(KEPT_COPY_KEY) ?? null,
+  }));
+  if (!after.marked) expect(after.alarm).toBeNull();
+  else {
+    // The try's own wipe after the stop could not run (the claim or the facet moved under it): the copy left
+    // has its timer, and that is the one thing armed (`kept-copy.test.ts`).
+    expect(after.timer).toMatchObject({ side: 'facet' });
+    expect(after.alarm).toBe(keptCopyDueAt(after.timer!, KEPT_COPY_MS));
+  }
   expect(await facetRows(s)).toBe(0);
   expect(await notes(held, t, s)).toBe(21 + writes.length);
 });

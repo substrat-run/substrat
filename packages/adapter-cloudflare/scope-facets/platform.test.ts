@@ -377,6 +377,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'noteObjectCopy',
       'facetRollbackCopy',
       'wipeObjectCopy',
+      'noteKeptCopy',
       'isCopy',
       'isCleanRoomCopy',
       'keptCopy',
