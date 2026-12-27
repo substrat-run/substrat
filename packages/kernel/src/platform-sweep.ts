@@ -88,6 +88,7 @@ import { backgroundPauseReader } from './background-pause.js';
 import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
 import { LandingPass, binderOf, type ConnectionLandingOptionsInput } from './connection-landings.js';
+import { SecretBoxUnconfiguredError } from './secret-box.js';
 
 // #2314: the one record of deleted keys when the admin log could not take it.
 declare const console: { error(message: string): void };
@@ -3812,6 +3813,15 @@ export async function drainScopeEvents(
 }
 
 /**
+ * What the event drain says when the lake seals and the host holds no wrapping key: what to do, and
+ * that nothing is lost while it waits (only a row the lake has taken is ever pruned, `outbox-prune.ts`).
+ */
+export const LAKE_SEAL_KEY_MISSING =
+  'event drain: the lake seals personal data and this host holds no wrapping key, so this scope ships nothing. ' +
+  'Give the host its wrapping key, or turn lake sealing off on purpose. Until then its events wait in the outbox, ' +
+  'unshipped and unstamped, and none is lost.';
+
+/**
  * #3464: the batch with every classified payload sealed under its subject's key, in one
  * `sealSubjectPayloads` call (the directory holds the keys; a shred tombstones them). Returns new
  * events; the input is not changed. An event with no personal data, or no payload (a redacted
@@ -3837,12 +3847,13 @@ async function sealLakePayloads(
     targets.push({ index, subjectId: e.subjectId, plaintext: JSON.stringify(e.payload) });
   });
   if (targets.length === 0) return out;
-  const sealed = await host.admin.sealSubjectPayloads(
-    actor,
-    scope.tenantId,
-    scope.scopeId,
-    targets.map(({ subjectId, plaintext }) => ({ subjectId, plaintext })),
-  );
+  const sealed = await host.admin
+    .sealSubjectPayloads(actor, scope.tenantId, scope.scopeId, targets.map(({ subjectId, plaintext }) => ({ subjectId, plaintext })))
+    .catch((err: unknown) => {
+      // A host with no wrapping key: say what to do, not the credential store's words.
+      if ((err as { name?: unknown } | null)?.name !== 'SecretBoxUnconfiguredError') throw err;
+      throw new SecretBoxUnconfiguredError(LAKE_SEAL_KEY_MISSING);
+    });
   if (sealed.length !== targets.length) {
     throw new Error(`event drain: the sealer answered ${sealed.length} of ${targets.length} payloads; nothing shipped`);
   }
