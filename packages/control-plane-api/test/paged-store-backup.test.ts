@@ -78,7 +78,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   });
 
   /** What the deployment was asked to load, and a switch to make its load refuse. */
-  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean; sourceBuilds?: SourceBuildService } = {}) => {
+  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean; sourceBuilds?: SourceBuildService; readBackStep?: number } = {}) => {
     const loads: unknown[] = [];
     const deployment = {
       refuseLoad: false,
@@ -101,7 +101,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     const { bucket, objects } = fakeBucket();
     const backups = createR2BackupStore(bucket);
     // `stepMs: 0`: a job step moves one page, so a job takes several steps.
-    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups }, { stepMs: 0 });
+    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups, ...(opts.readBackStep ? { readBackStep: opts.readBackStep } : {}) }, { stepMs: 0 });
     const app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -626,6 +626,44 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       expect(done.status, await done.clone().text()).toBe(200);
       expect(((await done.json()) as { backup: ScopeBackup }).backup.capturedAt).toBe(capturedAt);
       expect(wiped).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the copy back in steps of its own after the last page, and a mismatch found there fails the job with nothing wiped (#4698)', async () => {
+      const stepsFor = async (readBackStep: number) => {
+        const w = world(tight(), { jobs: true, readBackStep });
+        const s = await install();
+        w.driver.put(store(s, 'GRAPH'), 25);
+        await host.admin.archiveScope(staff, t, s);
+        expect((await reapAsJob(w, s)).status).toBe(202);
+        const steps = await w.settle();
+        const done = await reapAsJob(w, s);
+        expect(done.status, await done.clone().text()).toBe(200);
+        return steps;
+      };
+      // One entry a step reads the copy back over more steps than 200 do: the reading is its own step, not part of the last write's.
+      expect(await stepsFor(1)).toBeGreaterThan(await stepsFor(200) + 2);
+
+      const w = world(tight(), { jobs: true, readBackStep: 1 });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await reapAsJob(w, s)).status).toBe(202);
+      // Between the steps, one stored page changes.
+      let tampered = false;
+      for (let i = 0; i < 200 && [...w.jobs.jobs.values()].some((j) => j.status === 'copying'); i++) {
+        await w.jobs.pump();
+        const mid = [...w.jobs.jobs.values()].find((j) => j.verified !== undefined);
+        if (mid && !tampered) {
+          const key = [...w.objects.keys()].find((k) => k.split('/').length > 4);
+          if (key) { w.objects.get(key)!.body += ' '; tampered = true; }
+        }
+      }
+      expect(tampered).toBe(true);
+      const failed = await reapAsJob(w, s);
+      expect(failed.status).toBeGreaterThanOrEqual(400);
+      expect(wiped).not.toHaveBeenCalled();
+      expect(await statusOf(s)).toBe('archived');
     });
 
     it('a job that failed wipes nothing and reports the failure; a scope not archived or a tenant reap refuses the option', async () => {

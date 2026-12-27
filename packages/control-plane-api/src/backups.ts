@@ -133,7 +133,12 @@ export interface ScopeBackupWriter {
    * return its metadata. Durable before it returns: the reap's whole guarantee is that this resolved
    * before any byte was wiped.
    */
-  commit(input: { stageId: string; entries: number; tables: number; storeEntries: readonly ScopeBackupStoreEntries[] }): Promise<ScopeBackup>;
+  commit(input: { stageId: string; entries: number; tables: number; storeEntries: readonly ScopeBackupStoreEntries[]; verified?: true }): Promise<ScopeBackup>;
+  /**
+   * Read `limit` of the entries a commit would name, from `from`, as the commit reads them back, and answer where it got
+   * to: a copy job reads a large copy in steps of its own, then commits with `verified`. Rejects as `verify` does.
+   */
+  readBack?(input: { stageId: string; entries: number; storeEntries: readonly ScopeBackupStoreEntries[] }, window: { from: number; limit: number }): Promise<{ next: number; total: number }>;
 }
 
 export interface ScopeBackupStore {

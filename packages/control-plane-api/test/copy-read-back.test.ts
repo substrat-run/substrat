@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
+import { READ_BACK_MAX_ENTRIES } from '../src/r2-backups.js';
+import { READ_BACK_STEP_ENTRIES } from '../src/store-move-job.js';
+import { STORE_REQUEST_BUDGET } from '../src/store-move.js';
 import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
@@ -121,6 +124,17 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     await expect(store.verify!(at)).resolves.toBeUndefined();
     for (const o of objects.values()) delete o.customMetadata?.sha256;
     await expect(store.verify!(at)).rejects.toThrow('has no digest');
+  });
+
+  it('the reads fit a Worker invocation: the largest copy a request writes, plus its read-back, and a job step\'s reads', () => {
+    // A Worker invocation holds 1000 subrequests (api.ts, K-79). A request's copy of N entries spends about 2 per entry (a read from
+    // the source and a put) and the read-back one more. 2 * 300 pages + 200 + a handful of fixed calls = 840 at most; past 200 the
+    // request refuses as unchecked and the copy job reads in steps of its own.
+    const FIXED = 40;
+    expect(2 * STORE_REQUEST_BUDGET.pages + READ_BACK_MAX_ENTRIES + FIXED).toBe(840);
+    expect(2 * STORE_REQUEST_BUDGET.pages + READ_BACK_MAX_ENTRIES + FIXED).toBeLessThan(1000);
+    // A job step reads at most as many, with none of the writes beside them.
+    expect(READ_BACK_STEP_ENTRIES + FIXED).toBeLessThan(1000);
   });
 
   it('an ordinary backup is not read back: it makes no read of the bucket', async () => {

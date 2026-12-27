@@ -98,6 +98,8 @@ export interface StoreMoveJobRecord {
   backup?: ScopeBackup;
   error?: { status: number; message: string };
   claimedUntil?: number;
+  /** A backup's read-back, in steps of its own after the last page: how many of its entries have been read back (#4698). */
+  verified?: number;
   /** Pages written so far, for the 202. */
   pages: number;
   faults: number;
@@ -178,7 +180,15 @@ export interface StoreMoveJobDeps {
   admin?: Pick<HostAdmin, 'renewScopeScriptCopy'>;
   /** Default `Date.now`. */
   now?: () => number;
+  /** How many entries a read-back step reads; default `READ_BACK_STEP_ENTRIES`. A test passes a small one. */
+  readBackStep?: number;
 }
+
+/**
+ * A copy job's read-back step (#4698): up to this many entries, one GET each, four at a time. A step's own writes are
+ * bounded by its time; this is what it may add on top of them, well inside a Worker's subrequests.
+ */
+export const READ_BACK_STEP_ENTRIES = 200;
 
 const faultBackoffMs = (faults: number): number => Math.min(60_000, 1_000 * 2 ** faults);
 
@@ -267,10 +277,18 @@ export async function advanceStoreMoveJob(
     const done = { ...job, plan: undefined, moved: step.moved, pages: plan.pages, faults: 0, nextDelayMs: 0 };
     if (writer && spec.backup) {
       const { scopeStage } = spec.backup;
-      const backup = await writer.commit({
-        ...scopeStage,
-        storeEntries: step.moved.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision })),
-      });
+      const storeEntries = step.moved.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }));
+      // #4698: a retirement's copy is read back in steps of its own, so a step never spends on reading what it spent on writing.
+      const reading = spec.backup.readBack !== false && writer.readBack;
+      let verified = false;
+      if (reading) {
+        const to = await writer.readBack!({ stageId: scopeStage.stageId, entries: scopeStage.entries, storeEntries }, { from: job.verified ?? 0, limit: deps.readBackStep ?? READ_BACK_STEP_ENTRIES });
+        if (to.next < to.total) {
+          return { ...job, plan, written: writer.written(), verified: to.next, faults: 0, nextDelayMs: 0, updatedAt: now() };
+        }
+        verified = true;
+      }
+      const backup = await writer.commit({ ...scopeStage, storeEntries, ...(verified ? { verified: true as const } : {}) });
       return { ...done, status: 'done', backup, written: undefined, updatedAt: now() };
     }
     return { ...done, status: 'done', updatedAt: now() };
