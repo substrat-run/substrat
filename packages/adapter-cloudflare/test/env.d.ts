@@ -64,6 +64,8 @@ declare namespace Cloudflare {
     PC_V1_SCOPE: DurableObjectNamespace;
     PC_V2_SCOPE: DurableObjectNamespace;
     PC_V3_SCOPE: DurableObjectNamespace;
+    /** #2450: a module whose erasure hook leaves a read open (capture-catchup.test.ts). */
+    EC_SCOPE: DurableObjectNamespace;
     PC_CONTROL_PLANE: DurableObjectNamespace;
     /** The preview directory's own scopes (#1899). */
     PC_SCOPE: DurableObjectNamespace;
@@ -115,11 +117,16 @@ declare namespace Cloudflare {
     WAKE_VERSION_SCOPE: DurableObjectNamespace;
     METERED_SCOPE: DurableObjectNamespace;
     UNMETERED_SCOPE: DurableObjectNamespace;
+    METER_PROBE: DurableObjectNamespace;
+    UNBOUND_PROBE: DurableObjectNamespace;
+    METERED_REGISTRY: DurableObjectNamespace;
+    METERED_CP: DurableObjectNamespace;
     /** K-69: scopes that wake themselves for their pending work — scope-wake.test.ts. */
     WAKE_SCOPE: DurableObjectNamespace;
     /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */
     PURGE_DUE_SCOPE: DurableObjectNamespace;
     PURGE_DUE_SWEEPER: DurableObjectNamespace;
+    SEARCH_PROOF_SCOPE: DurableObjectNamespace;
     /** K-69: `CadenceDueScopeDO` and `CadenceDueSweeperDO` — cadence-due.test.ts. */
     CADENCE_DUE_SCOPE: DurableObjectNamespace;
     CADENCE_DUE_SWEEPER: DurableObjectNamespace;

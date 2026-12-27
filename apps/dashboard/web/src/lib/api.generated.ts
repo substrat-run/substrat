@@ -245,7 +245,7 @@ export interface DeploymentVersion {
   admissionNote: string | null;
   deploymentRef: string | null;
   schemaChange: boolean;
-  origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string } } | null;
+  origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string }; packages?: ({ name: "@substrat-run/kernel" | "@substrat-run/adapter-cloudflare" | "@substrat-run/vertical-host" | "@substrat-run/contracts"; version: string })[] | undefined } | null;
   retiresAt: string | null;
   createdAt: string;
 }
@@ -1507,7 +1507,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }>;
 
   /**
    * This team's public reads per app and host (D-86)
@@ -1689,7 +1689,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
    */
-  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null }>;
+  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
 
   /**
    * Re-provision a failed app under a fresh scope (409 unless it failed)

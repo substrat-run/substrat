@@ -24,7 +24,7 @@
  * The PR lists every one of them for the owner.
  */
 import { APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS, APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
-import { DIRECTORY_DDL_PLAN } from './control-plane-do.js';
+import { ACCESS_LOG_ACTOR_INDEX_DROP, DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
 export type Placement = DirectoryObjectKind | 'both' | 'lake';
@@ -445,6 +445,15 @@ const INDEXES_ADDED: readonly string[] = [
 ];
 
 /**
+ * The indexes `ensureDirectoryColumns` drops, by table, so an object built before the drop loses them too.
+ * K-73: the access log's index by actor, which no read outside the tests filtered on. A function, since
+ * `control-plane-do.ts` imports this module too and its constants are not there yet when this one loads.
+ */
+const indexesDropped = (): readonly (readonly [table: string, statement: string])[] => [
+  ['_substrat_access_log', ACCESS_LOG_ACTOR_INDEX_DROP],
+];
+
+/**
  * A foreign key the directory holds that names a row another object owns after the split. A tenant
  * object enforces its foreign keys (DO SQLite has them on), so it builds the column WITHOUT the
  * reference: a managed tenant's `provisioned_by_tenant` names its provisioner, whose `tenants` row
@@ -486,6 +495,7 @@ export function directoryObjectSchema(object: DirectoryObjectKind): SchemaStep[]
     ...statements(DIRECTORY_DDL_PLAN.afterColumns),
     ...columns(COLUMNS_ADDED_AFTER_HELD),
     ...statements(INDEXES_ADDED),
+    ...indexesDropped().filter(([t]) => placed(t)).map(([, exec]) => ({ exec })),
     ...executableSqlStatements(DIRECTORY_CROSSINGS_DDL).map((exec) => ({ exec })),
     ...(object === 'registry' ? executableSqlStatements(DIRECTORY_CLAIMS_DDL).map((exec) => ({ exec })) : []),
   ];

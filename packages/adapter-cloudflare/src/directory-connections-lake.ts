@@ -19,6 +19,7 @@
  */
 import type { Jurisdiction } from '@substrat-run/contracts';
 import type { PipelineLike } from './broker-lake.js';
+import { tableExists } from './table-exists.js';
 
 /** The switch: `on` makes the tenant objects send their connections where the stream is bound. */
 export const DIRECTORY_CONNECTIONS_LAKE_SWITCH = 'DIRECTORY_CONNECTIONS_LAKE';
@@ -104,8 +105,7 @@ export interface ConnectionsLakeState {
   pending: number;
 }
 
-const hasTable = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+const hasTable = tableExists;
 
 const readRow = (sql: SqlStorage): StateRow =>
   sql.exec(`SELECT * FROM ${CONNECTIONS_LAKE_STATE_TABLE} WHERE id = 1`).one() as unknown as StateRow;

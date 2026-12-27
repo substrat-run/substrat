@@ -13,6 +13,7 @@ import type {
   ScheduleTick,
   FreshnessRegistration,
   FreshnessReport,
+  OutboxSubscriber,
 } from '@substrat-run/kernel';
 
 /**
@@ -41,6 +42,8 @@ function parseId<T extends string>(value: unknown, what: string): T {
 
 /** Roster keys in the sweeper's own storage: `scope:<scopeId>` → tenantId. */
 const ROSTER_PREFIX = 'scope:';
+/** The scopes a script's pulse reports named in a window, one key a report. */
+const SCRIPT_PULSE_PREFIX = 'script-pulse:';
 const JOB_START_PREFIX = 'job-start:';
 
 /**
@@ -216,6 +219,12 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  * directory read on a CP-less host (#461); none of it needs a platform actor.
  */
 export interface ScopeSweepHost {
+  /**
+   * #3540: the executors this deployment registers, which a scope's own alarm judges its outbox prune
+   * with (the scope names only its consumers). A host older than it has none, and the alarm then judges
+   * nothing.
+   */
+  outboxExecutorSubscribers?(): readonly OutboxSubscriber[];
   /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
   drainDue(
     tenantId: TenantId,
@@ -251,6 +260,12 @@ export interface ScopeSweepHost {
    * without it simply reports nothing, exactly as every pass did before.
    */
   enqueueSweepRuns?(scopeId: ScopeId, payload: SweepRunsPayload): Promise<unknown>;
+  /**
+   * True when this host's report keeps a script's list of idle scopes (`pulses`). A host from an adapter
+   * published before the list strips it, so it has no such property, and the sweeper reports each scope's
+   * own pulse through it, as it always did.
+   */
+  readonly carriesSweepPulses?: boolean;
   /** #1232: declared freshness expectations + their evaluator — optional, like the two above. */
   registeredFreshness?(): FreshnessRegistration[];
   /** K-69: `alarmRunsFreshness`, the pass leaves the scope's checks to its alarm where it agrees. A host older than it ignores it. */
@@ -275,6 +290,16 @@ export interface ScopeSweeperDoConfig<Env> {
    * contracts). Default that; a test pins it.
    */
   schedulePulse?: (atMs: number) => boolean;
+  /**
+   * Report the idle scopes' pulses as ONE report a window naming them all, instead of one entry in each
+   * scope's own report. Only a deployment whose platform reads that list may turn it on: an older drain
+   * records the carrier's own entry and drops the list, so every other scope would read silent. The
+   * platform's supplied sweeper ships inside the platform and sets it; a vertical's own sweeper leaves it
+   * off and keeps one pulse per scope. Default off.
+   */
+  scriptPulse?: (env: Env) => boolean;
+  /** The most scopes one pulse report names (the payload's own cap, 1000, by default); a test lowers it. */
+  pulsesPerReport?: (env: Env) => number;
   /**
    * The deployment's host — build it from the env's bindings per invocation,
    * never cached (a `CloudflareScopeHost` holds DO stubs, which are owned by
@@ -588,6 +613,9 @@ export function defineScopeSweeperDO<Env>(
       const netIntervalMs = config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS;
       // K-69: the net's rows this pass, and the scopes over the cap, the first of which carries the summary.
       let netRows = 0;
+      // The scopes this pass reached with nothing due: their liveness is ONE report for the script, not one
+      // report, one drain and one access-log read each.
+      const idleScopes: { scopeId: ScopeId; tenantId: TenantId; operation: string }[] = [];
       let netRowsHeldAt: ScopeId | null = null;
       let next = 0;
       const worker = async (): Promise<void> => {
@@ -603,7 +631,10 @@ export function defineScopeSweeperDO<Env>(
             const mark = kept.get(`${SWEEP_NET_PREFIX}${scopeId}`) as SweepNetMark | undefined;
             lastRow = kept.get(`${SWEEP_NET_ROW_PREFIX}${scopeId}`) as string | undefined;
             marked = mark !== undefined;
-            wouldSkip = mark !== undefined && mark.at > Date.now() && mark.version === netVersion && mark.switches === netSwitches;
+            // A mark more than one interval ahead does not hold: no visit writes one, so it was written under a
+            // clock that has since stepped back, and holding it would leave the scope that much longer.
+            const now = Date.now();
+            wouldSkip = mark !== undefined && mark.at > now && mark.at <= now + netIntervalMs && mark.version === netVersion && mark.switches === netSwitches;
             if (wouldSkip && net.mode === 'on') {
               net.skipped += 1;
               continue;
@@ -723,11 +754,10 @@ export function defineScopeSweeperDO<Env>(
                   error: e.error,
                 });
               }
-              for (const run of r.runs ?? []) {
-                passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
-              }
+              const { entries, unreasoned } = scheduleRunEntries(r, passAt as SweepRunsPayload['entries'][number]['at']);
+              passRuns.push(...entries);
               // A schedule not due writes no row; this is the one signal that the pass reached the scope.
-              if (pulseOp === null && (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length) {
+              if (pulseOp === null && (unreasoned || (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length)) {
                 pulseOp = reg.schedules[0]?.operation ?? null;
               }
             } catch (err) {
@@ -740,7 +770,8 @@ export function defineScopeSweeperDO<Env>(
           }
           if (touched) report.schedules.scopes += 1;
           if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
-            passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
+            if (config.scriptPulse?.(this.env) === true && host.carriesSweepPulses === true) idleScopes.push({ scopeId, tenantId, operation: pulseOp });
+            else passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
           }
           // #1232: freshness verdicts join the same batch — ONCE per scope, since
           // the evaluator aggregates every module's expectations (per-module calls
@@ -843,6 +874,51 @@ export function defineScopeSweeperDO<Env>(
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
+      // The script's liveness pulse, once a window: the idle scopes this pass reached, named in reports of at
+      // most PULSES_PER_REPORT each. A report goes into one idle scope's queue (the carrier, which also carries
+      // its own pulse as an entry) and the carrier rotates with the window, so a scope whose queue is full or
+      // whose drain is stuck costs at most the windows it is chosen for; a refused report (`null`: the room is
+      // full) goes to the next idle scope. A scope the pass did not reach is not named.
+      const pulseWindow = Math.floor(Date.now() / PULSE_PERIOD_MS);
+      if (idleScopes.length > 0 && host.enqueueSweepRuns) {
+        // Which scopes this window has named is kept in storage, by scope id and not by position: an idle
+        // object is evicted within seconds, so between two passes (two minutes apart) memory is usually gone,
+        // and a scope reached by a later pass of the window is named then, whatever the earlier passes sent.
+        const heldKeys = await this.ctx.storage.list<string[]>({ prefix: SCRIPT_PULSE_PREFIX });
+        const named = new Set<string>();
+        const stale: string[] = [];
+        for (const [key, ids] of heldKeys) {
+          if (key.startsWith(`${SCRIPT_PULSE_PREFIX}${pulseWindow}:`)) for (const id of ids) named.add(id);
+          else stale.push(key);
+        }
+        for (let at = 0; at < stale.length; at += 128) await this.ctx.storage.delete(stale.slice(at, at + 128));
+        const todo = idleScopes.filter((i) => !named.has(i.scopeId));
+        const perReport = Math.max(1, Math.min(config.pulsesPerReport?.(this.env) ?? PULSES_PER_REPORT, PULSES_PER_REPORT));
+        const chunks = Math.ceil(todo.length / perReport);
+        const unsent = (c: number) => report.errors.push({ kind: 'schedule', id: 'script-pulse', error: `no idle scope took report ${c + 1} of ${chunks} (${Math.min(idleScopes.length, PULSE_CARRIER_TRIES)} tried); it is sent on the next pass in the window` });
+        for (let c = 0; c < chunks; c++) {
+          const part = todo.slice(c * perReport, (c + 1) * perReport);
+          const pulses = part.map(({ scopeId, operation }) => ({ scopeId, operation }));
+          let took = false;
+          for (let attempt = 0; attempt < Math.min(idleScopes.length, PULSE_CARRIER_TRIES) && !took; attempt++) {
+            const carrier = idleScopes[(pulseWindow + c + attempt) % idleScopes.length]!;
+            try {
+              const queued = await host.enqueueSweepRuns(carrier.scopeId, {
+                version: config.versionId?.(this.env) ?? null,
+                entries: [{ kind: 'schedule', operation: carrier.operation, outcome: 'skipped', at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'] }],
+                pulses,
+              });
+              if (queued === null) continue;
+              took = true;
+              await this.ctx.storage.put(`${SCRIPT_PULSE_PREFIX}${pulseWindow}:${Date.now()}-${c}`, part.map((i) => i.scopeId));
+              this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, carrier.tenantId, carrier.scopeId)).catch(() => {}));
+            } catch {
+              // Telemetry never sinks a pass — the next candidate, then the next pass in the window, tries again.
+            }
+          }
+          if (!took) unsent(c);
+        }
+      }
       // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.
       if (net?.rowsHeld && netRowsHeldAt !== null && host.enqueueSweepRuns) {
         try {
@@ -877,27 +953,58 @@ const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
 const cadenceDueByAlarm = (env: unknown): boolean =>
   (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
 
+/** What a skipped run's entry says, by the reason the host gave (`ScheduleSkipReason`). */
+const SKIP_LABELS = {
+  'switched-off': 'switched off or held on this scope',
+  lifecycle: "held by the scope's lifecycle",
+  deferred: 'deferred: the platform-request queue is full',
+} as const;
+
 /**
- * One schedule outcome as the sweep-run entry the pass reports. A `skipped` run that reaches here is
- * never "not due" (the host reports none): it is a schedule switched off, held by the scope's
- * lifecycle, or deferred, and the entry says which, so the control plane keeps it.
+ * One schedule outcome as the sweep-run entry the pass reports, or null for a skipped run with no reason
+ * to give. A skipped run says why, each by its own `reason`; a host that predates it is read by its
+ * report's flags, the queue named only when the report says a purge was deferred. A skip no reason
+ * covers is a schedule not due, which a host from before #5243 still reported: no entry, as the
+ * kernel's own sweep has it, and the pulse answers that the pass reached the scope.
  */
 function scheduleRunEntry(
   run: NonNullable<ScheduleRunReport['runs']>[number],
+  idle: boolean,
   r: ScheduleRunReport,
   at: SweepRunsPayload['entries'][number]['at'],
-): SweepRunsPayload['entries'][number] {
-  const error =
-    run.outcome === 'failed'
-      ? (r.errors.find((e) => e.operation === run.operation)?.error ?? null)
-      : run.outcome === 'skipped'
-        ? r.switchedOff
-          ? 'switched off or held on this scope'
-          : r.lifecycleHeld
-            ? "held by the scope's lifecycle"
-            : 'deferred: the platform-request queue is full'
-        : undefined;
-  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }) };
+): SweepRunsPayload['entries'][number] | null {
+  let error: string | null | undefined;
+  if (run.outcome === 'failed') error = r.errors.find((e) => e.operation === run.operation)?.error ?? null;
+  else if (run.outcome === 'skipped') {
+    const reason = run.reason ?? (r.switchedOff ? 'switched-off' : r.lifecycleHeld ? 'lifecycle' : r.deferred ? 'deferred' : undefined);
+    if (reason === undefined) return null;
+    error = SKIP_LABELS[reason];
+  }
+  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }), ...(idle ? { idle: true as const } : {}) };
+}
+
+/**
+ * Every run of one host report as the entries the pass files, in the report's order, and whether a run
+ * gave no entry (a skip with no reason). `idleRuns` names positions in this same `runs`: the host writes
+ * both on one object in one loop, pushing a run's position just before the run (`runDueSchedules` on
+ * both hosts), and the report reaches here as that object, uncopied, with nothing filtering, sorting or
+ * cutting `runs` between. A run is marked idle only when its position is listed AND it went ok, so a
+ * missing field, an index out of range or one naming a failed or skipped run marks nothing, and the run
+ * is filed as it always was. A host from before `idleRuns` sends none: every run is filed.
+ */
+export function scheduleRunEntries(
+  r: ScheduleRunReport,
+  at: SweepRunsPayload['entries'][number]['at'],
+): { entries: SweepRunsPayload['entries']; unreasoned: boolean } {
+  const idle = new Set(Array.isArray(r.idleRuns) ? r.idleRuns : []);
+  const entries: SweepRunsPayload['entries'] = [];
+  let unreasoned = false;
+  for (const [i, run] of (r.runs ?? []).entries()) {
+    const entry = scheduleRunEntry(run, run.outcome === 'ok' && idle.has(i), r, at);
+    if (entry) entries.push(entry);
+    else unreasoned = true;
+  }
+  return { entries, unreasoned };
 }
 
 /**
@@ -905,6 +1012,10 @@ function scheduleRunEntry(
  * vertical's upload, and a runtime import of contracts' barrel would add all of it. A test holds the
  * two equal (`test/schedule-pulse.test.ts`).
  */
+/** The most scopes one pulse report names (the payload's own cap). */
+const PULSES_PER_REPORT = 1000;
+/** How many idle scopes a pulse report is offered to, in turn, before the pass leaves it to the next one. */
+const PULSE_CARRIER_TRIES = 3;
 export const schedulePulseDue = (atMs: number): boolean => atMs % (10 * 60_000) < 3 * 60_000;
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -974,7 +1085,7 @@ export async function runScopeDueWork(
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;
       if (r.platformRequests) needsPlatformDrain = true;
-      for (const run of r.runs ?? []) passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
+      passRuns.push(...scheduleRunEntries(r, passAt as SweepRunsPayload['entries'][number]['at']).entries);
     } catch {
       answer.failed += 1;
     }

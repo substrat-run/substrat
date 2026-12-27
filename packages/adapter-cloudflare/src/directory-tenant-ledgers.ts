@@ -29,6 +29,7 @@ import {
   redactSubjectDirectoryText,
   revokeFindingRule,
   setFindingStatus,
+  SWEEP_REPEAT,
   SWEEP_RUN_RETENTION_DAYS,
   ulid,
   type FindingAudit,
@@ -149,10 +150,40 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
 }
 
 /**
+ * The repeat rule both hosts hold a sweep-run entry to (`SWEEP_REPEAT` in the kernel): an entry that
+ * repeats its unit's newest row inside its rule's window writes nothing. The windows, read off the rule
+ * for what tests and readers here name.
+ */
+const windowOf = (name: string): number => SWEEP_REPEAT.rules.find((r) => r.name === name)!.windowMs;
+export const CONNECTOR_OK_REPEAT_MS = windowOf('connector-ok');
+export const PULSE_ROW_REFRESH_MS = windowOf('schedule-pulse');
+export const SKIP_REPEAT_REFRESH_MS = windowOf('schedule-skip');
+export const FAILURE_REPEAT_REFRESH_MS = windowOf('schedule-failure');
+
+/** Whether `row` writes nothing under the shared rule, judged against the unit's newest row. */
+export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
+  const entry = {
+    kind: row.kind,
+    outcome: row.outcome,
+    error: row.error,
+    scopeId: row.scope_id,
+    version: row.version,
+    ...(row.may_repeat === true ? { mayRepeat: true } : {}),
+    at: row.at,
+  };
+  if (!SWEEP_REPEAT.ruleOf(entry)) return false;
+  const newest = store.sql
+    .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1`, row.kind, row.unit)
+    .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
+  return SWEEP_REPEAT.held(entry, newest);
+}
+
+/**
  * One run's row, and its finding: a failed schedule (Invariant) or a stale freshness verdict (Drift).
  * Only when the row was written: a replayed drain the unique index ignored is not a second occurrence.
  */
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
+  if (sweepRepeatHeld(store, row)) return;
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs
        (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,

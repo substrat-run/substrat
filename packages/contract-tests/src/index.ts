@@ -285,6 +285,8 @@ export {
   PRE_GUARD_REFUSALS_DDL,
   TEST_LIFECYCLE,
 } from './modules.js';
+// The purge horizon whose purges enqueue platform requests (#2440), for a host's own suite of its schedules.
+export { PURGE_REQUEST_DAYS, PURGE_REQUEST_MODULE_ID, purgeRequestMod, QUIET_PURGE_ROW } from './schedule-purge-request-module.js';
 export {
   connectorCalls,
   connectorTestFetch,
@@ -297,6 +299,8 @@ export { SPLIT_CASES } from './split-cases.js';
 export { migrationCommentsContractSuite } from './migration-comments-suite.js';
 export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
+export { generatedColumnsContractSuite } from './generated-columns-suite.js';
+export { generatedColumnsMod } from './generated-columns.js';
 export { moduleObjectsMod } from './module-objects.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.

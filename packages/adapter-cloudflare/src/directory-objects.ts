@@ -18,6 +18,7 @@
  *   jurisdiction is another object, so the jurisdiction is part of the address. It is recorded on the
  *   registry's `tenant-id` claim, which is where host code will read it from (steps 3b on).
  */
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { DurableObject } from 'cloudflare:workers';
 import type { Jurisdiction } from '@substrat-run/contracts';
 import {
@@ -200,6 +201,8 @@ function addColumn(sql: SqlStorage, table: string, column: string): void {
 
 abstract class DirectoryObjectBase extends DurableObject {
   protected readonly sql: SqlStorage;
+  /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
+  protected readonly objectWork: PlatformObjectWork | undefined;
   protected readonly kernelSql: SwitchSql;
   /** The directory tables placed in this object: the only ones the dual-write may write (step 3b). */
   protected readonly placed: ReadonlySet<string>;
@@ -214,7 +217,8 @@ abstract class DirectoryObjectBase extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
-    this.sql = ctx.storage.sql;
+    this.objectWork = platformObjectWork(ctx, env, kind === 'tenant' ? 'TenantDirectoryDO' : 'DirectoryRegistryDO');
+    this.sql = this.objectWork?.sql ?? ctx.storage.sql;
     this.exportConfig = directoryObjectExportConfigOf(env);
     this.summaryConfig = kind === 'tenant' ? directorySummaryConfigOf(env, registrySummarySender(env)) : null;
     this.installConfig = kind === 'tenant' ? installProjectionConfigOf(env) : null;
@@ -487,7 +491,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     return applyMirrorBatch(
       {
         sql: this.sql, transaction: (fn) => this.tx(fn), tables: this.placed, now: () => Date.now(),
-        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
+        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET, removesOutsideRanges: true } : {}),
       },
       batch,
     );
@@ -505,6 +509,8 @@ abstract class DirectoryObjectBase extends DurableObject {
     // Step 3e: a key this object wrote first and still owes the directory is in flight, like a parked one.
     const owed = owedKeysIn(this.sql, req.table, [...result.missing, ...result.differs, ...result.extra]);
     if (owed.length > 0) result.parked = [...new Set([...result.parked, ...owed])];
+    const removed = this.sql.exec('SELECT removed FROM directory_mirror_removed WHERE tbl = ?', req.table).toArray()[0] as { removed: number } | undefined;
+    if (removed) result.removed = Number(removed.removed);
     return result;
   }
 
@@ -659,6 +665,8 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
     return slugs.slice(0, 500).map((slug) => computeRouteReadModelEntry(this.sql, `v:${slug}`) as Record<string, unknown> | null);
   }
 }
+
+meterPlatformEntries(DirectoryRegistryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** One per tenant (rfc §7.1): everything that is the tenant's. */
 export class TenantDirectoryDO extends DirectoryObjectBase {
@@ -819,6 +827,8 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     });
   }
 }
+
+meterPlatformEntries(TenantDirectoryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /**
  * What a tenant object answers when asked for its summary (`requestSummary`): the projection is off in

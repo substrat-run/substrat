@@ -108,7 +108,9 @@ import {
   promotionAcknowledgement,
   PRE_PROMOTE_COPY_REASON,
   PRE_PROMOTE_COPY_SKIPPED_REASON,
+  PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
+  type ScopeStatus,
   type PromoteSafetyCopy,
   bindAcknowledgement,
   rebindAcknowledgement,
@@ -397,6 +399,7 @@ import {
   namedAppsOf,
   offeringInstallsIn,
   pluginHostsOf,
+  pluginInstallsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -501,6 +504,7 @@ import {
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
+  deploymentRefProblem,
   environmentServingRefFor,
   majorServingRefFor,
   stableDeploymentRefFor,
@@ -642,7 +646,7 @@ import {
   type QueryReader,
 } from './tenant-request-query.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
-import type { DirectoryCopyByReference } from '@substrat-run/contracts';
+import type { DirectoryCopyByReference, DirectoryCopyReferenceReadout } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
 import type {
   DirectoryBackup,
@@ -653,8 +657,8 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
-import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
+import { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
   storeMoveJobAt,
@@ -776,6 +780,9 @@ import {
  * A refusal is thrown as an error carrying `status` (and, where the taxonomy has one, `code`): a
  * status under 500 is answered as the caller's problem, anything else is the platform's.
  */
+/** The failure ledger's operation for a fault in the by-reference directory copy (#3389), filed by the control plane's pass. */
+export const DIRECTORY_COPY_REFERENCE_FAULT_OPERATION = 'directory.backup.reference';
+
 export interface MailInTenantDoor {
   standing(host: ScopeHost, scope: { tenantId: TenantId; scopeId: ScopeId }): Promise<MailInStanding>;
   /** The address after the act: null once revoked. */
@@ -1031,8 +1038,10 @@ export interface ControlPlaneApiOptions {
   /**
    * Where a backup's or a backup restore's store move goes on once it is past one request's budget
    * (D-69, #2854): the copy-job Durable Object in the hosted control plane. Without it such a move
-   * refuses (409) with nothing changed, as before. A reap's own backup and an uploaded dump's restore
-   * never hand off: the one must be durable before the wipe, the other's body is gone with its request.
+   * refuses (409) with nothing changed, as before. An uploaded dump's restore never hands off: its body
+   * is gone with its request. A reap's own backup hands off only when the caller asks (`copyAs: 'job'`):
+   * the wipe still waits for a whole, checked copy taken after the archive, however it was taken, and
+   * each call before that answers 202 with where the copy has got to and wipes nothing.
    */
   storeMoveJobs?: StoreMoveJobs;
   /**
@@ -1120,6 +1129,21 @@ export interface ControlPlaneApiOptions {
    * judged in part.
    */
   roleStateScopeCap?: number;
+  /**
+   * K-79 (amended 2026-12-26): the most installs of a platform-owned app one promote copies, in turn,
+   * inside its own request (`PLATFORM_COPY_INSTALL_CAP` unless a test needs a smaller one). Past it no
+   * copy is tried, and the promote asks a person to acknowledge that none is taken, in counts.
+   */
+  platformCopyInstallCap?: number;
+  /**
+   * K-79 (amended 2026-12-26): the time and the pages those copies may take together
+   * (`PLATFORM_COPY_BUDGET` unless a test needs a smaller one), judged before each install and each
+   * page. Spent part way, nothing moves unless a person acknowledges, in counts, the installs left with
+   * no copy.
+   */
+  platformCopyBudget?: { ms: number; pages: number };
+  /** The clock that budget is read from; `Date.now` unless a test drives it. */
+  platformCopyClock?: () => number;
   /**
    * Uploads a built vertical bundle to the platform runtime (a WfP dispatch
    * namespace), injected by the host so this package holds no Cloudflare SDK and the
@@ -2062,6 +2086,33 @@ export function entitlementRenameAnswer(
 
 /** #2446: the most scopes one promote reads the role state of (`roleStateScopeCap`). */
 export const ROLE_STATE_SCOPE_CAP = 500;
+
+/**
+ * K-79 (amended 2026-12-26): the most installs of a platform-owned app one promote copies before it
+ * serves. The copies run one after another inside the promote's own request, and each may already use
+ * a whole request's store budget on its own (D-69: 300 pages or 20 seconds); a copy's size is not
+ * known before it is taken, so the bound counts installs, not bytes. At 20 installs, each at that
+ * per-copy limit, the request still answers inside the ten minutes a CLI waits for a promote, and
+ * the subrequests (a mark read, the pages, the stored entries and a manifest per install) stay
+ * well under a Worker's thousand. Past it no copy is tried and a person acknowledges, in counts, that none is taken.
+ */
+export const PLATFORM_COPY_INSTALL_CAP = 20;
+/**
+ * K-79 (amended 2026-12-26): what a platform-owned app's copies may use of the promote's request
+ * together, so that the request ends with the refusal's sentence rather than being cut off. The install
+ * count alone cannot hold this, since one large install can use a whole request by itself.
+ * - Pages: D-69's 300 (`STORE_REQUEST_BUDGET`), a read from the install's deployment and a write to
+ *   the backup store each, the figure D-69 keeps well inside a Worker invocation's subrequests. Each
+ *   install adds a fixed handful (its mark, its header, the manifest and the end marker), at most 20.
+ * - Time: two minutes. The control plane's CPU limit is five (`cpu_ms` in its wrangler config), and CPU
+ *   is never more than the time taken, so the copies leave most of it to the serve and the moves after
+ *   them; it is also well inside the ten minutes a CLI waits for a promote.
+ * - Memory: one page at a time (`SCOPE_DUMP_PAGE_MAX_BYTES`, 4 MiB of cells), never a scope whole.
+ * Judged before each page, so the last page may run past either bound by one page, never more. A
+ * pinned install's snapshot is copied inside its own script, at the cost of a call here, and its
+ * time is judged when it returns.
+ */
+export const PLATFORM_COPY_BUDGET = { ms: 2 * 60_000, pages: STORE_REQUEST_BUDGET.pages } as const;
 /** #2446: how many of those reads are in flight at once. */
 const ROLE_STATE_CONCURRENCY = 8;
 /** #2446: what a promote answers about the scopes it could not ask for their roles. */
@@ -2567,6 +2618,28 @@ class ReapBackupRefused extends ControlPlaneError {
  * copy (K-79) is skipped instead of refused (`copyBeforePromote`'s caller), since the promote that
  * meets one is how such a scope is served from its data again.
  */
+/**
+ * K-79 (amended 2026-12-26): a platform-owned app's safety copies ran out of their time budget part way,
+ * thrown before the next page is staged. What was staged of that copy is discarded; copies already
+ * taken are kept with their ordinary end date.
+ */
+/** What a promote's copies may still use (`PLATFORM_COPY_BUDGET`), and the page count it keeps. */
+interface CopyBudget {
+  spent(): boolean;
+  /** Count pages stored (one by default). */
+  count(pages?: number): void;
+  /** What is left, for a step with a budget of its own (a store move). */
+  left(): { pages: number; ms: number };
+  /** The clock the budget's time is read from, which such a step reads too. */
+  now: () => number;
+}
+
+class CopyBudgetSpent extends ControlPlaneError {
+  constructor(scopeId: string) {
+    super(412, `the safety copy of install ${scopeId} did not fit in what a release's request has for its copies`);
+  }
+}
+
 class SealedCopyRefused extends ControlPlaneError {
   constructor(
     scopeId: string,
@@ -2613,6 +2686,8 @@ function carriedAwayPhrase(mark: string | null): string {
 const reapScopeBody = z
   .object({
     backup: z.boolean().optional(),
+    /** A copy past one request's budget goes on in the copy job; the wipe waits for it (answered 202 until whole). */
+    copyAs: z.literal('job').optional(),
   })
   .strict();
 
@@ -3804,6 +3879,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ? undefined
       : new ControlPlaneError(409, storesFencedRefusal(scope.id));
 
+  /** Whether an earlier try of a reap marked this scope's stores (D-71), so its copies were ended before the wipe began. */
+  const storesMarked = async (c: ReqCtx, scope: Scope): Promise<boolean> =>
+    (await c.var.admin.scopeStoresFencedAt(c.get('actor'), scope.tenantId, scope.id)) !== null;
+
   /**
    * A reap asked again on a family an earlier try of it marked: a backup now would hold the marked
    * stores wiped, and would stand as the reap's recorded copy in place of the one taken before the
@@ -4761,7 +4840,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/reap', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const actor = c.get('actor');
-    const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
+    const { backup: wantsBackup, copyAs } = await readJsonBody(c, reapScopeBody);
+    if (copyAs !== undefined) return refuse(c, 'validation_failed', '`copyAs` is for reaping one scope; a tenant reap takes its copies in one request');
     const tenant = await c.var.admin.getTenant(actor, tenantId);
     if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${tenantId}`);
     if (tenant.status !== 'deleting') {
@@ -8154,40 +8234,77 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
-   * K-79: the installs whose data serving `versionId` in place would migrate: the owned, active,
-   * primary scopes of a private app (the ones `adoptAndRebindOwnedScopes` moves) that RUN a version
-   * with another migration digest. What each runs is read from the code (`runningVersionOf`: on the
-   * serving script, the version served there), never from the version its record names: a record that
-   * stayed behind would make every release look like a database change, and one that moved ahead of a
-   * failed serve would hide a real one. A version that cannot be read counts as another digest, since
-   * nothing says the data would be left as it is.
+   * K-79: the installs whose data serving `versionId` in place would migrate, and whether each gets a
+   * safety copy. What each runs is read from the code (`runningVersionOf`: on the serving script, the
+   * version served there), never from the version its record names: a record that stayed behind would
+   * make every release look like a database change, and one that moved ahead of a failed serve would
+   * hide a real one. A version that cannot be read counts as another digest, since nothing says the
+   * data would be left as it is.
    *
-   * None for a listed app, whose installs get no copy (K-65), and none where this control plane serves
-   * nothing in place: then the promote changes no running code here.
+   * - `copy`: copied before the serve. A private app's owned, active, primary scopes (the ones
+   *   `adoptAndRebindOwnedScopes` moves), and (amended 2026-12-26) a platform-owned app's active
+   *   primary scopes on its serving script, in every team, up to `platformCopyInstallCap`.
+   * - `uncopied`: migrated with no copy, which a person acknowledges in counts (`acknowledge.noCopy`).
+   *   A listed app's installs on the serving script (K-65), an earlier major's on that major's script,
+   *   and a platform-owned app's past the cap. Suspended installs count too: they migrate when they wake.
+   *
+   * None where this control plane serves nothing in place (the promote changes no running code here),
+   * and none for a listed app's new major, whose first serve moves no install.
    */
-  const installsPromoteMigrates = async (c: ReqCtx, slug: string, versionId: string): Promise<Scope[]> => {
-    if (!options.deployVertical || !options.fetchVerticalModules) return [];
+  const installsPromoteMigrates = async (
+    c: ReqCtx,
+    slug: string,
+    versionId: string,
+    earlierMajor?: number,
+  ): Promise<{ copy: Scope[]; uncopied: Scope[]; budgeted?: true }> => {
+    const none = { copy: [], uncopied: [] };
+    if (!options.deployVertical || !options.fetchVerticalModules) return none;
     const actor = c.get('actor');
     const incoming = await c.var.admin.getVersion(actor, versionId, slug);
-    if (!incoming?.deploymentRef) return []; // the host refuses the one, and rebinds the other itself
+    if (!incoming?.deploymentRef) return none; // the host refuses the one, and rebinds the other itself
     const v = await verticalOf(c.var.admin, actor, slug);
-    if (!v || v.ownerTenant === null || v.listed) return [];
-    const serving = await c.var.admin.verticalServing(actor, slug);
+    if (!v) return none;
     const digests = new Map<string, Promise<string | null>>();
     const digestOf = (id: string): Promise<string | null> => {
       let read = digests.get(id);
       if (!read) digests.set(id, (read = c.var.admin.getVersion(actor, id, slug).then((version) => version?.migrationDigest ?? null)));
       return read;
     };
-    const out: Scope[] = [];
-    for (const s of await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug, status: ['active'] })) {
-      if (!isPrimaryScope(s)) continue;
-      // On a script this promote does not replace (an earlier major's, K-65): its code stays as it is.
-      if (s.servingRef && s.servingRef !== serving?.ref) continue;
-      const running = servedVersionOf(s, serving);
-      if (running === null || (await digestOf(running)) !== incoming.migrationDigest) out.push(s);
+    const install = (s: Scope) => isPrimaryScope(s) && !s.forkedFrom && s.kind !== 'preview';
+    // K-65: a release into an earlier major migrates what runs on that major's script, when its digest moves.
+    if (earlierMajor !== undefined) {
+      const major = v.earlierMajors?.find((m) => m.major === earlierMajor);
+      if (!major || (await digestOf(major.versionId)) === incoming.migrationDigest) return none;
+      const on = await c.var.admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] });
+      return { copy: [], uncopied: on.filter((s) => install(s) && s.servingRef === major.ref) };
     }
-    return out;
+    const serving = await c.var.admin.verticalServing(actor, slug);
+    const moves = async (s: Scope): Promise<boolean> => {
+      const running = servedVersionOf(s, serving);
+      return running === null || (await digestOf(running)) !== incoming.migrationDigest;
+    };
+    if (v.ownerTenant !== null && !v.listed) {
+      const copy: Scope[] = [];
+      for (const s of await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug, status: ['active'] })) {
+        if (!isPrimaryScope(s)) continue;
+        // On a script this promote does not replace (an earlier major's, K-65): its code stays as it is.
+        if (s.servingRef && s.servingRef !== serving?.ref) continue;
+        if (await moves(s)) copy.push(s);
+      }
+      return { copy, uncopied: [] };
+    }
+    // A listed app's new major is served from a script of its own, and moves no install (K-65).
+    if (v.listed && (await newMajorOf(c.var.admin, actor, slug, versionId))) return none;
+    // A platform-owned or listed app: what runs on its serving script follows the serve.
+    const statuses: ScopeStatus[] = v.listed ? ['active', 'suspended'] : ['active'];
+    const on: Scope[] = [];
+    for (const s of await c.var.admin.listScopes(actor, { vertical: slug, status: statuses })) {
+      if (install(s) && serving && s.servingRef === serving.ref && (await moves(s))) on.push(s);
+    }
+    if (v.listed) return { copy: [], uncopied: on };
+    const cap = options.platformCopyInstallCap ?? PLATFORM_COPY_INSTALL_CAP;
+    // Taken inside a time budget as well, since one large install can use a request on its own.
+    return on.length > cap ? { copy: [], uncopied: on } : { copy: on, uncopied: [], budgeted: true };
   };
 
   /**
@@ -8215,18 +8332,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * version's script or to this host's own storage, and a copy of a place that does not hold the
    * data, or one holding none, would be called a safety copy and be none.
    */
-  const copyBeforePromote = async (c: ReqCtx, scope: Scope): Promise<PromoteSafetyCopy> => {
+  const copyBeforePromote = async (c: ReqCtx, scope: Scope, budget?: CopyBudget): Promise<PromoteSafetyCopy> => {
     const deployment = await deploymentForScope(c, scope);
     const runsOn = scope.servingRef ? 'serving-script' : scope.verticalVersionId ? 'bound-version' : 'slug';
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt };
     }
+    // Copied inside its own script in one call, so its time is judged when it returns: kept, with its
+    // ordinary end date, and the budget is spent for the installs after it.
     const { snapId } = await orchestratedSnapshot(c, scope.tenantId, scope, { expiresAt }, deployment);
     return { kind: 'snapshot', scopeId: scope.id, snapshotScopeId: snapId, expiresAt };
   };
@@ -11508,7 +11627,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
   app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+    // `installs`: every plugin install short of reaped, bound or not, which is what a delete's export prompt reads.
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    return c.json({ plugins: await pluginHostsOf(deps, tenantId), installs: await pluginInstallsOf(deps, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {
@@ -11561,6 +11682,44 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
+      }
+      // A retirement asks for its copy BEFORE the app goes offline: `{ backup: true }` takes and checks the
+      // copy while the scope still serves, and a copy that cannot be taken refuses the archive with the
+      // scope exactly as it was. Nothing is lost between this copy and the wipe: the archive stops every
+      // write, and the reap takes its final copy after it. An archive that asks for nothing is unchanged.
+      // Anything but `backup: true` (a body that is not an object, a non-boolean) is an archive as it always was.
+      // An empty body is a plain archive. A body that is not JSON is refused, never read as "no copy asked":
+      // a client that meant `backup: true` must not archive without one because its body was garbled.
+      let copyFirst = false;
+      if (action === 'archive') {
+        const text = (await c.req.text()).trim();
+        if (text !== '') {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return refuseStatus(c, 400, 'the archive body is not JSON: nothing was archived');
+          }
+          copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
+        }
+      }
+      if (copyFirst) {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
+          // As the reap does: a copy asked for and no store to put it in is a refusal, never a silent skip.
+          if (!options.scopeBackups) return refuseStatus(c, 501, 'no backup target configured');
+          try {
+            await backupScope(c, tenantId, rec);
+          } catch (e) {
+            if (e instanceof ControlPlaneError) {
+              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : e instanceof StoreMoveOverBudget ? 'backup_too_large' : 'backup_failed' });
+            }
+            return refuseStatus(c, 502, 'backup failed — the scope was NOT archived and is still serving; retry', {
+              detail: e instanceof Error ? e.message : String(e),
+              reason: 'backup_failed',
+            });
+          }
+        }
       }
       // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
       // After the transition, so an archive never waits on an auth-server; a failure is answered, and
@@ -12214,8 +12373,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   /**
-   * The copy a reap wipes on: a backup taken whole in this request (past the store budget it refuses,
-   * 409) that holds what the reap destroys. Both refusals are the last thing between a scope and an
+   * The copy a reap wipes on: a whole, checked backup that holds what the reap destroys, taken after the
+   * archive. Taken in this request it refuses past the store budget (409), unless the caller asked for the
+   * copy job (`copyAs: 'job'`, which `backupScopeIn` serves). Both refusals are the last thing between a scope and an
    * unrecoverable wipe, so neither stores a backup, and `backup: false` is the way past each.
    *
    * - A **kept copy** in another script (#1722) holds writes the scope's own store never took. The
@@ -12228,7 +12388,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *   records the copy that holds the data.
    */
   const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
-    const route = await routeOf(c, scope);
+    const taken = await backupScopeIn(c, tenantId, scope, undefined);
+    if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
+    return taken.backup;
+  };
+
+  /** A kept copy in another script (#1722) holds writes a backup does not: refuse, whatever copy stands. */
+  const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null): Promise<void> => {
+    route ??= await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
     const candidates = new Set(
       (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
@@ -12247,10 +12414,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
       );
     }
+  };
+
+  /** `backupScope`, which with `jobs` may hand a store move past one request's budget to the copy job. */
+  const backupScopeIn = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scope: Scope,
+    jobs: StoreMoveJobs | undefined,
+  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
+    const route = await routeOf(c, scope);
+    await refuseKeptCopies(c, tenantId, scope, route);
     try {
-      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null });
-      if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-      return taken.backup;
+      return await takeBackup(c, tenantId, scope, jobs, { refuseEmpty: scope.verticalVersionId !== null });
     } catch (e) {
       // No earlier backup stands in here: the scope's data is not in the store the reap reads.
       if (e instanceof SealedCopyRefused) {
@@ -12260,19 +12436,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           e.mark,
         );
       }
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
-      if (earlier) return earlier;
+      // The scope holds nothing now, so no write can be lost to a wipe: a copy taken since its archive that holds its data is
+      // the one that matters, ended or not. An earlier reap may have wiped it, filed the ends, and failed before it marked
+      // the stores (a scope with none to mark), so a retry a day later finds only ended copies.
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, true) : null;
+      if (earlier) return { backup: earlier };
       throw e;
     }
   };
 
-  /** The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data. */
-  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string): Promise<ScopeBackup | null> => {
+  /**
+   * The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data.
+   *
+   * A copy with an end of its own (K-79, K-84) stands only while it would outlast the end a reap gives (30 days),
+   * unless the scope's stores are already marked by an earlier try of a reap (`marked`, or `until`, which is that
+   * mark): that try ended its copies before it began, and its copy may be the only one left.
+   */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
     const since = scope.archivedAt;
     if (!store || !since) return null;
     const key = { tenantId, scopeId: scope.id };
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+    const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
+    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
     const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
     if (!newest || !held) return null;
     // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
@@ -12297,7 +12483,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12337,11 +12523,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // moves it into another scope (#2450): captured, so a scope taking writes meanwhile is still
     // copied as it was at one moment, and never held whole here. A deployment that predates
     // paging answers whole, and that is stored as one entry, as the co-located host's tables are.
+    // K-79: a promote's copy judges its budget before each page, and counts each one it stores.
+    const budget = opts.budget;
+    const dest = budget
+      ? {
+        ...backup.dest,
+        stageScopePage: async (...page: Parameters<typeof backup.dest.stageScopePage>) => {
+          if (budget.spent()) throw new CopyBudgetSpent(scope.id);
+          budget.count();
+          return backup.dest.stageScopePage(...page);
+        },
+      }
+      : backup.dest;
+    // A copy cut short is abandoned by `transferScope`, its staged pages with it.
     const transferred = vertical
-      ? await transferScope(vertical, backup.dest, { from: scope.id }, { retry: retryTransient, stamp: false, alwaysStage: true })
+      ? await transferScope(vertical, dest, { from: scope.id }, { retry: retryTransient, stamp: false, alwaysStage: true })
       : null;
     const moved = transferred ? transferred.dump : hostTables;
-    if (Array.isArray(moved)) await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
+    if (Array.isArray(moved)) {
+      opts.budget?.count();
+      await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
+    }
     // The scope, then its stores: two objects, so not one moment (D-69, question 3). With a job the
     // stores are read later still, up to the job's limit.
     let stores: MovedStore[] = [];
@@ -12383,6 +12585,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             return { job: started };
           }
           stores = step.moved;
+        } else if (opts.budget) {
+          // K-79: a promote's copy moves its stores inside what is left of the copies' shared budget, and
+          // a move that does not fit is given up like a page that does not.
+          const base = options.storeMoveBudget ?? STORE_REQUEST_BUDGET;
+          const left = opts.budget.left();
+          const step = await moveStoresOrHandOff(ends, reach.stores, { ...base, pages: Math.min(base.pages, left.pages), ms: Math.min(base.ms, left.ms), now: opts.budget.now });
+          if ('plan' in step) {
+            await discardMoves(ends, movesOf(step.plan));
+            throw new CopyBudgetSpent(scope.id);
+          }
+          stores = step.moved;
+          opts.budget.count(stores.reduce((n, moved) => n + moved.pages, 0));
         } else {
           stores = await moveStores(ends, reach.stores, what, options.storeMoveBudget);
         }
@@ -12835,6 +13049,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/directory/backups', async (c) => {
     if (!options.directoryBackups) return refuseStatus(c, 501, 'no directory backup target configured');
     return c.json(await options.directoryBackups.list());
+  });
+
+  // Can the by-reference copy be relied on (#3389)? The last copy that read tables by reference, whether it was
+  // whole, and the faults filed against that read (`directory.backup.reference` in the failure ledger). One read for
+  // a person to answer "did it work last night" without the bucket. Registered before `:capturedAt`, which would
+  // take "reference" for a copy's address.
+  app.get('/directory/backups/reference', async (c) => {
+    if (!options.directoryBackups) return refuseStatus(c, 501, 'no directory backup target configured');
+    const mode = options.directoryBackupByReference ?? 'off';
+    const copies = await options.directoryBackups.list();
+    const last = copies.find((copy) => copy.reference) ?? null;
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const faults = (await c.var.admin.listOpsFailures(c.get('actor'), { operation: DIRECTORY_COPY_REFERENCE_FAULT_OPERATION, since, limit: 20 }))
+      .map((f) => ({ at: f.at, cause: f.stage, message: f.message }));
+    const verdict: DirectoryCopyReferenceReadout['verdict'] = !last
+      ? 'none'
+      : !last.reference!.whole
+        ? 'not-whole'
+        : copies[0] !== last
+          ? 'newest-not-by-reference'
+          : 'whole';
+    const note = {
+      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
+      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
+      none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
+      'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
+    }[verdict];
+    // The newest copy's own count of each table (its manifest, one small read), and how each was read.
+    const newest = copies[0];
+    const sizes = newest && options.directoryBackups.tableSizes ? await options.directoryBackups.tableSizes({ capturedAt: newest.capturedAt }) : null;
+    const byReference = new Set((newest?.reference?.tables ?? []).map((t) => t.table));
+    const newestSizes = newest && sizes
+      ? {
+          capturedAt: newest.capturedAt,
+          tables: sizes
+            .map((t) => ({ ...t, read: byReference.has(t.table) ? ('reference' as const) : ('snapshot' as const) }))
+            .sort((a, b) => b.bytes - a.bytes || a.table.localeCompare(b.table)),
+        }
+      : null;
+    const body: DirectoryCopyReferenceReadout = {
+      mode,
+      verdict,
+      newestCapturedAt: copies[0]?.capturedAt ?? null,
+      newestSizes,
+      lastByReference: last
+        ? { capturedAt: last.capturedAt, whole: last.reference!.whole, problems: last.reference!.problems, tables: last.reference!.tables, bookmark: Boolean(last.bookmark) }
+        : null,
+      faults,
+      note,
+    };
+    return c.json(body);
   });
 
   // Take one NOW, cadence ignored — the pre-migration checkpoint an operator takes by
@@ -13397,7 +13662,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     // Body is optional so the bare `POST …/reap` every existing caller sends still
     // parses; `backup` tri-states on purpose (see the ordering comment below).
-    const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
+    const { backup: wantsBackup, copyAs } = await readJsonBody(c, reapScopeBody);
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     // #2995 (K-64): a child does not outlive its parent. Its children are reaped first, each through
@@ -13410,6 +13675,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const what = member.id === scopeId ? `scope ${scopeId}` : `child ${member.id} of scope ${scopeId}`;
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
+    }
+    // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
+    // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
+    const workspaces = new Map<string, ReapedWorkspace>();
+    for (const member of family) {
+      try {
+        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, member);
+        if (workspace) workspaces.set(member.id, workspace);
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e, e.status === 409 ? { reason: 'workspace_busy' } : undefined);
+        throw e;
+      }
+    }
+    // A copy that goes on in the copy job (`copyAs: 'job'`) is taken while the names are still bound: the
+    // scope is archived, so nothing is written to it, and a copy that finishes after the archive is the
+    // whole of it. Each call answers 202 until every member's copy is whole and checked; none wipes.
+    const jobbed = copyAs === 'job' && wantsBackup !== false;
+    const backups = new Map<string, ScopeBackup>();
+    if (jobbed) {
+      if (!options.scopeBackups) {
+        return refuseStatus(c, 501, 'no backup target configured — this control plane cannot store a scope backup', { reason: 'backup_failed' });
+      }
+      const jobs = options.storeMoveJobs;
+      for (const member of family) {
+        const jobId = storeMoveJobId('store-backup', tenantId, member.id);
+        try {
+          const held = jobs ? await jobs.get(jobId) : null;
+          const job = held && storeMoveJobAt(held, Date.now());
+          if (job?.status === 'copying') {
+            return c.json({ ...storeJobAnswer(job, job.spec.backup!.header.capturedAt), scopeId: member.id }, 202);
+          }
+          if (job) await jobs!.forget(jobId).catch(() => undefined);
+          if (job && job.status !== 'done') {
+            return relayRefusal(c, new ControlPlaneError(job.error?.status ?? 500, job.error?.message ?? `the backup of scope ${member.id} did not finish`), {
+              reason: 'backup_failed',
+            });
+          }
+          // Before any copy stands in: a kept copy in another script is wiped by a reap, whoever took the copy.
+          await refuseKeptCopies(c, tenantId, member);
+          const whole = await backupSinceArchive(tenantId, member, undefined, await storesMarked(c, member));
+          if (whole) {
+            backups.set(member.id, whole);
+            continue;
+          }
+          if (job) {
+            return refuseStatus(c, 502, `the copy of scope ${member.id} finished, but it was taken before the archive or holds no data to keep — it was NOT reaped; ask again to take a new one`, { reason: 'backup_failed' });
+          }
+          const fenced = await refuseBackupOfFenced(c, [member]);
+          if (fenced) return fenced;
+          const taken = await backupScopeIn(c, tenantId, member, jobs);
+          if ('job' in taken) {
+            return c.json({ ...storeJobAnswer(taken.job, taken.job.spec.backup!.header.capturedAt), scopeId: member.id }, 202);
+          }
+          backups.set(member.id, taken.backup);
+        } catch (e) {
+          if (e instanceof ControlPlaneError) {
+            return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
+          }
+          throw e;
+        }
+      }
+    }
+    for (const member of family) {
       // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
       // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
       // only in `reapScope` after. A serving app always holds a bound name; unbind it first.
@@ -13422,6 +13750,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           'conflict',
           `scope ${member.id} still resolves hostname '${boundNames[0]!.hostname}' — ` +
             `unbind it before reaping (reap wipes storage and cannot be undone)`,
+          { reason: 'names_bound', ...(jobbed ? { copyWhole: true } : {}) },
         );
       }
     }
@@ -13436,20 +13765,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    const backups = new Map<string, ScopeBackup>();
-    // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
-    // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
-    const workspaces = new Map<string, ReapedWorkspace>();
-    for (const member of family) {
-      try {
-        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, member);
-        if (workspace) workspaces.set(member.id, workspace);
-      } catch (e) {
-        if (e instanceof ControlPlaneError) return relayRefusal(c, e, e.status === 409 ? { reason: 'workspace_busy' } : undefined);
-        throw e;
-      }
-    }
-    if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
+    if (!jobbed && !(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
       const fenced = await refuseBackupOfFenced(c, family);
       if (fenced) return fenced;
       for (const member of family) {
@@ -15529,6 +15845,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     input.verticalSlug = slug;
+    const refProblem = deploymentRefProblem(slug, input.id, input.deploymentRef);
+    if (refProblem) return refuse(c, 'validation_failed', refProblem);
     let sentRegistry: unknown;
     let publishedManifest: StoredDeployManifest | undefined;
     let scopeStores: readonly ScopeStoreNeed[] = [];
@@ -17910,12 +18228,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // K-79 (amended 2026-12-26): a skipped safety copy is acknowledged by a person, never by a token. Taken
     // from a person's sign-in to the CLI, from the dashboard acting for the person signed in to it, or from
     // a staff sign-in; refused from a push token, a service token, or a credential no person stands behind.
-    if (acknowledge?.copySkipped && !(await signedInPerson(c))) {
+    if ((acknowledge?.copySkipped || acknowledge?.noCopy) && !(await signedInPerson(c))) {
       return refuse(
         c,
         'forbidden',
-        'acknowledge.copySkipped is given by a person: sign in to the CLI or the dashboard as yourself and promote from there. ' +
-          'A token acknowledges no install whose safety copy is skipped',
+        'a release without a safety copy (acknowledge.copySkipped, acknowledge.noCopy) is acknowledged by a person: sign in to ' +
+          'the CLI, the dashboard or the console as yourself and promote from there. A token acknowledges no missing copy',
       );
     }
     if (acknowledge?.roleStateUnjudged && confinedTenant(p) !== null) {
@@ -18019,8 +18337,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // with the promote's other acknowledgements. A release into an earlier major is a listed app's.
     const safetyCopies: PromoteSafetyCopy[] = [];
     const safetyCopiesSkipped: PromoteCopySkip[] = [];
-    const migrated = earlierMajor === undefined ? await installsPromoteMigrates(c, slug, versionId) : [];
-    if (migrated.length > 0) {
+    const { copy: migrated, uncopied, budgeted } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
+    if (migrated.length > 0 || uncopied.length > 0) {
       const refused = await askHost(true);
       if (refused) return refused;
     }
@@ -18109,12 +18427,93 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const skipsUnacknowledged = skipRefusal();
     if (skipsUnacknowledged) return skipsUnacknowledged;
+    // K-79 (amended 2026-12-26): installs migrated with no copy at all (a listed app's, an earlier
+    // major's, a platform-owned app's past the cap). Refused before anything moves until a person
+    // acknowledges how many, in counts that name no team; asked again when either count grows.
+    const countsOf = (scopes: readonly Scope[]) => ({ installs: scopes.length, teams: new Set(scopes.map((s) => s.tenantId)).size });
+    const noCopyCovers = (counts: { installs: number; teams: number }) =>
+      acknowledge?.noCopy !== undefined && acknowledge.noCopy.installs >= counts.installs && acknowledge.noCopy.teams >= counts.teams;
+    let noCopyTaken = uncopied.length > 0 ? countsOf(uncopied) : null;
+    // An explicit acknowledgement, never a yes in advance: counts above what this release migrates at
+    // all are refused. At or below that, a count at least the one asked is taken, since what fits in the
+    // copies' budget varies between attempts.
+    const migratesAtAll = countsOf([...migrated, ...uncopied]);
+    if (acknowledge?.noCopy && (acknowledge.noCopy.installs > migratesAtAll.installs || acknowledge.noCopy.teams > migratesAtAll.teams)) {
+      return refuse(
+        c,
+        'precondition_failed',
+        `nothing was changed: acknowledge.noCopy names ${acknowledge.noCopy.installs} install(s) in ${acknowledge.noCopy.teams} team(s), ` +
+          `more than this release migrates (${migratesAtAll.installs} in ${migratesAtAll.teams}). Acknowledge the counts a refusal names`,
+        noCopyTaken ? { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: noCopyTaken } : {},
+      );
+    }
+    if (noCopyTaken && !noCopyCovers(noCopyTaken)) {
+      return refuse(
+        c,
+        'precondition_failed',
+        `nothing was changed: this version changes the database, and no safety copy is taken of ${noCopyTaken.installs} ` +
+          `install${noCopyTaken.installs === 1 ? '' : 's'} in ${noCopyTaken.teams} team${noCopyTaken.teams === 1 ? '' : 's'} it migrates. ` +
+          'A person may release it without those copies by acknowledging both counts (acknowledge.noCopy)',
+        { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: noCopyTaken },
+      );
+    }
     if (!acknowledge?.withoutCopy) {
-      for (const scope of migrated) {
-        if (safetyCopiesSkipped.some((s) => s.scopeId === scope.id)) continue;
+      // A platform-owned app's copies share one time budget. Spent part way, the installs not yet copied
+      // join those with no copy: refused with nothing moved unless a person acknowledged those counts,
+      // and otherwise released without them. Copies already taken keep their ordinary end date.
+      const now = options.platformCopyClock ?? Date.now;
+      const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
+      const deadline = now() + limit.ms;
+      let pages = 0;
+      const budget: CopyBudget | undefined = budgeted
+        ? {
+          spent: () => now() >= deadline || pages >= limit.pages,
+          count: (n = 1) => void (pages += n),
+          left: () => ({ pages: Math.max(0, limit.pages - pages), ms: Math.max(0, deadline - now()) }),
+          now,
+        }
+        : undefined;
+      const spent = budget?.spent;
+      const budgetRefusal = (left: readonly Scope[]): Response | null => {
+        const counts = countsOf([...uncopied, ...left]);
+        noCopyTaken = counts;
+        recordFailure({
+          actor: c.get('actor'),
+          operation: 'promote.serve',
+          stage: 'pre-promote-copy-budget',
+          tenantId: left[0]!.tenantId,
+          scopeId: left[0]!.id,
+          vertical: slug,
+          version: versionId,
+          status: 412,
+          message: `${safetyCopies.length} safety copies taken, ${left.length} did not fit in ${limit.ms} ms or ${limit.pages} pages (${pages} pages used)`,
+        });
+        if (noCopyCovers(counts)) return null;
+        return refuse(
+          c,
+          'precondition_failed',
+          `nothing was changed: the safety copies did not fit in what one release's request has for them; ${safetyCopies.length} ` +
+            `${safetyCopies.length === 1 ? 'was' : 'were'} taken and keep their ordinary end date, and ${counts.installs} ` +
+            `install${counts.installs === 1 ? '' : 's'} in ${counts.teams} team${counts.teams === 1 ? '' : 's'} would have none. ` +
+            'A person may release it without those copies by acknowledging both counts (acknowledge.noCopy)',
+          { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: counts, copiesDidNotFit: true },
+        );
+      };
+      const toCopy = migrated.filter((scope) => !safetyCopiesSkipped.some((s) => s.scopeId === scope.id));
+      for (const [i, scope] of toCopy.entries()) {
+        if (spent?.()) {
+          const refusal = budgetRefusal(toCopy.slice(i));
+          if (refusal) return refusal;
+          break;
+        }
         try {
-          safetyCopies.push(await copyBeforePromote(c, scope));
+          safetyCopies.push(await copyBeforePromote(c, scope, budget));
         } catch (cause) {
+          if (cause instanceof CopyBudgetSpent) {
+            const refusal = budgetRefusal(toCopy.slice(i));
+            if (refusal) return refusal;
+            break;
+          }
           // Marked as carried away after the read above: skipped only when a person acknowledged it,
           // and otherwise refused with the whole list, as though it had been there from the start.
           if (cause instanceof SealedCopyRefused) {
@@ -18170,7 +18569,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The audit row names the installs that were in fact skipped, not every id the caller sent.
     const skippedIds = safetyCopiesSkipped.map((s) => s.scopeId).filter((id) => acknowledgedSkips.has(id));
     const { copySkipped: _sent, ...rest } = acknowledge ?? {};
-    const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...rest, copySkipped: skippedIds } : rest;
+    const { noCopy: givenNoCopy, ...withoutNoCopy } = rest;
+    // Both what the person acknowledged and what was counted, written by this control plane.
+    const noCopyCounted = noCopyTaken ?? { installs: 0, teams: 0 };
+    const noted = givenNoCopy ? { ...withoutNoCopy, noCopy: { installs: givenNoCopy.installs, teams: givenNoCopy.teams, counted: noCopyCounted } } : withoutNoCopy;
+    const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...noted, copySkipped: skippedIds } : noted;
     const refusedByHost = await askHost(false, recorded);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —
@@ -18335,6 +18738,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
       // The installs it took no copy of, because their script answers from a copy marked as carried away.
       ...(safetyCopiesSkipped.length > 0 ? { safetyCopiesSkipped } : {}),
+      // K-79 (amended): the installs it migrated with no copy at all, in counts, as the person acknowledged them.
+      ...(noCopyTaken ? { noCopyTaken } : {}),
       // The installs it did not move onto the new version, for the same reason, each with why.
       ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.

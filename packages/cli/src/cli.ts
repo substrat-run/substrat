@@ -102,6 +102,7 @@ import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
+import { confirmDeleteData } from './environment-rm.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
@@ -364,6 +365,10 @@ Usage:
                                                  none of its data gets no copy, and the promote is
                                                  refused naming each one; a person who has read
                                                  them names them here, from their own sign-in
+                    [--no-copy <installs>:<teams>] a listed app, an earlier major, or a platform app
+                                                 past the copy limit takes no copy; the promote is
+                                                 refused with both counts, and a person who has
+                                                 read them gives them here
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -585,9 +590,11 @@ Usage:
                                               an environment (create it first with
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
-                    [--delete-data]           with --delete-data, reap the preview first: the
+                    [--delete-data [--yes]]   with --delete-data, reap the preview first: the
                                               way to remove one serving from its own script,
-                                              which is then deleted too
+                                              which is then deleted too. It says what it will
+                                              delete and asks for the name; --yes (scripts) skips
+                                              the question, never the list
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -1461,7 +1468,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--copy-skipped <id,…>] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--copy-skipped <id,…>] [--no-copy <installs>:<teams>] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -1479,12 +1486,20 @@ async function cmdPromote(): Promise<void> {
     console.error('--copy-skipped takes the installs a refused promote named, comma-separated');
     process.exit(1);
   }
+  // K-79 (amended): the counts a refused promote named of installs that get no copy at all.
+  const noCopyFlag = flag('no-copy');
+  const noCopyMatch = noCopyFlag === undefined ? undefined : /^([1-9]\d*):([1-9]\d*)$/.exec(noCopyFlag.trim());
+  if (noCopyFlag !== undefined && !noCopyMatch) {
+    console.error('--no-copy takes the counts a refused promote named: <installs>:<teams>');
+    process.exit(1);
+  }
+  const noCopy = noCopyMatch ? { installs: Number(noCopyMatch[1]), teams: Number(noCopyMatch[2]) } : undefined;
   const auth = environmentAuth();
   const { controlPlaneUrl, header } = auth;
   announce(auth);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
-    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy') || copySkipped
+    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy') || copySkipped || noCopy
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
@@ -1494,6 +1509,7 @@ async function cmdPromote(): Promise<void> {
           // K-79: release it without the safety copy of the data it migrates.
           ...(argv.includes('--without-copy') ? { withoutCopy: true } : {}),
           ...(copySkipped ? { copySkipped } : {}),
+          ...(noCopy ? { noCopy } : {}),
           ...(review ? { review } : {}),
         }
       : review
@@ -2302,7 +2318,7 @@ async function cmdEnvironment(): Promise<void> {
   const usage =
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
-    '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
+    '       substrat environment rm <name> [--slug <slug>] [--delete-data [--yes]]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
@@ -2500,6 +2516,22 @@ async function cmdEnvironment(): Promise<void> {
     return;
   }
   const deleteData = argv.includes('--delete-data');
+  if (deleteData) {
+    // The data goes with no copy and no way back: the guard lists it and asks, and nothing is sent without it.
+    const guard = await confirmDeleteData(
+      { slug, name, yes: argv.includes('--yes') },
+      {
+        list: () => listEnvironments({ controlPlaneUrl, header, slug }),
+        print: (line) => console.log(line),
+        ask,
+        isTerminal: Boolean(process.stdin.isTTY),
+      },
+    );
+    if (!guard.go) {
+      console.error(guard.message);
+      process.exit(1);
+    }
+  }
   const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
   if (deleteData) {
     console.log(r.removed

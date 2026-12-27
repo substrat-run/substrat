@@ -117,6 +117,78 @@ export const OBJECT_COPY_KEY = 'substrat:object-copy';
  * Cleared with the route moved back, and with the copy wiped.
  */
 export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
+/**
+ * The object form's record of the last route its scope's own wake moved (`FacetRouteByWake`): written by
+ * `setScopeClassHere` when a wake moves the route, cleared when the platform's call moves it, read by the
+ * staff state read. Nothing routes by it.
+ */
+export const FACET_ROUTE_BY_WAKE_KEY = 'substrat:facet-route-by-wake';
+
+/**
+ * A rollback registered on a moved scope and run by the scope's own wakes, in its object form's key-value
+ * storage (`FacetRollbackRequest`), as a move is (`FACET_MOVE_KEY`): for a scope whose rollback does not fit
+ * one platform call. Written by the request (`requestFacetRollback`) and by the wake that runs it (its
+ * attempts, its stop); cleared when the route moves back, by a withdrawal, and replaced by a new request
+ * after a stop. Its copy is the rollback's own record (`FACET_ROLLBACK_KEY`). An adapter without the wake
+ * that runs it never reads it: the rollback does not run, and the facet goes on serving the scope.
+ */
+export const FACET_ROLLBACK_REQUEST_KEY = 'substrat:facet-rollback-request';
+
+/** A rollback registered on a moved scope (`FACET_ROLLBACK_REQUEST_KEY`): a move's registration without its copy. */
+export interface FacetRollbackRequest {
+  scopeId: string;
+  requestedAt: string;
+  /**
+   * The move this rollback undoes: the class record's `since` and `under` when it was asked. A request whose
+   * move is no longer the one the record names (the scope was rolled back and moved again since, by an
+   * adapter that does not know this record) is void, and the wake drops it.
+   */
+  move: { since: string; under?: number };
+  /** Wakes that tried and did not finish. */
+  attempts: number;
+  lastError?: string;
+  lastTriedAt?: string;
+  /** Failed tries that copied at least one page; the rollback stops by itself after `FACET_MOVE_MAX_COPIED_TRIES`. */
+  copiedTries?: number;
+  /** The rollback stopped by itself: no wake tries it again until a person asks again or withdraws it. */
+  stopped?: FacetMoveStopped;
+}
+
+/** What a request for a rollback by wakes answers: registered, or refused with nothing written. */
+export type FacetRollbackRequestAnswer = { registered: FacetRollbackRequest } | { refused: 'not-moved' | 'no-class' };
+
+/** When a rollback by wakes may try next: now on its first try, after the move's backoff once it failed. */
+export function facetRollbackDueAt(request: FacetRollbackRequest): number {
+  if (request.attempts === 0 || !request.lastTriedAt) return 0;
+  return Date.parse(request.lastTriedAt) + facetMoveBackoffMs(request.attempts);
+}
+
+/**
+ * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where
+ * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
+ * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
+ * `superseded` (a later token was admitted here already).
+ */
+export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
+
+/** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
+export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
+/** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
+export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/**
+ * What the route adds to its ask of the object form (`serveCall`, `serveSigned`). `routeBack`: the second ask, after
+ * the supervisor answered that the facet moved on, so the object form may finish a rollback's route back before it
+ * answers (`routeBackForCall`). An object form that predates it ignores it.
+ */
+export type ServeCallOptions = { routeBack?: true };
+/** The state each refusal of the route leaves the scope in, for the caller's error. */
+export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
+  'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
+  'no-rows': 'the object form holds no copy of the scope; the facet keeps it',
+  superseded: 'a later move or rollback of this scope was claimed, and this one writes nothing more',
+  loading: 'the object form is in the middle of loading a copy, which is not the scope until its last step; the route stays where it is',
+  'other-load': "the object form holds another load than the one the facet's seal names; the route stays where it is",
+};
 
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
 export interface FacetRollbackProgress {
@@ -141,6 +213,12 @@ export interface ScopeTransitionClaim {
   until: number;
   /** The fencing token the claim was issued (`SCOPE_TRANSITION_ISSUED_KEY`), kept across renewals. */
   fence: number;
+  /**
+   * Held by a wake running a rollback by wakes: a withdrawal, an erasure and a deletion take the scope
+   * from it at once (with the next token) rather than wait out its lease, so a wake that re-arms at once
+   * never starves them. Absent on every other claim, which they wait for.
+   */
+  wake?: true;
 }
 /**
  * The last fencing token the object form issued a transition claim, in its key-value storage. Every
@@ -196,6 +274,12 @@ export interface FacetMoveRegistration {
    * almost nothing, and is counted in `attempts` alone.
    */
   copiedTries?: number;
+  /**
+   * When the paused copy (`copy`) last got further: written at each boundary it reaches. A wake that finds
+   * it older than `FACET_MOVE_STALL_MS` counts a failed try (`FacetMoveStalled`). Absent: no copy paused, or
+   * a record from before the field, whose clock the first wake that reads it starts.
+   */
+  progressAt?: string;
   /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
 }
@@ -286,8 +370,10 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
 }
 
 /** The stop after the last failed try that copied: what happened and what a person can do. */
-export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
-  `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
+export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
+  (stalledTwice
+    ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
+    : `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and `) +
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
@@ -372,6 +458,8 @@ export interface FacetMoveWakeOptions {
   claimLeaseMs?: number;
   /** The storage the move's target may hold, bytes (`facetMoveSizeRefusal`). Default `FACET_MOVE_OBJECT_LIMIT_BYTES`. */
   objectLimitBytes?: number;
+  /** How long a call that meets a rollback between its seal and its route back waits for the route, ms. Default `FACET_ROUTE_BACK_WAIT_MS`. */
+  routeBackWaitMs?: number;
 }
 
 /**
@@ -487,7 +575,9 @@ export function servingScopeStub<T extends object>(
     }
     // A held restore's dump travels in the proof's body alone, to whichever class serves the scope.
     const sent = signed(method) ? withoutSignedTables(method, args, platformProof) : args;
-    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof) : await object.serveCall!(method, args)) as ServedCall;
+    // The second ask, after the supervisor answered moved: the object form may finish a rollback's route back first.
+    const opts: ServeCallOptions | undefined = again ? { routeBack: true } : undefined;
+    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof, opts) : await object.serveCall!(method, args, opts)) as ServedCall;
     if ('served' in answer) return answer.served;
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
@@ -534,6 +624,16 @@ export const FACET_MOVE_MAX_RESTARTS = 3;
 export const FACET_MOVE_CALL_HOLD_MS = 2_000;
 /** The longest hold a source admits, whatever a move asks (`holdCalls`), ms. */
 export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
+/**
+ * How long a call waits at the object form for a rollback's route back, ms, once the facet is sealed toward
+ * the object form's copy and the record still names the facet: the moment between a rollback's seal and its
+ * route back, which one call into this object normally closes. A call held at the supervisor's door until the
+ * hold's bound may meet that moment; it waits here for the route instead of reaching the sealed facet.
+ */
+export const FACET_ROUTE_BACK_WAIT_MS = 500;
+/** What a call answers that met a rollback between its seal and its route back, and waited out its bound. */
+export const FACET_ROUTE_BACK_PENDING =
+  'the scope is moving back from its facet to the object form, and its route has not moved back yet; nothing ran — send it again';
 
 /**
  * How many runs may continue a move's or a rollback's recorded copy from the same point without getting
@@ -543,6 +643,55 @@ export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
  * it, an error that keeps repeating, and that says nothing about the copy, would be continued for ever.
  */
 export const FACET_MOVE_MAX_STALLS = 3;
+
+/**
+ * How long a paused copy may go without getting further before a wake counts a failed try, ms. Counted only
+ * while a copy is paused (`FacetMoveRegistration.progressAt`), never in a back-off, where no copy is held. The
+ * longest pause measured in a move that went on is a reset's wait for the lapsed wake lease
+ * (`facetMoveWakeLeaseMs`, 90 s), so this is ten times it.
+ */
+export const FACET_MOVE_STALL_MS = 15 * 60_000;
+
+/**
+ * A move that stopped by itself says so, once (the wake that records the stop): one error line an operator
+ * finds by `facet-move-stopped`, beside the staff read that keeps `stopped`. `lastError` is the move's own
+ * message, capped: the copy's errors name tables, steps and counts, never a row's values.
+ */
+export function noteFacetMoveStopped(scopeId: string, stopped: FacetMoveStopped, also: { attempts?: number; copiedTries?: number; lastError?: string } = {}): void {
+  console.error(
+    JSON.stringify({
+      substrat: 'facet-move-stopped',
+      level: 'error',
+      scopeId,
+      reason: stopped.reason,
+      at: stopped.at,
+      rows: stopped.rows,
+      bytes: stopped.bytes,
+      ...(also.attempts !== undefined ? { attempts: also.attempts } : {}),
+      ...(also.copiedTries !== undefined ? { copiedTries: also.copiedTries } : {}),
+      ...(also.lastError !== undefined ? { lastError: also.lastError.slice(0, 300) } : {}),
+    }),
+  );
+}
+
+/** A paused copy that got no further for `FACET_MOVE_STALL_MS`: counted as a failed try, and a second in a row stops the move. */
+export class FacetMoveStalled extends Error {
+  static readonly PREFIX = 'the paused copy got no further for ';
+  constructor(stalledMs: number, copy: FacetMoveCopyProgress) {
+    super(
+      `${FacetMoveStalled.PREFIX}${Math.round(stalledMs / 60_000)} min (after ${copy.pages} pages${copy.loading ? `, ${copy.loading} load steps` : ''}); ` +
+        'it was ended, and the source still serves the scope, whole',
+    );
+  }
+  /** Whether a recorded error is a stall's: the try before this one stalled too. */
+  static was(lastError: string | undefined): boolean {
+    return lastError?.startsWith(FacetMoveStalled.PREFIX) === true;
+  }
+}
+
+/** How long the paused copy of `registration` has gone without getting further at `now`, ms; 0 with none paused or no clock yet. */
+export const facetMoveStalledFor = (registration: FacetMoveRegistration, now: number): number =>
+  registration.copy && registration.progressAt ? Math.max(0, now - Date.parse(registration.progressAt)) : 0;
 
 /** The progress a run continues, counted as one more run from that point (`FacetMoveCopyProgress.stalls`). */
 export const stalledOnce = (copy: FacetMoveCopyProgress): FacetMoveCopyProgress => ({ ...copy, stalls: (copy.stalls ?? 0) + 1 });
@@ -571,6 +720,8 @@ export interface FacetMoveCheck {
   newestOutbox: string | null;
   /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
   carriedAwayTo: string | null;
+  /** The load the tombstone names (`CarriedAway.loaded`: a rollback's, in the object form), when it names one. */
+  carriedAwayLoaded?: LoadMarker;
   /** The write revision the counts were read at. */
   revision: string | null;
   /**
@@ -680,6 +831,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
+  fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
   exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextPage>>;
   /** The target takes one page of it, fenced on the load the move committed (`expect`) and the claim's token. */
@@ -1203,7 +1356,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         const sealed = await from.wipeCarried(
           scopeId,
           loadStamp,
-          { to: sealedTo, at: new Date().toISOString() },
+          // A rollback's tombstone names the load it hands the scope to, which the route back is held to.
+          { to: sealedTo, at: new Date().toISOString(), ...(toClass === 'object' && loadedAs ? { loaded: { loadStamp: loadedAs.loadStamp, revision: loadedAs.revision } } : {}) },
           {
             expectRevision: revision,
             // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.
