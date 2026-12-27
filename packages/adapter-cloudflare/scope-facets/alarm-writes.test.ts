@@ -284,6 +284,10 @@ describe('the supervisor\'s alarm writes', () => {
     // Supervised: the same visit in the facet, then the wake its pre-arm set.
     const { t, s } = await freshScope(held);
     const stub = stubIn(e.HELD_SCOPE, s);
+    // A facet is loaded again for the visit, so that visit is the scope's first wake with nothing to migrate,
+    // which writes the migration-proof stamp once (`writeMigrationProof`). The object form writes it at its
+    // own next wake, which this test does not reach, so the facet is counted from its second visit on.
+    await visit(held, t, s);
     await settled(stub);
     await stub.rowsTallied();
     await stub.rowsTallied();
