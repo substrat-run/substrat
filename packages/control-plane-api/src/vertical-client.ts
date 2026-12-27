@@ -221,7 +221,7 @@ import {
 } from '@substrat-run/contracts';
 import type { OutboxPruneAlarmAnswer } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { outboxPruneAlarmAnswer, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { outboxPruneAlarmAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
@@ -2758,14 +2758,42 @@ export class VerticalClient {
       /** #5260: the platform carries the scope's attachment text after the load (`takeAttachmentText`),
        *  so the load queues no extraction for its attachments. A deployment built before it ignores it. */
       carriesAttachmentText?: boolean;
+      /** The subjects the directory has erased in this scope or the dump's source. The deployment owes
+       *  them before the load and erases each again before the scope serves; it answers `erasuresOwed`.
+       *  A deployment built before it ignores the field and answers none. */
+      owedErasures?: readonly string[];
     },
-  ): Promise<{ tables: number; switchedOff?: SwitchedOffInUnit[]; moduleObjects: ModuleObjectsRecord }> {
+  ): Promise<{
+    tables: number;
+    switchedOff?: SwitchedOffInUnit[];
+    moduleObjects: ModuleObjectsRecord;
+    /** Present when the deployment took `owedErasures`: how many it was sent. */
+    erasuresOwed?: number;
+    /** How many of them the load had brought anything back of, erased again before the scope served. */
+    erasuresReapplied?: number;
+    /** Erasing them again failed: the scope answers no call until it is done. */
+    erasureIncomplete?: true;
+    /** Why, as the error's code or class: for the ops row, never shown to a caller. */
+    erasureFailure?: string;
+  }> {
     // `exact` vouches for a named source; the vertical refuses it without one, so say so here.
     if (opts?.exact && !opts.sourceScopeId) {
       throw substratError('validation_failed', 'restore: `exact` needs `sourceScopeId`, the scope the dump came from');
     }
     const staged = !Array.isArray(tables);
-    const { tables: count, switchedOff, moduleObjects } = await this.postInternal<{ tables: number; switchedOff?: unknown; moduleObjects?: unknown }>(
+    // A list longer than one restore body carries goes ahead in pages, staged under one id the restore
+    // names. A deployment that cannot stage takes none of it, and answers no `erasuresOwed`: the
+    // platform then erases each subject after the load (`finishOwedOnOlderDeployment`).
+    const owed = await this.owedErasureFields(tenantId, scopeId, opts?.owedErasures);
+    const answer = await this.postInternal<{
+      tables: number;
+      switchedOff?: unknown;
+      moduleObjects?: unknown;
+      erasuresOwed?: unknown;
+      erasuresReapplied?: unknown;
+      erasureIncomplete?: unknown;
+      erasureFailure?: unknown;
+    }>(
       staged ? '/internal/restore-staged' : '/internal/restore',
       {
         tenantId,
@@ -2783,12 +2811,47 @@ export class VerticalClient {
         ...(opts?.markCopy ? { markCopy: opts.markCopy } : {}),
         ...(opts?.fence ? { fence: opts.fence } : {}),
         ...(opts?.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
+        ...owed,
       },
       'restore',
     );
+    const { tables: count, switchedOff, moduleObjects } = answer;
     // #2820: a deployment that does not say put none back (one from before objects were carried).
     const objects = moduleObjectsRecord.safeParse(moduleObjects);
-    return { tables: count, ...switchedOffFrom(switchedOff), moduleObjects: objects.success ? objects.data : MODULE_OBJECTS_NOT_CARRIED };
+    const count0 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+    return {
+      tables: count,
+      ...switchedOffFrom(switchedOff),
+      moduleObjects: objects.success ? objects.data : MODULE_OBJECTS_NOT_CARRIED,
+      ...(count0(answer.erasuresOwed) ? { erasuresOwed: answer.erasuresOwed } : {}),
+      ...(count0(answer.erasuresReapplied) ? { erasuresReapplied: answer.erasuresReapplied } : {}),
+      ...(answer.erasureIncomplete === true ? { erasureIncomplete: true as const } : {}),
+      ...(answer.erasureIncomplete === true && typeof answer.erasureFailure === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(answer.erasureFailure)
+        ? { erasureFailure: answer.erasureFailure }
+        : {}),
+    };
+  }
+
+  /**
+   * The restore body's owed-erasure fields for `subjects`: the list itself when it fits one body
+   * (`OWED_ERASURE_STAGE_MAX`), else the id of a stage its pages were sent to first
+   * (`/internal/owe-erasures`). None when there are none, or when the deployment predates staging.
+   */
+  private async owedErasureFields(
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    subjects: readonly string[] | undefined,
+  ): Promise<{ owedErasures?: readonly string[]; owedStage?: string }> {
+    if (!subjects || subjects.length === 0) return {};
+    if (subjects.length <= OWED_ERASURE_STAGE_MAX) return { owedErasures: subjects };
+    const stageId = ulid();
+    for (let i = 0; i < subjects.length; i += OWED_ERASURE_STAGE_MAX) {
+      const page = subjects.slice(i, i + OWED_ERASURE_STAGE_MAX);
+      const answer = await this.routeAnswer('owe-erasures', FENCED, () =>
+        this.postRaw('/internal/owe-erasures', { tenantId, scopeId, stageId, subjects: page }));
+      if (answer === PREDATES) return {};
+    }
+    return { owedStage: stageId };
   }
 
   /**

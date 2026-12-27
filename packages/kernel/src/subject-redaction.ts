@@ -38,7 +38,7 @@
  */
 
 import { SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
-import type { ModuleErasureCounts } from './module-erasure.js';
+import { moduleRowsErased, type ModuleErasureCounts } from './module-erasure.js';
 import { PROCESS_LEDGER_PREFIX } from './process.js';
 
 /**
@@ -157,6 +157,11 @@ export interface SubjectRedactionCounts {
    * before they could be — the absent field is refused before the key, like the others.
    */
   vertical: ModuleErasureCounts;
+}
+
+/** How many rows and copies one scope's redaction changed: zero when it found nothing left of the subject. */
+export function subjectRedactionRows(counts: SubjectRedactionCounts): number {
+  return counts.events + counts.intents + counts.jobRuns + counts.idempotencyResults + moduleRowsErased(counts.vertical);
 }
 
 /**

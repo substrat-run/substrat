@@ -679,6 +679,8 @@ export interface DeliveryBrokerTestState {
   erasureRefusals: number;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
+  /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
+  passThrows?: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -692,6 +694,15 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
   policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
+  // The wall clock, unless the suite asks a pass to throw: then the next read throws, once per ask.
+  now: () => {
+    const state = deliveryBrokerTest();
+    if ((state.passThrows ?? 0) > 0) {
+      state.passThrows! -= 1;
+      throw new Error('the pass threw');
+    }
+    return Date.now();
+  },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
@@ -1715,13 +1726,23 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   },
 });
 
-/** A coalescer whose every pass throws. The kick must still answer, never throw. */
+/**
+ * A coalescer whose pass records what it was asked for and then throws, until the log says
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ */
+/** Set to make `KickThrowDO`'s `onError` hook throw too. */
+export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async () => {
-    throw new Error('the pass failed');
+  run: async (env, producer, wants) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
+    await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
-  onError: () => undefined,
+  onError: () => {
+    if ((globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS]) throw new Error('the hook threw');
+  },
 });
 
 /**

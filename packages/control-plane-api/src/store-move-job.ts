@@ -54,6 +54,8 @@ export interface StoreMoveJobSpec {
     vertical: string | null;
     header: ScopeDumpHeader;
     scopeStage: { stageId: string; entries: number; tables: number };
+    /** The scope's erasure epoch, read before the copy's first page. */
+    erasureEpoch?: number;
   };
   /** A restore's: the backup read, by the scope it was taken of and its capture time. */
   restore?: { sourceScopeId: string; capturedAt: string };
@@ -200,7 +202,7 @@ export async function advanceStoreMoveJob(
   const stopped = opts.stopped ?? (() => false);
   if (stopped()) return job;
   const backups = deps.backups;
-  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, written: job.written ?? {} });
+  const writer = spec.backup && backups?.begin({ vertical: spec.backup.vertical, header: spec.backup.header, ...(spec.backup.erasureEpoch !== undefined ? { erasureEpoch: spec.backup.erasureEpoch } : {}), written: job.written ?? {} });
   let endsOf: StorePlanEnds | undefined;
   /**
    * Where a move is given up: a backup's entries, or a stage at the restored scope's stores. A discard
