@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { diskName, NODE_FIREWALL, nodeFirewall, plan } from '../src/region-provision/plan.js';
-import { RUN_LABEL, type ProviderClient } from '../src/region-provision/provider.js';
+import { diskName, NODE_FIREWALL, nodeFirewall, plan, provisionForm } from '../src/region-provision/plan.js';
+import { guardedProvider, RUN_LABEL, type ProviderClient } from '../src/region-provision/provider.js';
+import { advance, startRun, stopRun, undo, type RunDeps, type RunRecord } from '../src/region-provision/run.js';
+import { DEPLOY_PUBLIC_KEY, FakeVault, NODE_START_DONE } from './region-provision-fake.js';
 import { bucketPolicy, centsToUnits, reachOfPolicy, cidrRange, policyName, upcloudClient } from '../src/region-provision/upcloud.js';
 import { providerClientContractSuite, type ClientUnderTest, type ProviderDouble } from './provider-client-contract.js';
 import { TEMPLATE_UUID, UpcloudWire } from './upcloud-wire.js';
@@ -492,4 +494,60 @@ describe('the UpCloud client, as the documentation describes the API', () => {
     expect((await client.labelled('disk', 'run')).items).toHaveLength(1);
   });
 
+});
+
+describe('the UpCloud client stopping a server', () => {
+  it('asks a started server to stop once, and waits out a stop already under way without asking again: the provider refuses a stop of a server not started', async () => {
+    const wire = new UpcloudWire();
+    const client = make(wire, 'token-stop-aaaaaaaa', []);
+    const net = await client.create({ kind: 'network', name: 'sr-run-network', labels: { [RUN_LABEL]: 'run' }, config: { zone: 'zone-1' } });
+    const server = await client.create({ kind: 'server', name: 'sr-run-server-1', labels: { [RUN_LABEL]: 'run' }, parent: net.id, config: { zone: 'zone-1', plan: '2xCPU-4GB', diskGb: 25 } });
+    const stops = () => wire.requests.filter((c) => c.method === 'POST' && c.path.endsWith('/stop')).length;
+    wire.stopReads = 50; // a stop that outlasts one wait
+    const slow = make(wire, 'token-stop-aaaaaaaa', []);
+    await expect(upcloudClient({ token: 'token-stop-aaaaaaaa', tokenId: wire.tokens.get('token-stop-aaaaaaaa')!.id, fetch: wire.fetch, templateTitle: TEMPLATE, privateCidr: CIDR, stopPollMs: 1, stopWaitMs: 0, sleep: async () => undefined }).stopServer(server.id)).rejects.toThrow('stop-timeout');
+    expect(stops()).toBe(1);
+    wire.servers[0]!.stoppingReads = 2;
+    await slow.stopServer(server.id); // still stopping: read until stopped, never asked again
+    expect(stops()).toBe(1);
+    await slow.remove('server', server.id);
+    expect(wire.servers).toEqual([]);
+  });
+});
+
+describe('the UpCloud client in an undo', () => {
+  const RUN_ID = '01JZRUN000000000000000000A';
+  const form = provisionForm.parse({ regionId: 'eu-test', zone: 'zone-1', baseDomain: 'eu-test.example.test', ceilingMonthly: '100', deployPublicKey: DEPLOY_PUBLIC_KEY, nodeBundle: { version: '1', sha256: 'a'.repeat(64) } });
+  const settle = { ms: 60_000, lists: 3 };
+
+  it('removes, on the second undo, a server the first one stopped but could not delete: the provider refuses the second stop, and the client reads the server stopped', async () => {
+    const wire = new UpcloudWire();
+    const client = (token: string) => guardedProvider(upcloudClient({
+      token, tokenId: wire.issue(token), fetch: wire.fetch, templateTitle: TEMPLATE, udpReplySources: { resolvers: ['192.0.2.53'], ntp: ['192.0.2.123'] },
+      stopPollMs: 1, stopWaitMs: 200, sleep: async () => undefined,
+    }), token);
+    const w = { t: Date.parse('2026-12-26T10:00:00Z'), stored: startRun(RUN_ID, form) as RunRecord };
+    const deps: RunDeps = {
+      provider: client('token-run-aaaaaaaa'), vault: new FakeVault(), persist: async (r) => void (w.stored = structuredClone(r)), otherLiveRuns: async () => [],
+      register: async () => undefined, now: () => new Date(w.t), log: () => undefined, settle, nodeStart: NODE_START_DONE,
+    };
+    for (let i = 0; i < 60 && w.stored.steps.find((s) => s.key === 'server-2')!.status !== 'done'; i++) {
+      await advance(w.stored, deps);
+      w.t += 30_000;
+    }
+    expect(wire.servers).toHaveLength(2);
+    w.stored = stopRun(w.stored, 'asked');
+    wire.fault('remove', 'server-error'); // the first delete only
+    const results = [];
+    for (let n = 1; n <= 2; n++) {
+      w.t += 600_000;
+      const result = await undo(w.stored, { provider: client(`token-undo-${n}-bbbbbbb`), serves: async () => false, registered: async () => false, log: () => undefined, now: () => new Date(w.t), settle }, { tokenExpiresAt: new Date(w.t + 3600_000).toISOString(), deleteBucket: true });
+      results.push(result);
+      w.stored = result.record;
+    }
+    expect(results[0]!.failed).not.toEqual([]);
+    expect(wire.servers).toEqual([]);
+    expect(results[1]!.failed).toEqual([]);
+    expect(results[1]!.token).toBe('revoked');
+  });
 });

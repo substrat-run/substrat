@@ -545,6 +545,36 @@ describe('a run', () => {
     expect(w.cloud.count('network', RUN) + w.cloud.count('server', RUN)).toBe(0);
   });
 
+  it('keeps the id of a storage it refused for its address, so an undo reads it by that id and names it when no list shows it', async () => {
+    const w = world();
+    w.cloud.endpointScheme = 'http';
+    w.begin();
+    const record = await drive(w);
+    const storageStep = record.steps.find((s) => s.key === 'storage')!;
+    expect(storageStep).toMatchObject({ status: 'refused', id: expect.any(String) });
+    w.stop();
+    w.clock.t += 600_000;
+    w.cloud.resources.find((r) => r.kind === 'storage')!.visibleAfter = 1e9; // no list shows it
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true });
+    expect(out.leftInWords).not.toBe('Nothing billed is left.');
+    expect(out.leftInWords).toContain(resourceName(RUN, 'storage'));
+    expect(out.token).toBe('not-revoked');
+  });
+
+  it('never says nothing billed is left while a create was sent and what it made is not known: it names what to look for, and gives no sum', async () => {
+    const w = world();
+    w.cloud.failAlways.add(`create:${resourceName(RUN, 'server-1')}`);
+    w.begin();
+    await drive(w);
+    w.stop();
+    w.clock.t += 600_000;
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true, acceptUnaccounted: true });
+    expect(out.unaccounted).toEqual(['server-1']);
+    expect(out.leftInWords).not.toContain('Nothing billed is left');
+    expect(out.leftInWords).toContain(resourceName(RUN, 'server-1'));
+    expect(out.leftMonthly).toBeUndefined();
+  });
+
   it('refuses while another run of the region is live, so two runs cannot each pass the ceiling (finding 5)', async () => {
     const w = world();
     await advance(w.begin(RUN), w.deps);

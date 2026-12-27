@@ -185,7 +185,7 @@ export function reachOfPolicy(doc: unknown): Reach | undefined {
   return undefined;
 }
 
-/** A removal whose target is already gone (404) is done. */
+/** A removal whose target is already gone (a 404 on its own delete) is done: a retried removal finishes. */
 const gone = async (remove: () => Promise<unknown>): Promise<void> => {
   try {
     await remove();
@@ -632,27 +632,27 @@ export function upcloudClient(options: UpcloudOptions): ProviderClient {
     const e = encodeURIComponent;
     switch (kind) {
       case 'server':
-        await call('DELETE', `/server/${e(id)}`); // its disks stay, detached (storages=0, the default)
+        await gone(() => call('DELETE', `/server/${e(id)}`)); // its disks stay, detached (storages=0, the default)
         return;
       case 'disk':
         // Its backups stay: a person may have made one to keep a node, and the run made none.
-        await call('DELETE', `/storage/${e(id)}?backups=keep`);
+        await gone(() => call('DELETE', `/storage/${e(id)}?backups=keep`));
         return;
       case 'network':
-        await call('DELETE', `/network/${e(id)}`);
+        await gone(() => call('DELETE', `/network/${e(id)}`));
         return;
       case 'storage':
         // Never forced. Whether the provider refuses a service that still holds a bucket or a user is assumed, not
         // documented (the wire's open shapes): the undo removes those first and reads both lists again just before
         // this call. A refusal here is a failure the undo reports, never a reason to force.
-        await call('DELETE', `/object-storage-2/${e(id)}`);
+        await gone(() => call('DELETE', `/object-storage-2/${e(id)}`));
         return;
       case 'bucket': {
         const [svc, name] = split(id, 2) as [string, string];
         // A bucket that holds an object is refused here, before the provider is asked; whether the provider's own
         // delete refuses one is not documented (see the wire's open shapes), so this read is not the only guard.
         if ((await objectCount(id)) > 0) throw new ProviderError('not-empty');
-        await call('DELETE', `/object-storage-2/${e(svc)}/buckets/${e(name)}`);
+        await gone(() => call('DELETE', `/object-storage-2/${e(svc)}/buckets/${e(name)}`));
         return;
       }
       case 'user': {
@@ -663,13 +663,13 @@ export function upcloudClient(options: UpcloudOptions): ProviderClient {
         for (const k of keys.items) await remove('access-key', k.id);
         // Its policy is detached, the user removed, then the policy: either may already be gone.
         await gone(() => call('DELETE', `/object-storage-2/${e(svc)}/users/${e(user)}/policies/${e(policyName(user))}`));
-        await call('DELETE', `/object-storage-2/${e(svc)}/users/${e(user)}`);
+        await gone(() => call('DELETE', `/object-storage-2/${e(svc)}/users/${e(user)}`));
         await gone(() => call('DELETE', `/object-storage-2/${e(svc)}/policies/${e(policyName(user))}`));
         return;
       }
       case 'access-key': {
         const [svc, user, key] = split(id, 3) as [string, string, string];
-        await call('DELETE', `/object-storage-2/${e(svc)}/users/${e(user)}/access-keys/${e(key)}`);
+        await gone(() => call('DELETE', `/object-storage-2/${e(svc)}/users/${e(user)}/access-keys/${e(key)}`));
         return;
       }
     }
@@ -767,11 +767,31 @@ export function upcloudClient(options: UpcloudOptions): ProviderClient {
       return JSON.stringify(shown) === JSON.stringify(sent);
     },
     async stopServer(id) {
-      await call('POST', `/server/${encodeURIComponent(id)}/stop`, { stop_server: { stop_type: 'soft', timeout: '60' } });
+      const path = `/server/${encodeURIComponent(id)}`;
+      // The state, read; undefined once the server is gone (a 404 on its own read): nothing is left to stop.
+      const stateOf = async (): Promise<unknown> => {
+        try {
+          return raw((await call('GET', path)).json, 'server', 'state');
+        } catch (error) {
+          if (error instanceof ProviderError && error.code === 'http-404') return undefined;
+          throw error;
+        }
+      };
+      const first = await stateOf();
+      if (first === undefined || first === 'stopped') return;
+      // Only a started server is asked to stop. The provider refuses a stop of a server not started (409), as
+      // one an earlier undo stopped, or one still stopping: either way the read below waits for it.
+      if (first === 'started') {
+        try {
+          await call('POST', `${path}/stop`, { stop_server: { stop_type: 'soft', timeout: '60' } });
+        } catch (error) {
+          if (!(error instanceof ProviderError && error.code === 'http-409')) throw error;
+        }
+      }
       const until = Date.now() + (options.stopWaitMs ?? 120_000);
       for (;;) {
-        const { json } = await call('GET', `/server/${encodeURIComponent(id)}`);
-        if (raw(json, 'server', 'state') === 'stopped') return;
+        const state = await stateOf();
+        if (state === undefined || state === 'stopped') return;
         if (Date.now() >= until) throw new ProviderError('stop-timeout');
         await sleep(options.stopPollMs ?? 5_000);
       }

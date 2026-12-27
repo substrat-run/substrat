@@ -161,6 +161,12 @@ describe('a run, from submit to the registry', () => {
       for (const deployValue of [credential.secret, credential.keyId, deployKeyOf(regionId)]) expect(handed).not.toContain(deployValue);
       const nodes = await env.AUTH_DB.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ? ORDER BY node_id').bind(regionId).all<{ node_id: string }>();
       expect(nodes.results.map((n) => n.node_id)).toEqual([resourceName(planned.runId, 'server-1'), resourceName(planned.runId, 'server-2')]);
+      // The registry gets the bucket's own region, the one each node's boot data signs with, never the zone.
+      const row = await env.AUTH_DB.prepare('SELECT zone, bucket_region FROM fleet_regions WHERE id = ?').bind(regionId).first<{ zone: string; bucket_region: string }>();
+      const boot = JSON.parse(w.cloud.userData.get(resourceName(planned.runId, 'server-1'))!.at(-1)!) as { bucketRegion: string };
+      expect(boot.bucketRegion).not.toBe(row!.zone);
+      expect(row!.bucket_region).toBe(boot.bucketRegion);
+      expect(credential.bucketRegion).toBe(boot.bucketRegion);
       // A region that is registered is not provisioned again.
       expect(await submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt: new Date(START + 2 * 3600_000).toISOString(), actor })).toMatchObject({ ok: false, status: 409 });
     });
@@ -419,6 +425,23 @@ describe('the nodes\' sealed keys, held by the shape and by the run (CHECKPOINT:
   });
 });
 
+describe('a run stored as version 1', () => {
+  it('is read as its own, undone, and written back as the current version', async () => {
+    const w = world();
+    await inObject('run-version-1', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-version-1');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
+      w.kept(await cancel(storage, w.deps, runId, actor));
+      await storage.put(`run:${runId}`, { ...(await storage.get<StoredRun>(`run:${runId}`))!, version: 1 });
+      expect(RUN_RECORD_VERSION).toBe(2);
+      expect((await runsOf(storage))[0]).toMatchObject({ runId, status: 'stopped' });
+      expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor }))).toMatchObject({ ok: true });
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.version).toBe(2);
+    });
+  });
+});
+
 describe('a backup an undo kept', () => {
   it('is carried in the run\'s last undo and read again by id by the next one', async () => {
     const w = world();
@@ -586,6 +609,18 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
         .toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/storage may have made something no list shows/) });
       expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true })))
         .toMatchObject({ ok: true, outcome: { unaccounted: ['storage'] } });
+    });
+    await inObject('run-stop-cap-server', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-stop-cap-server');
+      await confirm(storage, w.deps, runId, actor);
+      w.cloud.failAlways.add(`create:${resourceName(runId, 'server-1')}`);
+      // The server whose creates were not seen to succeed may still have been made: its cost is counted, and the reason says so.
+      const stopped = await drive(storage, w, runId);
+      expect(stopped).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/costs up to [0-9.]+ EUR a month until undone/) });
+      expect(stopped.reason).toMatch(/server-1/);
+      const server = stopped.plan.lines.filter((l) => l.step === 'server-1').reduce((sum, l) => sum + Number(l.monthly), 0);
+      const without = stopped.plan.lines.filter((l) => ['storage', 'network'].includes(l.step)).reduce((sum, l) => sum + Number(l.monthly), 0);
+      expect(Number(/up to ([0-9.]+) EUR/.exec(stopped.reason!)![1])).toBeGreaterThanOrEqual(server + without);
     });
     await inObject('run-stop-version', async (storage) => {
       const { runId } = await submitted(storage, w, 'run-stop-version');
@@ -1060,7 +1095,7 @@ describe('calls the object admits while another awaits (B1, B2, the undo marker,
         await confirm(storage, w.deps, runId, actor),
         await cancel(storage, w.deps, runId, actor),
         await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor }),
-      ]) expect(answer).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/stored as version 2, which this worker does not read/) });
+      ]) expect(answer).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(new RegExp(`stored as version ${RUN_RECORD_VERSION + 1}, which this worker does not read`)) });
     });
   });
 
@@ -1216,7 +1251,7 @@ describe('calls the object admits while another awaits (B1, B2, the undo marker,
 });
 
 describe('the routes', () => {
-  it('answer 404 while REGION_PROVISIONING is off, and 501 from a real object while no provider client is built', async () => {
+  it('answer 404 while REGION_PROVISIONING is off, and 501 from a real object while no provider client is wired in', async () => {
     const runs = () => ns().get(ns().idFromName('run-route'));
     const body = JSON.stringify({ form: formFor('run-route'), token: TOKEN, tokenExpiresAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
     const post = (enabled: boolean) => regionRunRoutes({ enabled, staff: async () => actor, runs, regions: async () => [] })
@@ -1224,7 +1259,7 @@ describe('the routes', () => {
     expect((await post(false)).status).toBe(404);
     const answered = await post(true);
     expect(answered.status).toBe(501);
-    expect(await answered.text()).toMatch(/no provider client is built yet/);
+    expect(await answered.text()).toMatch(/no provider client is wired in/);
     expect(await ns().get(ns().idFromName(INDEX)).regions()).toContain('run-route');
     expect(await runs().runs()).toEqual([]);
     // The later pass over kept things answers 404 off too, and reaches the object when on.

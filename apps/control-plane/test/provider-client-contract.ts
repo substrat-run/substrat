@@ -195,6 +195,24 @@ export function providerClientContractSuite(clientName: string, make: () => Prov
       expect(await client.labelled('network', RUN)).toEqual({ items: [], complete: true });
     });
 
+    it('stops a server that is already stopped, or gone, without an error, so an undo that stopped a server and failed to remove it finishes on its next try; a removal of something already gone is done', async () => {
+      const { double, client } = world();
+      const net = await network(client);
+      const server = await client.create({ kind: 'server', name: name('server-1'), labels: labels(), parent: net.id, config: { zone: double.zone, plan: double.serverPlan, diskGb: 25 } });
+      await client.stopServer(server.id);
+      await client.stopServer(server.id); // the provider refuses a second stop: the client answers it as stopped
+      await client.remove('server', server.id);
+      await client.stopServer(server.id); // gone: nothing to stop
+      await client.remove('server', server.id); // gone: done
+      expect(await client.labelled('server', RUN)).toEqual({ items: [], complete: true });
+      const [disk] = (await client.labelled('disk', RUN)).items;
+      await client.remove('disk', disk!.id);
+      await client.remove('disk', disk!.id);
+      await client.remove('network', net.id);
+      await client.remove('network', net.id);
+      expect(await client.labelled('network', RUN)).toEqual({ items: [], complete: true });
+    });
+
     it('creates, lists and removes object storage, a bucket, a user and its access key: a key\'s secret is in its create\'s answer and in no list; a user reaches only the bucket its create named and is refused without one; removing a user takes its keys; nothing that holds data is removed by force (a bucket with objects, or a storage holding a bucket or user, is refused), and an object count not known is never zero; a list inside something removed throws, never an empty list', async () => {
       const { double, client } = world();
       const storage = await client.create({ kind: 'storage', name: name('storage'), labels: labels(), config: { zone: double.zone } });

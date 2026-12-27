@@ -218,13 +218,18 @@ export interface CloudProvider {
    * undefined once the network is gone (404). What an undo reads before it removes the network.
    */
   serversOn(networkId: string): Promise<readonly string[] | undefined>;
-  /** Stop a server; resolves once it is stopped. A server's disk is created with the server's labels. */
+  /**
+   * Stop a server; resolves once it is stopped. A server already stopped, still stopping, or gone resolves too,
+   * so an undo that stopped a server and failed to remove it finishes on its next try. A server's disk is
+   * created with the server's labels.
+   */
   stopServer(id: string): Promise<void>;
   /**
    * Remove one resource, never forced. A server (stopped first) goes WITHOUT its disks, which stay, detached,
    * until removed by their own call; a disk goes without its backups; a user goes with its keys. A bucket that
    * holds an object is refused (`not-empty`), and so is an object storage service that holds any bucket or
    * user: the undo removes those first, by their own calls. Nothing that holds data is ever deleted with it.
+   * A target already gone (a 404 on its own delete) is done, so a retried removal finishes.
    */
   remove(kind: ResourceKind, id: string): Promise<void>;
   /**

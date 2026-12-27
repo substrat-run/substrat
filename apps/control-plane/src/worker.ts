@@ -2590,7 +2590,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   REGION_RUNS?: DurableObjectNamespace<RegionRunsDO>;
   /**
    * #4646: `on` serves `/api/region-runs`, where staff provision a region. Unset, or anything else, the
-   * routes answer 404. Set in no environment: no provider client is built yet, so a submit would answer 501.
+   * routes answer 404. Off by default. A provider client is built and wired into nothing, so with it on a
+   * submit answers 501.
    */
   REGION_PROVISIONING?: string;
   /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
