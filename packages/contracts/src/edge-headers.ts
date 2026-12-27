@@ -3,7 +3,7 @@
  * counted under when they reach another app over a service binding.
  *
  * A request that arrives over the public edge carries the client address the edge saw. A request
- * a platform script sends over a binding carries whatever the script wrote, so the workers that
+ * a platform script sends over a binding does not carry the edge's own, so the workers that
  * pass such a request on (the egress worker, the control plane's relay gateway) take these
  * headers off it first, and a count keyed by address reads the edge's or the proven caller's.
  */

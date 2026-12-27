@@ -45,8 +45,8 @@ const callers = new WeakMap<Request, RelayCaller>();
  * something unreadable, guessing would be the wrong repair.
  */
 export function relayGatewayRequest(request: Request): Request | Response {
-  // The gateway's caller is a script, and a script sets whatever headers it likes. A header only the edge may set
-  // (`cf-*`, the forwarding family) means nothing from it: the worker serves the request as one that came from no edge.
+  // The edge's headers (`cf-*`, the forwarding family) are taken off: the gateway's caller is proven by its own header,
+  // not by an address, and the worker serves the request as one that came from no edge.
   const raw = request.headers.get(RELAY_CALLER_HEADER);
   let parsed: ReturnType<typeof relayCaller.safeParse> | undefined;
   try {

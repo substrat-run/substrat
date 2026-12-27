@@ -30,7 +30,7 @@ const keyOf = (request: Request) =>
 afterEach(() => vi.restoreAllMocks());
 
 describe('the address a call over the router binding is counted under', () => {
-  it('is the calling tenant whatever the script wrote, and two tenants never share one', async () => {
+  it('is the calling tenant for any headers on the request, and two tenants never share one', async () => {
     const a = setup('tenant-a');
     const b = setup('tenant-b');
     for (const address of ['198.51.100.1', '203.0.113.9', 'unknown']) {
