@@ -53,7 +53,9 @@ const erase = (input: Omit<Parameters<typeof eraseSubjectFromModules>[0], 'migra
   const inner = input.sql;
   const sql: ScopedSql = {
     query: <T>(q: string, p?: readonly SqlValue[]) =>
-      q.includes('_substrat_table_owners') ? ([{ module_id: '@test/m' }] as T[]) : inner.query<T>(q, p),
+      q.includes('_substrat_table_owners') ? ([{ module_id: '@test/m' }] as T[]) :
+        // What the erasure leaves (`remainderOf`): no attachment table and no schema to read in these fakes.
+        /_substrat_attachments|pragma_/.test(q) ? [] : inner.query<T>(q, p),
     exec: (q: string, p?: readonly SqlValue[]) => inner.exec(q, p),
   };
   return eraseSubjectFromModules({ ...input, sql, migrationSqlOf: () => undefined });

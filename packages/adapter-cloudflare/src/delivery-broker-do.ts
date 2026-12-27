@@ -97,6 +97,7 @@ import {
   type RelayRequest,
   type WaitRecord,
 } from '@substrat-run/kernel';
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
 import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
 import { RELAY_IMPORTS_BINDING, relayEnvelope, relayImportsOf, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
@@ -108,6 +109,23 @@ import {
   type BrokerPlatformHandle,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
+
+/**
+ * How long the broker waits before its next pass after one that threw, doubling with each pass in a row
+ * that throws, up to {@link BROKER_FAILED_PASS_MAX_MS}. A pass that throws still arms the alarm (in its
+ * `finally`), or nothing would wake the broker again until the next handoff; the wait keeps a work that
+ * stays due from waking it on every round trip. The count is kept in storage (`BROKER_FAILED_PASSES_KEY`)
+ * on the failure path only, so it survives an eviction between tries and the wait reaches its cap; a
+ * healthy pass reads and writes nothing of it and arms exactly as before.
+ */
+export const BROKER_FAILED_PASS_RETRY_MS = 2_000;
+export const BROKER_FAILED_PASS_MAX_MS = 5 * 60_000;
+/**
+ * Where the passes in a row that threw are kept: `{ n, at }`, written by a pass that threw. Read only by
+ * the next pass that throws, which counts it as none when it is older than twice the cap or older than
+ * a pass this instance ran through, so a streak that ended is not carried on.
+ */
+export const BROKER_FAILED_PASSES_KEY = 'broker:failed-passes';
 
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
@@ -268,8 +286,14 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private readonly deliveryLake: BrokerDeliveryEventSink | null;
     /** #3472: as `shipBlockedUntil`, for the delivery events. */
     private deliveryShipBlockedUntil = 0;
+    /** When this instance last ran a pass through: a failure count stored before it belongs to an ended streak. */
+    private lastPassThroughAt = 0;
+    /** The retry a pass that threw armed for, until a pass runs through; 0 when none is owed. */
+    private failedPassRetryAt = 0;
     /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
     private readonly brokerName: string | undefined;
+    /** The rows each RPC entry reads and writes, as points in the scope-work dataset; none where the script binds none. */
+    readonly objectWork: PlatformObjectWork | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
     readonly #platformCalls: BrokerPlatformHandle[] = [];
     /** Track B: how many supervised calls are inside, and the handles of those that returned meanwhile. */
@@ -284,7 +308,18 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       const env: Env =
         runtime === 'facet' ? ({ ...(objectEnv as object), platform: () => this.facetPlatform() } as Env) : objectEnv;
       this.brokerName = runtime === 'facet' ? (objectEnv as Partial<BrokerFacetEnv> | undefined)?.SUBSTRAT_BROKER_NAME : ctx.id.name;
-      const sql = ctx.storage.sql;
+      // The rows each call reads and writes, by entry, as points in the dataset the app's scopes already
+      // write to (`platform-object-work.ts`): none where the script binds none, and no row of its own.
+      // As an object only: a facet's rows are its supervisor's.
+      const ids = brokerIdsOf(this.brokerName);
+      this.objectWork = runtime === 'object'
+        ? platformObjectWork(ctx, objectEnv, 'DeliveryBrokerDO', {
+            binding: 'SUBSTRAT_SCOPE_WORK',
+            tenant: ids.tenantId || null,
+            vertical: ids.app || null,
+          })
+        : undefined;
+      const sql = this.objectWork?.sql ?? ctx.storage.sql;
       const brokerSql = {
         run: (q: string, ...params: unknown[]) => void sql.exec(q, ...params),
         all: <T>(q: string, ...params: unknown[]) => sql.exec(q, ...params).toArray() as T[],
@@ -453,16 +488,40 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       await this.runPass();
     }
 
-    /** One delivery pass and, with a relay, the relay's pass, then the alarm re-armed for what they left. */
+    /**
+     * One delivery pass and, with a relay, the relay's pass, then the alarm re-armed for what they left.
+     * Re-armed whether or not the pass threw: a throw is still thrown, so it is seen (the runtime logs the
+     * alarm's failure and retries it), and the alarm then waits `BROKER_FAILED_PASS_RETRY_MS`, doubling,
+     * rather than stay unset until the next handoff or wake at once for work that stays due.
+     */
     protected async runPass(): Promise<DeliveryPass> {
-      const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
-      if (this.relay) await this.relay.pass();
-      this.leftovers.prune(now());
-      this.telemetry?.settle(now());
-      await this.shipCountsIfDue();
-      await this.shipDeliveryEventsIfDue();
-      await this.armFor();
-      return pass;
+      let ranThrough = false;
+      try {
+        const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
+        if (this.relay) await this.relay.pass();
+        this.leftovers.prune(now());
+        this.telemetry?.settle(now());
+        await this.shipCountsIfDue();
+        await this.shipDeliveryEventsIfDue();
+        ranThrough = true;
+        return pass;
+      } finally {
+        if (ranThrough) {
+          this.lastPassThroughAt = Date.now();
+          this.failedPassRetryAt = 0;
+          await this.armFor();
+        } else {
+          // The pass's own throw is the one that leaves here: a count or an arm that throws too is only logged.
+          await (async () => {
+            const at = Date.now();
+            const kept = await this.ctx.storage.get<{ n: number; at: number }>(BROKER_FAILED_PASSES_KEY);
+            const n = kept && at - kept.at <= 2 * BROKER_FAILED_PASS_MAX_MS && kept.at > this.lastPassThroughAt ? kept.n : 0;
+            await this.ctx.storage.put(BROKER_FAILED_PASSES_KEY, { n: n + 1, at });
+            this.failedPassRetryAt = at + Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** n, BROKER_FAILED_PASS_MAX_MS);
+            await this.armFor(this.failedPassRetryAt);
+          })().catch((err: unknown) => console.error('substrat: the broker could not re-arm after a pass that threw', err));
+        }
+      }
     }
 
     // -- broker to broker (#3469) --------------------------------------------------------------
@@ -501,13 +560,18 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     /**
      * The one alarm, moved only earlier: the next due delivery, relay item or deadline, or the next
      * row whose bound runs out (`BrokerStore.nextWakeAt`, `BrokerRelay.nextWakeAt`), and nothing when
-     * the broker holds nothing.
+     * the broker holds nothing. `notBefore`: after a pass that threw, the earliest it may be set for
+     * (`runPass`).
      */
-    private async armFor(): Promise<void> {
+    private async armFor(notBefore?: number): Promise<void> {
       // Track B: a facet cannot set an alarm. Its supervisor arms from `supervisedCall`'s answer.
       if (runtime === 'facet') return;
-      const at = this.nextWakeAt();
-      if (at === null) return;
+      const next = this.nextWakeAt();
+      if (next === null) return;
+      // After a pass that threw, no arm comes before its retry (a handoff meanwhile included): the pass
+      // covers all held work, and the next one would meet what threw. Kept in memory: after an eviction
+      // one handoff may arm early, once.
+      const at = Math.max(next, notBefore ?? 0, this.failedPassRetryAt);
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
@@ -605,5 +669,6 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     return false;
   }
 
+  meterPlatformEntries(DeliveryBrokerDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
   return DeliveryBrokerDO;
 }

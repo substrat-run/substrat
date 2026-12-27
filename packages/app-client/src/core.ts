@@ -225,7 +225,9 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
     call(signals.due(true));
   };
   const clock = setInterval(() => {
-    if (visible()) call(signals.due(false));
+    if (!visible()) return;
+    signals.tick();
+    call(signals.due(false));
   }, options.pollEveryMs ?? POLL_EVERY_MS);
   page?.addEventListener('visibilitychange', lookedAt);
   if (page) addEventListener('online', lookedAt);

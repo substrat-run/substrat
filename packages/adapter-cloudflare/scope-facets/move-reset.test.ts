@@ -82,19 +82,19 @@ const kvOf = (s: ScopeId, key: string) =>
 describe("a scope's transition claim when its object resets during a move or a rollback", () => {
   it('frees the claim of a move whose object form reset, so the next move goes through at once', async () => {
     const { t, s } = await existingScope();
-    await expect(hostOver(objectFormWith({ wipeCarried: resetThen })).moveScopeIntoFacetLocal(s, { tenantId: t })).rejects.toThrow(
+    await expect(hostOver(objectFormWith({ wipeCarried: resetThen })).moveScopeIntoFacetLocal(s)).rejects.toThrow(
       /reset/,
     );
     expect(await routed.scopeClassLocal(s)).toBe('object');
     // Its copy in the facet was wiped, through a stub that did not see the reset.
     expect(await kvOf(s, FACET_COPY_KEY)).toBeNull();
-    expect(await routed.moveScopeIntoFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'supervised' });
+    expect(await routed.moveScopeIntoFacetLocal(s)).toMatchObject({ class: 'supervised' });
     expect(await count(t, s)).toBe(2);
   });
 
   it('frees the claim of a rollback whose object form reset, so the next rollback goes through at once', async () => {
     const { t, s } = await existingScope();
-    await routed.moveScopeIntoFacetLocal(s, { tenantId: t });
+    await routed.moveScopeIntoFacetLocal(s);
     // After its first boundary is recorded: the copy it leaves is one the next rollback continues.
     await expect(
       hostOver(objectFormWith({ noteFacetRollback: { nth: 2, around: resetThen } })).rollbackScopeFromFacetLocal(s, { tenantId: t }),
@@ -114,7 +114,7 @@ describe("a scope's transition claim when its object resets during a move or a r
 
   it('wipes the copy of a rollback whose object form reset and that then failed for good, and the facet still serves', async () => {
     const { t, s } = await existingScope();
-    await routed.moveScopeIntoFacetLocal(s, { tenantId: t });
+    await routed.moveScopeIntoFacetLocal(s);
     const resetThenGiveUp = async (stub: DurableObjectStub) => {
       await runInDurableObject(stub, (_i, state) => state.abort('reset in the middle of a class move')).catch(() => undefined);
       throw new FacetMoveError('the rollback gave up');
@@ -136,7 +136,7 @@ describe("a scope's transition claim when its object resets during a move or a r
       return (stub as unknown as { scopeClassHere(): Promise<unknown> }).scopeClassHere();
     };
     await expect(
-      hostOver(objectFormWith({ setScopeClassHere: routedThenReset })).moveScopeIntoFacetLocal(s, { tenantId: t }),
+      hostOver(objectFormWith({ setScopeClassHere: routedThenReset })).moveScopeIntoFacetLocal(s),
     ).rejects.toThrow(/reset/);
     expect(await routed.scopeClassLocal(s)).toBe('supervised');
     expect(await count(t, s)).toBe(2);
@@ -153,7 +153,7 @@ describe("a scope's transition claim when its object resets during a move or a r
       expect(await objectForm(s).claimScopeTransition('the-later-run', 'supervised')).toMatchObject({ claimed: true });
       return call();
     };
-    await expect(hostOver(objectFormWith({ wipeCarried: takenOver })).moveScopeIntoFacetLocal(s, { tenantId: t })).rejects.toThrow();
+    await expect(hostOver(objectFormWith({ wipeCarried: takenOver })).moveScopeIntoFacetLocal(s)).rejects.toThrow();
     expect(await objectForm(s).claimScopeTransition(ulid(), 'supervised')).toEqual({ refused: 'held' });
     expect(await objectForm(s).releaseScopeTransition('the-later-run')).toEqual({ released: true });
   });
@@ -167,8 +167,8 @@ describe("a scope's transition claim when its object resets during a move or a r
       throw new Error('the original fault');
     };
     await expect(
-      hostOver(objectFormWith({ wipeCarried: failing, releaseScopeTransition: unreachable })).moveScopeIntoFacetLocal(s, { tenantId: t }),
+      hostOver(objectFormWith({ wipeCarried: failing, releaseScopeTransition: unreachable })).moveScopeIntoFacetLocal(s),
     ).rejects.toThrow('the original fault');
-    await expect(routed.moveScopeIntoFacetLocal(s, { tenantId: t })).rejects.toThrow(/another move or rollback under way/);
+    await expect(routed.moveScopeIntoFacetLocal(s)).rejects.toThrow(/another move or rollback under way/);
   });
 });

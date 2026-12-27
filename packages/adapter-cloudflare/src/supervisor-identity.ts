@@ -345,6 +345,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/restore': ['importDumpChecked', 'importDumpJudged'],
   '/internal/rewind': ['rewindToBookmark'],
   '/internal/redact-subject': ['redactSubject'],
+  // A page of the subjects a coming restore owes, staged ahead of it (`owedStage`).
+  '/internal/owe-erasures': ['stageOwedErasures'],
   '/internal/delete-scope': ['destroyStorage'],
   // #5260: the attachment text of a scope carried onto another script, read and taken.
   '/internal/attachment-text': ['exportAttachmentTextPlatform', 'takeAttachmentTextPlatform'],
@@ -611,6 +613,12 @@ export function signedArguments(
       return held(args.length === 0);
     case 'redactSubject':
       return held(args.length === 1 && typeof body.subjectId === 'string' && args[0] === body.subjectId);
+    case 'stageOwedErasures':
+      return held(
+        args.length === 2 &&
+        typeof body.stageId === 'string' && args[0] === body.stageId &&
+        Array.isArray(body.subjects) && same(args[1], body.subjects),
+      );
     case 'rewindToBookmark': {
       const opts = args[1] as { force?: unknown } | undefined;
       return held(

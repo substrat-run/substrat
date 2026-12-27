@@ -22,12 +22,16 @@
  *
  * **The alarm** (`spikes/scope-facet-wakeups`): a facet cannot set one, and the supervisor's lives
  * in another database than the facet's rows, so no single commit holds both. What holds instead:
- * before ANY call into the facet, the supervisor arms its alarm no later than `prearmMs` from now
- * and waits for `storage.sync()`, so a row the facet commits can never be left without a wake,
- * whatever resets after it. After the call it moves the alarm to what the facet asked for, but only
- * once no other call is in flight, since each in-flight call's commit is protected by that same
- * pre-arm. A call that throws leaves a wake `prearmMs` out. The alarm handler arms again first,
- * then forwards the alarm, so a drain that fails is retried by this alarm, not by the runtime's cap.
+ * before any call into the facet that may commit, the supervisor arms its alarm no later than
+ * `prearmMs` from now and waits for `storage.sync()`, so a row the facet commits can never be left
+ * without a wake, whatever resets after it. An alarm already due by then is left as it is, so the
+ * calls behind the first in that window write none. After a call the alarm only comes earlier, to
+ * what the facet asked for; it is moved later or cleared only by the alarm's own run, once the work
+ * due has run. A call that commits nothing (`SUPERVISED_READS`) on a warm facet arms nothing. A call
+ * that throws leaves a wake `prearmMs` out. The alarm handler's first run arms nothing, because the
+ * runtime runs a run that does not finish again; a retry arms first, so a run that resets again
+ * and again is never left to the runtime's cap on retries. One alarm, shared: earliest due wins,
+ * and nobody moves it later but the alarm's own run.
  *
  * **The sockets** (`spikes/scope-facet-wakeups` §3): accepted here, hibernatable, each carrying its
  * subscription and a cursor — the last outbox event its walk has passed. After every call and on
@@ -96,7 +100,7 @@ import {
   noForwardedMethod,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
-import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { SCOPE_SWEEPER_NAME, type ScopeAlarmWork, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
@@ -114,7 +118,7 @@ import {
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -156,6 +160,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_CADENCE_DUE?: string;
+  /** K-69, K-74: forwarded to the facet, whose first attempts the supervisor's alarm then makes through the sweeper. */
+  SUBSTRAT_EXECUTOR_FIRST_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
@@ -282,8 +288,40 @@ export function scopeFacetCodeFrom(env: ScopeSupervisorEnv): ScopeFacetCode {
 /** See `ScopeSupervisorOptions.prearmMs`. */
 export const DEFAULT_PREARM_MS = 30_000;
 
+/**
+ * The scope's calls that commit nothing: each body only reads, with no table made on first use and
+ * no key written. A call to one of them on a warm facet skips the pre-arm, since there is no commit
+ * for it to protect. A facet is cold from its load until it has answered one call: one sent unarmed
+ * answers `cold` before anything runs, and is armed and sent again, so the first call after a load
+ * is armed whatever it names (a new release's migrations run in that call). What a facet's start
+ * writes before it can answer is left unprotected, and needs no wake: the spine's tables and columns
+ * made if missing (`KERNEL_DDL`, the spine's column additions) and a capture no move holds dropped.
+ * Schema only, never a row of due work; a load's settle, a schedule made due and a cleared copy mark
+ * are all written inside a call. Any method not listed counts as committing.
+ * `scope-facets/alarm-writes.test.ts` holds every name here to leaving the facet's storage unchanged.
+ */
+export const SUPERVISED_READS: ReadonlySet<string> = new Set([
+  'admission',
+  'executorAttempts',
+  'freshnessProbe',
+  'jobRunsDueKeys',
+  'lifecycle',
+  'migrationFailure',
+  'peerDoorState',
+  'scheduleLastRun',
+  'scopeTypeHere',
+  'systemDoorState',
+]);
+
 /** How many catch-up passes one trigger runs before it leaves the rest to an alarm armed now. */
 const LIVE_CATCHUP_PASSES = 8;
+
+/**
+ * Facet calls for signals that may throw in a row before the sockets are closed with `poll`: room for a
+ * facet restart, and a page reopening after a message closed with `again`. A page that was told `poll`
+ * opens no socket until the tab is looked at again.
+ */
+export const READS_FAILED_POLL = 3;
 
 /** The facet's name inside this object. One facet: the scope. */
 const FACET = 'scope';
@@ -314,7 +352,7 @@ const KEY_BROKER_GUARD = 'broker_guard';
 /**
  * The forwarded scope methods that bring in other data or older state, and so clear
  * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
- * load in pieces, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * load in pieces and a round of changes applied to it, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
  * `takeAttachmentTextPlatform` is deliberately not listed: it brings in derived search text for
  * attachments of the same bytes, no rows and no deliveries, so there is nothing for the guard to vouch for.
  * A method a deployment adds through `options.forward` clears it too, whatever its name: the
@@ -340,6 +378,8 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'wipeCarriedPlatform',
   'releaseKeptCopyPlatform',
   'loadStagedStep',
+  'applyLoadedChanges',
+  'takeLoadedAttachmentText',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',
@@ -362,7 +402,37 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3, invokeReadOnly: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = {
+  invoke: 3,
+  invokeApprovedProcess: 3,
+  invokeReadOnly: 3,
+  // The sweeper's pass, which names the tenant its roster holds for the scope (platform-fed, from the
+  // provision), and which leaves due work to the scope's alarm without invoking anything: a scope moved
+  // into a facet before a move pinned its tenant is pinned by its next pass, so its alarm can ask the
+  // sweeper again.
+  dueScheduleGate: 1,
+};
+
+/**
+ * The tenant a forwarded call lets the supervisor pin, with the facet's receipt agreeing (`#pinTenant`):
+ * the one the platform names (`PLATFORM_TENANT_ARG`), or a move's. A move's final load step
+ * (`loadStagedStep`) is forwarded like `invoke`, by code in the script's own isolate, and names the
+ * tenant the move read from the source's own receipt (`provisionedFor`), which the load has held the copy
+ * to. It pins only once that step is done and admitted, and only when the facet's receipt agrees, before
+ * the move points the route at the facet, so no facet serves without a pinned tenant.
+ */
+function pinnableTenantOf(method: string, args: unknown[], reply: SupervisedReply | undefined): string | undefined {
+  if (Object.hasOwn(PLATFORM_TENANT_ARG, method)) {
+    const named = args[PLATFORM_TENANT_ARG[method]!];
+    return typeof named === 'string' ? named : undefined;
+  }
+  if (method === 'loadStagedStep') {
+    const answer = reply?.value as { refused?: unknown; done?: unknown } | undefined;
+    const opts = args[2] as { provisionedFor?: unknown } | undefined;
+    if (answer?.refused === false && answer.done === true && typeof opts?.provisionedFor === 'string') return opts.provisionedFor;
+  }
+  return undefined;
+}
 
 /**
  * The tenant the platform's own call in flight names, for a directory read made before the tenant is
@@ -373,7 +443,7 @@ const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invok
  */
 function callTenantOf(method: string, args: unknown[]): string | null {
   // Every listed method that takes the call's tenant, at its position (`SCOPE_CALL_TENANT_ARG`).
-  // Pinning still reads only `PLATFORM_TENANT_ARG`.
+  // Pinning reads only `pinnableTenantOf`.
   if (Object.hasOwn(SCOPE_CALL_TENANT_ARG, method)) {
     const named = args[SCOPE_CALL_TENANT_ARG[method as keyof typeof SCOPE_CALL_TENANT_ARG]];
     return typeof named === 'string' ? named : null;
@@ -431,7 +501,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
-  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
+  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number, unarmed?: boolean): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
   readsMessage(held: SupervisedReadsSocket, message: string, platform?: ScopePlatformCall): Promise<ReadsMessageAnswer>;
   readsPass(held: SupervisedReadsSocket[], since: number | null, platform?: ScopePlatformCall): Promise<ReadsPassAnswer>;
@@ -589,15 +659,17 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     return stub[method](...list);
   }
 
-  async sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer> {
+  async sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
     const tenant = this.#pinned('a sweeper call', tenantId, scopeId);
     const ns = this.#pins.env.SWEEPER;
     if (!ns) throw new Error('scope supervisor: a sweeper call refused: no sweeper is bound');
     const stub = ns.get(ns.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
-      runScopePurges(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
-      runScopeDue(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
+      runScopePurges(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
+      runScopeDue(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
     };
-    return schedules === true ? stub.runScopeDue(tenant, scopeId) : stub.runScopePurges(tenant, scopeId);
+    // K-69, K-74: only the two flags, whatever the facet sent, so nothing else reaches the sweeper.
+    const asked: ScopeAlarmWork = { ...(work?.retries === true ? { retries: true } : {}), ...(work?.freshness === true ? { freshness: true } : {}) };
+    return schedules === true ? stub.runScopeDue(tenant, scopeId, asked) : stub.runScopePurges(tenant, scopeId, asked);
   }
 
   /**
@@ -677,6 +749,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
+    ...(env.SUBSTRAT_EXECUTOR_FIRST_DUE !== undefined ? { executorFirstDue: env.SUBSTRAT_EXECUTOR_FIRST_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
@@ -758,6 +831,13 @@ export function defineScopeSupervisorDO(
     readonly #fenced: string | null;
     /** The isolate id the running facet was started under, or null before the first start. */
     #loaded: string | null = null;
+    /**
+     * Whether the running facet has answered a call since it was loaded (`SUPERVISED_READS`). Cleared
+     * by every load and every restart, so the first call after one is armed. Memory only.
+     */
+    #warm = false;
+    /** The pre-arm this object last wrote, and the alarm it found then (`#alarmBefore`). */
+    #prearmed: { readonly at: number; found: number | null } | null = null;
     /** One catch-up pass at a time, in order. */
     #live: Promise<void> = Promise.resolve();
     /** #4361 row 9: messages on signal sockets and passes over them, one at a time, in order. */
@@ -770,6 +850,11 @@ export function defineScopeSupervisorDO(
     #readsSince: number | null = null;
     /** The wait before a pass, as the facet last said (it lengthens after a costly pass). */
     #readsPassMs: number = READ_SIGNAL_LIMITS.passEveryMs;
+    /**
+     * Facet calls for signals that threw in a row, a pass or a message. A good one clears it; a close does
+     * not, so a socket reopened on a facet still throwing is closed on its first failure.
+     */
+    #readsFailed = 0;
     readonly #sockets: LiveSockets;
 
     constructor(ctx: DurableObjectState, env: ScopeSupervisorEnv) {
@@ -832,6 +917,12 @@ export function defineScopeSupervisorDO(
       return v === null ? null : Number(v);
     }
 
+    /** The facet's wake, deferred to `at` (a hold's end): nothing it wants runs before. */
+    #deferUntil(at: number): void {
+      const want = this.#wantAt();
+      this.#write(KEY_WANT_AT, String(Math.max(want ?? at, at)));
+    }
+
     #want(at: number): void {
       const current = this.#wantAt();
       if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
@@ -861,13 +952,16 @@ export function defineScopeSupervisorDO(
      * #3466: what one call carries besides its arguments: the switches, and a handle pinned to this
      * scope when any of them reaches out. Made per call (broker RFC §6.2).
      */
-    #platformCall(callTenant: string | null = null): ScopePlatformCall {
+    #platformCall(callTenant: string | null = null, alarmAt?: number | null): ScopePlatformCall {
       const switches = platformSwitchesOf(this.env);
+      // K-69: the alarm before the pre-arm, only where this call was pre-armed (`#preArm`).
+      const before = alarmAt === undefined ? {} : { alarmAt };
       if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
-        return { switches };
+        return { switches, ...before };
       }
       return {
         switches,
+        ...before,
         handle: new ScopePlatform({
           tenant: () => this.#tenant(),
           callTenant,
@@ -920,10 +1014,12 @@ export function defineScopeSupervisorDO(
       if (this.#loaded !== null && this.#loaded !== id && this.#inFacet === 0) {
         this.ctx.facets.abort(FACET, new Error(`scope supervisor: restarting the facet under ${id}`));
         this.#loaded = null;
+        this.#warm = false;
       }
       const stub = this.ctx.facets.get(FACET, () => {
         const worker = this.env.SCOPE_LOADER.get(id, () => this.#code());
         this.#loaded = id;
+        this.#warm = false;
         return { class: worker.getDurableObjectClass('ScopeFacet') };
       });
       return stub as unknown as FacetStub;
@@ -973,29 +1069,95 @@ export function defineScopeSupervisorDO(
 
     // -- the alarm --------------------------------------------------------------------------
 
-    /** Arm no later than `prearmMs` from now, and wait until that is durable. */
-    async #preArm(): Promise<void> {
+    /**
+     * Arm no later than `prearmMs` from now, and wait until the alarm is durable. An alarm already due
+     * by then covers the call as well, and is left as it is: no write, but the wait all the same.
+     * Answers the alarm as it stood before any pre-arm (`before`, K-69: what a pass's arm in the facet
+     * is judged against, `ScopePlatformCall.alarmAt`), and the alarm it wrote (`wrote`, null when it
+     * found one standing): the one the call may take back.
+     */
+    async #preArm(): Promise<{ readonly before: number | null; readonly wrote: number | null }> {
       const at = Date.now() + prearmMs;
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      const before = this.#alarmBefore(current);
+      let wrote: number | null = null;
+      if (current === null || current > at) {
+        await this.ctx.storage.setAlarm(at);
+        this.#prearmed = { at, found: before };
+        wrote = at;
+      }
+      // Always: the alarm found may be one this object set and has not made durable yet (a settle's, or
+      // another call's pre-arm still in flight), and a reset before it lands would leave the facet's
+      // commit without a wake. Waiting writes nothing.
       await this.ctx.storage.sync();
+      return { before, wrote };
+    }
+
+    /**
+     * The alarm `current` stands for, with this object's own pre-arm taken out: a pre-arm that stays
+     * covers the calls behind it, and would otherwise read to the next call's judgment as the wake a
+     * lost alarm never had (K-69, the net's overdue signal). Held in memory only, so a reset loses it
+     * and the pre-arm reads as an alarm again: that can hide a lost alarm until the next visit, never
+     * report one that is not lost.
+     */
+    #alarmBefore(current: number | null): number | null {
+      const prearmed = this.#prearmed;
+      if (prearmed === null) return current;
+      if (current !== prearmed.at) {
+        this.#prearmed = null;
+        return current;
+      }
+      return prearmed.found;
     }
 
     /**
      * Move the alarm to what is wanted: the facet's earliest wake and the earliest session end among
-     * the sockets. While a call is in flight the pre-arm stays, earlier if something wants earlier.
+     * the sockets. Only `alarm()` moves it later or clears it, once its run has done the work due
+     * (`full`); anywhere else it only comes earlier, so a pre-arm stays until the wake it set has run,
+     * and the calls behind it in that window write no alarm. While a call is in flight even the
+     * alarm's own settle only brings it earlier.
      */
-    async #settleAlarm(): Promise<void> {
+    async #settleAlarm(full = false, gone: { readonly noScope?: boolean; readonly armedAt?: number | null; readonly deleted?: boolean } = {}): Promise<void> {
       let target = this.#wantAt();
       for (const held of this.#held()) {
         const ends = held.subscription.expiresAt === undefined ? null : Date.parse(held.subscription.expiresAt);
         if (ends !== null && (target === null || ends < target)) target = ends;
       }
       const current = await this.ctx.storage.getAlarm();
-      if (this.#inflight > 0) {
-        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+      // A scope that is not there is never woken, by two rules, each only with nothing else in the
+      // facet and nothing else wanted. A call that finds no scope (the facet answers no tenant: never
+      // provisioned, or reaped) committed nothing a wake is owed for, and takes back the alarm it wrote
+      // itself, never one it found standing. A completed deletion (`destroyStorage` returned) leaves
+      // nothing to wake, and drops whatever alarm stands. A failed call is neither (`#note` wants a
+      // wake for it), and an object that resets before this runs keeps the alarm, as before.
+      const takesBack = gone.noScope === true && gone.armedAt != null && current === gone.armedAt;
+      if (!full && current !== null && (takesBack || gone.deleted === true) && this.#inflight === 0 && this.#inFacet === 0 && target === null) {
+        await this.ctx.storage.deleteAlarm();
+        this.#prearmed = null;
         return;
       }
+      if (!full || this.#inflight > 0) {
+        // A call in flight is covered only by the alarm that stood when it began. Should that one have run
+        // meanwhile (its first run arms nothing), no alarm stands for the call until its own settle, and a
+        // reset before that would leave what it committed unwoken: armed `prearmMs` out, as a pre-arm.
+        if (current === null && this.#inflight > 0) {
+          const at = Date.now() + prearmMs;
+          if (target === null || at < target) {
+            await this.ctx.storage.setAlarm(at);
+            this.#prearmed = { at, found: target };
+            return;
+          }
+        }
+        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
+          // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
+          const found = this.#prearmed.found;
+          if (found === null || target < found) this.#prearmed.found = target;
+        }
+        return;
+      }
+      // The full settle sets the alarm to what is wanted: no pre-arm stands for anything after it.
+      this.#prearmed = null;
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
@@ -1046,14 +1208,16 @@ export function defineScopeSupervisorDO(
     /**
      * One call, run only while the route the caller remembers still stands (`servingScopeStub`): a
      * facet sealed or loaded by a later rollback or move than the one that moved the route
-     * (`routedUnder`) answers that the scope moved, and nothing ran.
+     * (`routedUnder`) answers that the scope moved, and nothing ran. Without a remembered route, under
+     * the object form's word that the facet serves (`upTo`, `ServedCall`): a facet loaded under a token
+     * issued after that word answers that the scope moved.
      */
-    async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
+    async serveCall(method: string, args: unknown[], routedUnder: number | undefined, upTo?: number): Promise<ServedCall> {
       if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
       return this.#door.through(async () => {
-        const answer = await this.#forward(method, args, routedUnder);
+        const answer = await this.#forward(method, args, routedUnder, undefined, upTo);
         return answer.moved ? { moved: true } : { served: answer.value };
       });
     }
@@ -1091,7 +1255,7 @@ export function defineScopeSupervisorDO(
       return this.#door.release(holdId);
     }
 
-    async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
+    async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown, upTo?: number): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       // A method the platform holds under a name of its own is not served by its plain name while the relay is on.
@@ -1120,13 +1284,28 @@ export function defineScopeSupervisorDO(
         args = checked.args;
         admitted = checked.admitted;
       }
-      this.#inflight += 1;
+      // A read on a warm facet commits nothing, so it is sent unarmed; anything else is armed first. A
+      // facet that has started since its last answer runs nothing unarmed and says so (`cold`): then
+      // the read is armed and sent again.
+      let armed = !(SUPERVISED_READS.has(method) && this.#warm);
+      if (armed) this.#inflight += 1;
       let reply: SupervisedReply | undefined;
+      // The alarm this call's own pre-arm wrote, if any: the one it may take back.
+      let armedAt: number | null = null;
       try {
-        await this.#preArm();
-        const platform = this.#platformCall(callTenantOf(method, args));
+        let alarmBefore: number | null;
+        if (armed) ({ before: alarmBefore, wrote: armedAt } = await this.#preArm());
+        else alarmBefore = this.#alarmBefore(await this.ctx.storage.getAlarm());
+        const platform = this.#platformCall(callTenantOf(method, args), alarmBefore);
         try {
-          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder, upTo, armed ? undefined : true));
+          if (reply.cold === true) {
+            this.#warm = false;
+            armed = true;
+            this.#inflight += 1;
+            armedAt = (await this.#preArm()).wrote ?? armedAt;
+            reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder, upTo));
+          }
         } catch (err) {
           // A held method this scope's code does not have yet: its code predates the held transfer
           // routes. Refused for now and retryable, and never sent again under the plain method's name. The
@@ -1140,14 +1319,18 @@ export function defineScopeSupervisorDO(
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if ((method === 'wipeCarried' || method === 'wipeCarriedPlatform') && reply.value === true) this.#closeMoved();
+        // Only a facet that answers `cold` to an unarmed call is sent one: older facet code is always armed.
+        this.#warm = reply.warm === true;
         return reply;
       } finally {
-        this.#inflight -= 1;
+        if (armed) this.#inflight -= 1;
         try {
-          const at = Object.hasOwn(PLATFORM_TENANT_ARG, method) ? PLATFORM_TENANT_ARG[method] : undefined;
-          const named = at === undefined ? undefined : args[at];
-          this.#note(reply, typeof named === 'string' ? named : undefined);
-          await this.#settleAlarm();
+          this.#note(reply, pinnableTenantOf(method, args, reply));
+          await this.#settleAlarm(false, {
+            noScope: reply !== undefined && reply.tenant === null,
+            armedAt,
+            deleted: method === 'destroyStorage' && reply !== undefined,
+          });
         } catch (err) {
           // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
           console.error('substrat: scope supervisor could not settle its alarm', err);
@@ -1157,29 +1340,60 @@ export function defineScopeSupervisorDO(
       }
     }
 
-    async alarm(): Promise<void> {
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
       if (this.#fenced !== null) return;
       this.#inflight += 1;
+      // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
+      this.#prearmed = null;
       let reply: SupervisedReply | undefined;
+      let deferred = false;
       try {
-        // Arm again first, so this wake's own work is covered whatever happens below.
-        await this.#preArm();
+        // The runtime runs an alarm again when its run does not finish, so a first run arms nothing:
+        // if this object resets inside it, the runtime's retry is the wake. A retry arms first, as
+        // every run did before, so a scope that resets in its alarm again and again is never left
+        // to the runtime's cap on retries: the alarm it sets is a new one, whose own retries start over.
+        if (info?.isRetry === true) await this.#preArm();
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall()));
+        // Track B, decision (a): while a rollback holds this scope's calls (`holdCalls`), the facet's alarm is not
+        // forwarded, so it runs nothing and writes nothing: what it wanted waits for the hold's end at the latest,
+        // which the hold's bound caps (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already forwarded when a hold begins
+        // counts as a call inside. This object's own rows (the pre-arm, the wake) are not the scope's store.
+        const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
+        if ('heldUntil' in ran) {
+          deferred = true;
+          this.#deferUntil(ran.heldUntil + HOLD_END_SLACK_MS);
+        } else {
+          reply = ran.value;
+          this.#warm = reply.warm === true;
+        }
       } catch (err) {
+        // A failure it caught is asked for again `prearmMs` out (`#note`), as before.
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
         this.#inflight -= 1;
+        // K-69: the error of a settle that did not finish, rethrown below. The alarm that ran is spent, so a settle that
+        // threw may have left none standing; failing the run makes the runtime run it again, and that retry pre-arms first
+        // (`isRetry`), so the scope is never left without one. What the facet wanted is in `KEY_WANT_AT`, kept for it.
+        let unsettled: { readonly err: unknown } | null = null;
         try {
-          this.#note(reply);
-          await this.#settleAlarm();
+          // A deferred alarm did not fail: what it wanted is kept for the hold's end, which the full settle arms.
+          if (!deferred) this.#note(reply);
+          await this.#settleAlarm(true);
         } catch (err) {
-          console.error('substrat: scope supervisor could not settle its alarm', err);
+          console.error('substrat: scope supervisor could not settle its alarm; the runtime runs the alarm again', err);
+          unsettled = { err };
         }
-        this.#readsNote(reply);
-        await this.#catchUp();
+        try {
+          this.#readsNote(reply);
+          await this.#catchUp();
+        } catch (err) {
+          // Its own failure fails the run, as before; behind an unsettled alarm it is logged, so the settle's error is the one thrown.
+          if (unsettled === null) throw err;
+          console.error('substrat: scope supervisor could not finish its alarm after an unsettled alarm', err);
+        }
+        if (unsettled !== null) throw unsettled.err;
       }
     }
 
@@ -1659,9 +1873,12 @@ export function defineScopeSupervisorDO(
         );
       } catch (err) {
         console.error('substrat: scope supervisor could not decide a signal message', err);
-        ws.close(READ_SIGNAL_CLOSE.again, 'this socket could not be served; open another');
+        // `again` reopens at once, and a page whose facet keeps throwing would reopen for ever.
+        if (++this.#readsFailed >= READS_FAILED_POLL) ws.close(READ_SIGNAL_CLOSE.poll, 'this scope could not check its reads; poll instead');
+        else ws.close(READ_SIGNAL_CLOSE.again, 'this socket could not be served; open another');
         return;
       }
+      this.#readsFailed = 0;
       this.#readsPassMs = answer.passMs;
       this.#readsApply(ws, answer, tenant);
       if (answer.pass) this.#readsSchedule();
@@ -1701,11 +1918,15 @@ export function defineScopeSupervisorDO(
         answer = await this.#inside((facet) => facet.readsPass(held, since, this.#platformCall(callTenant)));
       } catch (err) {
         // Nothing was decided: the writes it would have looked at wait for the next pass.
-        console.error('substrat: scope supervisor read signals pass failed; queued again', err);
+        console.error('substrat: scope supervisor read signals pass failed', err);
+        // A facet that keeps throwing would hold the object awake on the timer for as long as a page is open,
+        // since only a pass that ran closes a socket at the end of its life: its pages poll instead.
+        if (++this.#readsFailed >= READS_FAILED_POLL) return this.#readsClose(READ_SIGNAL_CLOSE.poll, 'this scope could not check its reads; poll instead');
         this.#readsSince ??= since ?? Date.now();
         this.#readsSchedule();
         return;
       }
+      this.#readsFailed = 0;
       this.#readsPassed = answer.writes;
       this.#readsPassMs = answer.passMs;
       for (const [sid, turn] of Object.entries(answer.turns)) {

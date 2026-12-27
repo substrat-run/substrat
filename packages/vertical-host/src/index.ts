@@ -57,6 +57,7 @@ import {
   type PersonScopeOptions,
   brokerName,
   loadedFromScopeNote,
+  OWED_ERASURE_STAGE_MAX,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -346,6 +347,23 @@ import {
   SCOPE_DUMP_PAGE_MAX_BYTES,
 } from '@substrat-run/contracts';
 
+/** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
+export interface LocalLoadResult {
+  tables: number;
+  switchedOff?: SwitchedOff[];
+  rolesProjected?: true;
+  moduleObjects?: ModuleObjectsRecord;
+  /** How many subjects the platform sent as owed: present whenever it sent the field, so the platform
+   *  can tell a deployment that took them from one built before it could. */
+  erasuresOwed?: number;
+  /** How many of them the load had brought anything back of, erased again before the scope served. */
+  erasuresReapplied?: number;
+  /** Erasing them again failed: the scope answers no call until it is done. */
+  erasureIncomplete?: true;
+  /** Why erasing them again failed, as the error's code or class, never its message. */
+  erasureFailure?: string;
+}
+
 /**
  * The slice of the scope host the platform surface delegates to. Structural on purpose:
  * this package names behaviour, never the concrete `CloudflareScopeHost`. Every method
@@ -511,11 +529,23 @@ export interface VerticalScopeHost {
        *  `rolesProjected: true`; one built before it ignores the field and answers without it, and
        *  the route then repairs with `projectRolesLocal`, as before. */
       roles?: RoleDefinition[];
+      /** The subjects erased in this scope or the dump's source, by the platform's directory: owed
+       *  before the load and erased again before the scope serves. A host built before it ignores it,
+       *  and answers no `erasuresOwed`. */
+      owedErasures?: readonly string[];
+      /** More of them than one call carries, staged first (`stageOwedErasuresLocal`) under this id. */
+      owedStage?: string;
     },
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }>;
+  ): Promise<LocalLoadResult>;
   /** #2005: mark one scope a copy in its own storage, given the directory's classification of it,
    *  which must be non-primary — the repair of a copy that predates the marker. */
   markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }>;
+  /**
+   * One page of the subjects a coming restore of this scope owes, staged under `stageId` for the
+   * restore to name (`owedStage`), for a list longer than one call carries. Optional: a host built
+   * before it has none, and its route answers 501.
+   */
+  stageOwedErasuresLocal?(scopeId: ScopeId, stageId: string, subjects: readonly string[]): Promise<{ staged: number }>;
   /**
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself, so its own alarm can tell without a sweeper's roster. Called where the scope is noted on
@@ -623,7 +653,7 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     stageId: string,
     opts?: Parameters<VerticalScopeHost['restoreScopeLocal']>[2],
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }>;
+  ): Promise<LocalLoadResult>;
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Optional:
    *  the route answers 501 without it, and the load queues extraction as it always did. */
   exportAttachmentTextPageLocal?(scopeId: ScopeId, after: string | null, opts?: { maxBytes?: number }): Promise<AttachmentTextCarryPage>;
@@ -1290,6 +1320,15 @@ const switchedOffAnswer = (switched: SwitchedOff[] | undefined) => {
 /** #2820: what the load did with the dump's own indexes and triggers, when the host said. */
 const moduleObjectsAnswer = (record: ModuleObjectsRecord | undefined) => (record ? { moduleObjects: record } : {});
 
+/** What a load erased again (`LocalLoadResult`), in its answer: `erasuresOwed` whenever the platform sent any. */
+const erasuresAnswer = (result: Pick<LocalLoadResult, 'erasuresOwed' | 'erasuresReapplied' | 'erasureIncomplete' | 'erasureFailure'>) => ({
+  ...(result.erasuresOwed !== undefined ? { erasuresOwed: result.erasuresOwed } : {}),
+  ...(result.erasuresReapplied !== undefined ? { erasuresReapplied: result.erasuresReapplied } : {}),
+  ...(result.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
+  // The class or code only: the platform puts it on the ops row, and no message ever leaves the scope.
+  ...(result.erasureIncomplete && result.erasureFailure ? { erasureFailure: result.erasureFailure } : {}),
+});
+
 /**
  * #2185: the reconcile's retirement report, parsed on the way OUT like `switchedOffAnswer`: a count
  * that does not parse is left out, and the platform then counts the retirements not finished.
@@ -1394,6 +1433,12 @@ const restoreFields = z.object({
    *  so the load queues no extraction for the attachments it brings back. Absent from a platform that
    *  predates it, and from a load that carries nothing. */
   carriesAttachmentText: z.boolean().optional(),
+  /** The subjects the platform's directory has erased in this scope or in the dump's source. This
+   *  deployment holds no tombstones of its own, so they come with the load: owed before it, and
+   *  erased again before the scope serves. Absent from a platform that predates it. */
+  owedErasures: z.array(z.string().min(1).max(64)).max(OWED_ERASURE_STAGE_MAX).optional(),
+  /** A stage of more owed subjects than one call carries (`/internal/owe-erasures`). */
+  owedStage: z.string().length(26).optional(),
 });
 
 /** #5260: one carried attachment text row, as `/internal/attachment-text` serves and takes it. */
@@ -1441,6 +1486,12 @@ const namesSourceRefusal = { message: '`exact` needs `sourceScopeId`, the scope 
 const restoreBody = restoreFields.extend({ tables: dumpTables }).refine(namesSource, namesSourceRefusal);
 
 /** #2450: `restoreBody` for a dump staged here page by page, named by its stage instead of carried. */
+const owedErasuresBody = z.object({
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  stageId: z.string().length(26),
+  subjects: z.array(z.string().min(1).max(64)).min(1).max(OWED_ERASURE_STAGE_MAX),
+});
 const restoreStagedBody = restoreFields.extend({ stageId: z.string().min(1) }).refine(namesSource, namesSourceRefusal);
 
 /** #2450: one page of a dump to stage, numbered from 0. */
@@ -2270,6 +2321,15 @@ export function mountPlatformSurface<Env extends object>(
   // vertical's OWN role definitions are re-projected: a dump from a CP-full world carries
   // tuples but no role definitions, so without the repair every check denies while /me
   // still names the role. Roles are code-defined, so re-projecting is always safe.
+  // One page of the subjects a coming restore owes, for a list longer than one restore body carries:
+  // staged under `stageId`, owed only once the restore naming it (`owedStage`) starts loading.
+  app.post('/internal/owe-erasures', async (c) => {
+    const host = await signedHostFor(c);
+    const body = owedErasuresBody.parse(await c.req.json());
+    if (!host.stageOwedErasuresLocal) throw new HTTPException(501, { message: 'this deployment cannot stage owed erasures' });
+    return c.json(await host.stageOwedErasuresLocal(body.scopeId, body.stageId, body.subjects));
+  });
+
   app.post('/internal/restore', async (c) => {
     const host = await signedHostFor(c);
     const body = restoreBody.parse(await c.req.json());
@@ -2297,11 +2357,13 @@ export function mountPlatformSurface<Env extends object>(
       tenantId: body.tenantId,
       fence: body.fence,
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
+      ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
+      ...(body.owedStage ? { owedStage: body.owedStage } : {}),
       // #2531: the repair rides the load, judged on the seats it writes, in its transaction.
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects) });
+    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects), ...erasuresAnswer(result) });
   });
 
   /**
@@ -2432,10 +2494,12 @@ export function mountPlatformSurface<Env extends object>(
       tenantId: body.tenantId,
       fence: body.fence,
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
+      ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
+      ...(body.owedStage ? { owedStage: body.owedStage } : {}),
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects) });
+    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects), ...erasuresAnswer(result) });
   });
 
   // #5260: the attachment text no dump carries, for a carry onto another script. The read serves a

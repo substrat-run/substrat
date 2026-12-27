@@ -103,6 +103,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('revokeConnectionGrantInDirectory', TENANT, 'tenant'),
   row('writeSwitchIntent', TENANT, 'tenant'),
   row('restoreSwitchRecord', TENANT, 'tenant'),
+  row('holdOwedErasure', TENANT, 'tenant', 'none',
+    '#37: a subject erasure the platform owes, held before anything is erased; the erased person’s tenant’s, in one object.'),
   row('putConnectorStateFenced', TENANT, 'tenant'),
   row('putStore', TENANT, 'tenant', 'none', 'Both store ledgers (`putTenantStore`, `putBlobStore`): a row, or the one already recorded, with its audit row.'),
   row('writeImpersonation', TENANT, 'tenant', 'none', 'A support session’s start, with its audit row.'),
@@ -183,6 +185,9 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     '(step 3e, #4133) the clear and the hold are one unit in its object (`beginSignInIn`).'),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
+  row('recordOwedErasure', 'writeAndAudit → D', 'tenant', 'none',
+    '#37: one try at a subject erasure the platform owes, with its admin row. Written in the directory for every tenant; it moves ' +
+    'to the tenant’s object with the admin log’s writer (step 3f, B5).'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),
   ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'advanceDirectoryLakeArchiveBackfill', 'setDirectoryLakeCapture'].map((m) =>
     row(m, 'writeAndAudit → each object’s outbox (#3403)', 'both', 'none', 'K-70 shipping: every object ships its own outbox, so it runs in whichever holds it.')),

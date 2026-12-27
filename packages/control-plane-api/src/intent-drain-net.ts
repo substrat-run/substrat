@@ -9,7 +9,11 @@
  * - `compare:<apps>`: the drain objects of those apps' scopes note and clear; the pass still walks every
  *   scope as before, reads the index beside its walk, and logs what an index-driven net would have found
  *   and missed. Who is visited does not change.
- * - `on:` is refused until the net that would replace the walk is built.
+ * - `on:<apps>`: the drain objects note and clear as under `compare`, and the pass's intent phase asks
+ *   only the scopes of those apps that the index lists as overdue past the check's grace; the rest are
+ *   neither read nor called for their intents (the walk still visits them for everything else). A scope
+ *   whose index read fails is walked as before. `off`, or the setting unset, is the undo: the next pass
+ *   walks every scope again.
  *
  * The apps are `all`, or exact registry app IDs (a vertical's slug), as the other per-app settings read
  * them (`appsNamed`).
@@ -23,30 +27,37 @@ const INTENT_DRAIN_NET_VALUES: ReadonlySet<string> = new Set(['compare', 'on', '
 
 export type IntentDrainNet =
   | { state: 'none' }
-  | { state: 'selected'; mode: 'compare'; apps: ReadonlySet<string> | 'all' }
+  | { state: 'selected'; mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' }
   | { state: 'refused'; reason: string };
 
 /** `compare:` followed by `all` or exact registry app IDs. Unset or blank selects none; anything else is refused and selects none. */
 export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'none' };
-  const refused = { state: 'refused', reason: 'expected `compare:` followed by `all` or exact registry app IDs, such as compare:acme/todo' } as const;
+  const refused = { state: 'refused', reason: 'expected `compare:` followed by `all` or exact registry app IDs, or `on:` followed by exact registry app IDs, such as compare:acme/todo' } as const;
   if (typeof setting !== 'string') return refused;
   const colon = setting.indexOf(':');
   if (colon < 0) return refused;
   const mode = setting.slice(0, colon).trim();
-  // Before `on` may be allowed: a clear must not be able to remove a note newer than the directory read it
-  // was decided from. Today the pass decides a clear from a directory read and the index takes it later, so
-  // a note written in between (a scope made active again, an app selected again) can be removed with it.
-  // Harmless while only compared, since the walk still drains every scope; with `on` that note is the only
-  // way the scope is reached. The fix is to hand the clear the stamp it saw, and have the index refuse it
-  // under a newer one.
-  if (mode === 'on') return { state: 'refused', reason: '`on` is not built yet: only `compare` is, which changes nothing about who is visited' };
-  if (mode !== 'compare') return refused;
+  // A clear the pass decides from a directory read carries the stamp and the oldest of the row it read
+  // (`decidedAt`, `decidedOldestAt` on `noteScopeDue`), and the index refuses it under a newer note or one of
+  // the same stamp holding another oldest, so a note written in between (a scope made active again, an app
+  // selected again) is not removed with it (#5512, #5519), which is what `on` waited on.
+  if (mode !== 'compare' && mode !== 'on') return refused;
   const apps = appsNamed(setting.slice(colon + 1));
   // The switch's own value written where the apps go would read as an app of that name: refused, as
   // `VERTICAL_SWEEP_NET` refuses its own (#5402).
   if (apps.state !== 'selected' || (apps.apps !== 'all' && [...apps.apps].some((app) => INTENT_DRAIN_NET_VALUES.has(app)))) return refused;
-  return { state: 'selected', mode: 'compare', apps: apps.apps };
+  // `on` leaves an app's scopes to the notes its version writes, so it names the apps it has seen do that: `all`
+  // would leave any app, an older one or one pushed tomorrow, whose version may note nothing. `compare:all` stays.
+  if (mode === 'on' && apps.apps === 'all') {
+    return { state: 'refused', reason: '`on:all` is refused: `on` takes exact registry app IDs only, such as on:acme/todo (compare:all is accepted)' };
+  }
+  return { state: 'selected', mode, apps: apps.apps };
+}
+
+/** Whether the setting is `on` for this vertical: its scopes' intents are asked only where the index lists them. */
+export function intentDrainNetOn(net: IntentDrainNet, vertical: string | null | undefined): boolean {
+  return net.state === 'selected' && net.mode === 'on' && intentDrainNetSelects(net, vertical);
 }
 
 /** Whether the setting selects a scope of this vertical. */
@@ -86,8 +97,14 @@ export type ScopeDue = number | null | undefined;
  * `null` when it left none, or `undefined` when it cannot tell and the row is left as it is (it reached no
  * deployment, or it stopped before reading every page, which its drain object comes back for).
  */
-export function scopeDueOf(report: { pending: number; unreachable?: boolean; more?: boolean; oldestPendingAt?: string }): ScopeDue {
+export function scopeDueOf(report: {
+  pending: number; unreachable?: boolean; more?: boolean; oldestPendingAt?: string; unsettleable?: { count: number };
+}): ScopeDue {
   if (report.unreachable === true) return undefined;
+  // A row the drain can neither run nor settle (#1637) stays until an operator repairs it, and its stored time is
+  // not trusted. Noted as due since ever, so the index lists it and the pass reports it on every pass, as the walk
+  // does; noted as empty, a net that asks only the listed scopes would never report it again.
+  if ((report.unsettleable?.count ?? 0) > 0) return SCOPE_DUE_UNSETTLEABLE_AT;
   if (report.oldestPendingAt !== undefined) {
     const at = Date.parse(report.oldestPendingAt);
     return Number.isSafeInteger(at) ? at : undefined;
@@ -110,7 +127,8 @@ export interface ScopeDueRef {
  * than this note, which wins.
  */
 export interface ScopeDueIndex {
-  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'>;
+  /** `readOldestAt`, a clear's only: the oldest of the row it was decided from, which a row of its stamp must still hold. */
+  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null, readOldestAt?: number): Promise<'kept' | 'cleared' | 'stale'>;
 }
 
 /** How long a note waits for the index's answer before it counts as lost, and is sent again on the next drain. */
@@ -126,9 +144,33 @@ export interface ScopeDueStore {
 /** The key the drain object remembers the index's row under. Absent: the index holds no row for the scope. */
 export const SCOPE_DUE_NOTED_KEY = 'scope-due-noted';
 
+/** The due time a scope holding an unsettleable intent is noted at (`scopeDueOf`): listed at once, and until repaired. */
+export const SCOPE_DUE_UNSETTLEABLE_AT = 0;
+
 interface Noted {
   oldestAt: number;
   script: string;
+}
+
+/**
+ * K-69 (#3540): a miss seen from the scope's side. Asked by the drain object after its own drain, before it
+ * notes: the drain listed an intent older than the grace (`holdFromMs`) that the note it last left did not
+ * cover (no note, or one for a later intent). The index then did not list it for the pass, so under `on` the
+ * pass would not have asked: its own wake or a call came late instead. Null when not late; otherwise what the
+ * index held, as its remembered oldest or `absent`. A note whose answer was lost is remembered as absent, so it
+ * may read late where the index did hold it.
+ */
+export async function scopeDueLate(
+  store: Pick<ScopeDueStore, 'get'>,
+  oldestListedAt: string | undefined,
+  holdFromMs: number,
+): Promise<{ listedAt: number; indexedAt: number | 'absent' } | null> {
+  if (oldestListedAt === undefined) return null;
+  const listedAt = Date.parse(oldestListedAt);
+  if (!Number.isSafeInteger(listedAt) || !(listedAt < holdFromMs)) return null;
+  const kept = await store.get<Noted>(SCOPE_DUE_NOTED_KEY);
+  if (kept !== undefined && kept.oldestAt <= listedAt) return null;
+  return { listedAt, indexedAt: kept?.oldestAt ?? 'absent' };
 }
 
 const chains = new WeakMap<object, Promise<unknown>>();
@@ -140,14 +182,18 @@ const chains = new WeakMap<object, Promise<unknown>>();
  * answer, or none within `timeoutMs`, throws, and the next drain sends the note again. An answer that a
  * later note holds the row (`stale`, after a clock step back) forgets what was remembered, for the same
  * reason. One drain object's notes are sent one at a time, in the order they were asked. `force` sends it
- * whatever is remembered: the pass's reader does, having read a row that differs.
+ * whatever is remembered: the pass's reader does, having read a row that differs. `decidedAt`: the stamp of
+ * the row a clear was decided from, sent in place of the clock, so the index keeps a note written after
+ * that read; such a clear answered `stale` leaves what this object remembers, which is that newer note.
+ * `decidedOldestAt`, beside `decidedAt`: that row's oldest, so a note in the same millisecond that holds
+ * another oldest stays too.
  */
 export function noteScopeDue(
   store: ScopeDueStore,
   index: ScopeDueIndex,
   ref: ScopeDueRef,
   oldestAt: number | null,
-  opts?: { now?: () => number; force?: boolean; timeoutMs?: number },
+  opts?: { now?: () => number; force?: boolean; timeoutMs?: number; decidedAt?: number; decidedOldestAt?: number },
 ): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> {
   const now = opts?.now ?? Date.now;
   const timeoutMs = opts?.timeoutMs ?? SCOPE_DUE_NOTE_TIMEOUT_MS;
@@ -157,12 +203,15 @@ export function noteScopeDue(
     if (same && opts?.force !== true) return 'unchanged';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await Promise.race([
-      index.noteScope(ref, now(), oldestAt),
+      opts?.decidedAt !== undefined && opts.decidedOldestAt !== undefined && oldestAt === null
+        ? index.noteScope(ref, opts.decidedAt, null, opts.decidedOldestAt)
+        : index.noteScope(ref, opts?.decidedAt ?? now(), oldestAt),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`the index did not answer within ${timeoutMs} ms`)), timeoutMs);
       }),
     ]).finally(() => clearTimeout(timer));
     if (answer === 'stale') {
+      if (opts?.decidedAt !== undefined) return 'stale';
       await store.delete(SCOPE_DUE_NOTED_KEY);
       return 'stale';
     }
@@ -184,6 +233,8 @@ export interface ScopeDueRow {
   tenantId: string;
   script: string;
   oldestAt: number;
+  /** The stamp of the note the row holds, which a clear decided from this read carries. */
+  stamp?: number;
 }
 
 /** What the pass's walk found in one scope of a selected app. */
@@ -194,6 +245,36 @@ export interface ScopeDueWalked {
   oldestListedAt?: string;
   /** {@link scopeDueOf} the walk's drain. */
   due: ScopeDue;
+  /**
+   * What the pass's K-69 check found in the scope, where it ran (`holdFrom` with the scope's wake read):
+   * `unwoken`, an intent its own wake has not asked about since it was requested, or never asked at all;
+   * `woke`, its wake asked and an intent older than the grace is still pending. Absent: no check ran.
+   */
+  wake?: 'unwoken' | 'woke';
+}
+
+/** Why the walk found an overdue intent in a scope the index did not list. */
+export type IntentDrainNetMissedWhy = 'unwoken' | 'woke' | 'unchecked';
+
+/** One scope a comparison found missed, for the evidence the index keeps. */
+export interface IntentDrainNetMissed {
+  tenantId: string;
+  scopeId: string;
+  /** Epoch ms of the oldest intent the walk listed there. */
+  oldestAt: number;
+  /**
+   * `unwoken`: the scope's own wake had not asked since the intent was requested, so it noted nothing (a
+   * lost alarm, or a version that does not wake itself). `woke`: it asked, and still no row was listed (the
+   * note was lost, or was not sent). `unchecked`: the pass ran no wake check, so it cannot tell.
+   */
+  why: IntentDrainNetMissedWhy;
+}
+
+/** The pass's check of one drain's report, as {@link ScopeDueWalked.wake}. */
+export function walkedWakeOf(report: { unwoken?: number; overdue?: number }): ScopeDueWalked['wake'] {
+  if ((report.unwoken ?? 0) > 0) return 'unwoken';
+  if ((report.overdue ?? 0) > 0) return 'woke';
+  return undefined;
 }
 
 /** The most scopes a comparison line names, of each kind. */
@@ -202,7 +283,7 @@ export const INTENT_DRAIN_NET_NAMED = 10;
 export interface IntentDrainNetComparison {
   /** The `intent-drain-net` log line. */
   line: {
-    mode: 'compare';
+    mode: 'compare' | 'on';
     /** Overdue rows read, oldest first. */
     rows: number;
     /** The read stopped at its cap: more rows were overdue than it took. */
@@ -212,6 +293,8 @@ export interface IntentDrainNetComparison {
     /** Selected scopes where the walk found an intent older than the grace that no row read named: what an index-driven net would have left. */
     missed: number;
     missedScopes: string[];
+    /** `missed` by {@link IntentDrainNetMissed.why}; each zero is written, so a line always carries all three. */
+    missedWhy: Record<IntentDrainNetMissedWhy, number>;
     /** Like `missed`, but newer than the last row a capped read took, so the cap may be why. */
     beyondCap: number;
     /** Rows of scopes the walk found with nothing pending: an index-driven net would have woken them for nothing once. */
@@ -225,6 +308,8 @@ export interface IntentDrainNetComparison {
   forward: { ref: ScopeDueRef; oldestAt: number | null }[];
   /** Rows whose scope the walk did not reach, for the reader to check against the directory. */
   check: ScopeDueRow[];
+  /** The first {@link INTENT_DRAIN_NET_NAMED} of `missed`, with their tenants and reasons. */
+  missed: IntentDrainNetMissed[];
 }
 
 /**
@@ -237,15 +322,18 @@ export function intentDrainNetCompare(input: {
   /** Epoch ms: an intent requested before this is older than the grace. */
   holdFromMs: number;
   walk: ReadonlyMap<string, ScopeDueWalked>;
+  /** `on`: the walk drained only the scopes the rows name, for the apps it names. `compare` unless said. */
+  mode?: 'compare' | 'on';
 }): IntentDrainNetComparison {
   const indexed = new Set(input.rows.map((r) => r.scopeId));
   const lastRowAt = input.rows.at(-1)?.oldestAt;
   const line: IntentDrainNetComparison['line'] = {
-    mode: 'compare', rows: input.rows.length, capped: input.capped, woke: input.walk.size,
-    missed: 0, missedScopes: [], beyondCap: 0, staleRows: 0, outdated: 0, unreached: 0,
+    mode: input.mode ?? 'compare', rows: input.rows.length, capped: input.capped, woke: input.walk.size,
+    missed: 0, missedScopes: [], missedWhy: { unwoken: 0, woke: 0, unchecked: 0 }, beyondCap: 0, staleRows: 0, outdated: 0, unreached: 0,
   };
   const forward: IntentDrainNetComparison['forward'] = [];
   const check: ScopeDueRow[] = [];
+  const missed: IntentDrainNetMissed[] = [];
   for (const row of input.rows) {
     const seen = input.walk.get(row.scopeId);
     if (!seen) {
@@ -268,7 +356,14 @@ export function intentDrainNetCompare(input: {
       continue;
     }
     line.missed += 1;
-    if (line.missedScopes.length < INTENT_DRAIN_NET_NAMED) line.missedScopes.push(scopeId);
+    // With no check the wake reads nothing: a check that ran and found neither is a scope whose intent
+    // is past the grace and was not counted as either, which reads as unchecked too.
+    const why: IntentDrainNetMissedWhy = seen.wake ?? 'unchecked';
+    line.missedWhy[why] += 1;
+    if (line.missedScopes.length < INTENT_DRAIN_NET_NAMED) {
+      line.missedScopes.push(scopeId);
+      missed.push({ tenantId: seen.tenantId, scopeId, oldestAt: at, why });
+    }
   }
-  return { line, forward, check };
+  return { line, forward, check, missed };
 }

@@ -60,6 +60,10 @@ describe('a first-party scope sweep over the contract (#3377)', () => {
     });
 
   beforeEach(async () => {
+    // The ledger poll's default period is the calendar year of the wall clock, and the fixture's books are the 2026 year:
+    // the wall clock reads a day inside it, so the case does not depend on today's date.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
     dir = mkdtempSync(join(tmpdir(), 'scope-sweep-'));
     fortnox = new FortnoxMock();
     fortnox.setSie(
@@ -87,6 +91,7 @@ describe('a first-party scope sweep over the contract (#3377)', () => {
     await bindFortnoxScope(connectionBindingDoor(host, id), { connectionId: id, tenantId: t, scopeId: s, vertical: 'forecast', operation: OPERATION, permission: LEDGER_RECORD });
   });
   afterEach(async () => {
+    vi.useRealTimers();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });

@@ -1,5 +1,70 @@
 # @substrat-run/vertical-host
 
+## 0.305.0
+
+### Minor Changes
+
+- 2840c18: A connector may declare `connect: 'app-scope'`: the app connects the provider from inside itself, one connection per scope, and the dashboard lists those connections instead of offering a Connect.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+
+### Patch Changes
+
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
+## 0.304.0
+
+### Minor Changes
+
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
 ## 0.303.0
 
 ### Patch Changes

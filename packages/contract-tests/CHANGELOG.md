@@ -1,5 +1,75 @@
 # @substrat-run/contract-tests
 
+## 0.305.0
+
+### Minor Changes
+
+- f09b9f5: A whole-directory restore keeps every subject key and admin-archive key the directory holds as shredded, including one shredded after the copy was taken, and every subject erasure it holds as owed, at a scope or at a dependent app, as it holds it (on the pure host also the erasures a load left a scope owing). No scope's erasure epoch falls: each is raised one past both the copy's and the directory's, so no copy taken before the restore counts as taken after an erasure it may predate. New kernel exports: `reapplyKeyTombstones`, `HELD_SUBJECT_KEY_TOMBSTONES_SQL`, `HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL`, `HELD_OWED_ERASURES_SQL`, `HELD_DEPENDENT_ERASURES_SQL` and `HELD_SCOPE_EPOCHS_SQL`.
+- 0f4d7e0: A scope copy records the scope's erasure epoch, read before its first page (`scopeBackup.erasureEpoch`, optional). `HostAdmin.bumpScopeErasureEpoch` moves the epoch by one, and an unfenced `shredSubject` calls it after the rows changed. `wholeCopySinceArchive` takes the epoch and counts only a copy carrying it.
+- 00977f4: An owed subject erasure (#37) is tried from its tenant's alarm too (K-69's `erasures` item), armed when the erasure is held or kept owed. `HostAdmin.dueOwedErasures` takes an optional tenant, and the new optional `HostAdmin.claimOwedErasure` claims a due row before each try, counting it, so the scheduled pass and the alarm running at once try a row once, and a try that dies after its claim keeps its count and the week alert. `OwedErasureAttempt` takes `claimed`, so the try's record does not count it twice. The pass arms the item for each tenant whose due row it meets.
+- 0f4d7e0: A subject erasure that cannot finish when it is asked for is owed by the platform: held before anything is erased, answered `202` with its row and a status URL, and tried again by the scheduled pass until every copy has answered. A refusal of the request itself is answered as before and leaves nothing owed. Staff read one erasure's status, and every erasure a tenant is owed, and an erasure owed longer than a week files one ops failure for the staff digest.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+
+### Patch Changes
+
+- fa0059f: A connection read can ask for a scope's own connections and the tenant's together (`ownerScopeOrTenant`), never another scope's; a routed event to an app-defined connector reads its connections with it once.
+- f2e4c81: The staff client has `queryScope`, the existing read-only SQL route (#219), and the read-signals suite holds that a per-entity grant given or taken back by staff sends `stale` to the open page of the person it concerns (#4586).
+- e702535: A container job's passes that wait for a slot (its `maxConcurrent`, five when it declares none) are now parked an hour at no cost while they wait, where each look wrote every waiter a minute ahead, and they start in the order the runs asked: the write that ends a pass makes the oldest waiting runs that fit the free slots due, in its own transaction. The wait is kept on the run (a new empty column `queued_at` on the scope's job runs, added when a scope next opens). A run is never left for good: it is due by itself within the hour, so an app rolled back to code that does not know the queue runs it, and a job removed by a promote ends it as any run of a job nobody places. A job that declares nothing behaves as before, except that its waiting runs no longer cost a write each minute and no longer overtake each other.
+- 2a9bbd7: The store-proof module makes its staff actor on first use instead of at module load, so the suite's fixtures load on a runtime that refuses random values in a module's global scope.
+- be108bd: A scope holding a text index whose content table is gone can be listed, exported, backed up, copied, moved and restored again. The index is left out and named (`unreadable` on the table listing, `unreadableIndexes` on a dump, a dump page and a copy estimate) and logged once; every other table is copied in full, and a table that cannot be read still fails the read, and so does an index whose content table is still there. A backup's record and listing (`unreadableIndexes`), the copy's and the restore's audit rows name what was left out, so a copy is not read as whole.
+- a117541: An app-defined connector's webhook route reads the one connection its id names, not every connection of the tenant (#4806). `listConnections` takes a `connectionId` filter on both adapters.
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
+## 0.304.0
+
+### Patch Changes
+
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
 ## 0.303.0
 
 ### Minor Changes

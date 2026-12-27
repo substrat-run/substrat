@@ -27,7 +27,7 @@
  * session saved with no new default and a hint printed.
  */
 import { spawnSync } from 'node:child_process';
-import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
+import { bindConnectionScope, printConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask, readHidden } from './prompt.js';
@@ -1753,7 +1753,7 @@ async function cmdConnection(): Promise<void> {
   const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
-    console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
+    await printConnectionBindings(opts);
     return;
   }
   if (sub === 'unbind') {

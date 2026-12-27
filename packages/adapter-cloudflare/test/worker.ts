@@ -63,7 +63,7 @@ import {
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
-import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, defineScopeSweeperDO, type ScopeSweeperDoConfig } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
@@ -679,6 +679,8 @@ export interface DeliveryBrokerTestState {
   erasureRefusals: number;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
+  /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
+  passThrows?: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -692,6 +694,15 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
   policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
+  // The wall clock, unless the suite asks a pass to throw: then the next read throws, once per ask.
+  now: () => {
+    const state = deliveryBrokerTest();
+    if ((state.passThrows ?? 0) > 0) {
+      state.passThrows! -= 1;
+      throw new Error('the pass threw');
+    }
+    return Date.now();
+  },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
@@ -1227,6 +1238,16 @@ const platformObjectRecorder = {
 };
 const withPlatformRecorder = (env: unknown) => ({ ...(env as object), PLATFORM_OBJECT_WORK: platformObjectRecorder });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A delivery broker whose script binds the scope-work dataset, as an app's does — broker-object-work.test.ts. */
+export class MeteredBrokerDO extends defineDeliveryBrokerDO({ receiver: () => ({ async deliver() {} }) }) {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, { ...(env as object), SUBSTRAT_SCOPE_WORK: platformObjectRecorder } as never);
+  }
+  /** The delivery pass the alarm would run, driven by the suite. */
+  async drive(): Promise<void> {
+    await this.alarm();
+  }
+}
 class ProbeBase extends DurableObject {
   protected objectWork: PlatformObjectWork | undefined;
   protected table(): SqlStorage {
@@ -1506,6 +1527,8 @@ export interface SweepNetTestState {
   version: string | null;
   answers: Record<string, SweepNetAnswer>;
   visits: Record<string, number>;
+  /** Set to make the next pass's `onPass` throw once. */
+  onPassThrows?: boolean;
   /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
@@ -1522,15 +1545,23 @@ export interface SweepNetTestState {
   /** Every attempt to put a pulse report in a queue, the carrier first. */
   attempts?: string[];
   pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
+  /** Whether each report a scope's own entries went in said its sweeper pulses idle-only passes (`idlePulse`). */
+  idlePulseWords?: boolean[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
 export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
-const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
-  intervalMs: 3_600_000,
-  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+const netSweeperConfig = (timing: { intervalMs: number; netIntervalMs: number; sleepToNet?: boolean }): ScopeSweeperDoConfig<{ SUBSTRAT_SWEEP_NET?: string }> => ({
+  ...timing,
   schedulePulse: () => sweepNetTest().pulse !== false,
   scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  // A pass's report hook that throws once when asked (`onPassThrows`): the pass then ends in an error outcome.
+  onPass: (outcome) => {
+    if (sweepNetTest().onPassThrows && !('error' in outcome)) {
+      sweepNetTest().onPassThrows = false;
+      throw new Error('the report hook threw');
+    }
+  },
   pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
@@ -1564,29 +1595,44 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
           state.refuse = (state.refuse ?? 0) - 1;
           return null;
         }
+        if (!payload.pulses) (state.idlePulseWords ??= []).push(payload.idlePulse === true);
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
         if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
     };
   },
 });
+/** The env the net sweepers read their switches from: the shared state, on every read. */
+const netSweeperEnv = (env: Record<string, never>) => ({
+  ...env,
+  get SUBSTRAT_SWEEP_NET() {
+    return sweepNetTest().mode;
+  },
+  get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+    return sweepNetTest().switches.firstDue;
+  },
+  get SUBSTRAT_CADENCE_DUE() {
+    return sweepNetTest().switches.cadence;
+  },
+  get SUBSTRAT_PURGE_DUE() {
+    return sweepNetTest().switches.purge;
+  },
+});
+const NetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: 3_600_000, netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS }));
 export class NetSweeperDO extends NetSweeperBase {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
-    super(ctx, {
-      ...env,
-      get SUBSTRAT_SWEEP_NET() {
-        return sweepNetTest().mode;
-      },
-      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
-        return sweepNetTest().switches.firstDue;
-      },
-      get SUBSTRAT_CADENCE_DUE() {
-        return sweepNetTest().switches.cadence;
-      },
-      get SUBSTRAT_PURGE_DUE() {
-        return sweepNetTest().switches.purge;
-      },
-    });
+    super(ctx, netSweeperEnv(env));
+  }
+}
+/**
+ * K-69 (`sleepToNet`): the same fake host with the platform sweeper's timing, a two-minute gap and the
+ * twenty-minute net, and the loop sleeping to its earliest mark.
+ */
+export const SLEEP_NET_TEST_GAP_MS = 120_000;
+const SleepNetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: SLEEP_NET_TEST_GAP_MS, netIntervalMs: SWEEP_NET_INTERVAL_MS, sleepToNet: true }));
+export class SleepNetSweeperDO extends SleepNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, netSweeperEnv(env));
   }
 }
 
@@ -1702,13 +1748,23 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   },
 });
 
-/** A coalescer whose every pass throws. The kick must still answer, never throw. */
+/**
+ * A coalescer whose pass records what it was asked for and then throws, until the log says
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ */
+/** Set to make `KickThrowDO`'s `onError` hook throw too. */
+export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async () => {
-    throw new Error('the pass failed');
+  run: async (env, producer, wants) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
+    await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
-  onError: () => undefined,
+  onError: () => {
+    if ((globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS]) throw new Error('the hook threw');
+  },
 });
 
 /**
@@ -2107,7 +2163,7 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
  * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
  * twice shows. No index: only the rows and their settle are under test.
  */
-const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number; held?: string }) => void>();
 const runCounts = new Map<string, number>();
 export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   owned: () => true,
@@ -2122,7 +2178,7 @@ export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   async isRunning(tenant: string, unit: string): Promise<boolean> {
     return heldRuns.has(`${tenant}:${unit}`);
   }
-  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number; held?: string }): Promise<void> {
     const key = `${tenant}:${unit}`;
     heldRuns.get(key)?.(answer);
     heldRuns.delete(key);

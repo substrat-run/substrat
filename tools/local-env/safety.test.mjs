@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertHome, childEnv, isOurs, MARKER, positive, writeMarker } from './safety.mjs';
+// The node-binds cases run in this file's process: the root test:local-env line names two files, and a change to the root
+// package.json deploys two apps, so the line stays as it is and this file carries the third.
+import './node-binds.test.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CLI = join(here, 'local-env.mjs');

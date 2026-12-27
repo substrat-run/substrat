@@ -12,6 +12,7 @@ import { deliveryBrokerContractSuite } from '@substrat-run/contract-tests';
 import { VerticalClient } from '@substrat-run/control-plane-api';
 import { BROKER_HELD_RETENTION_MS, HANDOFF_RETRY_MS, brokerName, ulid, webCryptoSecretBox, type BrokerMessage } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
+import { BROKER_FAILED_PASSES_KEY, BROKER_FAILED_PASS_RETRY_MS } from '../src/delivery-broker-do.js';
 import { DELIVERY_HANDOFF_KEY, handoffAfterFailure, handoffDue, handoffPending, mergeHandoff, sameMarks, type HandoffState } from '../src/delivery-handoff.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { DELIVERY_BROKER_APP, deliveryBrokerTest, type TestDeliveryBrokerDO } from './worker.js';
@@ -173,6 +174,44 @@ describe('the broker on the Durable Object (K-74)', () => {
       return state.storage.getAlarm();
     });
     expect(armed).toBe(due);
+  });
+
+  it('a pass that throws still re-arms the broker, after a wait that doubles, and the next pass that runs through delivers', async () => {
+    const test = deliveryBrokerTest();
+    const { t, stub } = await scopeOn(env.BROKER_SCOPE);
+    let broker = brokerStub(env.TEST_DELIVERY_BROKER, t);
+    const received = test.received.length;
+    await stub.invoke('test/emit-event', {});
+    const throwOnce = async () => {
+      await runInDurableObject(broker, async (_i, state) => state.storage.deleteAlarm());
+      test.passThrows = 1;
+      const before = Date.now();
+      // The throw is still thrown: the runtime sees the alarm fail.
+      await expect(() => drive(t)).rejects.toThrow('the pass threw');
+      const alarm = await runInDurableObject(broker, async (_i, state) => state.storage.getAlarm());
+      return { before, alarm };
+    };
+    const first = await throwOnce();
+    expect(first.alarm).not.toBeNull();
+    expect(first.alarm!).toBeGreaterThanOrEqual(first.before + BROKER_FAILED_PASS_RETRY_MS);
+    // A handoff meanwhile does not bring the retry forward.
+    await stub.invoke('test/emit-event', {});
+    expect(await runInDurableObject(broker, async (_i, state) => state.storage.getAlarm())).toBe(first.alarm);
+    const second = await throwOnce();
+    expect(second.alarm!).toBeGreaterThanOrEqual(second.before + 2 * BROKER_FAILED_PASS_RETRY_MS);
+    // Evicted between tries: the count is in storage, so the next wait doubles again rather than start over.
+    await expect(() => runInDurableObject(broker, (_i, state) => state.abort('evicted'))).rejects.toThrow();
+    broker = brokerStub(env.TEST_DELIVERY_BROKER, t);
+    const third = await throwOnce();
+    expect(third.alarm!).toBeGreaterThanOrEqual(third.before + 4 * BROKER_FAILED_PASS_RETRY_MS);
+    const kept = await runInDurableObject(broker, (_i, state) => state.storage.get(BROKER_FAILED_PASSES_KEY));
+    // Both messages are still due, and the next pass that runs through delivers them, reading and writing no count.
+    await drive(t);
+    expect(test.received.length).toBe(received + 2);
+    expect(await runInDurableObject(broker, (_i, state) => state.storage.get(BROKER_FAILED_PASSES_KEY))).toEqual(kept);
+    // A pass that throws after one that ran through starts again at the first wait: its count is one.
+    await throwOnce();
+    expect(await runInDurableObject(broker, (_i, state) => state.storage.get(BROKER_FAILED_PASSES_KEY))).toMatchObject({ n: 1 });
   });
 
   it('a broker with no receiver holds what it accepts, under one prune alarm; one holding nothing arms nothing', async () => {

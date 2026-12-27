@@ -89,6 +89,57 @@ describe('a pass that changes nothing writes nothing', () => {
     expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).not.toBeNull();
   });
 
+  it('a held answer stands against a handoff that met the run, but not against a fresh one', async () => {
+    const t = ulid();
+    const stub = stubIn(env.TENANT_DUE_HELD_RUN_WORK, t);
+    const work = stub as unknown as Held;
+    const dueAt = Date.now() - 60_000;
+    const day = () => Date.now() + 24 * H;
+    for (const [unit, fresh] of [['hold-plain', false], ['hold-fresh', true]] as const) {
+      await work.ensure(t, [item(unit, dueAt)]);
+      const alarm = runDurableObjectAlarm(stub);
+      await until(() => work.isRunning(t, unit));
+      await work.ensure(t, [{ ...item(unit, dueAt), ...(fresh ? { fresh: true } : {}) }]);
+      await work.release(t, unit, { at: day(), held: 'no-copy' });
+      await alarm;
+      const kept = (await runInDurableObject(stub, (_i, state) => state.storage.get<TenantDueRow>(`row:tenant:${unit}`)))!;
+      if (fresh) {
+        expect(kept, unit).toMatchObject({ attempts: 0 });
+        // The wait a fresh hand-over starts is counted anew.
+        expect(kept.heldRuns, unit).toBeUndefined();
+      }
+      else expect(kept, unit).toMatchObject({ attempts: 1, heldRuns: 1, heldReason: 'no-copy' });
+      expect(kept.nextAt > Date.now() + 23 * H, unit).toBe(!fresh);
+    }
+  });
+
+  it('counts held answers in a row for one reason, which a failed retry and another answer do not move', async () => {
+    const t = ulid();
+    const stub = stubIn(env.TENANT_DUE_HELD_RUN_WORK, t);
+    const work = stub as unknown as Held;
+    const unit = 'hold-count';
+    await work.ensure(t, [item(unit, Date.now() - 60_000)]);
+    const row = () => runInDurableObject(stub, (_i, state) => state.storage.get<TenantDueRow>(`row:tenant:${unit}`));
+    const answer = async (a: 'retry' | { at: number; held?: string }) => {
+      await runInDurableObject(stub, async (_i, state) => {
+        await state.storage.put(`row:tenant:${unit}`, { ...(await state.storage.get<TenantDueRow>(`row:tenant:${unit}`)), nextAt: Date.now() - 1 });
+      });
+      const alarm = runDurableObjectAlarm(stub);
+      await until(() => work.isRunning(t, unit));
+      await work.release(t, unit, a);
+      await alarm;
+      const r = (await row())!;
+      return [r.heldReason ?? null, r.heldRuns ?? 0] as const;
+    };
+    const held = (reason: string) => ({ at: Date.now() + 24 * H, held: reason });
+    expect(await answer(held('no-copy'))).toEqual(['no-copy', 1]);
+    expect(await answer(held('no-copy'))).toEqual(['no-copy', 2]);
+    expect(await answer('retry')).toEqual(['no-copy', 2]);
+    expect(await answer(held('no-copy'))).toEqual(['no-copy', 3]);
+    expect(await answer(held('erasure-owed'))).toEqual(['erasure-owed', 1]);
+    expect(await answer({ at: Date.now() + H })).toEqual([null, 0]);
+  });
+
   it('a handoff before a row starts its run moves nothing, and the run ends it once', async () => {
     const t = ulid();
     const stub = stubIn(env.TENANT_DUE_HELD_RUN_WORK, t);

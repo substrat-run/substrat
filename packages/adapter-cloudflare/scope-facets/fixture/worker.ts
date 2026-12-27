@@ -4,7 +4,7 @@
  * `ScratchDO` is a plain object whose storage the fence tests fill by hand.
  */
 import { DurableObject } from 'cloudflare:workers';
-import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
+import { LOCAL_SERVE_MARKER, LOCAL_SERVE_MARKER_VAR, type RelayAnswer, type RelayEnvelope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../../src/control-plane-do.js';
 import { defineDeliveryBrokerDO } from '../../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO } from '../../src/delivery-broker-platform.js';
@@ -15,9 +15,11 @@ import { CloudflareScopeHost } from '../../src/host.js';
 import { defineScopeSupervisorDO, type ScopeSupervisorEnv } from '../../src/scope-supervisor-do.js';
 import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
 import { MODULES, permissions, typedPermissions } from './module.js';
-import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
+import { defineScopeSweeperDO, type ScopeAlarmWork, type ScopePurgeAnswer } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 import { routesDispatch } from './routes-isolate.js';
+import { FIRST_DUE_MODULES } from './first-due-module.js';
+import { PIN_MODULES } from './pin-module.js';
 
 export interface FixtureEnv extends ScopeSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
@@ -59,6 +61,10 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
   /** The same, switch on, whose call waits a moment for a rollback's route back (`ObjectScopeQuickRouteBackDO`). */
   OBJECT_SCOPE_QUICK_ROUTE_BACK: DurableObjectNamespace;
+  /** The same, switch on, whose wake holds the scope's calls for 50 ms at most (`ObjectScopeShortHoldDO`). */
+  OBJECT_SCOPE_SHORT_HOLD: DurableObjectNamespace;
+  /** The same, switch on, whose wake wipes a copy left unserved after 200 ms (`ObjectScopeKeptCopyDO`). */
+  OBJECT_SCOPE_KEPT_COPY: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -71,6 +77,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   SIGNALS_SCOPE: DurableObjectNamespace;
   /** The fixture app under a pre-arm no test outlasts (`HeldScopeDO`). */
   HELD_SCOPE: DurableObjectNamespace;
+  /** `alarm-writes.test.ts`: the fixture app under a short pre-arm, its alarm runs noted (`AlarmLogScopeDO`). */
+  ALARM_LOG_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -84,7 +92,7 @@ const fixtureScope = {
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest', 'rowsTallied', 'failDestroy'],
 } satisfies Parameters<typeof defineScopeSupervisorDO>[0];
 
 export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
@@ -112,6 +120,19 @@ export const OlderFacetScopeDO = defineScopeSupervisorDO({
   }),
   prearmMs: FIXTURE_PREARM_MS,
 });
+
+/**
+ * `alarm-writes.test.ts`: the fixture scope under `FIXTURE_PREARM_MS`, whose every alarm run notes how
+ * the runtime called it (a first run or a retry, and which) in its own storage before it runs.
+ */
+export class AlarmLogScopeDO extends ScopeDO {
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put('fixture:alarm-runs', [...(kv.get<unknown[]>('fixture:alarm-runs') ?? []), { isRetry: info?.isRetry ?? false, retryCount: info?.retryCount ?? 0 }]);
+    await this.ctx.storage.sync();
+    await (ScopeDO.prototype as unknown as { alarm(this: unknown, info?: AlarmInvocationInfo): Promise<void> }).alarm.call(this, info);
+  }
+}
 
 export class ScratchDO extends DurableObject {}
 
@@ -205,6 +226,34 @@ export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permis
 export class ObjectScopeQuickRouteBackDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { routeBackWaitMs: 60 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake holds the calls for 50 ms, not `FACET_MOVE_CALL_HOLD_MS` (`move-rounds.test.ts`), so a
+ * window longer than the hold need not outlast the production bound.
+ */
+export class ObjectScopeShortHoldDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { holdCallsMs: 50 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake wipes a copy left unserved after `KEPT_COPY_TEST_MS`, not `KEPT_COPY_MS`
+ * (`kept-copy.test.ts`), so the timer's end need not wait the production window.
+ */
+export const KEPT_COPY_TEST_MS = 200;
+/** Set on `globalThis` by `kept-copy.test.ts` to turn `ObjectScopeKeptCopyDO`'s move switch off: a registered move that cannot run. */
+export const KEPT_COPY_SWITCH_OFF = Symbol.for('substrat.test.kept-copy-switch-off');
+export class ObjectScopeKeptCopyDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { keptCopyMs: KEPT_COPY_TEST_MS } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const own = { ...env, SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv;
+    Object.defineProperty(own, 'SUBSTRAT_SCOPE_FACET_MOVE', {
+      get: () => ((globalThis as Record<symbol, unknown>)[KEPT_COPY_SWITCH_OFF] === true ? 'off' : 'on'),
+      enumerable: true,
+    });
+    super(ctx, own);
   }
 }
 
@@ -557,3 +606,203 @@ export class EgressScopeDO extends EgressBase {
     super(ctx, { ...env, SUBSTRAT_VERTICAL: EGRESS_APP, SUBSTRAT_FACET_EGRESS: 'gate' } as FixtureEnv);
   }
 }
+
+// -- K-69: a facet's first attempts on its supervisor's alarm (`first-due.test.ts`) ------------
+
+/** The first-due app's name, so its facets share a loader isolate with no other supervisor's. */
+export const FIRST_DUE_APP = 'facets-first-due';
+/**
+ * K-69: what a test changes without a push, read on every call by the supervisor, the object form, the
+ * sweeper and the host alike: `firstDue` (`SUBSTRAT_EXECUTOR_FIRST_DUE`, `alarm` unless a test sets
+ * `null` to unbind it), `version` (`SUBSTRAT_VERSION_ID`, as a promote moves it), `net` (the sweeper's
+ * `SUBSTRAT_SWEEP_NET`, `on` unless set), `pulse` (`false` puts a pass outside the pulse window),
+ * `routed` (the sweeper's host routes by class), `olderSweeper` (it predates the alarm's work argument), `failures` (deliveries the executor fails before it delivers), `drainFails` (drains of the host that
+ * throw, as a lost run would), and `delivered` (each event id the executor delivered).
+ */
+export interface FirstDueFacetScript {
+  firstDue?: string | null;
+  version?: string | null;
+  net?: string;
+  pulse?: boolean;
+  /** The sweeper's host is the routed one, as in an app that runs both classes (the move tests); the supervisor's alone otherwise. */
+  routed?: boolean;
+  /** The sweeper is older than the alarm's work argument (`ScopeAlarmWork`): it runs none of it and says it took none. */
+  olderSweeper?: boolean;
+  failures: number;
+  drainFails: number;
+  delivered: string[];
+}
+export const FIRST_DUE_FACET_SCRIPT = Symbol.for('substrat.test.first-due-facet');
+export const firstDueFacetScript = (): FirstDueFacetScript =>
+  ((globalThis as Record<symbol, FirstDueFacetScript>)[FIRST_DUE_FACET_SCRIPT] ??= { failures: 0, drainFails: 0, delivered: [] });
+const firstDueSwitch = (): string | undefined => {
+  const value = firstDueFacetScript().firstDue;
+  return value === null ? undefined : (value ?? 'alarm');
+};
+
+export interface FirstDueFacetEnv extends FixtureEnv {
+  /** The first-due facet bundle (`first-due-facet.ts`, bundled), as text. */
+  FIRST_DUE_FACET_BUNDLE: string;
+  FIRST_DUE_FACET_SCOPE: DurableObjectNamespace;
+  FIRST_DUE_OBJECT_SCOPE: DurableObjectNamespace;
+  FIRST_DUE_FACET_SWEEPER: DurableObjectNamespace;
+}
+
+/**
+ * The vertical's own host over `scope`, as the object form's suite registers it (`cadenceDueHost`): the
+ * app's modules (`first-due-module.ts`), and the executor on `sched.ticked`, which fails while `failures` is above
+ * zero and records each event it delivered. `supervisedScope` makes it the routed host of an app that
+ * runs both classes. The sweeper's (`failable`) drain throws while `drainFails` is above zero, as a lost
+ * run would; a test's own host never does.
+ */
+export function firstDueFacetHost(scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace, failable = false): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, ...(supervisedScope ? { supervisedScope } : {}) });
+  for (const m of FIRST_DUE_MODULES) host.registerModule(m);
+  host.registerExecutor('ticked-out', 'sched.ticked', (_admin, event) => {
+    const state = firstDueFacetScript();
+    if (state.failures > 0) {
+      state.failures -= 1;
+      throw new Error('the provider is down');
+    }
+    state.delivered.push(event.id);
+  }, { baseDelayMs: 60_000 });
+  if (!failable) return host;
+  const drainDue = host.drainDue.bind(host);
+  host.drainDue = ((...args: Parameters<typeof drainDue>) => {
+    const state = firstDueFacetScript();
+    if (state.drainFails > 0) {
+      state.drainFails -= 1;
+      return Promise.reject(new Error('the drain fails'));
+    }
+    return drainDue(...args);
+  }) as typeof host.drainDue;
+  return host;
+}
+
+/**
+ * The script's env with the switches every side of the first-due app reads, as an upload binds them.
+ * The switch and the version are getters on the object itself, so a test's change is read at the next
+ * call: a spread would copy their values once.
+ */
+const withFirstDueSwitches = <T extends object>(env: FirstDueFacetEnv, extra: T = {} as T): FirstDueFacetEnv & T => {
+  const out = { ...env, SUBSTRAT_VERTICAL: FIRST_DUE_APP, SUBSTRAT_PURGE_DUE: 'event', SUBSTRAT_CADENCE_DUE: 'alarm', SWEEPER: env.FIRST_DUE_FACET_SWEEPER, ...extra };
+  Object.defineProperties(out, {
+    SUBSTRAT_EXECUTOR_FIRST_DUE: { get: firstDueSwitch, enumerable: true },
+    SUBSTRAT_VERSION_ID: { get: () => firstDueFacetScript().version ?? undefined, enumerable: true },
+  });
+  return out as FirstDueFacetEnv & T;
+};
+
+const FirstDueFacetBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FirstDueFacetEnv).FIRST_DUE_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: FIRST_DUE_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['fixtureSql', 'fixtureGet', 'fixturePut', 'fixtureNoteFirstAttemptDue', 'fixtureInstance', 'fixtureTally', 'fixtureTallyOf'],
+});
+/** K-69: the first-due app supervised: purges and schedules due by event, cadences and first attempts on the alarm. */
+export class FirstDueFacetScopeDO extends FirstDueFacetBase {
+  constructor(ctx: DurableObjectState, env: FirstDueFacetEnv) {
+    super(ctx, withFirstDueSwitches(env));
+  }
+}
+
+/**
+ * The same app as the object form, the class a scope moves out of and back into, with the move switch on
+ * and the same default grace as the facet. Its alarm runs its work with the routed host (`SCOPE_DUE_HOST_KEY`, which
+ * the suite registers).
+ */
+const FirstDueObjectBase = defineScopeDO(FIRST_DUE_MODULES, {});
+export class FirstDueObjectScopeDO extends FirstDueObjectBase {
+  constructor(ctx: DurableObjectState, env: FirstDueFacetEnv) {
+    super(ctx, withFirstDueSwitches(env, { SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.FIRST_DUE_FACET_SCOPE }) as unknown as ScopeDoEnv);
+  }
+}
+
+/**
+ * The sweeper both classes ask, and whose passes run the net over them: every pass in the pulse window
+ * unless a test says not, its version the script's. Its host addresses the supervisor class, as in an app
+ * that runs it alone, or routes by class where a test says so (`routed`).
+ */
+const FirstDueFacetSweeperBase = defineScopeSweeperDO<FirstDueFacetEnv>({
+  intervalMs: 3_600_000,
+  schedulePulse: () => firstDueFacetScript().pulse !== false,
+  versionId: () => firstDueFacetScript().version ?? null,
+  host: (env) =>
+    firstDueFacetScript().routed === true
+      ? firstDueFacetHost(env.FIRST_DUE_OBJECT_SCOPE, env.FIRST_DUE_FACET_SCOPE, true)
+      : firstDueFacetHost(env.FIRST_DUE_FACET_SCOPE, undefined, true),
+});
+export class FirstDueFacetSweeperDO extends FirstDueFacetSweeperBase {
+  constructor(ctx: DurableObjectState, env: FirstDueFacetEnv) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return firstDueSwitch();
+      },
+      get SUBSTRAT_SWEEP_NET() {
+        return firstDueFacetScript().net ?? 'on';
+      },
+    } as FirstDueFacetEnv);
+  }
+
+  override async runScopePurges(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
+    return firstDueFacetScript().olderSweeper === true ? super.runScopePurges(tenantId, scopeId) : super.runScopePurges(tenantId, scopeId, work);
+  }
+
+  override async runScopeDue(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
+    return firstDueFacetScript().olderSweeper === true ? super.runScopeDue(tenantId, scopeId) : super.runScopeDue(tenantId, scopeId, work);
+  }
+}
+// -- a move pins the supervisor's tenant (`move-pins-tenant.test.ts`) ---------------------------
+
+/** The move-pin app, so its facets share a loader isolate with no other supervisor's. */
+export const PIN_APP = 'facets-move-pin';
+export interface PinEnv extends FixtureEnv {
+  /** The move-pin facet bundle (`pin-facet.ts`, bundled), as text. */
+  PIN_FACET_BUNDLE: string;
+  PIN_SCOPE: DurableObjectNamespace;
+  PIN_OBJECT_SCOPE: DurableObjectNamespace;
+  PIN_SWEEPER: DurableObjectNamespace;
+}
+/** The host the suite and the sweeper share: CP-less, `scope` the class it addresses, routed where `supervisedScope` is given. */
+export function pinHost(scope: DurableObjectNamespace, supervisedScope?: DurableObjectNamespace): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, ...(supervisedScope ? { supervisedScope } : {}) });
+  for (const m of PIN_MODULES) host.registerModule(m);
+  return host;
+}
+/** Both classes' switches: purges and schedules due by event, run through the sweeper. */
+const pinSwitches = (env: PinEnv) => ({ SUBSTRAT_VERTICAL: PIN_APP, SUBSTRAT_PURGE_DUE: 'event', SWEEPER: env.PIN_SWEEPER });
+const PinBase = defineScopeSupervisorDO({
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as PinEnv).PIN_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  app: PIN_APP,
+  prearmMs: FIXTURE_PREARM_MS,
+  forward: ['fixtureSql', 'fixtureGet', 'fixturePut'],
+});
+export class PinScopeDO extends PinBase {
+  constructor(ctx: DurableObjectState, env: PinEnv) {
+    super(ctx, { ...env, ...pinSwitches(env) } as PinEnv);
+  }
+}
+/** The same app as the object form a scope moves out of, the move switch on. */
+export class PinObjectScopeDO extends defineScopeDO(PIN_MODULES, {}) {
+  constructor(ctx: DurableObjectState, env: PinEnv) {
+    super(ctx, { ...env, ...pinSwitches(env), SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.PIN_SCOPE } as unknown as ScopeDoEnv);
+  }
+}
+/** The sweeper both classes ask; its own pass never fires in a run. Its host addresses the supervisor class. */
+export const PinSweeperDO = defineScopeSweeperDO<PinEnv>({
+  intervalMs: 3_600_000,
+  host: (env) => pinHost(env.PIN_SCOPE),
+});

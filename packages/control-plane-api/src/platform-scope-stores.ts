@@ -142,6 +142,16 @@ export async function runningVersionOf(
   };
 }
 
+/** A name met while releasing a retirement's names that the confirmed plan does not hold (#4696). */
+export class NameNotConfirmed extends ControlPlaneError {
+  constructor(
+    readonly scopeId: string,
+    readonly hostname: string,
+  ) {
+    super(409, `${hostname} was bound to ${scopeId} after the plan was confirmed; it is still bound`);
+  }
+}
+
 /**
  * Stop the router serving a scope, before its stores are wiped (#2285, L6). The router admits a
  * scope only while one of its hostnames is `active`, and it reads that row on every request, so
@@ -158,8 +168,15 @@ export async function unrouteScope(
   actor: PlatformActorId,
   scope: Pick<Scope, 'tenantId' | 'id'>,
   provisioner?: Pick<CustomHostnameProvisioner, 'remove'>,
+  /**
+   * #4696: only these names may go. Each name is judged just before its own unbind, and one outside
+   * the set (bound after the plan was confirmed) is refused there and stays bound; the names released
+   * before it stay released.
+   */
+  confirmed?: ReadonlySet<string>,
 ): Promise<void> {
   await releaseScopeHostnames(admin, actor, scope, async ({ hostname, customHostnameId }) => {
+    if (confirmed && !confirmed.has(hostname.toLowerCase())) throw new NameNotConfirmed(scope.id, hostname);
     if (!customHostnameId || !provisioner) return;
     try {
       await provisioner.remove(customHostnameId);

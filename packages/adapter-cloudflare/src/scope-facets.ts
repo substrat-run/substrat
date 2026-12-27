@@ -19,7 +19,7 @@
  *   sit in the facet, and a provision there would split one scope into two.
  */
 import type { ControlPlaneRpcMethod } from './control-plane-object.js';
-import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
+import type { ScopeAlarmWork, ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 import { tableExists } from './table-exists.js';
@@ -140,6 +140,14 @@ export interface SupervisedReply<T = unknown> {
    * due: a missing mark means unknown, never unchanged.
    */
   readonly writes?: string;
+  /**
+   * The facet ran this call, and answers a call sent without the supervisor's pre-arm (`unarmed`) with
+   * `cold` until it has run one since it started. Absent from older facet code, whose every call the
+   * supervisor arms.
+   */
+  readonly warm?: true;
+  /** The call was sent without the pre-arm and the facet had just started: nothing ran. Arm, and ask again. */
+  readonly cold?: true;
 }
 
 /** A signal socket the supervisor holds, as it hands it to the facet: its tag and the state kept with it. */
@@ -208,7 +216,10 @@ export interface ScopePlatformSwitches {
   readonly purgeDue?: string;
   /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
   readonly cadenceDue?: string;
-  /** `SUBSTRAT_EXECUTOR_FIRST_DUE` (K-69, K-74). A facet runs no alarm of its own, so it never carries it. */
+  /**
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` (K-69, K-74). A facet's alarm is its supervisor's, and it makes the
+   * facet's retries and first attempts through the sweeper (`ScopePlatformHandle.sweep`'s `work`).
+   */
   readonly executorFirstDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
@@ -253,8 +264,12 @@ export interface ScopePlatformHandle {
    * nor the platform credential).
    */
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
-  /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
-  sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+  /**
+   * #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. `work`
+   * (K-69, K-74): its executor retries and first attempts, and its freshness checks, which a facet has
+   * no host of its own to run; the answer says what the sweeper took (`retriesTaken`, `freshnessTaken`).
+   */
+  sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
   /**
    * The scope's own read of the directory a permission check makes (`ControlPlaneReader`): one of
    * `SCOPE_DIRECTORY_METHODS`, whose first argument is the tenant, pinned like every other request,
@@ -290,6 +305,11 @@ export type ScopeBrokerMethod = (typeof SCOPE_BROKER_METHODS)[number];
 export interface ScopePlatformCall {
   readonly switches: ScopePlatformSwitches;
   readonly handle?: ScopePlatformHandle;
+  /**
+   * K-69: the supervisor's alarm as it stood before this call's pre-arm (null: none set), so a pass's
+   * arm in the facet can tell a lost or late alarm as the object form does. Absent: not judged.
+   */
+  readonly alarmAt?: number | null;
 }
 
 /** The two calls the facet makes back to the supervisor while it fans out. */
@@ -370,21 +390,21 @@ export const SCOPE_RPC_METHODS = [
   'dueScheduleGate', 'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
   'jobRunById', 'processRunStatus', 'appProcessRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
   'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
-  'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
+  'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassSlot', 'jobSlotsRelease', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild', 'lifecycle', 'setLifecycle', 'markCopy', 'noteServed', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
   'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
   'executorDeadLetters', 'executorOwed', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
-  'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'exportDump', 'exportDumpPage',
-  'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
+  'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'stageOwedErasures', 'exportDump', 'exportDumpPage',
+  'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'unreadableIndexesHere', 'importDump',
   'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
-  'stageDumpChanges', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
+  'stageDumpChanges', 'applyLoadedChanges', 'takeLoadedAttachmentText', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject', 'readSubjectPlatform',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
   'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'markCopyPlatform', 'clearCopyMarkPlatform', 'markEventsDrainedPlatform', 'redrainEventsPlatform', 'retryPlatformRequestPlatform', 'retryExecutorDeliveryPlatform', 'settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform', 'writeConnectionKeyPlatform', 'revokeConnectionKeyPlatform', 'importCursorMovePlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove', 'introspectTablesIfHeldPlatform', 'introspectTableIfHeldPlatform', 'introspectQueryIfHeldPlatform', 'entityHistoryIfHeldPlatform', 'appliedMigrationsIfHeldPlatform', 'databaseSizeIfHeldPlatform', 'migrationBookmarksIfHeldPlatform', 'eventEffectsIfHeldPlatform', 'deadLettersIfHeldPlatform', 'undrainedEventsReadIfHeldPlatform', 'invocationEventsIfHeldPlatform', 'eventCauseIfHeldPlatform', 'facetEventsIfHeldPlatform', 'lifecycleFlowIfHeldPlatform', 'operationSeriesIfHeldPlatform',
   'facetMoveState', 'withdrawFacetMove', 'requestFacetRollback', 'withdrawFacetRollback', 'fenceRollback', 'facetRollbackRequested', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
-  'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy', 'holdCalls', 'releaseCalls',
+  'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy', 'noteKeptCopy', 'holdCalls', 'releaseCalls',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];

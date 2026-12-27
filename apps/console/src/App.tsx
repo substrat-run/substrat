@@ -148,7 +148,6 @@ export function App() {
   const [failuresFingerprint, setFailuresFingerprint] = useState<string | undefined>();
   // The Services → Failures jump (#1690 §2): pre-fills the client-side free-text filter.
   const [failuresQuery, setFailuresQuery] = useState<string | undefined>();
-  const [dark, setDark] = useState(false);
   const [toast, setToast] = useState<Toast>();
   const [error, setError] = useState<string>();
 
@@ -197,11 +196,6 @@ export function App() {
     if (authed) void loadFailingSyncs();
   }, [authed, loadFailingSyncs]);
   useAutoRefresh(loadFailingSyncs, { enabled: authed, intervalMs: 5 * 60_000 });
-
-  useEffect(() => {
-    document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
-    document.documentElement.classList.toggle('wa-dark', dark);
-  }, [dark]);
 
   // The drilled-in segment for the current view (each view carries at most one).
   const openDetail = view === 'tenants' ? openTenant : view === 'scopes' ? openScope : view === 'verticals' ? openVertical : undefined;
@@ -533,7 +527,6 @@ export function App() {
         setFailuresQuery(undefined);
         clearDetail();
       }}
-      onToggleDark={() => setDark((d) => !d)}
       crumbs={crumbs}
       {...sidebarCounts(fleet)}
       identityLabel={devMode ? undefined : session?.email}

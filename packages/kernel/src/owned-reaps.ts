@@ -61,6 +61,38 @@ export function isSnapshotReapDue(s: Pick<Scope, 'forkedFrom' | 'kind' | 'expire
   return at !== null && at <= now;
 }
 
+/**
+ * The largest retention window read, in days: 10 000 years. Far past any policy, and far inside what a `Date` holds
+ * either way round (now ± days), so the date arithmetic of a window that was read can never throw.
+ */
+export const MAX_RETENTION_DAYS = 3_650_000;
+
+const WHOLE_DECIMAL = /^\s*\d+\s*$/;
+
+/**
+ * A retention window (`TENANT_RETENTION_DAYS`, `SCOPE_BACKUP_RETENTION_DAYS`, ...) as a count of days, `0` included,
+ * or undefined for none. Only whole decimal digits count: a window arms a deletion, so `0x1e`, `0b11`, `0o7`, `1e1`,
+ * `+5`, `1.0`, a fraction, a negative, a blank and anything garbled are no window, as is one past
+ * {@link MAX_RETENTION_DAYS}. (`Number()` would have read the first five as a number of days.)
+ */
+export function retentionWindowDays(raw: string | undefined): number | undefined {
+  if (raw === undefined || !WHOLE_DECIMAL.test(raw)) return undefined;
+  const days = Number(raw);
+  return days <= MAX_RETENTION_DAYS ? days : undefined;
+}
+
+/**
+ * The archive retention window (`SCOPE_RETENTION_DAYS`) as a count of days, or undefined for none: whatever
+ * {@link retentionWindowDays} reads as none, and `0`. The retention sweep takes no backup, so a window of `0` would
+ * erase a scope on the pass after it is archived, with nothing to restore and no time to unarchive it: it reads as
+ * no window. The control plane's sweep and the directory that arms the reap both read the setting through this one
+ * function, so they cannot part.
+ */
+export function scopeRetentionDays(raw: string | undefined): number | undefined {
+  const days = retentionWindowDays(raw);
+  return days !== undefined && days >= 1 ? days : undefined;
+}
+
 /** The archive retention's cutoff: a scope archived at or before it is due (control-plane.md §4.4). */
 export function retentionCutoff(days: number, nowMs: number): string {
   return new Date(nowMs - days * DAY_MS).toISOString();

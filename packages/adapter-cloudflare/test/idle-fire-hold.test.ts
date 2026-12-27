@@ -10,7 +10,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import { SWEEP_IDLE_HOLD_MS, scopeId, sweepRunsPayload, type SweepRunsPayload } from '@substrat-run/contracts';
+import { SWEEP_IDLE_HOLD_LEGACY_MS, SWEEP_IDLE_HOLD_MS, SWEEP_IDLE_HOLD_SLACK_MS, scopeId, sweepRunsPayload, type SweepRunsPayload } from '@substrat-run/contracts';
 import { ulid, type ScheduleRunReport } from '@substrat-run/kernel';
 import { LAST_FILED_PREFIX, type LastFiled } from '../src/scope-do.js';
 import { scheduleRunEntries } from '../src/scope-sweeper-do.js';
@@ -28,7 +28,7 @@ const ok = (idle: boolean, when = at()): Entry => ({ kind: 'schedule', operation
 const failed = (): Entry => ({ kind: 'schedule', operation: OP, outcome: 'failed', at: at(), error: 'the provider is down' });
 
 /** File one report through the object's own door, counting what it writes: SQL rows by table, key-value puts. */
-async function file(stub: DurableObjectStub, entries: Entry[], version: string | null = 'v1') {
+async function file(stub: DurableObjectStub, entries: Entry[], version: string | null = 'v1', idlePulse = true) {
   return runInDurableObject(stub, async (instance, state) => {
     useStorage(state.storage);
     const rows = countRowsWritten();
@@ -41,7 +41,7 @@ async function file(stub: DurableObjectStub, entries: Entry[], version: string |
       return put(key, value);
     }) as typeof kv.put;
     try {
-      const id = await (instance as unknown as Sweeps).enqueueSweepRuns(JSON.stringify({ version, entries }), '{"system":"scope-sweeper"}');
+      const id = await (instance as unknown as Sweeps).enqueueSweepRuns(JSON.stringify({ version, entries, ...(idlePulse ? { idlePulse: true } : {}) }), '{"system":"scope-sweeper"}');
       const written = Object.fromEntries(Object.entries(rows.take()).filter(([k]) => k.startsWith('scope ')).map(([k, n]) => [k.slice(6), n]));
       return { id, written, kvPuts };
     } finally {
@@ -181,4 +181,27 @@ it('version skew files every run, both ways', async () => {
   // drained as a row, so no run is lost; an older control plane's schema, without the key, drops it.
   const asSent = { version: 'v1', entries: [ok(true), ok(true), failed()] };
   expect(sweepRunsPayload.parse(asSent).entries.map((e) => e.outcome)).toEqual(['ok', 'ok', 'failed']);
+});
+
+it('holds for the long window only when its sweeper says it pulses idle-only passes, and for the old one otherwise', async () => {
+  const legacy = scope();
+  await file(legacy, [ok(true)], 'v1', false);
+  await moveFiledBack(legacy, SWEEP_IDLE_HOLD_LEGACY_MS - 60_000);
+  expect((await file(legacy, [ok(true)], 'v1', false)).id).toBeNull();
+  await moveFiledBack(legacy, 60_000);
+  expect((await file(legacy, [ok(true)], 'v1', false)).id).not.toBeNull();
+  // The same age, from a sweeper that says it pulses: held.
+  const pulsed = scope();
+  await file(pulsed, [ok(true)]);
+  await moveFiledBack(pulsed, SWEEP_IDLE_HOLD_LEGACY_MS + 60_000);
+  expect((await file(pulsed, [ok(true)])).id).toBeNull();
+});
+
+it('files the run due one window after a filing, whatever a pass did to the two instants: held only while younger than the window less a pass', async () => {
+  const s = scope();
+  await file(s, [ok(true)]);
+  await moveFiledBack(s, SWEEP_IDLE_HOLD_MS - SWEEP_IDLE_HOLD_SLACK_MS - 5_000);
+  expect((await file(s, [ok(true)])).id).toBeNull();
+  await moveFiledBack(s, 10_000);
+  expect((await file(s, [ok(true)])).id).not.toBeNull();
 });

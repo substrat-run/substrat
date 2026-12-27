@@ -6234,6 +6234,30 @@ export function scopeHostContractSuite(
         expect((await host.admin.listSweepRuns(staff, { unit: conn })).map((r) => r.at)).toEqual([at(30), at(0)]);
       });
 
+      it('moves a scope\'s liveness pulse on instead of writing another row, until a later row of the scope\'s comes in, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/nightly`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/nightly' } as const;
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const times = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => r.at);
+        await pulse(0);
+        const [first] = await host.admin.listSweepRuns(staff, { unit });
+        await pulse(3); // inside the window: held
+        await pulse(9); // past it, nothing later: the row's time moves on
+        expect(await times()).toEqual([at(9)]);
+        // The move changes the time and nothing else: the same id, unit, tenant, scope, app and version.
+        expect(await host.admin.listSweepRuns(staff, { unit })).toEqual([{ ...first!, at: at(9) }]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(20) }); // a real run: a later row
+        await pulse(30); // a row of its own: the newest by id must still be a pulse
+        expect(await times()).toEqual([at(30), at(20), at(9)]);
+        await pulse(40); // and from there it moves again
+        expect(await times()).toEqual([at(40), at(20), at(9)]);
+        // Another version of the app is a row of its own, not the old one's time moved on.
+        await host.admin.recordSweepRun({ ...base, outcome: 'skipped', version: 'v2', at: at(50) });
+        expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
+      });
+
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
         const unit = ulid();
         await host.admin.recordSweepRun({
@@ -6320,6 +6344,14 @@ export function scopeHostContractSuite(
         expect(rows[0]!.scopes).toEqual(['doc:create', 'doc:send']);
         // The strong form: the token does not appear ANYWHERE in the response.
         expect(JSON.stringify(rows)).not.toContain('tok-live-do-not-log');
+      });
+
+      it('narrows a metadata read to one connection by its id, and finds none for another id (#4806)', async () => {
+        const [only] = await host.admin.listConnections(staff, { tenantId: t1 });
+        expect((await host.admin.listConnections(staff, { tenantId: t1, connectionId: only!.id })).map((c) => c.id)).toEqual([only!.id]);
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: connectionId.parse(ulid()) })).toEqual([]);
+        // An empty id names nothing: it is a filter that matches no row, never no filter.
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: '' as never })).toEqual([]);
       });
 
       it('never writes the credential into the append-only audit log', async () => {
@@ -6646,6 +6678,8 @@ export function scopeHostContractSuite(
         expect((await host.admin.openConnection(t1, 'owned', 'planima', undefined, a))?.secret).toEqual({ token: 'a' });
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: b })).map((c) => c.label)).toEqual(['b']);
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: null })).map((c) => c.label)).toEqual(['tenant']);
+        // What a call made for a scope may use, in one read: its own and the tenant's, never another scope's.
+        expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeOrTenant: a })).map((c) => c.label).sort()).toEqual(['a', 'tenant']);
       });
     });
 

@@ -4,9 +4,11 @@ import { manualClock } from '../src/clock.js';
 import {
   runPlatformSweep,
   STORAGE_SAMPLE_BATCH,
+  ScopeNotHeld,
   StorageReadUnsupported,
   takeScopeStorageReading,
   type PlatformSweepOptions,
+  type StorageGaugeSweepOptions,
 } from '../src/platform-sweep.js';
 import { STORAGE_GAUGE_PRUNE_BATCH, type ScopeStorageAttempt, type ScopeStorageReadingInput } from '../src/storage-gauge.js';
 import type { FetchLike } from '../src/connector-transport.js';
@@ -120,6 +122,110 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
     expect(r.asked).toEqual([reached]);
     expect(recorded.map((x) => [x.scopeId, x.bytes])).toEqual([[reached, 4096]]);
     expect(report.storage).toMatchObject({ reached: 1, due: 1, read: 1, failed: 0, recorded: 1 });
+  });
+
+  describe('the intent drain net’s daily canary (K-69, #3540)', () => {
+    /** One pass with every scope but `drainedHere` named by the net's filter; who was drained, and the report. */
+    const netPass = async (host: ScopeHost, gauge: Partial<StorageGaugeSweepOptions> | undefined, drainedHere?: ScopeId) => {
+      const asked: string[] = [];
+      const r = reader();
+      const report = await sweep(host, {
+        drainRetries: false,
+        drainPlatformRequestsFn: async (_t, s) => {
+          asked.push(s);
+          return drained;
+        },
+        platformRequestsLeftToNet: (s) => s.id !== drainedHere,
+        ...(gauge ? { storageGauge: { read: r.read, ...gauge } } : {}),
+      });
+      return { asked: asked.sort(), read: r.asked.sort(), report };
+    };
+
+    it('drains a left scope due for the gauge, which then reads it; one read half a day ago stays left; attempts read once', async () => {
+      const [drainedHere, due, fresh] = [sid(), sid(), sid()];
+      const { host } = gaugeHost({ scopes: [drainedHere, due, fresh], tried: { [fresh]: ago(DAY / 2) } });
+      let reads = 0;
+      const list = (host.admin as unknown as Record<string, () => Promise<unknown>>).listScopeStorageAttempts!;
+      (host.admin as unknown as Record<string, unknown>).listScopeStorageAttempts = async () => ((reads += 1), list());
+      const pass = await netPass(host, {}, drainedHere);
+      expect(pass.asked).toEqual([drainedHere, due].sort());
+      expect(pass.read).toEqual([drainedHere, due].sort());
+      expect(pass.report).toMatchObject({ platformRequestNetLeft: 1, platformRequestNetCanary: 1 });
+      expect(reads).toBe(1);
+    });
+
+    it('drains at most the gauge’s batch of them a pass, never tried first, then the stalest', async () => {
+      const [never, stale, staler] = [sid(), sid(), sid()];
+      const { host } = gaugeHost({ scopes: [never, stale, staler], tried: { [stale]: ago(DAY + 1), [staler]: ago(2 * DAY) } });
+      expect((await netPass(host, { batch: 2 })).asked).toEqual([never, staler].sort());
+    });
+
+    it('a left scope is drained once a day: at its gauge time, and not on the passes after it that day', async () => {
+      const left = sid();
+      const tried: Record<string, string> = {};
+      const { host, recorded } = gaugeHost({ scopes: [left], tried });
+      const at = (ms: number) => ({ now: () => new Date(NOW + ms).toISOString() });
+      const passes: number[] = [];
+      for (const ms of [0, DAY / 96, DAY / 2, DAY + 1]) {
+        passes.push((await netPass(host, at(ms))).asked.length);
+        for (const r of recorded.splice(0)) tried[r.scopeId] = r.readAt;
+      }
+      expect(passes).toEqual([1, 0, 0, 1]);
+    });
+
+    it.each(['unreachable', 'threw', 'not held'] as const)(
+      'a canary scope whose drain %s gets a declined attempt, so the next pass canaries the scope behind it',
+      async (outcome) => {
+        const [stalest, behind] = [sid(), sid()];
+        const tried: Record<string, string> = { [stalest]: ago(3 * DAY), [behind]: ago(2 * DAY) };
+        const { host, recorded } = gaugeHost({ scopes: [stalest, behind], tried });
+        const pass = async () => {
+          const seen: string[] = [];
+          const r = reader();
+          const report = await sweep(host, {
+            drainRetries: false,
+            drainPlatformRequestsFn: async (_t, s) => {
+              seen.push(s);
+              if (s !== stalest) return drained;
+              if (outcome === 'threw') throw new Error('deployment away');
+              if (outcome === 'not held') throw new ScopeNotHeld('not held here');
+              return { ...drained, unreachable: true };
+            },
+            platformRequestsLeftToNet: () => true,
+            storageGauge: { read: r.read, batch: 1 },
+          });
+          const written = recorded.splice(0);
+          for (const x of written) tried[x.scopeId] = x.readAt;
+          return { seen, read: r.asked, written, report };
+        };
+        const first = await pass();
+        expect(first.seen).toEqual([stalest]);
+        expect(first.read).toEqual([]);
+        expect(first.written.map((x) => [x.scopeId, x.bytes])).toEqual([[stalest, null]]);
+        expect(first.report).toMatchObject({ platformRequestNetCanaryUnreached: 1, storage: { skipped: 1, recorded: 0 } });
+        expect(first.report.errors.filter((e) => e.kind === 'storage')).toEqual([]);
+        const second = await pass();
+        expect(second.seen).toEqual([behind]);
+        expect(second.read).toEqual([behind]);
+      },
+    );
+
+    it('walks every scope, and says why, when the attempts cannot be read or there is no gauge to time it', async () => {
+      const [a, b] = [sid(), sid()];
+      const { host } = gaugeHost({ scopes: [a, b] });
+      (host.admin as unknown as Record<string, unknown>).listScopeStorageAttempts = async () => {
+        throw new Error('directory away');
+      };
+      const unread = await netPass(host, {});
+      expect(unread.asked).toEqual([a, b].sort());
+      expect(unread.report.platformRequestNetFellBack).toBe('attempts-unread');
+      expect(unread.report.platformRequestNetLeft).toBeUndefined();
+      for (const gauge of [undefined, { batch: 0 }]) {
+        const none = await netPass(gaugeHost({ scopes: [a, b] }).host, gauge);
+        expect(none.asked).toEqual([a, b].sort());
+        expect(none.report.platformRequestNetFellBack).toBe('no-canary');
+      }
+    });
   });
 
   it('with no platform drain, reads what the executor drain reached, and nothing when neither ran', async () => {

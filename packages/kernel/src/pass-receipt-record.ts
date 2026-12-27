@@ -70,11 +70,17 @@ export const RECONCILE_MARK_ACTIONS = [PASS_RECEIPT_ACTION, ...SWITCH_ACTIONS] a
 const MARKS = RECONCILE_MARK_ACTIONS.map((a) => `'${a}'`).join(', ');
 const text = (path: string, row = '') => `CASE json_type(${row}after, '${path}') WHEN 'text' THEN json_extract(${row}after, '${path}') END`;
 
+/** A rowid written into a statement: a whole number, never text. */
+const wholeRowid = (rowid: number): number => {
+  if (!Number.isSafeInteger(rowid) || rowid < 0) throw new Error(`admin record catch-up: rowid must be a whole number, got ${rowid}`);
+  return rowid;
+};
+
 /** The log's newest row by rowid: the row the unit just wrote. */
 const NEWEST_ROW = `(SELECT MAX(rowid) FROM _substrat_admin_log)`;
 
 /** Receipts' priors, for the receipts `which` selects from the log as `x` that the record lacks. */
-const priorsOf = (which: string) => `
+const priorsOf = (which: string, action = 'x.action') => `
   INSERT INTO pass_receipt_priors (receipt_admin_id, tenant_id, scope_id, prior_admin_id, prior_action, prior_version_id, prior_phase)
   SELECT r.id, r.tenant_id, r.scope_id,
          CASE WHEN m.scope_id IS NOT NULL THEN m.admin_id ELSE p.id END,
@@ -87,7 +93,7 @@ const priorsOf = (which: string) => `
                WHERE l.scope_id = x.scope_id AND l.tenant_id = x.tenant_id AND l.id < x.id AND l.action IN (${MARKS})
                ORDER BY l.id DESC LIMIT 1) AS logged
         FROM _substrat_admin_log x
-       WHERE ${which} AND x.action = '${PASS_RECEIPT_ACTION}' AND x.tenant_id IS NOT NULL AND x.scope_id IS NOT NULL
+       WHERE ${which} AND ${action} = '${PASS_RECEIPT_ACTION}' AND x.tenant_id IS NOT NULL AND x.scope_id IS NOT NULL
          AND NOT EXISTS (SELECT 1 FROM pass_receipt_priors k WHERE k.receipt_admin_id = x.id)
     ) r
     LEFT JOIN scope_reconcile_marks m
@@ -99,6 +105,12 @@ const priorsOf = (which: string) => `
 
 /** A start's and a restore's: the prior of every receipt the log holds that the record lacks. */
 export const PASS_RECEIPT_PRIORS_CATCH_UP = priorsOf('true');
+
+/**
+ * A start's, once the whole has run before: the prior of every receipt written after `rowid` that the
+ * record lacks. The receipts at or below it were caught up by an earlier start or in their own unit.
+ */
+export const passReceiptPriorsCatchUpAfter = (rowid: number): string => priorsOf(`x.rowid > ${wholeRowid(rowid)}`, '+x.action');
 
 /** In the unit: the prior of the row just written, when it is a receipt. */
 export const PASS_RECEIPT_PRIOR_NEWEST = priorsOf(`x.rowid = ${NEWEST_ROW}`);
@@ -134,14 +146,26 @@ export const PASS_RECEIPT_RELINK = `
            ORDER BY l.id DESC LIMIT 1)
 `;
 
+/**
+ * A start's, once the whole has run before: {@link PASS_RECEIPT_RELINK} over the receipts that come after,
+ * by id on their scope, a receipt or switch row written after `rowid`. A row at or below it moved its
+ * receipts' priors already, at an earlier start or in its own unit, and a row is the prior only of a
+ * receipt it comes before, so only these can hold a prior older than the row before them.
+ */
+export const passReceiptRelinkAfter = (rowid: number): string => `${PASS_RECEIPT_RELINK}
+     AND receipt_admin_id IN (SELECT p.receipt_admin_id FROM _substrat_admin_log a
+           JOIN pass_receipt_priors p ON p.scope_id = a.scope_id AND p.tenant_id = a.tenant_id AND p.receipt_admin_id > a.id
+          WHERE a.rowid > ${wholeRowid(rowid)} AND +a.action IN (${MARKS}) AND a.scope_id IS NOT NULL AND a.tenant_id IS NOT NULL)
+`;
+
 /** Each scope's mark, from the receipt and switch rows `which` selects from the log, when newer by id. */
-const marksOf = (which: string) => `
+const marksOf = (which: string, action = 'action') => `
   INSERT INTO scope_reconcile_marks (scope_id, tenant_id, admin_id, action, version_id, phase)
   SELECT scope_id, tenant_id, id, action, version_id, phase FROM (
     SELECT scope_id, tenant_id, id, action, ${text('$.versionId')} AS version_id, ${text('$.phase')} AS phase,
            ROW_NUMBER() OVER (PARTITION BY scope_id ORDER BY id DESC) AS n
       FROM _substrat_admin_log
-     WHERE ${which} AND action IN (${MARKS}) AND tenant_id IS NOT NULL AND scope_id IS NOT NULL
+     WHERE ${which} AND ${action} IN (${MARKS}) AND tenant_id IS NOT NULL AND scope_id IS NOT NULL
   )
    WHERE n = 1
   ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, admin_id = excluded.admin_id, action = excluded.action,
@@ -151,6 +175,9 @@ const marksOf = (which: string) => `
 
 /** A start's and a restore's: every scope's newest receipt or switch row the log holds. */
 export const RECONCILE_MARKS_CATCH_UP = marksOf('true');
+
+/** A start's, once the whole has run before: each scope's mark from the rows written after `rowid`. */
+export const reconcileMarksCatchUpAfter = (rowid: number): string => marksOf(`rowid > ${wholeRowid(rowid)}`, '+action');
 
 /** In the unit: the row just written, as its scope's mark when it is newer by id. */
 export const RECONCILE_MARK_NEWEST = marksOf(`rowid = ${NEWEST_ROW}`);

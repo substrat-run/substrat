@@ -324,6 +324,12 @@ export const ROWS: readonly Row[] = [
     vary: { subjectId: (a) => at(a, 0, 'person-b') },
   },
   {
+    method: 'stageOwedErasures',
+    call: posted('/internal/owe-erasures', (t, s) => ({ scopeId: s, tenantId: t, stageId: '01JG0000000000000000000000', subjects: ['person-a', 'person-b'] })),
+    args: () => ['01JG0000000000000000000000', ['person-a', 'person-b']],
+    vary: { stageId: (a) => at(a, 0, '01JG0000000000000000000001'), subjects: (a) => at(a, 1, ['person-a']) },
+  },
+  {
     method: 'rewindToBookmark',
     call: posted('/internal/rewind', (t, s) => ({ scopeId: s, tenantId: t, bookmark: 'bm-1', force: true })),
     args: () => ['bm-1', { force: true }],

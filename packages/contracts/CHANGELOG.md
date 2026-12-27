@@ -1,5 +1,47 @@
 # @substrat-run/contracts
 
+## 0.293.0
+
+### Minor Changes
+
+- 2840c18: A connector may declare `connect: 'app-scope'`: the app connects the provider from inside itself, one connection per scope, and the dashboard lists those connections instead of offering a Connect.
+- fa0059f: A connection read can ask for a scope's own connections and the tenant's together (`ownerScopeOrTenant`), never another scope's; a routed event to an app-defined connector reads its connections with it once.
+- 0f4d7e0: A scope copy records the scope's erasure epoch, read before its first page (`scopeBackup.erasureEpoch`, optional). `HostAdmin.bumpScopeErasureEpoch` moves the epoch by one, and an unfenced `shredSubject` calls it after the rows changed. `wholeCopySinceArchive` takes the epoch and counts only a copy carrying it.
+- 76b91ff: A subject erasure reaches the copies forked from its scope: every scope of the tenant whose `forkedFrom` chain reaches it (`forksReaching`, through a copy deleted between, read from the admin log; archived ones count) is held as owed before the erased scope's own hold, tried once, and finished by the owed-erasure pass. The forks are searched again once the scope's redaction lands, before its row settles, and again when the pass lands an erasure that was owed, so a fork made in between is held too. The receipt gains `forks` (an outcome each) and `forkNotes` (what was not searched, `FORK_NOT_SEARCHED_NOTE`, and each fork still owed, `forkNotesOf`), kept in their own `eraseAtForks` admin row (`recordForkErasures`) and answered as they stand now by the status read; an owed answer (`202`) carries them too.
+- aa84aa8: The erasure receipt names the attachment events it keeps, and counts them (`remaining.attachmentEvents`); the erasure's status says beside `done` when they could not be counted.
+- 0f4d7e0: An erasure receipt says what the erasure left in the scope: the files on the records it blanked or deleted, the files uploaded under the person's id on other records, and the kept columns that can hold text, by name, with the rule they are chosen by. Record types the count does not look at (a custom erasure, or none) are named as not counted. Counted before the erasure writes, and never a reason for the erasure or its receipt to fail: `remaining` is absent and `remainingNotes` says "not counted" when the app answers without a count or a read of it fails, and a count that cannot be made is `null`, never zero.
+- 0be1dcd: A mail request may carry `expiresAt` (#5488): until when it is still worth sending, at most 48 hours ahead. A mail with it that carries a link or a code waits for the platform's daily quota for as long as it is valid, and is refused once it has passed, so it is never sent late; `requestEmail` refuses a time that has passed or is further away. Without it nothing changes. The link or code stays in the waiting request until the mail is sent or its time passes (not about three hours), and is cleared from it when either happens. The time is checked again right before the send. The platform must be on this version before an app sets the field: an older platform refuses the mail as invalid, for good.
+- 98d7898: A scope's move into a facet follows its source round by round, counts the rows once before it holds the scope's calls, and holds them only from a round that caught up to the seal. A source that cannot be followed takes the frozen load as before. A move whose last steps outlast the hold a second time in one try stops, with both numbers in its detail, and the platform's served note waits at the scope's door like any call. AUTOINCREMENT counters move with the rounds and with the frozen load, and the move's check compares them. A followed change batch can say it stayed open (`followed`) and carry the rows per table (`counts`) and the AUTOINCREMENT counters (`sequences`), all optional.
+- abd45a0: A scope's move into a facet takes its attachment text into the load before the rounds, each row under its rowid, and the rounds carry the text written, changed or deleted since, so the move's window reads no text. The text's census is compared with the row counts before the hold. A source or target built before this carries the text after the load as before. A text carry row can name its rowid (`rid`), a text page can say the capture logs the text (`followed`), and a followed change batch can carry the text's changes (`attachmentText`) and, with the counts, its census (`attachmentTextCensus`), all optional.
+- 0f4d7e0: A subject erasure that cannot finish when it is asked for is owed by the platform: held before anything is erased, answered `202` with its row and a status URL, and tried again by the scheduled pass until every copy has answered. A refusal of the request itself is answered as before and leaves nothing owed. Staff read one erasure's status, and every erasure a tenant is owed, and an erasure owed longer than a week files one ops failure for the staff digest.
+- ac1843a: A region can say what its build runs (`fleetRegionBuild`), and a fleet registry region reports it (`report`).
+- a2fd25f: A region's health answer has a state `incomplete`: a node that needs the region's addresses and does not have them yet.
+  It also has `egress-closed`: a node whose network does not refuse the ranges that must stay shut, the region's own nodes' addresses among them.
+  It also exports `nodeDenyFile`, `isPublicAddress`, `clusterAddressesOf` and the fixed deny ranges: the text of a region node's deny file and its two environment values, made from one list of node addresses.
+- c241505: A fleet placement can report a release held back from its region (`held`).
+- 76b91ff: An erasure's status answers `done` only when no fork of the scope and no dependent app is still owed the erasure; otherwise `done-here`, naming them. The receipt it answers names the dependents. With no receipt in the record but the person's key recorded as destroyed, it answers `erased`, with the receipt marked lost.
+- 76b91ff: An erasure's status answers `unknown`, with the gaps between each directory copy and its restore, when it finds no erasure and the directory was restored from a copy.
+
+### Patch Changes
+
+- 64771e3: A scope files a schedule's idle ok run at most once an hour instead of once in ten minutes when its sweeper says it pulses a scope whose pass ran only such runs, and ten minutes otherwise. A scope whose pass ran only idle runs is named in the script's liveness pulse, so the sweeper's liveness no longer depends on the filed row. A failed run, a run that did something and a new version are still filed at once.
+- be108bd: A scope holding a text index whose content table is gone can be listed, exported, backed up, copied, moved and restored again. The index is left out and named (`unreadable` on the table listing, `unreadableIndexes` on a dump, a dump page and a copy estimate) and logged once; every other table is copied in full, and a table that cannot be read still fails the read, and so does an index whose content table is still there. A backup's record and listing (`unreadableIndexes`), the copy's and the restore's audit rows name what was left out, so a copy is not read as whole.
+- a117541: An app-defined connector's webhook route reads the one connection its id names, not every connection of the tenant (#4806). `listConnections` takes a `connectionId` filter on both adapters.
+
+## 0.292.0
+
+### Minor Changes
+
+- 761b652: The daily directory copy counts each table's rows and stored bytes while it writes its pages, keeps them in its manifest, and `GET /directory/backups/reference` shows the newest copy's sizes, each marked as read from the snapshot or by reference.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- a3cf95f: A credential request may name the options the app will bind its folder with (`bindOptions`); the platform's form then asks about uploads before the folder is connected, and the space's first bind within 10 minutes opens it only when the options it stores are exactly the ones shown.
+- e7fb2d3: A connected folder is opened for uploads on the platform's credential form, by whoever types the connection's key there; any other new key sets the connection's folders back to read. A connector can name where a binding points in its own words (`bindLabel`). New keys for one connection of an app's connector are written one at a time: a second one while the first is being stored answers 503 and can be tried again.
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
+### Patch Changes
+
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+
 ## 0.291.0
 
 ### Minor Changes

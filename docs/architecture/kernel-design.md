@@ -1812,15 +1812,21 @@ throws with no receipt. FTS5 indexes over those tables run under `secure-delete`
 erasure, so an erased word leaves the stored segments as well as the results. The receipt
 counts the rows per entity and per hook, and names every erasable entity nothing reaches.
 
-**Twelve limits, stated so nobody has to discover them** (the sixth added once the lake existed,
+**Fifteen limits, stated so nobody has to discover them** (the sixth added once the lake existed,
 the seventh once the spine's second copy was reached — #1600 — the eighth once the job-run
-tables were, the ninth once the free-text columns were — both #1632 — and the tenth to
-twelfth once a module's own tables were, #2068):
+tables were, the ninth once the free-text columns were — both #1632 — the tenth to
+twelfth once a module's own tables were, #2068, and the thirteenth to fifteenth with restores,
+the platform's audit records and the scope's own records):
 
 1. **One subject per event.** The spine keys erasure on a single `subjectId`; a transcript
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
    everywhere' … That's a real Article 17 scenario. Don't promise it"*
    (the agent's own verdict in agent-loop run 008).
+   A file event (below, limit 11) on a record whose entity declares several subject columns is
+   classified to the first that holds a value, in declaration order, and to nobody else. An event
+   classified to one person can carry another's id: a staff member who uploads to a customer's record
+   is named in that customer's event (`createdBy`, `mintedBy`, `revokedBy`), and the id stays after
+   the staff member's own erasure.
 2. **An entity that declares no subject link is not reached.** A module's own table is
    reached when its entity declares `erasure` (K-46). One with `erasable` fields and no
    `erasure` is named in every receipt's `unreachedEntities` and warned on by `lint:model`,
@@ -1840,13 +1846,54 @@ twelfth once a module's own tables were, #2068):
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until
    backup retention rotates it out. Both are the ordinary limit of erasure against copies
-   that have left, not a defect in this mechanism — but neither may be described as erased.
+   that have left, not a defect in this mechanism — but neither may be described as erased. A copy
+   the platform keeps is reached (#37): a preview, a snapshot, or a copy of either, found by the
+   `forkedFrom` chain from the erased scope through a copy deleted between (its lineage read from the
+   admin log), archived ones included. Each is held as owed before the erased scope's own hold, so no
+   crash forgets it, tried once in the request, and finished by the owed pass. The search runs again once
+   the scope's redaction has landed, before its owed row settles, and, for an erasure owed first, again
+   when the pass lands it, before and after its redaction: a fork made in between is held too. The receipt names each
+   (`forks`, an outcome each, kept in their own `eraseAtForks` row and read as they stand now) and says
+   what was not searched (`forkNotes`): another tenant, and a scope loaded from a copy that records no
+   `forkedFrom`.
 4. **PITR rewinds everything.** A point-in-time recovery of a scope restores its state
-   before the redaction, bounded by the PITR window. An erasure performed inside that
-   window should be re-applied after any rewind past it.
-5. **A directory restore can resurrect a key.** Restoring the directory to a point before a
-   shred restores that subject's key row with it. The admin log — the compliance witness,
-   never swept — is what records which erasures must then be re-applied.
+   before the redaction, bounded by the PITR window, and nothing in it erases again. So a
+   rewind across an erasure is refused (#37), whatever `force` says: when a subject erasure
+   reached the scope at, after, or up to ten minutes before the bookmark's recorded time
+   (`REWIND_ERASURE_MARGIN_MS`), when one is owed there, and, for a raw bookmark of no known
+   time, when the scope ever had one. Two judges refuse it. The control plane's
+   `rewindScope`, local or delegated, reads the admin log (the scope's `shredSubject` rows,
+   and an `eraseAtDependents` row naming it, K-63), the scope's tombstones and both owed
+   ledgers, and refuses when it cannot read them (`rewindErasureRefusal`). A tombstone with no
+   erasure row in the log (a directory restored from a copy taken before the erasure keeps the
+   one and loses the other) has no known time, so it refuses. The scope object refuses on its own mark,
+   the time of its last erasure, written in the erasure's transaction, and on its owed flag
+   (`rewindCrossesErasure`), so a call reaching it by another door (the deployment's signed
+   `/internal/rewind`, a facet) is judged too; a scope erased before the mark existed is
+   judged by the control plane alone. While a rewind is armed, the scope refuses an erasure, direct or
+   owed, as `unavailable`: what it wrote would be discarded at the restart, its mark with it, so the
+   erasure stays owed and is tried on the rewound scope. The refusal names both ways out: restore the copy
+   taken before the promote, which runs every recorded erasure again, or fix the migration
+   and promote a new version; when no such copy is held (skipped, or expired), it says so.
+5. **A directory restore keeps the tombstones the directory holds.** A whole-directory restore, whole
+   or paged and on both hosts, reads every shredded subject key and every shredded admin-archive key
+   (K-70) before it drops anything, and writes them again once the copy has landed, in the same
+   transaction (`reapplyKeyTombstones`, beside #4828's connection revocations): a key the copy holds
+   live loses its wrapped key, a subject the copy never held keeps a tombstone, and a tombstone the copy
+   already holds keeps its own time. Every erasure still owed (`_substrat_owed_erasures`) is written back
+   as the directory held it, over the copy's row for the same subject and scope: one may have erased the
+   scope and not yet shredded the key, so no tombstone keeps it. So is every erasure still owed to a
+   dependent app (`_substrat_dependent_erasures`, K-63): its logins and roles for the person go only when
+   its door is asked again. On the pure host the erasures a load left
+   a scope owing (see limit 13) are kept too: they are never in a dump, and the scopes'
+   own files, which still hold what the load brought back, are not replaced. And no scope's erasure
+   epoch (the copy fence) falls: each is raised one past both the copy's and the directory's. Keeping
+   the higher is not enough, since an erasure after the copy may be one the replaced directory has lost
+   too; one past both means no copy recorded before the restore counts, at the cost of one fresh copy per
+   scope before its reap. A tenant's own directory object keeps the tombstones the same way
+   (`loadTenantExport`). A restore onto an empty or rebuilt directory carries only the tombstones in the
+   copy. The admin log, the compliance witness that is never swept, records every erasure: re-apply each
+   erasure it records after the copy's time before the restored scopes serve.
 6. **The Tier-2 lake is reached only for what the drain sealed** (#3464). When K-37 was decided,
    nothing drained the event outbox, so there was no lake to design for. Now there is: the
    control plane's sweep, and a scope's own kicked drain, ship each scope's outbox to
@@ -1860,7 +1907,11 @@ twelfth once a module's own tables were, #2068):
    in the clear before sealing was set, payloads sit in the lake unsealed: an event drained
    before its subject was erased keeps its payload there, and nothing here removes it. A
    control plane with no wrapping key ships nothing for a batch carrying personal data, never
-   the clear payload. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
+   the clear payload: its events wait in the outbox, which prunes only a row the lake has taken
+   (`outbox-prune.ts`), so nothing is lost, and the drain's error says to give the host its wrapping
+   key or turn sealing off on purpose. Since the file events and a named run's end are classified
+   (limits 8 and 11), a host that ships to the lake needs the key, or sealing off on purpose, for them
+   too. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
    `actor` and `authorization` are pseudonymous ids and stay in the clear, as they do in a
    backup. The lake gateway returns no payload either way.
 7. **An intent that carries PII outside a classified event is not reached, with one
@@ -1883,7 +1934,10 @@ twelfth once a module's own tables were, #2068):
    no declared subject; the embedded-envelope walk still reaches their classified event
    copies. External output without either link cannot be assigned to a person reliably,
    so it is not erased by guessing from free text. Hosts handling one person's external
-   data should declare the subject when starting the run.
+   data should declare the subject when starting the run. A run's end (`job.run-ended`, with its
+   error text and result) is classified to the run's declared subject, else to the person who started
+   a process (`started_by`, never an app). A job an operation starts with `ctx.jobs.start` records
+   neither, so its end stays `none`, in the outbox and in the lake.
 9. **Free text that names a person without their id or a link is not reached.** The four
    free-text columns above, and a queued `sweep-runs` entry's error, are redacted when they
    follow a tombstoned intent or contain the subject's id. A sentence that gives only the
@@ -1903,8 +1957,38 @@ twelfth once a module's own tables were, #2068):
     or run `VACUUM`, so nothing here forces it. The spine's own redaction has always had the
     same residue. A copy of the file taken in that window holds it; limit 4 is the bound on
     the live one.
-11. **Attachment text is not reached.** An attachment carries no subject, so neither its bytes
-    nor its extracted-text index (#1575) is in an erasure.
+11. **Attachment text is not reached, and a file event the person is not the subject of is kept.** An
+    attachment carries no subject, so neither its bytes nor its extracted-text index (#1575) is in an
+    erasure. The events the kernel writes about a file (`attachment.added` and `attachment.removed`, an
+    upload link minted, redeemed or revoked, and a download link minted or revoked) are classified as
+    they are written (`file-event-subject.ts`): to the record's first named subject, read in the same
+    transaction (a subject column that does not hold an id, such as an address, is skipped; an id is
+    taken as a person's, so a subject column must name a person). Else a removal follows its upload's `attachment.added`, sought from the file's
+    `createdAt` less a minute in the outbox's entity index over at most 256 of the record's events: its
+    subject, else its actor when a person, else `none`. Never the person removing the file, who stands
+    only in the actor, and never the payload's uploader id, which can be a connection's. A removal whose
+    upload cannot be found that way (outside the bound, pruned, or emptied by an earlier erasure) names
+    nobody and keeps its file name. Any other file event goes to the person its own payload names (the
+    uploader of an added file, the minter of a minted or redeemed link, the revoker of a revoked one)
+    when that person made the call, else `none` (a connection, the system, a capability, another app).
+    A classified one is emptied with its person and sealed in the lake. One classified `none`, one classified to someone else, and
+    one written before classification keep what they hold: a file's name, size, content hash and
+    uploader and the record it is on; a link's record and its minter or revoker, and an upload link the
+    file name it was minted for, if one was given. A consumer handed one erased before its delivery gets
+    no payload, and a strict parse dead-letters that delivery alone. A file event written after its
+    person's erasure, such as a file removed from their record later, is classified to them like any
+    other, and nothing empties it: its payload, the file's name included, stays in the scope, while the
+    lake gets it as `null`, the person's key being destroyed. A second erasure of the same person
+    empties it, as it empties every event classified to them that still holds a payload. The receipt counts the kept ones
+    (`remaining.attachmentEvents`): those on a record the erasure reached and those naming the person
+    as uploader, minter or revoker, over the events the scope still holds, and never one classified to
+    the person, which the erasure empties. So neither an event the scope no longer keeps nor a copy of
+    one outside it is in the count, nor one that does not name the person on a `custom` or `unreached`
+    record type, which has no subject match to read. The events stay, so a later erasure, or one of a
+    restored copy, counts them again, less those about a record an earlier erasure deleted that do not
+    name the person, since nothing left ties that record to them. The count is made by the app's own
+    runtime, so an app pushed before it existed answers without one: its receipt says so, and so does
+    the `note` the erasure's status read puts beside `done` and `done-here` (limit 15).
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a
@@ -1913,13 +1997,68 @@ twelfth once a module's own tables were, #2068):
     inspection: a self-host operator opening a scope file with an older `sqlite3` (Debian 12
     ships 3.40.1) reads everything but that index. Chosen over a full index merge, which leaves
     no format change but rewrites the whole index inside the erasure (0.5 s at 100 000 rows).
-13. **A restored scope store is erased again for every tombstoned subject.** A backup's
-    store tables are opaque, so they are not sealed per subject. Restoring one, or copying
-    one into a snapshot, runs `substrat.erase` for every subject whose key row has
-    `shredded_at` set, whatever the time on the backup. The directory keeps those rows, and
-    a copy that does not carry them uses the source scope's. Erase is idempotent, so a
-    failed call leaves the restore incomplete and the next attempt finishes it. What a
-    restore cannot reach is the backup file itself, sitting unread in the bucket.
+13. **A restored scope, and its stores, are erased again for every tombstoned subject.** A
+    backup seals only the outbox payload per subject; its module tables, intents, job runs,
+    text copies and store tables are not sealed. Restoring one, importing it, or copying a
+    scope into another or into a snapshot or preview owes an erasure for every subject whose
+    key row has `shredded_at` set in the target or in the source (within the target's tenant),
+    and for every subject an erasure is still owed for there (`_substrat_owed_erasures`: one that
+    redacted the scope and failed before shredding the key has no tombstone yet), whatever the time
+    on the copy. `listShreddedSubjects` with `{ owed: true }` answers both, so the platform's list
+    and the stores' replay read them alike. The owed list is written before the load: in the pure host's
+    directory, and in the Durable Object's key-value storage, which no SQL load drops and a
+    deletion's `deleteAll` takes. A deployment holds no directory, so the platform sends the list
+    with the load; a list longer than one call carries (`OWED_ERASURE_STAGE_MAX`) is staged in
+    pages first, and a staged subject is owed only once the load naming the stage starts. After
+    the load the scope erases each again through the same scope half `shredSubject` runs (its own
+    tables and its spine copies, and on the Durable Object the copies in flight end with it, as a
+    subject erasure's do), after its migrations, one transaction per subject with its mark
+    removed in it (on the pure host the mark is in another database, so it goes right after that
+    commit), so a long list resumes where it stopped. Until none is owed nothing restored leaves
+    the scope. On the Durable Object every entry is held, the class's listed RPC methods, the
+    request and socket handlers, the live and signal reads and the alarm (`holdOwedErasureEntries`),
+    so an operation, a drain to the lake, a delivery or broker hand-off, a job, a search, an export,
+    a backup, a snapshot, a fork and a move's first page all wait; the loads, the wipes, deletion,
+    the route's transition claims and the migration status pass (`OWED_ERASURE_PASSES`), since
+    none carries a row out. The pass is told apart from a held entry per call chain, not per
+    object: an entry that waits on the input gate opened by a load's awaits (its broker hand-off)
+    must still be held, while a pass's own calls into the class must not wait on themselves. Where
+    the runtime gives `AsyncLocalStorage` (a pushed app and the control plane, through the platform
+    entry) the chain carries the mark; where it does not (the dashboard, local scaffold dev) a
+    counter stands in, and a load that owes runs its settling inside `blockConcurrencyWhile`, so no
+    other entry starts until it ends. The counter still spans every passing entry's own awaits, so an
+    entry arriving while one of them waits outside the object runs past the hold; that is enough
+    because no other passing entry can let restored rows out in that wait: `migrate` runs the pass
+    before any outward await (and is refused inside the gap after a failure), and the rest that await
+    outside (deletion, the wipes) replace the store rather than read it. A move therefore never starts
+    from a scope that owes. On the pure host
+    every path that runs work in a scope goes through its migration pass, and every read from
+    outside the scope's actor through one read connection, and both refuse while it owes. A scope
+    that never owes pays one key read per wake on the Durable Object and nothing on the pure host,
+    which reads its directory once. A failure leaves the scope refusing as `unavailable`
+    (retryable), every caller told one fixed sentence (`OWED_ERASURE_REFUSAL`): an app's own error
+    message may name the person, so it never leaves the scope, and the cause goes as its code or
+    class only to the scope's log and to the one ops-failure entry the platform writes wherever the
+    load ended (`restore.erasure`, ids, a status and that cause). The restore answers `incomplete`.
+    After a failed pass a call is refused at once for `OWED_ERASURE_RETRY_GAP_MS` (5 s), so a hook
+    that always throws costs one try per gap rather than one per call. The Durable Object also
+    retries on its alarm, 60 s after the first failure and doubling to an hour, counted per code so
+    a fix starts over at 60 s, and logs each failed try with its count and wait; any call past the gap still tries at once. The next call, wake or
+    restore finishes it. A
+    mark whose load never ran is harmless: the pass over live rows already erased changes nothing.
+    A deployment built before the list existed answers without taking it; the platform then erases
+    each subject there through its erasure door right after the load, and the restore's answer counts
+    them in `erasuresAfterServing`. Promote a current version before restoring into such a deployment. The stores run `substrat.erase` again; erase is idempotent, so a failed
+    call leaves the restore incomplete and the next attempt finishes it. A source in another
+    tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
+    file itself, sitting unread in the bucket, and a rewind, which is not a load (a rewind across an
+    erasure is refused instead, limit 4).
+    Each scope logs every redaction it makes for a day (`ERASURE_LOG_WINDOW_MS`), and every load owes
+    the logged subjects in its own transaction, beside the restore's list. The direct erasure always
+    logs; a load's owed pass logs only where it changed rows, so the scope's last-erasure time stays
+    the real erasure's. An erasure that does not finish stays owed, and its retry redacts and logs
+    again. Let an erasure answer, or let the owed pass finish it, before restoring the scope it was
+    asked for.
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer
@@ -1935,6 +2074,35 @@ twelfth once a module's own tables were, #2068):
     and outside identifiers included, until the lake table is recreated and re-backfilled, which
     is the owner's decision. The basis and the retention for keeping the whole rows are the
     owner's to state too (#3481).
+15. **The platform's own records in a scope keep what they record, and the receipt does not count
+    them.** They keep the person's id where it records who acted, minted or
+    was granted access, and some of them can keep an address or text about the person that the
+    erasure does not search, such as a message to be sent, an error message or a label. An erasure
+    reaches these records only where they are linked to the person as limits 7 to 9 describe, and
+    those limits describe the rows they name: they are not a full list. The rows below keep an id or
+    a file's or a link's details, and an erasure rewrites none of these columns:
+    - `_substrat_attachments`: the file's name, content type, size, content hash and uploader
+      (`created_by`), until the file is removed, also when the record it was on was deleted.
+    - `_substrat_upload_links`: the minter, the revoker, the record and the file name the link was
+      minted for, if one was given; `_substrat_download_links`: the minter, the revoker, the record
+      and the file. Both are kept as tombstones and never deleted.
+    - `_substrat_source_uploads` and `_substrat_source_reads`: the minter, a hash of the target or
+      item (never its name), its size and type and the record, for at least 90 days;
+      `_substrat_source_upload_proofs` and `_substrat_store_proofs`: the minter, at least until they
+      expire. Both are removed at a later mint in the scope, so a scope that stops minting keeps them.
+    - `_substrat_capabilities`: the minter, the principal and the revoker, kept as tombstones.
+    - Permission tuples, the scope's membership log and fences, `_substrat_denials` and
+      `_substrat_refusals`: the principal acted on and the acting principal, until deleted; an
+      identity link's provider subject id, as the directory projects it.
+    - Every event's envelope: `actor`, `authorization`, `impersonation` and `delegation` (limit 6
+      for the lake).
+    The rows a copy or a move holds while it runs are these rows as they were; limit 13 covers the
+    copy once it is loaded. The receipt says all this in one fixed sentence, made by the platform so
+    a receipt from an app of any version carries it, and says beside it that the directory keeps
+    records of its own, which the receipt does not cover (limit 14). The erasure's status read says
+    beside `done` and `done-here` that done covers what the app declares for erasure and the
+    platform's classified events in that scope, and that some records are kept, an address or text
+    among them.
 
 
 ## 14. Design log
@@ -2027,4 +2195,4 @@ twelfth once a module's own tables were, #2068):
 | K-83 | 2026-12-17 | **Better Auth leaves the issuer's Durable Object and runs in the issuer's stateless worker.** [K-71](../decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) splits a shared issuer into one configuration object and a fixed set of partition objects, and says nothing about where Better Auth itself runs. Today it runs inside the issuer's one object, over that object's SQLite, and the worker only forwards to it. Under this record the worker builds Better Auth for each request, over the partitioned adapter: the configuration models are read and written by a call to the configuration object, and a person's rows in the partition object that holds them. K-71's note of the same day, that Better Auth stays in the configuration object for now, holds until this move is built: it is where Better Auth runs today, not where it is going. **Better Auth moves only inside the auth server.** The worker it moves to is the auth server's own entry, in the same script as the objects it leaves, and nothing else runs it. An app never runs Better Auth and never reads the issuer's tables: it signs people in over OIDC, as it does today, and whether the issuer answers from an object or from its worker is invisible to it. **The configuration object keeps configuration only**: clients, resources, signing keys, identity providers, branding, templates, the definitions of places, and the platform's calls that change them (provisioning, client records, export, removal). It runs no Better Auth. What the object does with Better Auth today moves to the worker with it: registering the platform's clients, checking a client that reports a place, seeding the first admin, and the issuer's own routes (the admin and management APIs, SCIM, token exchange, places, the session). They reach a person through the same person operations the object calls today. **An issuer that is one object is not decided here** (Q7). | **With Better Auth in the configuration object, that object still takes every request.** Moving the rows out keeps one object from growing with the issuer's people, but the object that runs Better Auth runs every query of every sign-in, refresh and account page, and the partitions only answer it. Its requests would still grow with the issuer's people, and the 1,000 requests a second an object handles is the other limit K-71 names. In the worker, a request asks the configuration object only for the configuration it needs, which can be cached, and the person's own partition does the rest. **The alternative kept the object as a router.** Better Auth could stay in the object and send each person's query on to their partition. That needed no move, but kept one object in the path of every request to the issuer, from every tenant it serves. ## Open choices for the owner - **Q7 — An issuer that is one object**: a tenant's own install, self-host, the local server. Either it keeps Better Auth in its object, so the server has two shapes, or the worker runs Better Auth for every issuer and reaches the one object by a call, one shape with a call for every query. Either way Better Auth stays inside the auth server, and apps speak only OIDC to it. Recommended: the first, until Q11's measurement says otherwise. - **Q8 — The signing key and Better Auth's secret in the worker's memory.** The worker reads them from the configuration object and keeps them for a short time in each isolate. The alternative signs in the object behind a call, so the private key never leaves it, and replaces the JWT plugin's own signing. Recommended: keep them in the worker, for a short time. - **Q9 — Rate limiting. Decided by the owner, 2026-12-17: Cloudflare's rate limiting binding, behind an adapter.** Better Auth counts in memory, which in one object counts the issuer and in a worker counts one isolate, so in effect nothing. The binding is approximate and per location, and writes nothing; the adapter keeps the limiter replaceable, and lets the local server and the node suites count in memory. The counters already kept per person as verification rows (code attempts, email sends) stay as they are. Not taken: Better Auth's database limiter with its rows in partitions (exact, a write for every limited request), and KV (eventually consistent). - **Q10 — The sign-in log.** It stays in the configuration object (a write there for every sign-in), moves to partitions by the address tried (the overview then asks every partition), or leaves SQLite for the analytics store or the logs. Recommended: it stays, written after the answer, and is revisited with Q11's numbers. - **Q11 — Latency.** Every query Better Auth makes becomes a call to another object, where today it makes none. Whether the switch for a new shared issuer waits for a local measurement of each flow (sign-in, authorize, token, refresh, userinfo, the account page) and a budget the owner sets. |
 | K-84 | 2026-12-22 | **Deleting a scope gives every backup of it an end, 30 days on.** That is the copy its reap took, every backup a person took of it before, and one that was cut off half-way. It holds for every way a scope ends: the delete of an app, the reap of an install and of its child scopes, the reap of a tenant, the delete of a fork or a preview, and the sweeps that do each of these on a schedule. A promote's safety copy (K-79) that would go sooner keeps its own end. **The end is filed after the scope's data is wiped and before the directory records the scope gone.** A delete that is refused earlier leaves the backups of a living app as they were. One that fails while filing them leaves the scope there to be asked for again, and asking again moves no end that was filed. It is filed once more after the directory's record, for a backup that was still being taken; if that fails, the answer says that the delete took effect. Where a self-hosted control plane holds the scope itself, the wipe and the record are one step, so there the end comes before the wipe. **A living app's backups are as before.** One that a person took has no end, and an operator may choose a window for all of them (#557). For a deleted app the sooner of the two holds. This replaces one sentence of K-79, that the copy a reap leaves has no end. ## What does not change - A tenant's reap takes no backup unless staff ask for one. Backups taken before it end after the same 30 days. - Until its end, a deleted app's backup restores into a new scope of the same tenant. - Backups of apps deleted before this was built have no end. Finding and ending them is a step of its own. | The dashboard said that a deleted app's data was deleted, and its backups stayed for good: no window was set, a backup had no end, and no route deletes one. The copy a reap takes is there for the delete that was a mistake. That is a reason to keep it for a while, not for ever. Thirty days is what a promote's safety copy gets, and what a Durable Object's point-in-time recovery reaches back. Deleting the copies at once would remove the only way back from a mistaken delete, since a reaped scope has no other. |
 | K-85 | 2026-12-24 | **An entity may be marked with a key that is then needed on it, and on everything beneath it, as well as the key a check asks for.** `ctx.requireKey(entity, key)` sets the mark, and `ctx.releaseKey(entity, key)` takes it away. A check of any key on an entity at or below a mark is allowed only when the caller holds that key, and also holds the marked key on the marked entity. The second key is judged the way any check is judged, so a role at the scope, a grant on the marked entity or on one above it, an org, a delegation's ceiling and a peer's bound all count. An entity with marks above it at several depths needs each of them. Beneath means the `parent` edges `ctx.link` writes, followed upward with no depth limit. A walk of more than 1 000 entities is refused, never treated as having no mark. **A mark adds a requirement. It does not deny.** K-2 holds: there is no negative grant, and a key nobody holds is still refused because nobody holds it. A mark cannot take away a key from a person who holds the second key as well. A caller who does not hold the second key sees the entity as one they cannot read. The refusal names the missing key (`requires` on the decision), so a screen can say what is missing. It names the marked entity only when that is the entity the caller checked: a mark above it is on an entity the caller is fenced from, and its id would tell them it exists. The message a 403 carries names the key alone. **Moving something off a marked part needs the mark's key, as releasing the mark does.** A move takes the mark away from everything moved, so `ctx.relink` refuses a caller who does not pass every mark on or above `from`, whatever the operation checked; that includes moving a folder above a marked file. A caller who passes them moves as before. Moving something INTO a marked part (`ctx.link`, or `relink`'s `to`) asks nothing more of the kernel: it only adds a requirement, so it can narrow who reads the entity and never widen it, and the operation checks what writing there needs, as for any move. `link` and `relink` are the only ways a `parent` edge changes; module SQL cannot write the tuple table. After either, the invocation judges its fence again at its next check, and until then every mark fences. **Only a caller who holds the marked key on the entity may mark or release it.** A key reserved to a system principal cannot be a mark. Marking writes no event. A mark is a tuple in the scope's own tuple table (`requires:<type>:<id>`, `required-key`, `granted:<key>`). Releasing a mark leaves a tombstone (K-21), so the reason a past check was refused can still be found. No table, column or migration is added. **Every way the kernel reads asks for the second key:** - `ctx.check` with an entity, and so every operation, every peer call and every MCP tool, since all of them run through operations. - `ctx.page` and `ctx.search` leave out the rows on or beneath a mark the caller does not pass. Which marks those are is decided at the invocation's first check. Before it, every mark fences. The totals count the same rows. - `ctx.grantedEntities` answers a caller who holds the key at the scope, while a mark fences them, with `incomplete` (`reason: 'requirement'`) instead of `all`. - `ctx.grant` and `ctx.revoke` re-check the caller on the entity, so a caller fenced from it cannot share it. Granting the marked key on the marked entity is how a person is let in. - Attachments: list, open, upload and the scope-wide attachment search. - `readScopeTimeline` and `readScopeHistory` leave out the events about entities on or beneath a mark the caller does not pass. `readTimeline` and `readHistory` take one entity, which the caller checks first. - Live reads: a subscriber is sent no frame about a row beneath a mark they do not pass, on the plain feed and on the checked and vouched ones. A system principal and a platform override are not fenced, as they are not refused by a check. **An entity with no mark above it behaves exactly as before**, and so does a scope with no mark: one indexed lookup tells the evaluator there is none, and it asks nothing more. ## What does not change - A module's own `ctx.sql` is raw. A module that checks a key at the scope and then reads rows with its own SQL reads what it selects, mark or no mark, as it does today with entity grants. The module checks the entity, or reads through `ctx.page` and `ctx.search`. - A capability link is judged through its minter's check, so a link reaches no further than its minter does. - What an event's payload carries is the module's. The scope-wide walks leave out an event by the entity it is about. An event about an open entity whose payload copies fields of a marked one still shows, so a module does not put a marked entity's data in another entity's event. - A consumer runs as a system principal, which no mark fences. A consumer that projects a marked entity's rows into a module table of its own makes them as readable as that table is. The module keys that table to the marked entity and reads it through a check, or leaves the rows out. - `ctx.grantedEntities` answers `incomplete` for every entity type the caller is fenced for once any mark fences them, including a type never beneath a mark. That is safe, and the module then checks each row. Narrowing it to the types a mark can be above can come later. - In a scope with marks, each check with an entity walks its ancestors (up to 1 000), not cached between checks of one invocation. That is cheap for a folder tree; a large scope is measured first. | **An added requirement, not a deny.** A negative grant would need an order of precedence between an allow and a deny, which K-2 deliberately does not have. An added requirement only asks for one more allow, judged by the same rules, so nothing in the algebra changes and every existing proof still means what it meant. It is also what the issue asks for: a part of a scope that needs a key beyond the one that opens the rest. **Stored as a tuple, not in a table of its own.** The tuple table is already where both adapters look for everything a check rests on, already has tombstones and the spine's drift gate, and is read by the same reader the evaluator is given. A new table would have needed DDL in both adapters and a migration in every scope. **Fenced in the readers, not only at the check.** `ctx.page`, `ctx.search` and the scope-wide walks run after one scope-wide check, so a check alone would have left every list open. The fence is a SQL predicate over the same `parent` edges, computed once per invocation, so a list is still one query. Without it, the attachment search handed a caller holding the key at the scope a file beneath a mark; the shared suite found that before this was built. |
-| K-86 | 2026-12-24 | **[awaiting ratification]** **A container-placed job declares how many of its passes may run at once in one scope**: `maxConcurrent` on its placement in `substrat.jobs`, an integer from 1 to 50. A job that declares none gets five. A release from before the field reads as five. **The count is the scope's own.** A pass counts the job's other runs in its scope that hold a begun lease running past the store's now. It counts after its pass began (BEGIN) and before its container starts. With the count at the cap, the pass waits as a door's "not now" waits (#1834): no attempt, no error on the run, due again after a minute. A pass whose container died stops counting when its lease ends, so a slot is never held by nothing. Two drives beginning passes together can both wait. Neither can start a container the cap has no room for, because the second to count sees the first, whose BEGIN came before either count. **Every drive seats the job keys of the modules its scope runs**, before any pass runs, with the statement a provision seats them with (`seatScopeTuple`). A missing key is created, a revoked one stays revoked, and a module switched off on the scope gets none. It seats only what the running code declares, which is what the scope's next reconcile would seat. ## What does not change - The provision and the reconcile still seat the job keys. The drive's seat only closes the window before them. - A pass's authority is still its job's keys over the whole scope (#3823 item 2 is not this). - A job run's lease, takeover, attempts and terminal record are as before. | A 500-episode import started 500 runs, and each held a container for up to an hour. The RFC (`rfc/container-passes.md` §4) asked for a cap per (tenant, app) and left open which object counts it. A count in the scope needs no new object, table or column, and it cannot leak: a slot is a lease, and every lease ends. A tenant with one install of an app, the case that asked, is capped exactly. A tenant with several scopes of one app gets the cap in each of them. A count across scopes needs an object that every one of them asks, and a slot that one of them can lose. That stays RFC open question 1. The seat closes a window in which work ran twice. An install that gained a job, or a job a key, on a promote held none of its keys until its reconcile landed. On the pure host that was never, short of a re-provision. A pass in that window had its file writes refused, which was charged as an attempt, and its retry ran the pass's work again. |
+| K-86 | 2026-12-24 | **[awaiting ratification]** **A container-placed job declares how many of its passes may run at once in one scope**: `maxConcurrent` on its placement in `substrat.jobs`, an integer from 1 to 50. A job that declares none gets five. A release from before the field reads as five. **The count is the scope's own.** A pass counts the job's other runs in its scope that hold a begun lease running past the store's now. It counts after its pass began (BEGIN) and before its container starts. With the count at the cap, the pass waits as a door's "not now" waits (#1834): no attempt, no error on the run, parked until a slot is free (below). A pass whose container died stops counting when its lease ends, so a slot is never held by nothing. Two drives beginning passes together can both wait. Neither can start a container the cap has no room for, because the second to count sees the first, whose BEGIN came before either count. **Every drive seats the job keys of the modules its scope runs**, before any pass runs, with the statement a provision seats them with (`seatScopeTuple`). A missing key is created, a revoked one stays revoked, and a module switched off on the scope gets none. It seats only what the running code declares, which is what the scope's next reconcile would seat. **The wait is ordered, costs nothing, and ends by the pass that frees the slot** (built since, #3823 item 1). A pass at the cap leaves its run in its job's queue: `queued_at` on the row (a nullable column, empty on every run already there) says it waits, and its `next_attempt_at` is an hour out (`JOB_RUN_PARK_MS`), so no drive meets it and nothing is written for it while it waits (it was written a minute ahead on every look before). The order is the runs' ids, which both adapters mint in order: a pass is admitted only when the passes running and the older runs still to start, due or waiting, leave it a slot. Every write that ends a container pass (a commit, a failure, an exhausted run, a pass killed at its deadline) makes due, in the same transaction, the oldest waiting runs that fit the slots free then, one for each, counting those already due, so two ends that meet start no more than the cap, and a cap a promote lowered lets the passes running finish. A pass whose container died ends no write, and its slot is found by the scope's one look before each drive (a count, and a write only when a slot is free and a run waits). The hour is the bound: a run always comes due by itself, so code that does not know the queue (an app rolled back), a job a promote removed or took its container from, and a host with no launcher meet it as any run that comes due, and run it or end it with today's words. A run that cannot be driven holds nobody up: the count takes runs that are running, unleased and due or waiting, and every run of one job is placed, declared and switched on or off alike. A scope object that predates the slot (or an older supervisor in front of it) is asked how many run, as before, and parks nothing. A job that declares nothing is capped and ordered the same way, at five. ## What does not change - The provision and the reconcile still seat the job keys. The drive's seat only closes the window before them. - A pass's authority is still its job's keys over the whole scope (#3823 item 2 is not this). - A job run's lease, takeover, attempts and terminal record are as before. | A 500-episode import started 500 runs, and each held a container for up to an hour. The RFC (`rfc/container-passes.md` §4) asked for a cap per (tenant, app) and left open which object counts it. A count in the scope needs no new object, table or column, and it cannot leak: a slot is a lease, and every lease ends. A tenant with one install of an app, the case that asked, is capped exactly. A tenant with several scopes of one app gets the cap in each of them. A count across scopes needs an object that every one of them asks, and a slot that one of them can lose. That stays RFC open question 1. The seat closes a window in which work ran twice. An install that gained a job, or a job a key, on a promote held none of its keys until its reconcile landed. On the pure host that was never, short of a re-provision. A pass in that window had its file writes refused, which was charged as an attempt, and its retry ran the pass's work again. |

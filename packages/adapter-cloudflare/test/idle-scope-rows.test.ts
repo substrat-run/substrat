@@ -155,6 +155,13 @@ async function measure(n: number): Promise<Record<Pass, PassRows>> {
   out['sweeper visit'] = take(rows);
   await controlPlanePass(s);
   out['control plane pass'] = take(rows);
+  // #37: the erasure log and the last-erasure mark are written through `storage.kv`, which the count above does
+  // not see, so they are read back: no pass erased anybody, so none wrote either.
+  const erasureKeys = await runInDurableObject(scopeDo(s), (_i, state) => [
+    ...[...state.storage.kv.list({ prefix: 'erasure-log:' })].map(([k]) => k),
+    ...(state.storage.kv.get('last-erasure-at') === undefined ? [] : ['last-erasure-at']),
+  ]);
+  expect(erasureKeys, 'keys an idle pass wrote to the erasure log or the last-erasure mark (_cf_KV)').toEqual([]);
   return out;
 }
 

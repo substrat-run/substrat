@@ -9,6 +9,13 @@ import type { ScopeId, TenantId } from '@substrat-run/contracts';
  */
 export const CROSS_VERTICAL_KICK_WINDOW_MS = 5_000;
 
+/**
+ * The longest a failed pass's ask waits before it is tried again. A pass that throws keeps what it
+ * was asked for, and each failure in a row doubles the window before the next one, up to this, so a
+ * producer whose pass keeps failing costs one pass per this long rather than one per window.
+ */
+export const KICK_FAILED_PASS_MAX_MS = 15 * 60_000;
+
 /** What one kick did: started a pass, joined the one running, or left it for the window's end. */
 export type KickOutcome = 'ran' | 'coalesced' | 'deferred';
 
@@ -77,7 +84,10 @@ export interface KickCoalescerConfig<Env> {
    * bring back the early ones; what they name joins it (D-90 §5), so no later pass loses a name.
    */
   later?: { waitsMs: readonly number[]; of(wants: KickWants): readonly string[] | null };
-  /** A pass that threw. Never rethrown: a lost kick costs latency, and the sweep is the backstop. */
+  /**
+   * A pass that threw. Never rethrown, and the ask is not lost: it is stored again, and tried at the end
+   * of a window that doubles with each failure in a row (up to {@link KICK_FAILED_PASS_MAX_MS}).
+   */
   onError?(err: unknown, env: Env): void;
 }
 
@@ -99,6 +109,11 @@ interface KickState {
   wants?: string[] | null;
   /** K-74: the pass this object runs by itself (`later`): when, what it asks for, and how many in a row before it. */
   later?: { at: number; wants: readonly string[]; returns: number };
+  /**
+   * How many passes in a row threw. Absent after a pass that ran through, so a healthy producer stores
+   * nothing more than it did; each one doubles the window before the next pass (`windowAfter`).
+   */
+  failures?: number;
 }
 
 /** Fold one kick's ask into what the next pass is asked for. Everything absorbs any list. */
@@ -138,6 +153,9 @@ export function defineKickCoalescerDO<Env>(
   config: KickCoalescerConfig<Env>,
 ): new (ctx: DurableObjectState, env: Env) => DurableObject<Env> & KickCoalescerDo {
   const windowMs = config.windowMs ?? CROSS_VERTICAL_KICK_WINDOW_MS;
+  /** The window after a pass: `windowMs`, doubled for each pass in a row that threw, up to the cap, never below `windowMs`. */
+  const windowAfter = (failures = 0): number =>
+    failures === 0 ? windowMs : Math.max(windowMs, Math.min(Math.max(windowMs, 1_000) * 2 ** failures, KICK_FAILED_PASS_MAX_MS));
   return class KickCoalescerDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running. */
     #running: Promise<void> | null = null;
@@ -151,9 +169,9 @@ export function defineKickCoalescerDO<Env>(
         return 'coalesced';
       }
       const now = Date.now();
-      if (config.passesFromAlarm || now - state.lastStartedAt < windowMs) {
+      if (config.passesFromAlarm || now - state.lastStartedAt < windowAfter(state.failures)) {
         await this.ctx.storage.put('state', { ...state, dirty: true });
-        await this.#armFor(state.lastStartedAt);
+        await this.#armFor(state.lastStartedAt, state.failures);
         return 'deferred';
       }
       await this.#pass(state);
@@ -171,8 +189,8 @@ export function defineKickCoalescerDO<Env>(
       const state = await this.ctx.storage.get<KickState>('state');
       if (!state || this.#running) return;
       // The window holds even against an early alarm: re-arm for its end rather than act.
-      if (Date.now() - state.lastStartedAt < windowMs) {
-        await this.#armFor(state.lastStartedAt);
+      if (Date.now() - state.lastStartedAt < windowAfter(state.failures)) {
+        await this.#armFor(state.lastStartedAt, state.failures);
         return;
       }
       if (state.dirty) {
@@ -206,7 +224,9 @@ export function defineKickCoalescerDO<Env>(
         // D-90 (§5): its time stays, and what this pass names joins what it asks for.
         later = { ...held, wants: namesUnion(held.wants, left) };
       }
-      await this.ctx.storage.put<KickState>('state', { ...state, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
+      const { failures: failedBefore = 0, ...unfailed } = state;
+      await this.ctx.storage.put<KickState>('state', { ...unfailed, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
+      let failures = 0;
       this.#running = (async () => {
         try {
           const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0, this.ctx.storage);
@@ -230,6 +250,15 @@ export function defineKickCoalescerDO<Env>(
             if (now) await this.ctx.storage.put('state', { ...now, wants: wantsUnion(now, more === true ? null : (more as readonly string[])), dirty: true });
           }
         } catch (err) {
+          // The pass's ask is not lost, a hook that throws included: dirty again with what it was asked for (beside what kicks asked
+          // meanwhile), so the alarm at the end of a longer window tries it again. What a stored return
+          // (`later`) already comes back for is left to it, as before.
+          const kept = wants === null ? null : [...wants].filter((w) => !left?.includes(w));
+          if (kept === null || kept.length > 0) {
+            failures = failedBefore + 1;
+            const now = await this.ctx.storage.get<KickState>('state');
+            if (now) await this.ctx.storage.put('state', { ...now, wants: wantsUnion(now, kept), dirty: true, failures });
+          }
           config.onError?.(err, this.env);
         }
       })();
@@ -239,13 +268,13 @@ export function defineKickCoalescerDO<Env>(
         this.#running = null;
         // Always, at this window's end: the alarm runs the trailing pass if a kick arrived since
         // this one started, and clears this object's storage if none did.
-        await this.#armFor(startedAt);
+        await this.#armFor(startedAt, failures);
       }
     }
 
-    /** Arm the trailing pass for the end of the window that started at `startedAt`. */
-    async #armFor(startedAt: number): Promise<void> {
-      const at = startedAt + windowMs;
+    /** Arm the trailing pass for the end of the window that started at `startedAt`, after `failures` in a row. */
+    async #armFor(startedAt: number, failures?: number): Promise<void> {
+      const at = startedAt + windowAfter(failures);
       const existing = await this.ctx.storage.getAlarm();
       if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
     }

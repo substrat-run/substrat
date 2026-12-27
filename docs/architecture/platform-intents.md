@@ -177,6 +177,17 @@ has landed in the directory, which is where it is read, so the scope's copy goes
 (`pruneSweepReports`), at most 500 rows each time the scope files a new one. A pending report, a failed
 one and every other kind stay.
 
+**A report is filed for a schedule's idle run once a window, not once a run.** A schedule run that went
+ok, emitted no event and asked the platform for nothing is held back by the scope that files the
+report: while the last row it filed for that schedule is younger than the window, the run writes nothing.
+The window is an hour (`SWEEP_IDLE_HOLD_MS`, less one pass) when the report says its sweeper pulses a
+scope whose pass ran only such runs (`idlePulse`), so the scope's liveness is the pulse and not a filed
+row, and ten minutes (`SWEEP_IDLE_HOLD_LEGACY_MS`) otherwise. A failed run, a run that did something, a
+first run and a new version are filed at once. The customer dashboard's schedule panel reads the newest
+row, so a schedule that stopped while its sweeper keeps running is shown overdue after its cadence plus
+about an hour (`overdueGraceMinutes`), not its cadence plus fifteen minutes; a stopped sweeper is silent
+after 32 minutes, as before.
+
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.
 
@@ -313,8 +324,13 @@ Five additions to the general mechanism, each usable by later kinds:
   refusal as an attempt. After that it is dead-lettered and `last_error` says the quota was still spent.
   One call per pass asks the quota again. At most `EMAIL_QUOTA_WAIT_ROOM` mails of a scope wait (8, a
   quarter of its pending cap), oldest first, so the app's other requests keep their places. Mail past
-  that, mail with `clearOnSettle` (a link or a code, whose validity the request does not name) and mail
-  from a tenant's own address keep the ten attempts.
+  that, mail with `clearOnSettle` (a link or a code) that names no `expiresAt`, and mail from a tenant's own
+  address keep the ten attempts. A mail with `expiresAt` (#5488, at most 48 hours ahead, judged by
+  `requestEmail`) waits for the quota as any mail does, and is refused (`email.refused`) once that time has
+  passed, whatever kept it, so a link or code is never sent late. The time is read when the row is picked up and again right before the
+  send. The link or code stays in the waiting request until the mail is sent or the time passes, and a settle
+  clears it either way. The platform must be on this version before an app sets the field: an older one refuses
+  the whole mail as invalid, for good.
 - **A part of the quota is kept for sign-in mail (#4374).** With `PLATFORM_MAIL_DAILY_QUOTA` set on the
   control plane, one object (`MailQuotaDO`) counts what it sends as the platform over the last 24 hours,
   and an app's mail stops at `APP_MAIL_SHARE` (80%) of the number. An app's mail is then refused with the

@@ -1,5 +1,17 @@
 # @substrat-run/app-client
 
+## 0.3.2
+
+### Patch Changes
+
+- fbced3b: A signal socket the scope closed with `poll` after it had opened is tried once more on the next poll tick, at a random point within 15 s of it, so a page is live again soon after a short outage and pages do not all reopen together.
+
+## 0.3.1
+
+### Patch Changes
+
+- e0e7f2a: An upload completes only into the folder it was started for, checked at completion: a `complete` proof may carry the folder (`directory`, `name`) the app derives now, and the platform refuses with `source_upload_folder_changed`, before the storage is asked and with the session left open, unless it is the folder the upload was started for. A key the binding's root no longer holds is refused the same way. No folder named behaves as before.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -38,6 +38,13 @@ const tablesOrNone = (host: CloudflareScopeHost, sid: ScopeId) =>
  * `/internal/restore`, `/internal/snapshot` and `/internal/delete-scope` routes call
  * (vertical-host), and turns a throw into the `ControlPlaneError` the HTTP hop would.
  */
+
+/** #37: an erasure that cannot finish is owed: `202`, its row's reason the status the try met. */
+const expectOwed = async (res: Response, status: RegExp): Promise<void> => {
+  expect(res.status, await res.clone().text()).toBe(202);
+  expect(((await res.json()) as { owed: { reason: string } }).owed.reason).toMatch(status);
+};
+
 describe('a preview keeps its data across pushes, on real Durable Object namespaces (#1710)', () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
@@ -651,7 +658,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         if (ref === refOf.get(version.v1) && sid === p.scopeId) throw new Error('old script unavailable');
       };
       const path = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBeGreaterThanOrEqual(500);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^5\d\d: /);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       delete hooks.redact;
       const eligible = (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId }))
@@ -663,7 +670,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const reached: string[] = [];
       hooks.redact = async (ref) => { reached.push(ref); };
       // A move in flight answers retry-later before any script is asked to redact.
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^412: /);
       expect(reached).toEqual([]);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       expect(await dir.admin.settleScopeScriptCopy(staff, t, p.scopeId, refOf.get(version.v1)!,
@@ -687,7 +694,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const shredded = await api.request(`/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`, {
         method: 'POST', headers: auth,
       });
-      expect(shredded.status).toBe(412);
+      await expectOwed(shredded, /^412: /);
       held.release();
       expect((await moving).status).toBe(200);
       expect((await served(p.hostname)).ref).toBe(refOf.get(version.v2));
@@ -714,7 +721,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         const response = await api.request(`/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`, {
           method: 'POST', headers: auth,
         });
-        expect(response.status).toBeGreaterThanOrEqual(400);
+        await expectOwed(response, /^[45]\d\d: /);
         expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }]))
           .toEqual(['private']);
       } finally {
@@ -779,14 +786,16 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'pending', v2: 'pending' });
       const shred = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       const reap = '/verticals/carry-vert/previews/crash-before-restore';
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(shred, { method: 'POST', headers: auth }), /^412: /);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(412);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       expect((await sweepAfterLease()).failed).toBe(0);
       // The source is the route; this move's restore never reached the destination, and a move
       // that is only slow could still deliver it, so that script stays named.
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'done', v2: 'retained' });
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(200);
+      // #37: the way back after a copy move is the scheduled pass, landing the erasure owed above.
+      const due = (await dir.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
+      expect(await api.retryOwedErasures({ actor: staff, due })).toEqual({ erased: 1, settled: 0, owed: 0 });
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual([null]);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(200);
       expect(await dir.admin.getScopeRecord(staff, t, p.scopeId)).toBeUndefined();
@@ -805,7 +814,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'pending', v2: 'pending' });
       const shred = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       const reap = '/verticals/carry-vert/previews/crash-before-bind';
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(shred, { method: 'POST', headers: auth }), /^412: /);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(412);
       expect((await sweepAfterLease()).failed).toBe(0);
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'done', v2: 'done' });
@@ -898,7 +907,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const path = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       // The concurrent bind may tombstone the old script before redaction reaches it.
       // That refusal must leave the key intact so a fresh inventory can be retried.
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(409);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^409: /);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       delete hooks.redact;
       expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(200);

@@ -1297,7 +1297,7 @@ describe('every door that reaps a preview fork runs its issuer step (#1704)', ()
     const out = await created({ tag: 'pr-7', versionId: versions[1] });
     expect((await app.request(`/tenants/${tenant}/scopes/${out.scopeId}/archive`, { method: 'POST', headers: asStaff })).status).toBe(200);
     for (const h of await host.admin.listHostnames(staff, { scopeId: out.scopeId })) await host.admin.unbindHostname(staff, h.hostname);
-    const res = await app.request(`/tenants/${tenant}/scopes/${out.scopeId}/reap`, { method: 'POST', headers: asStaff });
+    const res = await app.request(`/tenants/${tenant}/scopes/${out.scopeId}/reap`, { method: 'POST', headers: asStaff, body: '{"backup": false}' });
     expect(res.status).toBe(200);
     expect(issuers.registered(issuerScope, out.scopeId)).toEqual([]);
     expect(issuers.tagged(issuerScope, out.scopeId)).toEqual([]);

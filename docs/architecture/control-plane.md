@@ -325,6 +325,7 @@ reap's admin-log entry (`after.backupRef`, `null` when none was taken — "nobod
 this up" is a fact the witness states, not one an operator infers). The ordering is the
 whole guarantee: a store that throws aborts the reap with the scope intact, answered as a
 `502` that says so rather than a bare 500.
+A reap takes the copy unless the body says `backup: false`; on a plane with no backup store it is refused (`501`), and `backup: false` is what reaps there. An archive that asks for its copy first refuses in its own words: it was not archived and still serves.
 
 Three decisions worth not re-litigating:
 
@@ -381,6 +382,30 @@ Three decisions worth not re-litigating:
   the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
   still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+- **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
+  scope's family (its unreaped children and itself), each member's status, archive time and archived-from
+  status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. The whole
+  answer is sent back as `plan` (a plan whose digest is not its contents is refused `400`). The archive
+  checks it before its copy and again before the transition, and answers the plan it left; the reap checks
+  it before anything and again once every copy is whole. A moved plan refuses `409 plan_changed` with
+  nothing done, naming in words what joined, went or changed state and which names were bound or released
+  (`changes`), and carrying the current plan. The reap admits a plan that only shrank — members reaped and
+  names released since, nothing added and nothing left in another state — because it then removes less
+  than was confirmed. With `plan` and `releaseNames: true` the reap releases the plan's names itself, after
+  that second check, so a copy that fails leaves every name bound (`backup: false` with it is refused). It
+  releases only the confirmed plan's names, each judged just before its own unbind: a name bound after the
+  second check is refused there (`plan_changed`, naming it) and stays bound, and nothing is wiped. Every
+  stop after the release says what state it left: a release that stopped part-way (`names_not_released`)
+  leaves the scope archived, its copy kept, nothing wiped and some names possibly gone; a wipe that fails
+  after the names went (`wipe_unfinished`) leaves the scope archived, its names released and its copy kept,
+  with members reaped before the failure gone from the family. In both, the same request run again finishes
+  it, taking the copy again. The console sends the plan from every retirement it offers (Reap, and the single
+  and bulk retire); a fork's delete has no plan on the plane, so the console reads the plan again just
+  before it and refuses a moved one. A request without `plan` is as before; making it required is a
+  separate decision. Not covered: a change to the family or a state after the second check, and a name bound after its
+  member's names are all released and before the wipe (no lock spans the directory, the storage and the
+  routing), a fork's change between the console's read and its delete, and a status left and
+  returned to without an archive, which the record does not count. A fork's delete takes no copy, as before.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
@@ -403,7 +428,10 @@ the default — keeps a living app's copies for good, the same opt-in posture as
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
-window allows removal on the next sweep. A null field means that window is unset. A null
+backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
+least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
+takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
+one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure) moves the epoch, and a copy without the field, or from before an erasure, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep

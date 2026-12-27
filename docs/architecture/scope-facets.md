@@ -88,9 +88,14 @@ the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
-from the tenant argument of `invoke`, which the platform resolved before the call. It pins it only
-when the facet's receipt (the tenant the scope was provisioned for, returned with the reply) names
-the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
+from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
+platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
+final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
+load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
+facet; and the tenant the sweeper's
+roster holds, on its pass's schedule read (`dueScheduleGate`), so a scope moved before a move pinned is
+pinned by its next pass. It pins it only when the facet's receipt (the tenant the scope was provisioned
+for, returned with the reply) names the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
 tenant's place (`unbound-<object id>`), which shares with no other scope. A pinned tenant never
 moves, whatever the facet claims later.
 
@@ -104,16 +109,64 @@ A facet's write and the alarm that must follow it live in two databases, the fac
 supervisor's, so they cannot commit together. The supervisor arms first:
 
 1. Count the call in flight.
-2. Arm the alarm for no later than `now + prearmMs` (30 s by default), and `sync()` it to disk.
+2. Arm the alarm for no later than `now + prearmMs` (30 s by default), and `sync()` it to disk. An
+   alarm already due by then is left as it is: the calls behind the first in that window write no
+   alarm. They still wait for `sync()`, which writes nothing: the alarm they found may be one this
+   object set and has not made durable yet.
 3. Call the facet.
-4. When no call is in flight any more, move the alarm to what the facets' replies asked for, or
-   delete it. While another call is still in flight, the alarm may only move earlier.
+4. Move the alarm earlier if the facet's reply asked for an earlier wake. Only the alarm's own run
+   moves it later or deletes it, once it has run the work due, and only when no call is in flight.
+   Two exceptions, each only when no other call is in the facet and no wake is wanted. A call that
+   finds no scope (the facet answers no tenant: never provisioned, or reaped, whose deletion clears
+   the tenant it held) committed nothing a wake is owed for, so it takes back the alarm it wrote
+   itself, and never one it found standing: that one costs a single wake that finds nothing and arms
+   nothing. A completed deletion (`destroyStorage` returned) leaves nothing to wake, so it drops
+   whatever alarm stands; a deletion that fails drops nothing.
 
 A reset at any point after step 2 leaves an armed alarm. A call that fails, or that never replied,
-leaves the pre-arm standing (`want = now + prearmMs`). The alarm handler re-arms before it forwards,
-so an alarm that dies halfway is run again. The cost of the order is an early alarm that finds
-nothing due, never a lost one. The suite resets the object with a call in flight and checks that the
-alarm is still armed and reaches the facet when it runs.
+leaves the pre-arm standing (`want = now + prearmMs`). The cost of the order is an early alarm that
+finds nothing due, never a lost one. The suite resets the object with a call in flight and checks
+that the alarm is still armed and reaches the facet when it runs.
+
+A call that commits nothing skips steps 1, 2 and 4 (`SUPERVISED_READS`: the admission, the lifecycle,
+the door states and the other reads a sweeper's visit makes). Such a call is sent unarmed only to a
+warm facet, one that has answered a call since it started. A facet that has just started answers an
+unarmed call `cold` and runs nothing, and the supervisor arms and sends it again, so a new release's
+migrations run under a pre-arm. What the start itself writes before it can answer is unprotected and
+needs no wake: the spine's tables and columns, made if missing, and a capture no move holds, dropped.
+That is schema, never due work: a load's settle, a schedule made due and a cleared copy mark are all
+written inside a call. Older facet code, which never says it
+is warm, is armed for every call. `scope-facets/alarm-writes.test.ts` holds each listed read to
+leaving the facet's storage unchanged, and a committing visit plus the wake its pre-arm sets to
+writing, per table, no more rows in the facet than the same visit writes in the object form (the wake
+behind it writes none).
+
+The alarm handler's first run arms nothing: if the object resets inside it, the runtime runs it
+again. A retry (`isRetry`) arms before it forwards, as every run did before. The alarm set inside a
+retry survives that retry's own reset, and the runtime runs it as a new alarm whose retries start
+over, so a scope that resets inside its alarm again and again is never left to the runtime's cap of
+six retries. The suite resets the object inside its alarm eight times in a row and checks that it
+still wakes by itself.
+
+A call in flight is covered by the alarm that stood when it began. Should that alarm run before the
+call settles, its settle finds no alarm with a call in flight and arms one `prearmMs` out, so a reset
+before the call's own settle still wakes what the call committed. The suite runs the alarm mid-call,
+resets the object and checks that the facet is woken with no sweeper's visit. An idle pass never
+meets the case, and writes no alarm for it.
+
+A pre-arm that stays would otherwise read as the scope's alarm to a pass judging a lost one (K-69):
+the supervisor keeps, in memory, the pre-arm it last wrote and the alarm it found then, folds in
+the wakes that pre-arm covers, and hands that to the facet as `alarmAt` while the alarm is still
+that pre-arm. A reset forgets it, which can hide a lost alarm until the next visit and never
+reports one that is not lost.
+
+A sweeper's visit of 11 to 14 calls writes the alarm at most twice: its first call that may commit
+arms it, and the wake that follows settles it. A visit of reads alone writes it never. The price is
+that wake, up to `prearmMs` after the first call that may commit, which may find nothing due.
+
+The scope's other users share the one alarm by the same rule: the earliest due wins, and nobody
+moves it later but the alarm's own run, after it has done its work. Facet code never sets the alarm;
+it asks for a time through its reply (`wakeAt`).
 
 ## 4. Live reads through the supervisor
 
@@ -232,11 +285,28 @@ holds only where the environment can push one, and only where it is chosen: in T
 may build a supervised release for a pilot app with the default left off (owner decision 2026-12-21). A project from `npm create substrat` declares
 nothing, since it may be pushed to a plane without the switch.
 
-**Moving an existing scope (RFC §6.6, K-69), switched off.** A scope of an app whose script registers
-executors (connector events) is not moved into a facet yet. A facet hands its executor retries and first
-attempts to no alarm: the supervisor forwards neither `SUBSTRAT_EXECUTOR_FIRST_DUE` nor a drain from its
-alarm, so the pass keeps making them, and the sweeper's net can never leave such a scope (scheduler.md §3.3).
-That holds until a facet's alarm takes them as the object form's does. In an app that runs both classes the
+**Moving an existing scope (RFC §6.6, K-69), switched off.** A facet's executor retries, first attempts and
+freshness checks run from its supervisor's alarm, as the object form's run from its own: the supervisor
+forwards `SUBSTRAT_EXECUTOR_FIRST_DUE` with its other switches, and the facet's alarm asks the sweeper the
+supervisor reaches to run them (`ScopeAlarmWork`), which says what it took, so the sweeper's net can leave
+a facet scope as it leaves an object (scheduler.md §3.3). A facet takes any of it only behind
+`SUBSTRAT_EXECUTOR_FIRST_DUE`: with that off, its retries and checks stay the pass's whatever the cadence
+switch says. Its own store holds it as the object form's does (a copy, a store carried away, a reaped one);
+the served note is the object form's alone, and the sweeper keeps its roster and lifecycle gates. A move carries the alarm's record both ways, a
+first attempt it holds among it, and the side that serves makes it once.
+
+Before any scope moves into a facet in production, two things must hold:
+
+- **The supervisor's alarm writes are bounded.** The supervisor sets its alarm before every call it
+  forwards and settles it after, two alarm writes a call. One idle visit of the sweeper is fourteen calls,
+  so 28 alarm writes beside the facet's own rows (which equal the object form's), about 20 000 a day per
+  idle facet scope without the net and about 2 000 with it, where the object form writes none; every
+  ordinary call pays the same two. The budget in `scope-facets/first-due.test.ts` holds today's figures.
+- **A move pins the supervisor's tenant.** Today only an invocation pins it, and until it is pinned the
+  supervisor refuses the facet's calls to the sweeper, so a scope that is idle when it moves runs no
+  purge, schedule, retry or first attempt until something calls it.
+
+In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
 (`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
@@ -268,15 +338,30 @@ later claim wrote, seal one, or move the route:
    The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
    dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
    back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
-   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
-   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
-   boundary like a load step, the target held to the load from page to page. A text write on the source
-   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   the same scope beside the same bytes. A move that follows its source takes the text rows into the load
+   once its rows are in, before the rounds (`exportAttachmentTextPage`, `takeLoadedAttachmentText`), each
+   row under the rowid the source holds it by and each page a boundary like a load step. The capture logs the
+   text table beside the dumped ones, so each round carries the text written, changed or deleted since its
+   page was read, by rowid (`ScopeDumpChanges.attachmentText`), and the window reads no text at all. A round
+   takes every text row it carries or is refused whole, and the move copies again: one batch reads the log in
+   one turn, ordered by table, with the attachments ahead of the text, so a text row without its attachment at
+   the target is one the copy lost (a load's own text pages skip such a row, rightly). A body that differs
+   after the census but has the same length is caught by nothing, as for ordinary rows. A capture that does not
+   follow serves no text, so its logged text rows are only marked served, and its cut keeps no text body. The
+   first page is taken before the boundary after the rows, so a copy continued from any later one knows it
+   follows the text by its progress. A source that does not say it logs the text (`followed` on its page), a
+   target whose load does not say it takes it (`takesText`), and the frozen load, carry it as before: after the
+   load, in pages read after the final batch (`takeAttachmentTextPage`), the target held to the load from page
+   to page. A text write on the source moves its revision, so one after the read is a write after the batch
+   (5, 6). Until this was built a
    move's load queued a run per attachment, which the check refused, and an attempt that copied again
    loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
    second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
-   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A move
+   that followed the text compares that census at the drained round, beside the counts
+   (`attachmentTextCensus`), since it reads every body's pages, and its window's check leaves it out
+   (`textCensus: false`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
    things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
    delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
@@ -495,8 +580,9 @@ write landed after the final batch …); the source still serves it, whole". The
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
 is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
 
-So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
-last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+So each attempt **holds the scope's calls at the source's door** through its window: a move following rounds
+(below) from its first attempt, from the round that caught up to the seal, and the frozen load from a try's first
+copy again, from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
 `FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
 every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
 never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
@@ -507,8 +593,14 @@ answers "moved" at the door before anything runs. While the hold lasts the copy 
 boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
 way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
 that reaches the source past the door (a caller addressing the object form directly) or after the bound
-still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
-again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes. The first time,
+the attempt copies again; the second time in one try, the move stops at once (`FacetMoveWindowOverrun`, its
+reason `tries`), with both numbers in its detail: how long the last steps took and the bound they outlasted. A
+window that long once will be that long again, so copying again would only hold the calls again for nothing.
+The count is kept in the copy's progress (`overruns`), so a copy paused and continued within the try keeps
+it, and a new try starts at zero. A write the hold did not cover before its bound (one past the door) copies again
+as before and counts no overrun. The source stays whole and serving as before. Shown in local workerd
+(`move-rounds.test.ts`, `move-try-bound.test.ts`, `busy-move.test.ts`). A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
 move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
 (`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
@@ -526,10 +618,13 @@ the load the seal names), or waits once for the run holding the claim to move it
 as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
 the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
 of this, so a call to a moved scope that is not mid-rollback pays nothing for it
-(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
-rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
-or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
-three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). The scope's alarm is not a call, but it writes
+nothing under a hold either (decision (a), `CallDoor.unlessHeld`), on both sides. An alarm that fires while a hold
+stands runs nothing and re-arms for the hold's end at the latest. One already running when a hold begins is waited
+for, as a call inside is, and a hold it outlasts answers that it did not hold. One exception: erasures a load left owing still run under a hold, since the alarm is their only retry. Every move entry on the source runs them first, so they can be owed under a hold only if a load lands mid-move; their writes move the revision and end every capture, so the copy starts again from the scope as erased (`busy-move.test.ts`). Under a rollback's hold the supervisor
+does not forward the facet's alarm, and keeps the facet's due wake for the hold's end. A schedule's sweep reaches the
+scope through the host, so it waits at the door like any call. The fence still refuses a write that lands past them
+(`move-rounds.test.ts`). An erasure or a deletion sent to a
 moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
 workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
 attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
@@ -574,7 +669,12 @@ rows, in stage rowid order; foreign keys are off for the piece alone, since a ch
 its parent's. Then each table's foreign keys are checked, a table a step, and a row naming a parent the
 dump does not hold refuses the load. The last step writes what a whole load writes after its rows: the
 facet's own meta, the copied work settled, the grants re-pointed, the dump's guards and the kernel's state
-triggers. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
+triggers. A load keeps a module's trigger only when it is a guard (#2836), so a move or a rollback refuses a source
+whose module has any other, before its first page: the source's check names each index or trigger a load would leave
+out, with its table (`dropsObjects`), and the operator reads which, where the scope still serves, and what to do. One
+the load leaves out anyway (added since, or a source too old to say) refuses the try at the last step, before the
+seal (`move-module-triggers.test.ts`). A source whose dump the load would refuse whole is refused at the start too
+(`objectsRefused`), so no page of it is staged. The facet records where each step stopped in its own key-value storage (`STAGED_LOAD_KEY`), in
 the step's transaction, so a step asked again after an eviction goes on from there and doubles nothing;
 the wake records only how many steps it has seen (`loading`). From the first step to the last the facet
 serves nothing: every call that reaches its store is refused, and the supervisor sends a caller that
@@ -586,6 +686,48 @@ left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts
 with the facet refusing, evictions after the first step, after a piece and after the last, a part-done load
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
+
+**Rounds of changes into a load in pieces.** A load whose first step asks for
+it (`keepRowids`) inserts each row of a table with a rowid under the rowid it was staged with, which a capture's
+pages and changes name it by in the source. Once its rows are all in and before its last step, such a load takes
+rounds of the capture's later changes (`applyLoadedChanges`), so the copy can follow a source that keeps taking
+writes without staging again. A round is applied exactly, never by a conflict resolution: for each changed row,
+the row held under its rowid and every row equal to it on one of the table's unique keys are deleted (on a partial
+index's key only where the changed row is in that index too, and a key that cannot be matched so refuses the
+round), then the row is inserted under its rowid; a deleted rowid is deleted. During a load the target holds no trigger on
+the loaded tables, and the derived tables are built from the final rows when the load closes. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
+Foreign keys are off while a round goes in, as for a piece, and back on once its transaction has committed (read back, so a store left without them says so); the guards and state triggers come with the last step,
+after every round, and each round sends the foreign key check back to the first table. The rounds form a chain kept
+with the load, in its transaction: each round follows the stage's last batch or the round before it, and starts from
+the revision that one ended at, which a stage keeps as its stager names it. A round asked again changes nothing; a
+round after a missing one, from another revision, on a stage that kept no revision, or before the load's rows are
+all in, is refused. Shown in local workerd
+(`exact-apply.test.ts`): steady writes followed round by round with the loaded rows equal to the source's, rowids
+included; a unique key swapped between two rows that arrive in different rounds; a row outside a partial unique index
+beside an equal row inside it; a rowid another row takes; a table without a rowid replaced whole; a parent changed
+with its cascading children kept; a child naming no parent caught after a round; seeded random writes over every kind
+of unique key; and the chain's refusals.
+
+**The move follows rounds.** A move loads its pages into a load that keeps rowids, then follows the source's
+capture round by round (`follow`, so a round that leaves the capture's log empty keeps it open) and applies each
+round to the load as it comes. The rows are counted once, on both sides, when a round first drains the log, in
+the source's turn that serves that round: a difference at the same revision is a fault of the copy and fails the
+try; a write since is one more round. Only then does the window begin. On a drained round the calls are held,
+and a source still at the revision that round ended at has caught up: the load's last steps, the check (facts
+only, since the counts and the text's census were compared) and the fenced seal follow, under the hold. The
+attachment text came into the load before the rounds, which carried its changes. A source
+written since is one more round under the same hold. The copy's progress carries what a continuing run needs
+(`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
+there, and a copy that starts over counts again. An AUTOINCREMENT table's counter, which no row carries, moves too:
+each round sets the load's to the source's at its revision, a frozen load's last step sets it to the source's after
+the final batch (a rollback's alike), and the check compares the counters wherever both sides say, so ids the source
+used and deleted are never handed out again. The frozen load stays, once per try, for a source that cannot
+be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
+bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
+rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a
+deployed object): the window was about half a second while the attachment text was carried in it, and about a
+sixth of a second once it was not. That says nothing yet about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
+`busy-rollback.test.ts`).
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
 the scope class's, whichever runtime): the object form records each step in its own key-value storage,
@@ -619,6 +761,34 @@ with nothing lost or doubled; a part-done load wiped, erased and deleted; a face
 form never wiped; a lapsed rollback's seal refused after a wipe; a lapsed run's first page landing before or
 after an erasure, either way (into the facet too), with no stage left; and a copy a transient error stopped,
 continued by the next run in its first attempt.
+
+**A time limit on a copy left.** A copy marked by either key that no run will continue (the platform's
+rollback kept it after an error that says nothing about it, or a wipe could not run: the claim was held or the
+facet changed under it) is wiped once it has been left for a window (`facetMoveWake.keptCopyMs`, by default
+`KEPT_COPY_MS`, 15 minutes). The object form keeps a timer for it (`KEPT_COPY_KEY`), started by the call that
+kept the copy and by a wipe that could not run, and arms its alarm for the window's end. Its wake wipes the copy
+through `wipeFacetCopy` or `wipeObjectCopy`, so the decision is the one above, made under the scope's transition
+claim from what serves the scope then: never the side that serves, never a copy the facet is sealed toward (the
+route moves back to it instead), and never while a move, a rollback (one by wakes included: the timer takes no
+claim over), an erasure or a deletion holds the scope. A copy a move registered on the scope, or a rollback by
+wakes, will continue is left to it, and a run that starts again marks its copy afresh and starts the timer over;
+a registered move that cannot run here (its switch off, or no tenant) arms no wake of its own, so its copy is
+timed too, and its paused copy's capture and stage end first, under the claim, as an erasure's do.
+A wipe that cannot run is tried again after the move's growing backoff, each try a line in the log
+(`kept-copy-wipe-later`), and after `KEPT_COPY_MAX_TRIES` it stops and says so (`kept-copy-wipe-stopped`), and the
+copy waits for a move, a rollback, an erasure or a deletion. A mark the wipe answers is not a copy it may wipe keeps
+its timer, said once (`kept-copy-not-wiped`), and counts no try: with no facet class bound the timer arms nothing and
+is asked again at each wake, which takes no claim, so the copy has its limit once the class is bound; with a facet
+sealed toward a load here that is not whole it is stopped, since each ask would take a claim and ask the facet. A
+route moved back clears the mark and the timer. A run that leaves its copy again (the platform's rollback keeping it,
+or a run's own wipe that could not run) starts a stopped timer over; a wake that only finds the mark never does. A copy marked with no timer gets one at the scope's
+own next wake; a scope that sleeps waits until it wakes, and no pass over scopes looks for one. A scope with no
+copy marked pays no alarm and no write for any of this: both marks, and a rollback request (deleted only when
+there), are read in the one read its wake makes for a registered move while this object serves, and the rollback copy's mark in the read the sealed rollback's route
+already made while the facet serves. A rollback copy's mark found while this object serves (the route back clears
+it) is said once in the log (`kept-copy-mark-on-serving-side`) and only the mark goes: this object's rows are the
+scope's. Shown in
+local workerd (`kept-copy.test.ts`).
 
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge
@@ -705,7 +875,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
   named for, and refused when it names another, or when no tenant is pinned yet. Until the
-  platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
+  platform's first call that pins it (§2), a facet's handoff, kick and sweep are refused like any failure
   of theirs: the handoff keeps its retry, and the pass covers the rest.
 
   The broker's environment is pinned the same way, and never taken from the facet. When the control

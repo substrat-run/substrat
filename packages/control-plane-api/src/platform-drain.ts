@@ -166,6 +166,14 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    */
   lifecycle: Pick<ScopeLifecycle, 'scope' | 'tenant'>;
   /**
+   * K-73: the same, read only when the drain needs it. Given, the drain asks it once, when its first page
+   * lists an intent or counts one pending, judges that answer in place of `lifecycle` and hands it to every
+   * handler; a drain that meets no intent never asks it, and is not held. Until it answers, `lifecycle` is
+   * the caller's value, which holds (`drainContextOf` gives a tenant `reaped`), so a reader that never asks
+   * still holds. A failed ask fails the drain, as a failed read before it did.
+   */
+  lifecycleOf?: () => Promise<Pick<ScopeLifecycle, 'scope' | 'tenant'>>;
+  /**
    * #3530 step 6: the directory's `HostAdmin.connectionReach` for a scope that is not an install. Only
    * `own` changes anything: such a scope's intents of a kind `PlatformDrainOptions.ownConnectionKind`
    * names are dispatched, every other kind stays inert. Ignored for an install, which is `all` by its
@@ -921,7 +929,7 @@ export async function drainScopePlatformRequests(
   // #3530 step 6: an install reaches every connection; any other scope its own alone when the
   // directory says it is an environment given connections of its own, else none.
   const reach: ConnectionReach = primary ? 'all' : ctx.reach === 'own' ? 'own' : 'none';
-  const handlerCtx: PlatformDrainContext = { ...ctx, connections: reach };
+  let handlerCtx: PlatformDrainContext = { ...ctx, connections: reach };
   let report: PlatformDrainReport | undefined;
   // #3461: the scope's own wake's last ask, read once per drain and only when an intent needs it.
   let woke: Promise<string | null> | undefined;
@@ -1058,8 +1066,11 @@ export async function drainScopePlatformRequests(
       if (report === undefined) {
         // #1713: a held scope's intents wait. Not settled `pending` either, since a settle counts an
         // attempt and the ceiling would give up on an intent nobody tried. Rows on later pages are
-        // counted from the page's total rather than read.
-        if (lifecycleRefusal(ctx.lifecycle) !== null) {
+        // counted from the page's total rather than read. K-73: a lifecycle read on demand is read here,
+        // only for a page with something on it; with nothing listed or pending there is nothing to hold.
+        const empty = listed.length === 0 && page.pending === 0;
+        if (ctx.lifecycleOf && !empty) handlerCtx = { ...handlerCtx, lifecycle: await ctx.lifecycleOf() };
+        if (!(ctx.lifecycleOf && empty) && lifecycleRefusal(handlerCtx.lifecycle) !== null) {
           return withOldest({
             drained: 0, done: 0, failed: 0, pending: untried.length + Math.max(0, page.pending - listed.length), held: true, ...reported,
           });
