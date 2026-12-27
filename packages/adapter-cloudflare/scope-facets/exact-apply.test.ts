@@ -16,7 +16,7 @@ import { principalId, scopeId, tenantId, type ScopeDumpChange, type ScopeDumpPag
 import { ulid, type LoadMarker } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { unwrapReply, type DoReply } from '../src/do-reply.js';
-import type { FacetMoveSide } from '../src/scope-facet-move.js';
+import { SUPERSEDED_TRANSITION_REFUSAL, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
@@ -27,7 +27,7 @@ for (const m of MODULES) host.registerModule(m);
 
 type Round = { seq: number; fromRevision: string | null; toRevision: string | null };
 type Target = FacetMoveSide & {
-  applyLoadedChanges(stageId: string, round: Round, tables: ScopeDumpChange[]): Promise<DoReply<{ applied: boolean }>>;
+  applyLoadedChanges(stageId: string, round: Round, tables: ScopeDumpChange[], opts?: { transitionFence?: number }): Promise<DoReply<{ applied: boolean }>>;
 };
 const source = (s: ScopeId) => e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as FacetMoveSide;
 const target = (s: ScopeId) => e.SCOPE.get(e.SCOPE.idFromName(s)) as unknown as Target;
@@ -67,9 +67,10 @@ async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][
  * parent table and a child table whose rows are deleted with their parent; `fuzz` adds `fx_fuzz`, a table with a
  * unique key of every kind. `objectTarget` loads into an object form of its own instead of the facet, so a test
  * can read its store. `generated` adds `fx_gen`, whose `g` is generated from `n`, with the unique index and rows given.
+ * `transitionFence`: the move token the load's steps are sent under.
  */
 async function loadedForRounds(
-  opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true; objectTarget?: true; generated?: { index: string; rows: string } } = {},
+  opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true; objectTarget?: true; generated?: { index: string; rows: string }; transitionFence?: number } = {},
 ) {
   const t: TenantId = tenantId.parse(ulid());
   const s: ScopeId = scopeId.parse(ulid());
@@ -132,7 +133,10 @@ async function loadedForRounds(
     revision = page.revision;
     cursor = page.next;
   } while (cursor !== null);
-  const loadOpts = { sourceScopeId: s, exact: true, markCopy: false, provisionedFor: t, expect: expect_, keepRowids: true };
+  const loadOpts = {
+    sourceScopeId: s, exact: true, markCopy: false, provisionedFor: t, expect: expect_, keepRowids: true,
+    ...(opts.transitionFence !== undefined ? { transitionFence: opts.transitionFence } : {}),
+  };
   // The first step opens the load, the second puts every row in (one piece holds them all).
   let roundsRefused: string | undefined;
   for (let step = 0; step < (opts.steps ?? 2); step++) {
@@ -143,7 +147,7 @@ async function loadedForRounds(
   let batch = 1;
   const pageOpts = opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
   return {
-    t, s, from, to, stageId, objectTarget,
+    t, s, from, to, stageId, objectTarget, copyId,
     /** Why the load takes no rounds, as its steps said. */
     roundsRefused: () => roundsRefused,
     /** The capture's next batch, applied as the next round; whether the capture is drained. */
@@ -249,6 +253,23 @@ it('takes a round asked again as applied already, and refuses one after a missin
   await expect(
     load.to.applyLoadedChanges(load.stageId, { seq: after.seq, fromRevision: after.revision, toRevision: after.revision }, []).then(unwrapReply),
   ).rejects.toThrow('the staged load is not here any more');
+});
+
+it('refuses a round sent under an older move token than its load, and changes nothing', async () => {
+  // The load's steps went in under token 5, as a newer claim continuing the same stage sends them; a round from the
+  // claim before it (token 4) is superseded.
+  const load = await loadedForRounds({ transitionFence: 5 });
+  await write(load.s, "UPDATE fx_keys SET v = 7 WHERE id = 'a'", "INSERT INTO fx_keys (id, k, v) VALUES ('d', 'kd', 4)");
+  const before = await contentOf(load.to);
+  const changes = unwrapReply(await load.from.exportDumpChanges(load.copyId, 1, {}));
+  const { seq, revision } = load.chain();
+  const round = { seq, fromRevision: revision, toRevision: changes.revision };
+  const refused = await load.to.applyLoadedChanges(load.stageId, round, changes.tables, { transitionFence: 4 }).then(unwrapReply).catch((e: unknown) => e);
+  expect(String((refused as Error).message)).toContain(SUPERSEDED_TRANSITION_REFUSAL);
+  expect(await contentOf(load.to)).toEqual(before);
+  // The same round under the load's own token goes in: the token alone refused it.
+  expect(unwrapReply(await load.to.applyLoadedChanges(load.stageId, round, changes.tables, { transitionFence: 5 }))).toEqual({ applied: true });
+  expect(await contentOf(load.to)).not.toEqual(before);
 });
 
 it('deletes the row the target holds under a rowid that another row takes in the source', async () => {
