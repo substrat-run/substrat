@@ -255,8 +255,8 @@ export function ownExpiryNote(scope: { kind: string; forkedFrom: string | null; 
   if (scope.expiresAt === null || (scope.forkedFrom === null && scope.kind !== 'preview')) return '';
   const when = sayMoment(scope.expiresAt);
   return Date.parse(scope.expiresAt) <= Date.now()
-    ? `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}, which has passed: the sweep erases it whatever the window says, with no copy taken first.`
-    : `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}: it is erased then, even if the window below is longer or unset, with no copy taken first.`;
+    ? `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}, which has passed: the sweep erases it whatever the archive window says, with no copy taken first; the copies it already has are given an end 30 days on.`
+    : `This ${scope.forkedFrom === null ? 'preview' : 'fork'} has its own expiry, ${when}: it is erased then, even if the archive window is longer or unset, with no copy taken first; the copies it already has are given an end 30 days on.`;
 }
 
 /**
