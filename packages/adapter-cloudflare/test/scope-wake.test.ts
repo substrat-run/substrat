@@ -103,6 +103,11 @@ describe('the wake decision (scope-wake.ts)', () => {
     expect(keepRegisteredMeanwhile(read, next, read)).toBe(next);
   });
 
+  it('a look already due is the alarm\'s: a commit before a late alarm leaves it where it was', () => {
+    const late = { ...ids, due: { events: NOW - 1_000, intents: NOW - 1_000 }, retries: {}, intentsMark: 'A' };
+    expect(wakeAfterCommit(late, ids, { newestIntent: 'A', undrainedEvents: true }, NOW)).toBeNull();
+  });
+
   it('asks again on the back-off when a kick does not land', async () => {
     const armed = wakeAfterCommit(null, ids, { newestIntent: null, undrainedEvents: true }, NOW)!;
     const then = NOW + SCOPE_WAKE_EVENTS_DELAY_MS;
@@ -122,6 +127,8 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   const kicks: { secret: string | null; body: WakeKick }[] = [];
   let answer: WakeAnswer = { platformRequests: 'scope', events: 'scope' };
   let refuseBrokerAsk = false;
+  /** Something to do while a scope's kick is out, as a commit that arrives meanwhile does. */
+  let duringKick: (() => Promise<void>) | null = null;
   /** One scope's own kicks: on a slow machine an earlier test's scope may wake by its real alarm meanwhile. */
   const kicksOf = (s: ScopeId) => kicks.map((k) => k.body).filter((b) => b.scopeId === s);
   const realFetch = globalThis.fetch;
@@ -158,6 +165,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as WakeKick;
       kicks.push({ secret: headers.get(PLATFORM_SECRET_HEADER), body });
+      if (duringKick) await duringKick();
       if (refuseBrokerAsk && body.broker) throw new Error('connection refused');
       return Response.json({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: answer });
     });
@@ -168,6 +176,7 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
   beforeEach(() => {
     kicks.length = 0;
     refuseBrokerAsk = false;
+    duringKick = null;
     answer = { platformRequests: 'scope', events: 'scope' };
   });
 
@@ -292,37 +301,38 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(failure?.[1]).toHaveProperty('due');
   });
 
-  it.each(['intents', 'events'] as const)('K-69: a %s look stored in the past with no alarm behind it is asked again by the next commit', async (phase) => {
+  it.each(['intents', 'events'] as const)('K-69: a %s look stored in the past with no alarm behind it is run by the next call: it arms the alarm and the scope asks', async (phase) => {
     const s = scopeId.parse(ulid());
     await provision(s);
     const stub = await host.getScope(owner, t, s);
     // What a failed wake left: the look due an hour ago, and the alarm that was to run it gone.
-    await runInDurableObject(stubOf(s), async (_i, state) => {
-      await state.storage.put(SCOPE_WAKE_KEY, { tenantId: t, scopeId: s, due: { [phase]: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState);
-      await state.storage.deleteAlarm();
-    });
-    // A commit that leaves only this phase's work.
-    if (phase === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
-    else await stub.invoke('test/emit-event', { subject: ulid() });
-    const armed = await wakeOf(s);
-    expect(armed.wake!.due[phase]).toBeGreaterThan(Date.now());
-    expect(armed.alarm).not.toBeNull();
-  });
-
-  it('K-69: nothing but a commit or an alarm arms a scope stuck in the past: a read, and the object loading again, leave it as it was', async () => {
-    const s = scopeId.parse(ulid());
-    await provision(s);
-    const stub = await host.getScope(owner, t, s);
-    const stuck = { tenantId: t, scopeId: s, due: { events: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState;
+    const stuck = { tenantId: t, scopeId: s, due: { [phase]: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState;
     await runInDurableObject(stubOf(s), async (_i, state) => {
       await state.storage.put(SCOPE_WAKE_KEY, stuck);
       await state.storage.deleteAlarm();
     });
-    // A read commits nothing, and a fresh load of the object (its constructor) arms nothing of the wake's.
-    await stub.invoke('platform/read-requests');
-    await runInDurableObject(stubOf(s), (_i, state) => state.abort('reload to see what the constructor arms')).catch(() => undefined);
-    await (await host.getScope(owner, t, s)).invoke('platform/read-requests');
-    expect(await wakeOf(s)).toEqual({ wake: stuck, alarm: null });
+    if (phase === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    else await stub.invoke('test/emit-event', { subject: ulid() });
+    // The next call arms the alarm for the look that is due, and the alarm asks: no look is stored, nothing waits for the pass.
+    await vi.waitFor(() => expect(kicksOf(s)).toHaveLength(1), { timeout: 5_000 });
+  });
+
+  it('K-69: a commit while the alarm\'s own kick is out stores no second look for what the kick asked', async () => {
+    answer = { platformRequests: 'pass', events: 'pass' };
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('test/emit-event', { subject: ulid() });
+    duringKick = async () => {
+      duringKick = null;
+      await (await host.getScope(owner, t, s)).invoke('test/emit-event', { subject: ulid() });
+    };
+    await fireWake(s, ['events']);
+    // The answer gave the events to the pass, which holds them off the wake for an hour: no look at +5 min,
+    // and so no second kick on every busy cycle.
+    const after = await wakeOf(s);
+    expect(after.wake!.due.events).toBeUndefined();
+    expect(kicksOf(s)).toHaveLength(1);
   });
 
   it('K-69: a healthy wake writes what it wrote before: the wake key once and nothing else', async () => {

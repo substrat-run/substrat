@@ -8195,7 +8195,15 @@ function scopeClass(
       if (!this.wakeKick()) return;
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
-        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), Date.now());
+        const now = Date.now();
+        // A look stored in the past with no alarm behind it was asked for and never ran (a wake that threw
+        // before it armed the next). The commit arms the alarm for it and writes nothing: the look is the
+        // wake's own, and while the alarm runs (it holds that very look) or is set, it is no stuck one.
+        const stored = wakeDueAt(prior);
+        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && (await this.ctx.storage.getAlarm()) === null) {
+          await this.armAlarmBy(now);
+        }
+        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
         if (!next) return;
         await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
         const at = wakeDueAt(next);
@@ -8528,8 +8536,10 @@ function scopeClass(
         // step of its back-off is stored and armed, as a failed round stores it.
         if (held?.due !== undefined) {
           try {
-            const next = handoffAfterFailure(held, undefined, Date.now());
-            await this.ctx.storage.put(DELIVERY_HANDOFF_KEY, next);
+            // Read again: the round may have been acknowledged, and a mark never moves back (`keepHandoff`).
+            const fresh = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? held;
+            const next = handoffAfterFailure(fresh, undefined, Date.now());
+            await this.keepHandoff(next);
             await this.armRecovery(next.due!);
           } catch (again) {
             console.error('substrat: the handoff retry could not be kept', again);

@@ -68,6 +68,21 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(logged('delivery handoff retry failed')?.[1]).toMatchObject({ tenantId: t, scopeId: s });
   });
 
+  it('A3: a handoff that was acknowledged before it threw keeps the mark it advanced', async () => {
+    const { t, s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    await runInDurableObject(stub, (instance, state) => {
+      (instance as unknown as Record<string, unknown>)['handOffCommitted'] = async () => {
+        // The round the broker acknowledged: its mark is stored (`keepHandoff`), and then something throws.
+        await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, marks: { intent: 'B' }, retries: 2, due: Date.now() - 1 } satisfies HandoffState);
+        throw new Error('the broker answered after the round was kept');
+      };
+    });
+    await runAlarm(stub, (state) => state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, marks: { intent: 'A' }, retries: 2, due: Date.now() - 1 } satisfies HandoffState));
+    const kept = await runInDurableObject(stub, (_i, state) => state.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY));
+    expect(kept?.marks).toEqual({ intent: 'B' });
+    expect(kept?.retries).toBe(3);
+  });
+
   it('A4: the alarm prune, when it cannot judge, is asked again within the day', async () => {
     const { s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
     await failing(stub, 'alarmPruneSubscribers');
