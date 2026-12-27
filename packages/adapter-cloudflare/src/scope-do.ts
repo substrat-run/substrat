@@ -86,6 +86,7 @@ import {
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
+  dumpObjectsPlan,
   isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
@@ -538,6 +539,8 @@ import {
   facetMoveTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
+  type FacetMoveDroppedObject,
+  UNKNOWN_DROPPED_OBJECT,
   type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
@@ -15935,7 +15938,7 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
         const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
@@ -15960,8 +15963,28 @@ function scopeClass(
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
           attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          ...(opts.objects ? this.objectsALoadDrops(defs) : {}),
         };
       });
+    }
+
+    /**
+     * The module's own indexes and triggers a load of this store's dump would leave out (#2836, `dumpObjectsPlan`:
+     * a load keeps a trigger only when it is a guard), each with its table. A move or a rollback refuses a store
+     * that has any before it copies, since the copy would serve without them. A schema the load would refuse whole
+     * is said too (`objectsRefused`, the plan's own words), so the move refuses it before it copies as well.
+     */
+    private objectsALoadDrops(defs: { name: string; sql: string }[]): { dropsObjects: FacetMoveDroppedObject[]; objectsRefused?: string } {
+      const objects = this.dumpObjects();
+      const tables = defs.map(({ name, sql }) => ({ name, ddl: sql, ...objects(name) }));
+      let skipped: readonly string[];
+      try {
+        skipped = dumpObjectsPlan(tables).skipped;
+      } catch (err) {
+        return { dropsObjects: [], objectsRefused: err instanceof Error ? err.message : String(err) };
+      }
+      const named = new Map(tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, { type: o.type, name: o.name, table: t.name }] as const)));
+      return { dropsObjects: skipped.map((name) => named.get(name) ?? { type: UNKNOWN_DROPPED_OBJECT, name, table: '' }) };
     }
 
     /**

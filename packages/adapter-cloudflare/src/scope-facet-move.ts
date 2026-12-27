@@ -769,6 +769,14 @@ export interface FacetMoveCheck {
    * same. Absent from a side too old to say: not compared then.
    */
   attachmentText?: AttachmentTextCensus;
+  /**
+   * The module's own indexes and triggers a load of this store would leave out (#2836: a load keeps a trigger only
+   * when it is a guard), when asked (`objects`). A move or a rollback refuses a source with any, before its first page.
+   * Absent from a side too old to say: the load's own answer (`moduleObjects.skipped`) is judged instead, before the seal.
+   */
+  dropsObjects?: FacetMoveDroppedObject[];
+  /** Asked with `objects`: why a load would refuse this store's dump whole (`dumpObjectsPlan`'s words). Absent: it would not. */
+  objectsRefused?: string;
 }
 
 /**
@@ -832,7 +840,7 @@ export interface FacetMoveSide {
       carriesAttachmentText?: boolean;
       pieceRows?: number;
     },
-  ): Promise<CheckedLoadAnswer & { done?: true }>;
+  ): Promise<CheckedLoadAnswer & { done?: true; moduleObjects?: { carried: number | 'not carried'; skipped: string[] } }>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
     scopeId: ScopeId,
@@ -843,7 +851,8 @@ export interface FacetMoveSide {
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
-  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** `objects`: say what a load of this store would leave out (`dropsObjects`), asked once an attempt, before its first page. */
+  moveCheck(opts?: { objects?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
   fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
@@ -886,6 +895,53 @@ class CopyBehind extends Error {}
 export const SEALED_SOURCE_CAPTURE_REFUSAL = 'this scope was sealed (carried or moved away) and serves nothing; no capture is read from it';
 
 const isSealedRefusal = (err: unknown): boolean => err instanceof Error && err.message.includes(SEALED_SOURCE_CAPTURE_REFUSAL);
+
+/** The `type` of a left-out object neither side could name: the refusal gives both kinds' reasons. */
+export const UNKNOWN_DROPPED_OBJECT = 'index or trigger';
+
+/** An index or trigger of a module table that a load leaves out, with its table (`FacetMoveCheck.dropsObjects`). */
+export interface FacetMoveDroppedObject {
+  type: string;
+  name: string;
+  table: string;
+}
+
+/**
+ * Why a move or a rollback (`toClass`: where the copy was going) refused a source whose copy would leave out a
+ * module's own index or trigger, in words for the operator: which, on which table, where the scope still serves,
+ * and what to do. `copied` says whether any of the copy had been loaded (it is never sealed or routed).
+ */
+export function droppedObjectsRefusal(dropped: readonly FacetMoveDroppedObject[], toClass: ScopeClass, copied = false): string {
+  const what = dropped.map((o) => (o.table ? `the ${o.type} ${o.name} on table ${o.table}` : `the ${o.type} ${o.name}`)).join(', ');
+  const verb = toClass === 'object' ? 'rollback' : 'move';
+  const serves = toClass === 'object' ? 'its facet' : 'its own object';
+  // A kind no side could name (`UNKNOWN_DROPPED_OBJECT`) gets both reasons and both fixes.
+  const triggers = dropped.some((o) => o.type !== 'index');
+  const others = dropped.some((o) => o.type !== 'trigger');
+  // Why each kind is left out, and what the module changes so it is not: a trigger is kept only as a
+  // guard; an index (or a kind the copy does not know) only under a plain name, with no unquoted text
+  // outside ASCII, since that is all the copy reads back as written.
+  const why = [
+    ...(triggers ? ["a copy keeps a module's trigger only when it is a guard (it refuses a change and writes nothing)"] : []),
+    ...(others ? ["a copy keeps a module's index only under a plain name, with no unquoted text outside ASCII"] : []),
+  ].join(', and ');
+  const fix = [
+    ...(triggers ? ["make the trigger a guard, or do its writes in the module's operations"] : []),
+    ...(others ? ['give the index a plain name and quote any text outside ASCII'] : []),
+  ].join(', and ');
+  return (
+    `the ${verb} would leave out ${what}: ${why}, so the copy would serve without it. ` +
+    `${copied ? 'Nothing was sealed or routed' : 'Nothing was copied'}, and the scope still serves from ${serves}, whole. ` +
+    `${fix[0]!.toUpperCase()}${fix.slice(1)}, then ask again; or leave the scope where it is`
+  );
+}
+
+/** Why a move or a rollback refused a source whose dump its load would refuse whole (`objectsRefused`), before any page. */
+export function unloadableObjectsRefusal(why: string, toClass: ScopeClass): string {
+  const verb = toClass === 'object' ? 'rollback' : 'move';
+  const serves = toClass === 'object' ? 'its facet' : 'its own object';
+  return `the ${verb} would copy a dump its load refuses (${why}) Nothing was copied, and the scope still serves from ${serves}, whole`;
+}
 
 /** A move that did not finish. The source still serves the scope, whole. */
 export class FacetMoveError extends Error {
@@ -1114,13 +1170,18 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       try {
         if (input.beforeAttempt) await input.beforeAttempt();
         // A source this move already sealed (a retry after the answer was lost): nothing to copy again.
-        const sourceNow = unwrapReply(await from.moveCheck());
+        const sourceNow = unwrapReply(await from.moveCheck({ objects: true }));
         if (sourceNow.carriedAwayTo === sealedTo) {
           return { attempt, pages: 0, batches: 0, check: unwrapReply(await to.moveCheck()), alreadySealed: true };
         }
         if (sourceNow.carriedAwayTo !== null) {
           throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
         }
+        // #2836: a load keeps a module's trigger only when it is a guard, so a copy of a source with any other would
+        // serve without it. Refused before the first page, so nothing is copied.
+        if (sourceNow.dropsObjects && sourceNow.dropsObjects.length > 0) throw new FacetMoveError(droppedObjectsRefusal(sourceNow.dropsObjects, toClass));
+        // A dump the load would refuse whole is refused here too, before it is staged page by page.
+        if (sourceNow.objectsRefused !== undefined) throw new FacetMoveError(unloadableObjectsRefusal(sourceNow.objectsRefused, toClass));
         await releaseKept(from);
         // The scope's type and parent are store-local, so no load carries them: fixed on the target
         // first, while it is empty (a fresh facet). A target that already holds another is refused.
@@ -1273,6 +1334,16 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               if (out.refused !== false) {
                 const message = 'message' in out ? `: ${out.message}` : '';
                 throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
+              }
+              // A trigger added since the source was read (a migration in between), or a source too old to say: the
+              // load names what it left out, and the copy is never sealed with it missing.
+              if (out.done && out.moduleObjects && out.moduleObjects.skipped.length > 0) {
+                // The source read again for each object's table, where it says (a trigger added since the first read).
+                const now = await from.moveCheck({ objects: true }).then(unwrapReply, () => null);
+                const known = new Map([...(sourceNow.dropsObjects ?? []), ...(now?.dropsObjects ?? [])].map((o) => [o.name, o]));
+                throw new FacetMoveError(
+                  droppedObjectsRefusal(out.moduleObjects.skipped.map((name) => known.get(name) ?? { type: UNKNOWN_DROPPED_OBJECT, name, table: '' }), toClass, true),
+                );
               }
               if (out.done) {
                 loaded = true;
