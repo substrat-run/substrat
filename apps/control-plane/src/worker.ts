@@ -5943,14 +5943,15 @@ async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>,
     console.log(JSON.stringify({ event: 'tenant-owed-erasures', tenantId: tenant, ...owed }));
   }
   const [erasure] = (await admin.dueOwedErasures?.(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant)) ?? [];
-  const next = [door?.nextAt, erasure?.nextAt].filter((t): t is string => t !== undefined).map((t) => Date.parse(t)).filter(Number.isFinite);
-  if (next.length === 0) return 'done';
-  const earliest = Math.min(...next);
-  // A row that was due when the run began and is due still, with neither batch full, was not moved by its try: a claim
+  // A ledger whose earliest row left is one this run took as due, at the same next_at, was not moved by its try: a claim
   // or a read that threw, which each row's own try catches and counts as owed. Answering its time would wake the item
-  // again within a second, for as long as that fails; `retry` puts the item on its back-off instead.
-  const full = doors.length >= DEPENDENT_ERASURE_PASS_MAX || due.length >= DEPENDENT_ERASURE_PASS_MAX;
-  return earliest <= Date.parse(now) && !full ? 'retry' : { at: earliest };
+  // again within a second, for as long as that fails; `retry` puts the item on its back-off instead. A batch that moved
+  // its rows leaves a row the run did not take, so more due goes on at once.
+  const took = (taken: readonly { subjectId: string; scopeId: string; nextAt?: string }[], left: { subjectId: string; scopeId: string; nextAt?: string } | undefined) =>
+    left !== undefined && taken.some((d) => d.subjectId === left.subjectId && d.scopeId === left.scopeId && d.nextAt === left.nextAt);
+  if (took(doors, door) || took(due, erasure)) return 'retry';
+  const next = [door?.nextAt, erasure?.nextAt].filter((t): t is string => t !== undefined).map((t) => Date.parse(t)).filter(Number.isFinite);
+  return next.length > 0 ? { at: Math.min(...next) } : 'done';
 }
 
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */

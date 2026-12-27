@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { DEPENDENT_ERASURE_RETRY_MS, nextDependentErasureAt, ulid } from '@substrat-run/kernel';
+import { DEPENDENT_ERASURE_PASS_MAX, DEPENDENT_ERASURE_RETRY_MS, nextDependentErasureAt, ulid } from '@substrat-run/kernel';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 
 /**
@@ -210,6 +210,21 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
       const left = [...(await doorsOf(t)), ...(await host().admin.owedErasures!(actor, t)).erasures].filter((r) => r.subjectId === subject);
       expect(left.every((r) => Date.parse(r.nextAt) > Date.now()), method).toBe(true);
     }
+    // A full batch whose every claim throws: more rows are due than one run takes, and still the item backs off, since
+    // the earliest left is a row it took and could not move. (A batch that moves its rows goes on at once.)
+    const crowd = tenantId.parse(ulid());
+    await runInDurableObject(directory(), (_i, state) => {
+      const past = new Date(Date.now() - 60_000).toISOString();
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO _substrat_dependent_erasures (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at)
+         SELECT ?, 'crowd-' || i, ?, 'notes', 1, ?, 'away', ? FROM n`,
+        DEPENDENT_ERASURE_PASS_MAX + 1, crowd, scopeId.parse(ulid()), past, past,
+      );
+    });
+    const before = Date.now();
+    await fire(crowd, { CONTROL_PLANE: throwing('claimDependentErasure') });
+    expect(((await itemOf(crowd)).row?.nextAt ?? 0) - before).toBeGreaterThanOrEqual(55_000);
   });
 
   it('is armed by the pass for a door row it meets, which the pass still tries once; an idle tenant gets no item, and an empty run writes only its reads', async () => {
