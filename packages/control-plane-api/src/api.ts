@@ -463,7 +463,7 @@ import { readConnectionShares, shareConnectionScope, unshareConnectionScope } fr
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
-import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
@@ -2600,6 +2600,39 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 /** Whether any row in these dumped tables says the scope they are of holds state, its modules' own included. */
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
+
+/**
+ * The newest copy of `scope` taken since it was archived (and by `until`) that holds its data: the
+ * whole of it, as a scope archived takes no more writes. Nothing ever ran in a scope with no version,
+ * so an empty copy is the whole of that one. A copy that did not finish is listed by no store.
+ */
+export async function wholeCopySinceArchive(
+  store: Pick<ScopeBackupStore, 'list' | 'get'>,
+  tenantId: TenantId,
+  scope: Pick<Scope, 'id' | 'archivedAt' | 'verticalVersionId'>,
+  until?: string,
+  /** An earlier try of a reap marked the scope's stores (or `until` is that mark): its ended copy may be the only one left. */
+  marked = until !== undefined,
+  /**
+   * `SCOPE_BACKUP_RETENTION_DAYS`, when set: the age prune deletes a copy at that age whatever end a reap gave it, so
+   * a copy counts only if it is still there 30 days on (`capturedAt` + the window reaches past `now` + 30 days).
+   */
+  pruneAfterDays?: number,
+): Promise<ScopeBackup | null> {
+  const since = scope.archivedAt;
+  if (!since) return null;
+  const key = { tenantId, scopeId: scope.id };
+  // A copy with an end of its own stands only while it would outlast the end a reap gives (30 days; K-79, K-84).
+  const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts) && (pruneAfterDays === undefined || Date.parse(b.capturedAt) + pruneAfterDays * 86_400_000 >= Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
+  if (!newest || !held) return null;
+  if (scope.verticalVersionId === null) return newest;
+  for (let at = 0; at < held.entries; at++) {
+    if (holdsScopeData((await held.entry(at)).tables)) return newest;
+  }
+  return null;
+}
 
 /** What a copy taken for a reap, or for an archive that asks for it first, says when it refuses. */
 type CopyFor = 'reap' | 'archive';
@@ -6882,7 +6915,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const row = await inspectableConnection(c);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
     const read = inspectorOf(row)?.bindings;
-    if (!read) return refuseStatus(c, 501, `no scope binding registered for provider '${row.provider}'`);
+    // A provider that holds no scope bindings (mail, e-signing) holds none for this connection: an empty
+    // list, which is what it is, rather than a 501 that reads as the platform being down.
+    if (!read) return c.json([]);
     const bindings = await read(c.var.host, row);
     return c.json(await Promise.all(bindings.map(async (binding) => {
       const scope = scopeIdSchema.parse(binding.scopeId);
@@ -6902,7 +6937,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const row = await inspectableConnection(c);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
     const bind = inspectorOf(row)?.bindScope;
-    if (!bind) return refuseStatus(c, 501, `no scope binding registered for provider '${row.provider}'`);
+    if (!bind) {
+      return refuse(c, 'conflict', `provider '${row.provider}' holds no scope bindings: there is nothing to bind`, { reason: NO_SCOPE_BINDINGS_REASON });
+    }
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const target = await c.var.admin.getScopeRecord(c.get('actor'), row.tenantId, scopeId);
     if (!target) return refuse(c, 'not_found', 'unknown scope');
@@ -12462,19 +12499,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
-    const since = scope.archivedAt;
-    if (!store || !since) return null;
-    const key = { tenantId, scopeId: scope.id };
-    const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
-    const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
-    if (!newest || !held) return null;
-    // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
-    if (scope.verticalVersionId === null) return newest;
-    for (let at = 0; at < held.entries; at++) {
-      if (holdsScopeData((await held.entry(at)).tables)) return newest;
-    }
-    return null;
+    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked) : null;
   };
 
   /**

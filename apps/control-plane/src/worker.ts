@@ -306,6 +306,8 @@ import {
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
+  wholeCopySinceArchive,
+  DELETED_SCOPE_BACKUP_TTL_MS,
   type ScopeBackupStore,
   createR2DirectoryBackupStore,
   removeScopeEndingBackups,
@@ -4866,6 +4868,29 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
  */
 const DEPLOYMENT_VALUE_PAGES_MAX = 20;
 /**
+ * One request's read of the scope its body names, as the sweep actor, made at most once however many
+ * steps of the request ask for it: the up-call line's serving script, the admission's check of a
+ * per-deployment value, and the drain prompt's own read of the routed scope. Lazy, so a call refused
+ * before anything asks for the record reads nothing. Each caller handles a failed read as it did.
+ */
+export interface RoutedScopeRead {
+  named(t: TenantId, s: ScopeId): boolean;
+  read(): Promise<Scope | undefined>;
+}
+
+/** `RoutedScopeRead` for the scope `named` names, or `undefined` when it names none. */
+export function routedScopeReadOf(env: Env, named: { tenantId: unknown; scopeId: unknown }): RoutedScopeRead | undefined {
+  const t = tenantId.safeParse(named.tenantId);
+  const s = scopeId.safeParse(named.scopeId);
+  if (!t.success || !s.success) return undefined;
+  let once: Promise<Scope | undefined> | undefined;
+  return {
+    named: (tenant, scope) => tenant === t.data && scope === s.data,
+    read: () => (once ??= hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data)),
+  };
+}
+
+/**
  * Row 11 step 1: how often one isolate reports a held set cut at its page cap. Each version script
  * of a named app holds values since the withdrawal reaches them, and no record is pruned, so the set
  * grows with pushes; past the cap admission reads the named scope's script alone (`platformCallAdmissionFor`),
@@ -4873,7 +4898,7 @@ const DEPLOYMENT_VALUE_PAGES_MAX = 20;
  */
 const HELD_TRUNCATED_REPORT_MS = 10 * 60_000;
 let heldTruncatedReportedAt = -Infinity;
-function deploymentValuesFor(env: Env): DeploymentValues {
+function deploymentValuesFor(env: Env, routed?: RoutedScopeRead): DeploymentValues {
   return {
     held: async () => {
       const admin = hostFor(env).admin;
@@ -4914,7 +4939,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       const s = scopeId.safeParse(named.scopeId);
       if (!t.success || !s.success) return undefined;
       const admin = hostFor(env).admin;
-      const scope = await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+      const scope = routed?.named(t.data, s.data) ? await routed.read() : await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
       if (!scope || scope.status !== 'active' || !scope.vertical) return undefined;
       const ref = scope.servingRef
         ?? (scope.verticalVersionId ? (await admin.getVersion(SWEEP_ACTOR, scope.verticalVersionId, scope.vertical))?.deploymentRef : undefined);
@@ -4933,8 +4958,10 @@ async function upCallRefusal(
   options: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
   route: RelayRoute,
+  /** The request's one read of the named scope's record, where the route reads it too (`RoutedScopeRead`). */
+  routed?: RoutedScopeRead,
 ): Promise<Response | undefined> {
-  const values = deploymentValuesFor(c.env);
+  const values = deploymentValuesFor(c.env, routed);
   const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
   if ('refusal' in admission) return admission.refusal;
   const line = writeUpCallLine(c.req.raw, route, admission, named, values);
@@ -5340,6 +5367,8 @@ function retainedReapDepsFor(
     ...(resolveVersion ? { resolveVersion } : {}),
     sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env),
     ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
+    // The age prune deletes a copy at this age whatever end a reap gave it, so the retention check counts one only if it outlasts the reap's 30 days.
+    ...(retentionWindowDays(env.SCOPE_BACKUP_RETENTION_DAYS) === undefined ? {} : { scopeBackupDays: retentionWindowDays(env.SCOPE_BACKUP_RETENTION_DAYS)! }),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
   };
@@ -5953,7 +5982,21 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       const due = retentionReapDueAt(record, days);
       if (due === null || days === undefined) return 'done';
       if (!isRetentionReapDue(record, days, nowMs)) return { at: Date.parse(due) };
-      await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
+      try {
+        await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
+      } catch (e) {
+        if (!(e instanceof RetentionNeedsCopy)) throw e;
+        // Staff see it as one failure class, and it is asked again tomorrow, held there against the pass handing it
+        // over again: no copy is taken here, so a scope waiting for one costs a listing and one record a day.
+        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: { no_store: 'no-store', backup_window: 'backup-window', no_copy: 'no-copy' }[e.reason], tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch((err) => console.error('retention: the failure record for a scope waiting for a copy could not be written', { tenantId: t, scopeId: s, err }));
+        // Once per unbroken wait: on the eighth ask (seven held answers in a row for want of a copy, counted by the due-work row's `heldRuns`, which failed retries do not move), a record of
+        // its own kind, which the staff digest mails beside the daily one, so the wait reaches somebody who reads the mail and not only
+        // whoever opens the Ops failures view. A fresh handoff that ends the hold starts the count again.
+        if (row.heldReason === 'no-copy' && row.heldRuns === RETENTION_WAITING_AFTER_ASKS) {
+          await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-waiting', stage: 'seven-days', tenantId: t, scopeId: s, code: 'internal', message: `scope ${s} has been refused ${row.heldRuns} days running for want of a copy: ${e.message}` }).catch((err) => console.error('retention: the seven-day record for a scope waiting for a copy could not be written', { tenantId: t, scopeId: s, err }));
+        }
+        return { at: nowMs + 24 * 3_600_000, held: 'no-copy' };
+      }
     }
     return 'done';
   },
@@ -6009,6 +6052,56 @@ export async function reapExpiredSnapshot(
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
 
+/** The held answers in a row after which a waiting scope files its one extra record (`scope.retention-waiting`). */
+const RETENTION_WAITING_AFTER_ASKS = 7;
+
+/**
+ * A scope past its retention that no whole copy taken since its archive holds, or that this platform has no store
+ * to hold one in: left archived, with its data. A window is not an approval to skip the copy; a person's reap
+ * with `backup: false` is.
+ */
+export class RetentionNeedsCopy extends Error {
+  constructor(readonly scopeId: ScopeId, readonly reason: 'no_copy' | 'no_store' | 'backup_window' = 'no_copy', backupDays?: number) {
+    super(
+      reason === 'no_store'
+        ? `scope ${scopeId} is past its retention but this platform has no backup store to hold a copy, so it was NOT reaped; bind one, or reap it by hand with backup=false`
+        : reason === 'backup_window'
+          ? `scope ${scopeId} is past its retention but copies are kept ${backupDays} days (SCOPE_BACKUP_RETENTION_DAYS) and ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} are needed, so no copy can outlast the reap: it was NOT reaped and will not be by the window until that setting is ${Math.round(DELETED_SCOPE_BACKUP_TTL_MS / 86_400_000)} or more, or unset; or reap it by hand with backup=false`
+          : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`,
+    );
+    this.name = 'RetentionNeedsCopy';
+  }
+}
+
+/**
+ * A retention reap wipes only what a whole copy holds, taken since the archive, for an archived app and each archived
+ * app under it. It takes none itself: a pass that took one for every archived scope, every time, would be the cost this
+ * refusal avoids, and a copy that failed or is still running is listed by no store, so it is not a copy. A platform with
+ * no store refuses too: a window is not the approval a skipped copy needs. A fork or preview is not an app's data, and a
+ * tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
+ */
+async function requireRetentionCopies(
+  deps: { host: Pick<ScopeHost, 'admin'>; backups?: Pick<ScopeBackupStore, 'list' | 'get'>; scopeBackupDays?: number },
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  opts: { whileTenantDeleting?: boolean },
+): Promise<void> {
+  if (opts.whileTenantDeleting) return;
+  for (const child of await unreapedChildrenOf(deps.host.admin, SWEEP_ACTOR, tenantId, scopeId)) {
+    await requireRetentionCopies(deps, tenantId, child.id, opts);
+  }
+  const rec = await deps.host.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
+  if (rec?.status !== 'archived' || !isPrimaryScope(rec)) return;
+  if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
+  // A scope an earlier try of this reap marked had its copies ended before that try began: its copy may be the only one.
+  // A reap that wiped a scope with no stores to mark, ended its copies and failed leaves it unmarked with only ended copies: the
+  // retention check refuses it daily, recorded for staff, until they finish it by hand (a person's reap goes on, as the route's does).
+  const marked = (await deps.host.admin.scopeStoresFencedAt(SWEEP_ACTOR, tenantId, scopeId)) !== null;
+  // An age prune at `SCOPE_BACKUP_RETENTION_DAYS` deletes a copy whatever end the reap gave it: under the reap's 30 days no copy can count.
+  if (deps.scopeBackupDays !== undefined && deps.scopeBackupDays * 86_400_000 < DELETED_SCOPE_BACKUP_TTL_MS - 60_000) throw new RetentionNeedsCopy(scopeId, 'backup_window', deps.scopeBackupDays);
+  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked, deps.scopeBackupDays))) throw new RetentionNeedsCopy(scopeId);
+}
+
 /**
  * The sweep's reap of a scope past its retention (control-plane.md §4.4), which the tenant reap
  * composes (§4.8): every refusal that can be decided up front, as `reapExpiredSnapshot` takes them, the
@@ -6031,15 +6124,18 @@ export async function reapRetainedScope(
     removeManagedSignIn?: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) => Promise<unknown>;
     /** D-94: where a scope's studio workspace is deleted (`reapedWorkspaceOf`). A throw leaves the scope to the next pass. */
     sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'scopeWorkspace'>;
-    /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
-    backups?: Pick<ScopeBackupStore, 'endAll'>;
+    /**
+     * Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none.
+     * Present, a retention reap wipes a scope only on a whole copy taken since its archive (`RetentionNeedsCopy`).
+     */
+    backups?: Pick<ScopeBackupStore, 'endAll' | 'list' | 'get'>;
     /** Removes a custom domain's Cloudflare object with its row. A throw keeps the row, and the next pass retries. */
     provisioner?: Pick<CustomHostnameProvisioner, 'remove'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
   /** The tenant sweep's reap: the mark holds the tenant to `deleting`, so an un-delete that got in first stops it (D-71). */
-  opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string } = {},
+  opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string; copiesChecked?: boolean } = {},
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
@@ -6047,8 +6143,10 @@ export async function reapRetainedScope(
   // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
   // the pass records it.
+  // The copies come first, for the whole family: an app is never half gone while its parent waits for a copy.
+  if (!opts.copiesChecked) await requireRetentionCopies(deps, tenantId, scopeId, opts);
   for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
-    await reapRetainedScope(deps, tenantId, child.id, opts);
+    await reapRetainedScope(deps, tenantId, child.id, { ...opts, copiesChecked: true });
   }
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
@@ -6231,6 +6329,8 @@ export async function intentScopesOf(
   t: TenantId,
   routed: ScopeId,
   named: unknown,
+  /** The request's read of the routed scope, taken for it in place of a read of its own. */
+  routedRead?: RoutedScopeRead,
 ): Promise<{ scopeId: ScopeId; rec: Scope | undefined }[]> {
   const admin = hostFor(env).admin;
   const parsed = scopeId.safeParse(named);
@@ -6238,7 +6338,7 @@ export async function intentScopesOf(
   // A read that fails leaves its scope's intents to the sweep; said, so a kick that drained
   // nothing is not read as a scope with nothing pending.
   const read = (s: ScopeId) =>
-    admin.getScopeRecord(SWEEP_ACTOR, t, s).catch((err: unknown) => {
+    (routedRead?.named(t, s) ? routedRead.read() : admin.getScopeRecord(SWEEP_ACTOR, t, s)).catch((err: unknown) => {
       console.warn('router kick: a scope record could not be read; the sweep is the backstop', {
         scopeId: s,
         err: err instanceof Error ? err.message : String(err),
@@ -6403,7 +6503,7 @@ function issuerMailBrokerFor(env: IssuerMailBrokerEnv): { app: string; service: 
  * platform credential, and `ScopePrompts` behind a binding that names the app. `known` is the scope's
  * directory record when the door already read it, which spares the reads below.
  */
-export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): Promise<Response> {
+export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, routedRead?: RoutedScopeRead): Promise<Response> {
   const body = raw as {
     tenantId?: unknown;
     scopeId?: unknown;
@@ -6440,12 +6540,12 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     ? null
     : known
       ? [{ scopeId: sids.data, rec: known }]
-      : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId);
+      : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId, routedRead);
   const modeRec =
     known ??
     (intentScopes
       ? intentScopes[0]!.rec
-      : await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
+      : await (routedRead?.named(ids.data, sids.data) ? routedRead.read() : hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data)).catch(() => undefined));
   routedRec = modeRec ?? null;
   // #3639: a named environment's scope is told its environment, only when it can name that
   // environment's broker; one from before is told `off`, as every preview was.
@@ -8935,13 +9035,15 @@ export default {
     // out, and an unnamed route behaves as it always did.
     relayRoute(RELAY_DRAIN_ROUTE, async (c, route) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route);
+      // The up-call line and the drain read the routed scope's record once between them.
+      const routed = routedScopeReadOf(c.env, scopeNamedBy(raw));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route, routed);
       if (unauthorized) return unauthorized;
       if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
         const caller = await relayCallerFor(c, scopeNamedBy(raw), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
       }
-      return drainScopeAnswer(c.env, raw);
+      return drainScopeAnswer(c.env, raw, undefined, routed);
     });
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at
