@@ -78,6 +78,69 @@ describe('the tenant due index (K-69 safety net)', () => {
     await expect(() => index.noteConnection({ ...ref('c-x'), provider: '' }, 1, NOW)).rejects.toThrow(/not a connection due note/);
   });
 
+  it("keeps each scope's oldest pending intent apart from the rest: oldest first, capped and saying so, the newest stamp for a note and a clear alike, a clear removes the row", async () => {
+    const index = freshIndex();
+    const ref = (n: number) => ({ tenantId: 't-scope', scopeId: `s-${n}`, script: 'serve-a|v1' });
+    for (const [n, h] of [3, 1.5, 4, 0.5].entries()) await index.noteScope(ref(n), 1, NOW - h * HOUR);
+    // Oldest first, the one under the hour left out; a cap of two stops and says so.
+    expect((await index.overdueScopes({ now: NOW })).scopes.map((s) => s.scopeId)).toEqual(['s-2', 's-0', 's-1']);
+    expect(await index.overdueScopes({ now: NOW, limit: 2 })).toEqual({
+      scopes: [
+        { scopeId: 's-2', tenantId: 't-scope', script: 'serve-a|v1', oldestAt: NOW - 4 * HOUR, stamp: 1 },
+        { scopeId: 's-0', tenantId: 't-scope', script: 'serve-a|v1', oldestAt: NOW - 3 * HOUR, stamp: 1 },
+      ],
+      capped: true,
+    });
+    // A late note loses to a newer stamp; a clear removes the row, and no row is left behind it.
+    expect(await index.noteScope(ref(2), 5, NOW - 2 * HOUR)).toBe('kept');
+    expect(await index.noteScope(ref(2), 4, NOW - 9 * HOUR)).toBe('stale');
+    expect(await index.noteScope(ref(0), 2, null)).toBe('cleared');
+    // A clear sent again, after an answer was lost, finds no row: still cleared.
+    expect(await index.noteScope(ref(0), 3, null)).toBe('cleared');
+    // A late clear loses to a newer note as a late note does: the newer row stays.
+    expect(await index.noteScope(ref(2), 4, null)).toBe('stale');
+    expect(await index.overdueScopes({ now: NOW })).toEqual({
+      scopes: [
+        { scopeId: 's-2', tenantId: 't-scope', script: 'serve-a|v1', oldestAt: NOW - 2 * HOUR, stamp: 5 },
+        { scopeId: 's-1', tenantId: 't-scope', script: 'serve-a|v1', oldestAt: NOW - 1.5 * HOUR, stamp: 1 },
+      ],
+      capped: false,
+    });
+    await expect(() => index.noteScope({ tenantId: '', scopeId: 's-9', script: 'x' }, 1, NOW)).rejects.toThrow('not a scope due note');
+  });
+
+  // The budget: a clear sent under the stamp of the read it was decided from writes nothing where a newer note
+  // holds the row, and removes the row where none does: one row written, as the cursor counts the delete.
+  // Counted per table, by each statement's `rowsWritten`.
+  it('a clear refused under a newer note writes no row; one taken writes one, per table', async () => {
+    const index = freshIndex();
+    const stub = index as unknown as DurableObjectStub;
+    const TALLY = Symbol.for(`substrat.test.scope-due-tally:${ulid()}`);
+    await runInDurableObject(stub, (_i, state) => {
+      const tally: Record<string, number> = {};
+      (globalThis as Record<symbol, unknown>)[TALLY] = tally;
+      const sql = state.storage.sql as unknown as { exec: (q: string, ...b: unknown[]) => { rowsWritten: number } };
+      const exec = sql.exec.bind(sql);
+      sql.exec = (q, ...b) => {
+        const cursor = exec(q, ...b);
+        const table = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/i.exec(q)?.[1];
+        if (table) queueMicrotask(() => { if (cursor.rowsWritten > 0) tally[table] = (tally[table] ?? 0) + cursor.rowsWritten; });
+        return cursor;
+      };
+    });
+    const tallyOf = () => ({ ...((globalThis as Record<symbol, Record<string, number>>)[TALLY]) });
+    const r = { tenantId: 't-budget', scopeId: 's-budget', script: 'serve-a|v1' };
+    await index.noteScope(r, 10, NOW - 3 * HOUR);
+    const noted = tallyOf();
+    // Decided from a read at stamp 5, before the note at 10: refused, nothing written.
+    expect(await index.noteScope(r, 5, null)).toBe('stale');
+    expect(tallyOf()).toEqual(noted);
+    // Decided from a read of that note: the row goes.
+    expect(await index.noteScope(r, 10, null)).toBe('cleared');
+    const after = tallyOf();
+    expect({ scope_due: (after.scope_due ?? 0) - (noted.scope_due ?? 0) }).toEqual({ scope_due: 1 });
+  });
+
   it('keeps the newest note whatever order notes arrive in, and a reset object replaces what it held', async () => {
     const index = freshIndex();
     expect(await index.note('t', 20, NOW - 3 * HOUR)).toBe('kept');

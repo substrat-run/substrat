@@ -268,6 +268,23 @@ describe('who a due-by-event schedule’s alarm asks, and an older sweeper (#354
     expect(after).toEqual({ n: 0 });
   });
 
+  it('counts a declared schedule through a system door as `schedule`, and any other call through one as `system`, with no trigger (#3316)', async () => {
+    const w = await overdue();
+    const object = scopeDo(w.scope).id.toString();
+    const invokes = () =>
+      ((globalThis as unknown as Record<symbol, unknown>)[SCOPE_WORK_POINTS] as { blobs: string[] }[] | undefined ?? [])
+        .filter((p) => p.blobs[2] === object && p.blobs[6] === 'invoke')
+        .map((p) => `${p.blobs[5]}/${p.blobs[7]}`);
+    const before = invokes().length;
+    const system = await host.getSystemScope(DUE_MODULE, tenant, w.scope);
+    // The app's own code acting as the module, as its sweep does: no schedule ran it, so it is no
+    // cadence's cost. A read the module holds no key for, refused, and counted all the same.
+    await expect(() => system.invoke('due/fires', { id: ulid() })).rejects.toMatchObject({ code: 'permission_denied' });
+    // The schedule the module declares, through the same door.
+    await system.invoke('due/fire', {});
+    expect(invokes().slice(before)).toEqual(['system/', 'schedule/cadence']);
+  });
+
   it('a copy arms nothing for a due schedule either', async () => {
     const w = await overdue();
     // On the form, and the sweeper takes the call: a primary scope would arm for the reminder below.

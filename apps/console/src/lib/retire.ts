@@ -14,7 +14,7 @@ export async function retireScope(
   scope: Pick<Scope, 'id' | 'tenantId' | 'forkedFrom'>,
   opts: { archived: boolean; hostnames: readonly string[] },
 ): Promise<void> {
-  if (!scope.forkedFrom && !opts.archived) await plane.archiveScope(scope.tenantId, scope.id);
+  if (!scope.forkedFrom && !opts.archived) await plane.archiveScope(scope.tenantId, scope.id, { backup: true });
   for (const h of opts.hostnames) await plane.unbindHostname(h);
   if (scope.forkedFrom) await plane.deleteScope(scope.tenantId, scope.id);
   else await plane.reapScope(scope.tenantId, scope.id);

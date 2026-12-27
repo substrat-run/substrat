@@ -27,7 +27,7 @@
  * session saved with no new default and a hint printed.
  */
 import { spawnSync } from 'node:child_process';
-import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
+import { bindConnectionScope, printConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask, readHidden } from './prompt.js';
@@ -102,6 +102,7 @@ import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
+import { confirmDeleteData } from './environment-rm.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
@@ -589,9 +590,11 @@ Usage:
                                               an environment (create it first with
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
-                    [--delete-data]           with --delete-data, reap the preview first: the
+                    [--delete-data [--yes]]   with --delete-data, reap the preview first: the
                                               way to remove one serving from its own script,
-                                              which is then deleted too
+                                              which is then deleted too. It says what it will
+                                              delete and asks for the name; --yes (scripts) skips
+                                              the question, never the list
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -1750,7 +1753,7 @@ async function cmdConnection(): Promise<void> {
   const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
-    console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
+    await printConnectionBindings(opts);
     return;
   }
   if (sub === 'unbind') {
@@ -2315,7 +2318,7 @@ async function cmdEnvironment(): Promise<void> {
   const usage =
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
-    '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
+    '       substrat environment rm <name> [--slug <slug>] [--delete-data [--yes]]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
@@ -2513,6 +2516,22 @@ async function cmdEnvironment(): Promise<void> {
     return;
   }
   const deleteData = argv.includes('--delete-data');
+  if (deleteData) {
+    // The data goes with no copy and no way back: the guard lists it and asks, and nothing is sent without it.
+    const guard = await confirmDeleteData(
+      { slug, name, yes: argv.includes('--yes') },
+      {
+        list: () => listEnvironments({ controlPlaneUrl, header, slug }),
+        print: (line) => console.log(line),
+        ask,
+        isTerminal: Boolean(process.stdin.isTTY),
+      },
+    );
+    if (!guard.go) {
+      console.error(guard.message);
+      process.exit(1);
+    }
+  }
   const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
   if (deleteData) {
     console.log(r.removed
