@@ -7,7 +7,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import type { ScopeId } from '@substrat-run/contracts';
 import { expect, it } from 'vitest';
 import { unwrapReply } from '../src/do-reply.js';
-import { copyAndSeal, droppedObjectsRefusal, FacetMoveError } from '../src/scope-facet-move.js';
+import { copyAndSeal, droppedObjectsRefusal, FacetMoveError, UNKNOWN_DROPPED_OBJECT } from '../src/scope-facet-move.js';
 import { bound } from './move-sides.js';
 import { count, e, existingScope, invoke, movedScope, routed, side } from './move-fixture.js';
 
@@ -73,6 +73,28 @@ it('refuses at the load\'s last step, before the seal, a trigger the source did 
   expect(await count(routed, t, s)).toBe(2);
 });
 
+it('refuses before the first page a source whose dump the load would refuse whole', async () => {
+  const { t, s } = await existingScope();
+  // No schema SQLite builds fails the plan (it is there for a crafted dump), so the source's check says one does.
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const check = from.moveCheck.bind(from);
+  from.moveCheck = async (opts) => {
+    const reply = await check(opts);
+    if (opts?.objects && 'value' in reply && reply.value) reply.value.objectsRefused = 'refusing this dump: the trigger "x" on table "fx_items" carries more than one statement.';
+    return reply;
+  };
+  const to = bound(side(e.SCOPE, s));
+  let pages = 0;
+  const stage = to.stageDumpPage.bind(to);
+  to.stageDumpPage = (...args) => (pages++, stage(...args));
+  const refused = await copyAndSeal({ scopeId: s, tenantId: t, from, to, toClass: 'supervised' }).catch((err: unknown) => err);
+  expect(refused).toBeInstanceOf(FacetMoveError);
+  expect((refused as Error).message).toMatch(/^the move would copy a dump its load refuses \(refusing this dump: .*\) Nothing was copied, and the scope still serves from its own object, whole$/);
+  expect(pages).toBe(0);
+  expect(await routed.scopeClassLocal(s)).toBe('object');
+  expect(await count(routed, t, s)).toBe(2);
+});
+
 it('moves a scope whose module has a guard alone, and rolls it back, the guard on each side', async () => {
   const { t, s } = await existingScope();
   await withTriggers(s, false);
@@ -104,9 +126,13 @@ it('refuses to roll back a facet whose module has a trigger that writes, before 
   expect(await count(routed, t, s)).toBe(3);
 });
 
-it('gives an index left out its own reason and fix, not a trigger\'s', () => {
-  const words = droppedObjectsRefusal([{ type: 'index', name: 'fx items by id', table: 'fx_items' }], 'supervised');
-  expect(words).toMatch(/^the move would leave out the index fx items by id on table fx_items: a copy keeps a module's index only under a plain name/);
-  expect(words).toContain('Give the index a plain name');
-  expect(words).not.toContain('trigger');
+it('gives each kind left out its own reason and fix, and a kind no side named both', () => {
+  const index = droppedObjectsRefusal([{ type: 'index', name: 'fx items by id', table: 'fx_items' }], 'supervised');
+  expect(index).toMatch(/^the move would leave out the index fx items by id on table fx_items: a copy keeps a module's index only under a plain name/);
+  expect(index).toContain('Give the index a plain name');
+  expect(index).not.toContain('trigger');
+  const unknown = droppedObjectsRefusal([{ type: UNKNOWN_DROPPED_OBJECT, name: 'fx_x', table: '' }], 'object');
+  expect(unknown).toMatch(/^the rollback would leave out the index or trigger fx_x: /);
+  expect(unknown).toContain('only when it is a guard');
+  expect(unknown).toContain('only under a plain name');
 });
