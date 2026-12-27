@@ -54,7 +54,9 @@ import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type Tea
 import { removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { appByScopeId } from './walk-all.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 
 /** This vertical's slug and the DO/entitlement key it registers under. */
 export const VERTICAL = 'dashboard';
@@ -1062,6 +1064,15 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  // Read again right before the teardown: a scope that began running since the caller looked, or whose
+  // state cannot be read now, is not replaced.
+  if (input.controlPlane) {
+    const ground = await retryGroundOf(input.controlPlane, input.failedScopeId);
+    if (ground.kind === 'refuse') throw new RetryRefused(ground.message);
+    if (ground.kind === 'in-place') {
+      throw new RetryRefused('The app started running while this was being decided, so it was not replaced. Press Retry again.');
+    }
+  }
   const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
@@ -1167,6 +1178,84 @@ export async function resumeApp(
   // The contract bindings too: the route keeps a row the first attempt wrote, and never replaces one.
   if (input.controlPlane) await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
 
+  return scope.invoke('dashboard/mark-app-active', {
+    appScopeId: input.appScopeId,
+    ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
+    ...(provisioned.provisionResult ? { provisionResult: provisioned.provisionResult } : {}),
+  });
+}
+
+/**
+ * The identity a person has now set from the app's Settings, delivered to the running app: the install's
+ * `identity` step, which the install left undone, is done. Records nothing for an app with no such step
+ * or one already done, so a save on a healthy app changes no install record. Answers whether that leaves
+ * every install step done.
+ */
+export async function settleIdentityStep(
+  scope: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: ScopeId,
+): Promise<boolean> {
+  // An app whose deletion has begun is left as it is: no install record is written for it.
+  if ((await appByScopeId(scope as Parameters<typeof appByScopeId>[0], appScopeId))?.provision_result === DELETE_UNFINISHED) return false;
+  const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
+  if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
+    await installStepRecorder(scope, appScopeId)('identity', async () => undefined);
+    return steps.every((s) => s.step === 'identity' || s.status === 'done');
+  }
+  return false;
+}
+
+/**
+ * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
+ * and this attempt could not do them. Nothing was replaced.
+ */
+export class InstallStepsLeft extends Error {
+  constructor(readonly steps: readonly string[]) {
+    super(`the app is running, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
+    this.name = 'InstallStepsLeft';
+  }
+}
+
+/** The steps this attempt can run again from what the platform holds; every other step needs a choice that was not recorded. */
+const RERUNNABLE_STEPS: readonly string[] = ['directory', 'provision', 'activate', 'hostname', 'people', 'contracts'];
+
+/**
+ * Finish a FAILED app whose scope is really running (active, or ever activated), on the SAME scope. The
+ * platform tail is run again only where one of its steps is not done (each is idempotent, as in
+ * {@link resumeApp}), and the people and contract bindings are re-derived. A step that cannot be run again
+ * from what is recorded, such as the identity the person chose, is not guessed: it is named in
+ * {@link InstallStepsLeft} and the row stays `failed`, so an app is never marked whole while a step is undone.
+ * Nothing is archived or created.
+ */
+export async function finishFailedApp(
+  host: ScopeHost,
+  input: Parameters<typeof resumeApp>[1] & { controlPlane: TenantNarrowedControlPlane },
+): Promise<DashboardAppRow> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const recorded = await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId });
+  const status = new Map(recorded.map((s) => [s.step, s.status]));
+  const tailDone = ['directory', 'provision', 'activate', 'hostname'].every((name) => status.get(name) === 'done' || (name === 'provision' && !status.has(name)));
+  const step = installStepRecorder(scope, input.appScopeId);
+  let provisioned: ProvisionOutcome = { hostname: null };
+  if (!tailDone) {
+    try {
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...await pendingSettings(host, input, input.appScopeId),
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+    } catch (e) {
+      if (e instanceof UnsupportedIssuerVersion) throw e;
+      const reason = e instanceof Error ? e.message : String(e);
+      await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
+      throw e;
+    }
+  }
+  await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
+  const left = recorded.filter((s) => s.status !== 'done' && !RERUNNABLE_STEPS.includes(s.step)).map((s) => s.step);
+  if (left.length) throw new InstallStepsLeft(left);
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,
     ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),

@@ -37,6 +37,7 @@ const SCOPES = [
   ['PC_V1_SCOPE', 'PC_CONTROL_PLANE'],
   ['PC_V2_SCOPE', 'PC_CONTROL_PLANE'],
   ['PC_V3_SCOPE', 'PC_CONTROL_PLANE'],
+  ['EC_SCOPE', 'PC_CONTROL_PLANE'],
   // #3492: the broker relay's two apps over real scopes (broker-relay.test.ts).
   ['RELAY_SENDER_SCOPE', 'RELAY_CONTROL_PLANE'],
   ['RELAY_RECEIVER_SCOPE', 'RELAY_CONTROL_PLANE'],

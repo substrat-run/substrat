@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -83,6 +83,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
@@ -5264,6 +5265,15 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   // it signs in now, which the delivery above recorded, so only once that landed.
   if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
   if (delivered) await settleMachineClient(cp, appScope);
+  // An install that failed at this step is finished by the choice: Retry then marks the app active.
+  // Only once the choice truly reached the app, and never for an app whose deletion has begun. When that
+  // leaves no install step open and the scope is running, the app is whole and is marked active here.
+  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED) {
+    const whole = await settleIdentityStep(dash, appScope).catch(() => false);
+    if (whole && (await retryGroundOf(cp, appScope)).kind === 'in-place') {
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: appScope }).catch(() => {});
+    }
+  }
   return { delivered, ...(note ? { note } : {}) };
 }
 
@@ -5463,6 +5473,41 @@ async function retryAppIn(
   // since the page loaded, even if nobody has refreshed the Apps list yet.
   const recovered = await recoverFinishedInstall(dash, cp, appRow);
   if (recovered) return recovered;
+  // What the scope really is decides, not the row: one that is running is finished where it stands and
+  // never replaced; a state that cannot be read changes nothing.
+  const ground = await retryGroundOf(cp, appRow.app_scope_id);
+  if (ground.kind === 'refuse') throw new HTTPException(409, { message: ground.message });
+  if (ground.kind === 'in-place') {
+    const inPlace = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+    if (inPlace.refused) throw new HTTPException(409, { message: `${inPlace.refused.code}: ${inPlace.refused.message}` });
+    const spec = await installSpecFor(host, appRow.vertical_slug, cp);
+    if (spec.issuer) await installerRecovery(dash, appRow.created_by, node.principal);
+    const owningTeam = await host.admin.getTenant(STAFF, node.tenantId);
+    try {
+      return await finishFailedApp(host, {
+        issuer: spec.issuer,
+        installBox: secretBoxFor(c.env),
+        node,
+        appScopeId: scopeId.parse(appRow.app_scope_id),
+        verticalSlug: appRow.vertical_slug,
+        name: appRow.name,
+        appEntitlements: spec.entitlements,
+        appOwnerGrants: spec.ownerGrants,
+        teamHandle: owningTeam?.name ? slugify(owningTeam.name) : undefined,
+        ...installBaseDomain(c.env),
+        controlPlane: cp,
+        tenantName: owningTeam?.name ?? 'Workspace',
+        ownerEmail: await installerAddress(c),
+        ...(inPlace.peopleMaster ? { peopleMaster: scopeId.parse(inPlace.peopleMaster) } : {}),
+        ...(inPlace.contracts ? { contracts: inPlace.contracts } : {}),
+      });
+    } catch (e) {
+      if (e instanceof InstallStepsLeft) {
+        throw new HTTPException(409, { message: `${e.message}. The app was not replaced; nothing was removed.${e.steps.includes('identity') ? ' Choose its sign-in under Settings, Identity, then press Retry.' : ''}` });
+      }
+      throw e;
+    }
+  }
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
@@ -5470,7 +5515,8 @@ async function retryAppIn(
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
   if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
-  return retryApp(host, {
+  try {
+    return await retryApp(host, {
     issuer,
     installBox: secretBoxFor(c.env),
     node,
@@ -5489,7 +5535,11 @@ async function retryAppIn(
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
-  });
+    });
+  } catch (e) {
+    if (e instanceof RetryRefused) throw new HTTPException(409, { message: e.message });
+    throw e;
+  }
 }
 
 /**

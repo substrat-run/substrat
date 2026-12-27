@@ -373,7 +373,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { SCRIPT_HOLDS_INDEX_DDL, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
+import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -2680,12 +2680,8 @@ const closedForDelete = (err: unknown): boolean => err instanceof Error && err.m
 /** The part of a delete's lease it keeps in hand: a sixth, so 10 s of the production minute. */
 const installCloseMarginMs = (leaseMs: number): number => Math.ceil(leaseMs / 6);
 
-/** `TENANT_RETENTION_DAYS`: a whole number of days, `0` included (its reap is the tenant's own, Art. 17). */
-const tenantDays = (raw: string | undefined): number | undefined => {
-  if (!raw?.trim()) return undefined;
-  const days = Number(raw);
-  return Number.isInteger(days) && days >= 0 ? days : undefined;
-};
+/** `TENANT_RETENTION_DAYS`: a whole number of days, `0` included (its reap is the tenant's own, Art. 17); the kernel's one reading of a window. */
+const tenantDays = retentionWindowDays;
 
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
