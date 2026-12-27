@@ -804,6 +804,7 @@ import {
   type ConsumerDelivery,
 } from '@substrat-run/kernel';
 import { assertSameAttachmentGate, attachmentGateOf, decideAttachmentRemove, type AttachmentGate } from '@substrat-run/kernel';
+import { rewindCrossesErasure, rewindErasureRefusalText } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileAt } from '@substrat-run/kernel';
 import {
   EVERY_TABLE, OutsideStopped, WriteNotes, changesSchema, emptyRecord, recordStatement, schemaOf, tablesNamed,
@@ -1972,6 +1973,14 @@ type ImportDumpOptions = {
 const OWED_ERASURE_PREFIX = 'owed-erasure:';
 /** Set while any `OWED_ERASURE_PREFIX` key is: the one key a wake reads to know (`owedErasures`). */
 const OWED_ERASURES_KEY = 'owed-erasures';
+/**
+ * #37: when this scope last erased a subject (ISO 8601), written in the erasure's own transaction, by a
+ * direct erasure and by an owed pass alike. In key-value storage, so no SQL load drops it. A rewind to a
+ * bookmark from before it is refused (`rewindToBookmark`), on every door into the scope.
+ */
+const LAST_ERASURE_KEY = 'last-erasure-at';
+/** #37: why an erasure is refused while a rewind is armed (`redactSubject`, the owed pass). */
+const REWIND_ARMED_ERASURE = 'this scope is being rewound, so the erasure is not written to storage the rewind discards; it is tried again on the rewound scope';
 /** A page of owed subjects staged ahead of the load that owes them (`stageOwedErasures`): `<prefix><stage ulid>:<subject>`. */
 const OWED_ERASURE_STAGED_PREFIX = 'owed-erasure-staged:';
 /**
@@ -5108,12 +5117,23 @@ function scopeClass(
       const storage = this.ctx.storage as unknown as {
         onNextSessionRestoreBookmark?: (b: string) => Promise<string>;
       };
-      if (typeof storage.onNextSessionRestoreBookmark !== 'function') {
-        throw new Error(`${REWIND_REFUSED}point-in-time rewind is not available on this host (PITR is production-plane only)`);
-      }
       const row = this.sql
         .exec('SELECT taken_at FROM _substrat_migration_bookmarks WHERE bookmark = ?', bookmark)
         .toArray()[0] as { taken_at: string } | undefined;
+      // #37: never across an erasure this scope made or owes, whoever calls and whatever `force` says.
+      // A raw bookmark (no row, only `force` admits it) has no known time, so any erasure refuses it.
+      if (
+        rewindCrossesErasure({
+          erasedAt: this.ctx.storage.kv.get<string>(LAST_ERASURE_KEY) ?? null,
+          owes: this.owedErasures,
+          takenAt: row?.taken_at ?? null,
+        })
+      ) {
+        throw new Error(`${REWIND_REFUSED}${rewindErasureRefusalText()}`);
+      }
+      if (typeof storage.onNextSessionRestoreBookmark !== 'function') {
+        throw new Error(`${REWIND_REFUSED}point-in-time rewind is not available on this host (PITR is production-plane only)`);
+      }
       if (!opts?.force) {
         if (!row) {
           throw new Error(
@@ -5130,7 +5150,8 @@ function scopeClass(
         }
       }
       // #1819: arming from BEFORE the call, so a probe that lands while it is in flight answers
-      // armed. Left set if the call throws: that is not a refusal, and it may have armed.
+      // armed. Left set if the call throws: that is not a refusal, and it may have armed. Until this
+      // instance is evicted it then refuses every erasure, which stays owed and is done on the next one.
       this.rewindArming = true;
       // #4361 row 6: a rewind turns the revision back, so every signal socket closes first (RFC §4).
       this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being rewound; open another');
@@ -12488,6 +12509,8 @@ function scopeClass(
      */
     private finishOwedErasures({ throttled = true }: { throttled?: boolean } = {}): number {
       if (!this.owedErasures) return 0;
+      // #37: never on storage a rewind is about to throw away; the scope still owes them on the rewound one.
+      if (this.rewindArming || this.rewindArmed) throw substratError('unavailable', REWIND_ARMED_ERASURE);
       // Inside the gap after a failed pass, refused without trying again, whichever entry asked: a hook
       // that always throws costs one pass per gap, not one per incoming call. A load's own pass and the
       // alarm's retry are not held to it.
@@ -18216,6 +18239,13 @@ function scopeClass(
       // a `…Reply` sibling, so every coordinator — old ones too — keeps calling one verb: an old
       // one reads a failure as a reply missing its counts and refuses before the key, which is
       // the safe reading.
+      // #37: an erasure written while a rewind is armed would be discarded at the restart, its mark with it.
+      // Refused, so the erasure stays owed and is tried on the rewound storage. Checked here, after the awaits and in the same
+      // synchronous run as the transaction: a rewind checks the mark and arms in one run too, so one of the two
+      // always sees the other.
+      if (this.rewindArming || this.rewindArmed) {
+        return { failure: toWireFailure(substratError('unavailable', REWIND_ARMED_ERASURE)) };
+      }
       try {
         // The copies in flight end in the same transaction (#2450), so each restarts from the scope as
         // erased. All of them, whatever this erasure found: a cut keeps rows as they were at the cut,
@@ -18281,6 +18311,8 @@ function scopeClass(
 
     /** The body of `redactSubject`, inside its transaction. */
     private redactSubjectInTransaction(subjectId: string, at: string): SubjectRedactionCounts {
+      // #37: before anything else, so the mark stands or falls with the erasure's transaction.
+      this.ctx.storage.kv.put(LAST_ERASURE_KEY, at);
       // The module half first (#2068): the declared entities, then each hook, with the search
       // indexes over them under FTS5 secure-delete. The spine half follows in the same transaction.
       // #2993 part 3: the modules this scope's type runs — another type's tables are not here.

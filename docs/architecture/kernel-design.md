@@ -1842,8 +1842,24 @@ twelfth once a module's own tables were, #2068):
    backup retention rotates it out. Both are the ordinary limit of erasure against copies
    that have left, not a defect in this mechanism — but neither may be described as erased.
 4. **PITR rewinds everything.** A point-in-time recovery of a scope restores its state
-   before the redaction, bounded by the PITR window. An erasure performed inside that
-   window should be re-applied after any rewind past it.
+   before the redaction, bounded by the PITR window, and nothing in it erases again. So a
+   rewind across an erasure is refused (#37), whatever `force` says: when a subject erasure
+   reached the scope at, after, or up to ten minutes before the bookmark's recorded time
+   (`REWIND_ERASURE_MARGIN_MS`), when one is owed there, and, for a raw bookmark of no known
+   time, when the scope ever had one. Two judges refuse it. The control plane's
+   `rewindScope`, local or delegated, reads the admin log (the scope's `shredSubject` rows,
+   and an `eraseAtDependents` row naming it, K-63), the scope's tombstones and both owed
+   ledgers, and refuses when it cannot read them (`rewindErasureRefusal`). A tombstone with no
+   erasure row in the log (a directory restored from a copy taken before the erasure keeps the
+   one and loses the other) has no known time, so it refuses. The scope object refuses on its own mark,
+   the time of its last erasure, written in the erasure's transaction, and on its owed flag
+   (`rewindCrossesErasure`), so a call reaching it by another door (the deployment's signed
+   `/internal/rewind`, a facet) is judged too; a scope erased before the mark existed is
+   judged by the control plane alone. While a rewind is armed, the scope refuses an erasure, direct or
+   owed, as `unavailable`: what it wrote would be discarded at the restart, its mark with it, so the
+   erasure stays owed and is tried on the rewound scope. The refusal names both ways out: restore the copy
+   taken before the promote, which runs every recorded erasure again, or fix the migration
+   and promote a new version; when no such copy is held (skipped, or expired), it says so.
 5. **A directory restore keeps the tombstones the directory holds.** A whole-directory restore, whole
    or paged and on both hosts, reads every shredded subject key and every shredded admin-archive key
    (K-70) before it drops anything, and writes them again once the copy has landed, in the same
@@ -1984,7 +2000,8 @@ twelfth once a module's own tables were, #2068):
     `erasuresAfterServing`. The stores run `substrat.erase` again; erase is idempotent, so a failed
     call leaves the restore incomplete and the next attempt finishes it. A source in another
     tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
-    file itself, sitting unread in the bucket, and a rewind, which is not a load.
+    file itself, sitting unread in the bucket, and a rewind, which is not a load (a rewind across an
+    erasure is refused instead, limit 4).
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer

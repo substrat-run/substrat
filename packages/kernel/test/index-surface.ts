@@ -490,6 +490,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_LIMIT_MAX',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'REQUIREMENTS_OF_QUERY',
+  // #37: a rewind across a subject erasure is refused; how far before a bookmark an erasure still counts.
+  'REWIND_ERASURE_MARGIN_MS',
   // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
   'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
@@ -1801,6 +1803,10 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',
+  // #37: the rewind's two judges (the control plane's, the scope's own) and the sentence they refuse with.
+  'rewindCrossesErasure',
+  'rewindErasureRefusal',
+  'rewindErasureRefusalText',
   'roleNotOnScopeType',
   'rowCountTable',
   'rowSequencesOf',
