@@ -32,6 +32,8 @@ export interface StatTileLabels {
   flat: string;
   better: string;
   worse: string;
+  /** A re-read failed and the number on screen is the earlier one. */
+  stale: string;
 }
 
 export const STAT_TILE_LABELS: Readonly<StatTileLabels> = {
@@ -44,6 +46,7 @@ export const STAT_TILE_LABELS: Readonly<StatTileLabels> = {
   flat: 'unchanged',
   better: 'better',
   worse: 'worse',
+  stale: 'Could not refresh. This is the earlier number.',
 };
 
 const PREFIX = 'sub-stat-tile';
@@ -152,6 +155,10 @@ export class SubStatTile extends SubstratElement {
     .trend .worse {
       color: var(--wa-color-danger-on-quiet, var(--wa-color-text-normal));
     }
+    .stale {
+      font-size: var(--wa-font-size-xs);
+      color: var(--wa-color-danger-on-quiet, var(--wa-color-text-normal));
+    }
     wa-skeleton {
       height: 2.4rem;
     }
@@ -174,6 +181,7 @@ export class SubStatTile extends SubstratElement {
     const trend = trendOf(data.delta, this.good, lang, this.format, this.currency);
     return html`<div class="tile" part="tile">
       ${this.#head()}
+      ${state?.problem ? html`<div class="stale" role="status">${words.stale}</div>` : nothing}
       <div class="value">${formatValue(data.value, lang, this.format, this.currency)}</div>
       ${trend
         ? html`<div class="trend">

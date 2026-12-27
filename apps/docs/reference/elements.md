@@ -701,20 +701,21 @@ Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'dow
 - **Colour is never the only difference.** Series take the theme's brand and neutral tokens, so light, dark
   and forced colours follow the theme (`--sub-series-1` … `--sub-series-6` override them), each at 4:1 or
   more against the surface in light and dark. Success, warning and danger are not used for series, since they
-  mean something elsewhere. Each series also has its own dash (lines) or pattern (bars), its own mark, and a
-  legend entry.
+  mean something elsewhere. Each series also has its own dash (lines) or pattern (bars: solid, two diagonals,
+  horizontal, dots, grid), its own mark, and a legend entry; no two of the six share one.
 - **The order of the categories.** `categories` in the data, when the source gives it, is the order, left to
   right and top to bottom in the table; categories its points name that it left out follow. Without it, ISO dates
   and times (`2026-01`, `2026-01-31`) are sorted ascending, so series that start at different times do not
   zig-zag, and anything else keeps the order the series first name it.
-- **Limits.** At most `max-series` (6) series and `max-points` (60) categories are drawn. Past that the chart is
+- **Limits.** At most `max-series` (6, and never more than 6, since only six are told apart) series and `max-points` (60) categories are drawn. Past that the chart is
   not drawn, says how many there are, and the table has all of them; nothing is dropped silently.
+- **A series that names a category twice is refused**, in words, and nothing is drawn: either value could be the one meant.
 - **Edge cases.** No series, or none with a value, is "No data." and no axes. One point is a labelled bar or
-  mark. Negative values hang below a zero baseline, and the axis always includes zero. A gap breaks a line.
+  mark. Negative values hang below a zero baseline, and the axis always includes zero. A gap breaks a line, and a point alone between gaps (or at the end of one) always gets its mark, however many categories there are.
 - **A tile's trend** is an arrow and a word, never colour alone. Up is not always good, so with no `good`
   (`up` or `down`) it only says "up" or "down" in a neutral colour; with it, it also says "better" or
   "worse", and only then is it coloured.
-- **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data and says so.
+- **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data, in the chart and in the tile, and says it is the earlier number.
 - **Not here:** a donut. The issue names one; it is not built.
 - **Words.** `labels` or `registerChartLabels('sv', {…})` and `registerStatTileLabels`.
 - `chart-model` has the read, the limits, the layout and the trend with no DOM.

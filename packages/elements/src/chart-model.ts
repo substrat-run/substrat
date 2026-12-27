@@ -155,7 +155,25 @@ export interface ChartLimits {
   points: number;
 }
 
-export type Drawable = { ok: true } | { ok: false; reason: 'empty' | 'too-many'; series: number; points: number };
+export type Drawable =
+  | { ok: true }
+  | { ok: false; reason: 'empty' | 'too-many'; series: number; points: number }
+  | { ok: false; reason: 'duplicate'; series: string; x: string };
+
+/** The most series told apart without colour: six dashes, six marks, six bar patterns. */
+export const MAX_SERIES = 6;
+
+/** A series that names one category twice: which is not said, since either value could be the one meant. */
+export function duplicateOf(data: ChartData): { series: string; x: string } | null {
+  for (const s of data.series) {
+    const seen = new Set<string>();
+    for (const p of s.points) {
+      if (seen.has(p.x)) return { series: s.label, x: p.x };
+      seen.add(p.x);
+    }
+  }
+  return null;
+}
 
 const ISO_DATE = /^\d{4}-\d{2}(-\d{2})?([T ]\d{2}:\d{2}.*)?$/;
 
@@ -174,12 +192,17 @@ export function categoriesOf(data: ChartData): string[] {
   return all;
 }
 
-/** Whether the data can be drawn: it has a value somewhere, and is within the limits. */
+/**
+ * Whether the data can be drawn: it names no category twice in a series, has a value somewhere, and is
+ * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for.
+ */
 export function drawable(data: ChartData, limits: ChartLimits = DEFAULT_LIMITS): Drawable {
+  const duplicate = duplicateOf(data);
+  if (duplicate) return { ok: false, reason: 'duplicate', ...duplicate };
   const points = categoriesOf(data).length;
   const series = data.series.length;
   if (!data.series.some((s) => s.points.some((p) => decimalOf(p.value) !== null))) return { ok: false, reason: 'empty', series, points };
-  if (series > limits.series || points > limits.points) return { ok: false, reason: 'too-many', series, points };
+  if (series > Math.min(limits.series, MAX_SERIES) || points > limits.points) return { ok: false, reason: 'too-many', series, points };
   return { ok: true };
 }
 
@@ -193,6 +216,9 @@ export function tableOf(data: ChartData): TableData {
   const lookup = data.series.map((s) => new Map(s.points.map((p) => [p.x, decimalOf(p.value)] as const)));
   return { head: data.series.map((s) => s.label), rows: categoriesOf(data).map((x) => ({ x, cells: lookup.map((m) => m.get(x) ?? null) })) };
 }
+
+/** Whether a point is on its own: no neighbour either side has a value, so a line has nothing to draw to it. */
+export const isolated = (values: ReadonlyArray<unknown>, i: number): boolean => values[i] != null && values[i - 1] == null && values[i + 1] == null;
 
 /** The distinguishing marks of series `i`, so no series rests on colour alone. */
 export const DASHES = ['', '7 4', '2 4', '9 4 2 4', '1 5', '12 5'] as const;

@@ -83,7 +83,7 @@ describe('the chart', () => {
     const big = async (): Promise<ChartData> => ({ series: [series('a', Array.from({ length: 5 }, (_, i) => [`x${i}`, String(i)] as [string, string]))] });
     const el = await chart(big, { maxPoints: 3 });
     expect(el.shadowRoot!.querySelector('svg.plot')).toBeNull();
-    expect(el.shadowRoot!.textContent).toContain('Too many to draw (1 series, 5 points)');
+    expect(el.shadowRoot!.textContent).toContain('Too many to draw: 1 series (at most 6) and 5 points (at most 3)');
     const table = el.shadowRoot!.querySelector('table')!;
     expect(table.classList.contains('vh')).toBe(false);
     expect(table.querySelectorAll('tbody tr')).toHaveLength(5);
@@ -96,6 +96,39 @@ describe('the chart', () => {
     const broken = await chart(() => Promise.reject(new Error('x')));
     expect(broken.shadowRoot!.querySelector('wa-callout')!.getAttribute('variant')).toBe('danger');
     expect(broken.shadowRoot!.textContent).not.toContain('No data');
+  });
+});
+
+describe('what tells a series apart, and what is refused', () => {
+  const many = (n: number, pts = 3): ChartData => ({ series: Array.from({ length: n }, (_, i) => series(`s${i}`, Array.from({ length: pts }, (_, j) => [`x${j}`, String(i + j + 1)] as [string, string]))) });
+
+  it('gives six bar series six patterns that differ without colour', async () => {
+    const el = await chart(async () => many(6));
+    const shapes = [...el.shadowRoot!.querySelectorAll('pattern')].map((p) => [p.getAttribute('patternTransform') ?? '', [...p.children].map((c) => `${c.tagName}${c.getAttribute('width') ?? ''}x${c.getAttribute('height') ?? ''}${c.getAttribute('r') ?? ''}`).join(',')].join('|'));
+    expect(shapes).toHaveLength(6);
+    expect(new Set(shapes).size).toBe(6);
+  });
+
+  it('refuses more than six series in words, however max-series is set', async () => {
+    const el = await chart(async () => many(7), { maxSeries: 12 });
+    expect(el.shadowRoot!.querySelector('svg.plot')).toBeNull();
+    expect(el.shadowRoot!.textContent).toContain('7 series (at most 6)');
+    expect(el.shadowRoot!.querySelectorAll('tbody tr').length).toBeGreaterThan(0);
+  });
+
+  it('gives a point alone among gaps its mark, past 24 categories too', async () => {
+    const pts: Array<[string, string | null]> = Array.from({ length: 30 }, (_, i) => [`x${String(i).padStart(2, '0')}`, null]);
+    pts[10] = ['x10', '5'];
+    pts[20] = ['x20', '6'];
+    pts[21] = ['x21', '7'];
+    const el = await chart(async () => ({ series: [series('a', pts)] }), { kind: 'line' });
+    expect(el.shadowRoot!.querySelectorAll('svg.plot circle')).toHaveLength(1);
+  });
+
+  it('refuses a series that names a category twice, in words, and draws nothing', async () => {
+    const el = await chart(async () => ({ series: [series('Revenue', [['jan', '1'], ['jan', '2']])] }));
+    expect(el.shadowRoot!.querySelector('svg.plot')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[role=alert]')!.textContent).toContain('“Revenue” has two points at “jan”');
   });
 });
 
@@ -134,6 +167,17 @@ describe('the tile', () => {
     expect(wall.shadowRoot!.querySelector('.value')).toBeNull();
     const broken = await tile({ source: { load: () => Promise.reject(new Error('x')) } });
     expect(broken.shadowRoot!.querySelector('[role=alert]')).not.toBeNull();
+  });
+
+  it('says its number is old after a failed refresh', async () => {
+    let fail = false;
+    const el = await tile({ source: { load: async () => (fail ? Promise.reject(new Error('x')) : { value: '3' }) } });
+    expect(el.shadowRoot!.querySelector('.stale')).toBeNull();
+    fail = true;
+    await el.reload();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.stale')!.textContent).toContain('earlier number');
+    expect(el.shadowRoot!.querySelector('.value')!.textContent).toBe('3');
   });
 
   it('prints a value that is not a decimal as a dash', async () => {

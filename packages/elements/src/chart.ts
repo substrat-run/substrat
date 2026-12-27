@@ -15,8 +15,8 @@
  * ```
  *
  * Properties: `source` (`{ load(): Promise<{ series: [{ label, points: [{ x, value }] }] }> }`),
- * `kind` (`bar` or `line`), `heading`, `format` (`number` or `money`) with `currency`, `max-series` and
- * `max-points` (6 and 60) and `labels`. Method: `reload()`.
+ * `kind` (`bar` or `line`), `heading`, `format` (`number` or `money`) with `currency`, `max-series` (6, and never more than 6) and
+ * `max-points` (60) and `labels`. Method: `reload()`.
  *
  * Values are decimal strings and are printed as written, every digit. Categories are in the source's `categories` order when it gives one, else ISO dates sorted, else first named. A drawing is approximate; the number shown
  * is exact. Colours are the theme's tokens (`--sub-series-1` … `--sub-series-6` override them), and no
@@ -34,8 +34,10 @@ import {
   DASHES,
   DEFAULT_LIMITS,
   MARKS,
+  MAX_SERIES,
   ReadModel,
   drawable,
+  isolated,
   formatValue,
   labelEvery,
   layoutOf,
@@ -61,9 +63,11 @@ export interface ChartLabels {
   showTable: string;
   hideTable: string;
   /** Said instead of a chart past its limits. */
-  tooMany(series: number, points: number): string;
+  tooMany(series: number, points: number, most: { series: number; points: number }): string;
   /** The chart's text alternative. */
   summary(kind: ChartKind, series: number, points: number): string;
+  /** Said instead of a chart that names a category twice in one series. */
+  duplicate(series: string, x: string): string;
   /** A re-read failed and the chart on screen is the previous one. */
   staleChart: string;
   category: string;
@@ -77,8 +81,9 @@ export const CHART_LABELS: Readonly<ChartLabels> = {
   tryAgain: 'Try again',
   showTable: 'Show as table',
   hideTable: 'Hide table',
-  tooMany: (series, points) => `Too many to draw (${series} series, ${points} points). The table has all of them.`,
+  tooMany: (series, points, most) => `Too many to draw: ${series} series (at most ${most.series}) and ${points} points (at most ${most.points}). The table has all of them.`,
   summary: (kind, series, points) => `${kind === 'bar' ? 'Bar' : 'Line'} chart, ${series} series, ${points} ${points === 1 ? 'point' : 'points'}. The same numbers are in the table.`,
+  duplicate: (series, x) => `Not drawn: the series “${series}” has two points at “${x}”.`,
   staleChart: 'Could not refresh. This is the earlier data.',
   category: 'Category',
 };
@@ -343,13 +348,36 @@ export class SubChart extends SubstratElement {
         ? this.#plot(data, layout!, words, lang)
         : verdict.reason === 'empty'
           ? html`<p class="quiet" role="status">${words.empty}</p>`
-          : html`<p class="quiet" role="status">${words.tooMany(verdict.series, verdict.points)}</p>`}
+          : verdict.reason === 'duplicate'
+            ? html`<p class="quiet" role="alert">${words.duplicate(verdict.series, verdict.x)}</p>`
+          : html`<p class="quiet" role="status">${words.tooMany(verdict.series, verdict.points, { series: Math.min(this.maxSeries, MAX_SERIES), points: this.maxPoints })}</p>`}
       ${verdict.ok || verdict.reason === 'too-many' ? this.#table(data, tableId, words, lang, !verdict.ok || this.table) : nothing}
     `;
   }
 
   #colour(index: number): string {
     return `var(--_s${(index % 6) + 1})`;
+  }
+
+  /** A bar pattern for series `i`, which no other series shares and which reads without colour. */
+  #pattern(i: number): TemplateResult {
+    const c = this.#colour(i);
+    const id = `${this.#id}-p${i}`;
+    const tint = svg`<rect width="6" height="6" fill=${c} fill-opacity="0.3"></rect>`;
+    switch (i % 6) {
+      case 1:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">${tint}<rect width="2.5" height="6" fill=${c}></rect></pattern>`;
+      case 2:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">${tint}<rect width="2.5" height="6" fill=${c}></rect></pattern>`;
+      case 3:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse">${tint}<rect width="6" height="2.5" fill=${c}></rect></pattern>`;
+      case 4:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse">${tint}<circle cx="3" cy="3" r="1.6" fill=${c}></circle></pattern>`;
+      case 5:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse">${tint}<rect width="2" height="6" fill=${c}></rect><rect width="6" height="2" fill=${c}></rect></pattern>`;
+      default:
+        return svg`<pattern id=${id} width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill=${c}></rect></pattern>`;
+    }
   }
 
   #plot(data: ChartData, layout: Layout, words: ChartLabels, lang: string) {
@@ -360,13 +388,7 @@ export class SubChart extends SubstratElement {
     return html`
       <svg class="plot" viewBox="0 0 ${layout.width} ${layout.height}" role="img" aria-label=${words.summary(this.kind, data.series.length, layout.categories.length)}>
         <defs>
-          ${data.series.map(
-            (_, i) =>
-              svg`<pattern id="${this.#id}-p${i}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(${i % 2 ? 45 : -45})">
-                <rect width="6" height="6" fill=${this.#colour(i)} fill-opacity="0.35"></rect>
-                <rect width="2.5" height="6" fill=${this.#colour(i)}></rect>
-              </pattern>`,
-          )}
+          ${data.series.map((_, i) => this.#pattern(i))}
         </defs>
         ${layout.ticks.map(
           (t) => svg`<line class=${t.value === 0 ? 'zero' : 'grid'} x1=${plot.left} x2=${plot.right} y1=${t.y} y2=${t.y} stroke-dasharray=${t.value === 0 ? '' : '2 3'}></line>
@@ -387,7 +409,7 @@ export class SubChart extends SubstratElement {
           const path = s.values.map((v, i) => (v ? `${s.values[i - 1] ? 'L' : 'M'}${v.x} ${v.y}` : '')).join(' ');
           const dash = DASHES[s.index % DASHES.length]!;
           return svg`<path d=${path} fill="none" stroke=${colour} stroke-width="2" stroke-dasharray=${dash} stroke-linejoin="round"></path>
-            ${layout.categories.length <= 24 || single ? s.values.map((v) => (v ? mark(MARKS[s.index % MARKS.length]!, v.x, v.y, colour) : nothing)) : nothing}
+            ${s.values.map((v, i) => (v && (layout.categories.length <= 24 || single || isolated(s.values, i)) ? mark(MARKS[s.index % MARKS.length]!, v.x, v.y, colour) : nothing))}
             ${single && s.values[0] ? svg`<text class="value" x=${s.values[0].x} y=${s.values[0].y - 10} text-anchor="middle">${s.values[0].text}</text>` : nothing}`;
         })}
       </svg>

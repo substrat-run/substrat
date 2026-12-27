@@ -51,6 +51,49 @@ describe('every digit is shown, and exponent forms are numbers', () => {
   });
 });
 
+/** A decimal as (sign, digits, scale) with the trailing zeros trimmed, so two spellings of one value compare equal. */
+function canon(text: string): string {
+  const neg = text.startsWith('-');
+  const [w = '', f = ''] = text.replace(/^[-+]/, '').split('.');
+  const digits = (w + f).replace(/^0+/, '');
+  const scale = f.length - (w + f).length + (w + f).replace(/^0+/, '').length;
+  const trimmed = digits.replace(/0+$/, '');
+  const drop = digits.length - trimmed.length;
+  return trimmed === '' ? '0' : `${neg ? '-' : ''}${trimmed}e${drop - f.length}`.replace(/e(-?\d+)$/, (_, e) => `e${e}`) + (scale ? '' : '');
+}
+
+describe('what is printed reads back as the value that was given', () => {
+  // A deterministic spread: tiny, huge, negative, exponent, trailing zeros, long fractions, money-sized.
+  const rng = (() => { let x = 12345; return () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648; })();
+  const digits = (n: number) => Array.from({ length: n }, () => Math.floor(rng() * 10)).join('');
+  const samples: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    const whole = digits(1 + Math.floor(rng() * 24)).replace(/^0+(?=\d)/, '');
+    const fraction = rng() < 0.7 ? digits(1 + Math.floor(rng() * 14)) : '';
+    const sign = rng() < 0.4 ? '-' : '';
+    const exp = rng() < 0.2 ? `e${rng() < 0.5 ? '-' : '+'}${Math.floor(rng() * 25)}` : '';
+    samples.push(`${sign}${whole}${fraction ? `.${fraction}` : ''}${exp}`);
+  }
+  samples.push('0.0004', '-0.0004', '1.23456', '1234.50', '0.10', '100', '1e21', '1e-7', '99999999999999999999.99', '-0.0000000001', '0.30000000000000004');
+
+  it('the comparison tells values apart, and spellings of one value together', () => {
+    expect(canon('0.0004')).not.toBe(canon('0'));
+    expect(canon('1.235')).not.toBe(canon('1.23456'));
+    expect(canon('12.50')).toBe(canon('12.5'));
+    expect(canon('-5')).not.toBe(canon('5'));
+  });
+
+  const back = (printed: string) => printed.replace(/[^\d.,-]/g, '').replace(/,/g, '').replace(/^-0(\.0*)?$/, '0$1');
+
+  it.each([['number', undefined], ['money', 'USD'], ['money', 'JPY']] as const)('in %s format (%s)', (format, currency) => {
+    for (const sample of samples) {
+      const exact = decimalOf(sample)!;
+      const printed = formatValue(sample, 'en', format, currency);
+      expect(canon(back(printed)), `${sample} -> ${printed}`).toBe(canon(exact.replace(/^-(0(\.0*)?)$/, '$1')));
+    }
+  });
+});
+
 describe('the order of categories', () => {
   it('sorts ISO dates when series start at different times, so a line does not zig-zag', () => {
     const d = data(['A', [['2026-01', '1'], ['2026-03', '3']]], ['B', [['2026-02', '2']]]);
