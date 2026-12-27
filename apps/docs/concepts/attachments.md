@@ -36,8 +36,9 @@ or revoked. Each event is classified when it is written, in this order:
 
 1. **The record's own person.** The record the file is on is read in the same transaction. If its
    entity declares `erasure: { subjects: [...] }`, the event belongs to the first of those columns
-   that holds a person's id, in declaration order. A column holding something else, such as an
-   address, is skipped, and if none holds an id the next rule decides. A file on a customer's record
+   that holds an id, in declaration order. A column that does not hold an id, such as an address, is
+   skipped, and if none holds one the next rule decides. An id is taken as it is: one that is not a
+   person's, such as an organisation's, is not told apart. A file on a customer's record
    is the customer's, whoever uploaded it, staff included.
 2. **For a removal, its upload's event.** A record deleted before its file is removed names nobody,
    so the removal follows the file's own `attachment.added`: the person it was classified to, else the
