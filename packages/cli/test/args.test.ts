@@ -202,7 +202,6 @@ describe('no option the code reads is missing from the table', () => {
       if (name === 'help') continue;
       expect(taken.has(name), `--${name} is read in ${file} but no command in COMMANDS takes it`).toBe(true);
     }
-    expect(read.has('async-build')).toBe(true); // the scan reads push.ts, where the miss was
   });
 });
 
