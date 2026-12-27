@@ -330,6 +330,13 @@ import {
   loadDirectoryDump,
   HELD_CONNECTION_REVOCATIONS_SQL,
   reapplyConnectionRevocations,
+  HELD_SUBJECT_KEY_TOMBSTONES_SQL,
+  HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL,
+  HELD_OWED_ERASURES_SQL,
+  HELD_DEPENDENT_ERASURES_SQL,
+  HELD_SCOPE_EPOCHS_SQL,
+  reapplyKeyTombstones,
+  type HeldKeyTombstones,
   REAP_CONNECTIONS_PER_UNIT,
   reapConnectionsLeftRefusal,
   type HeldConnectionRevocation,
@@ -4646,6 +4653,16 @@ export class ControlPlaneDO extends DurableObject {
       // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
       // again once the dump has landed: a copy older than a revoke never brings it back.
       const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
+      // The key tombstones too: a key shredded after the copy was taken stays shredded.
+      const tombstones: HeldKeyTombstones = {
+        subjects: this.sql.exec(HELD_SUBJECT_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['subjects'],
+        archives: this.sql.exec(HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL).toArray() as unknown as HeldKeyTombstones['archives'],
+        // And the erasures still owed, which may have no tombstone yet.
+        owed: this.sql.exec(HELD_OWED_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['owed']>,
+        dependents: this.sql.exec(HELD_DEPENDENT_ERASURES_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['dependents']>,
+        // And the copy fence: no scope's erasure epoch falls back to the copy's.
+        epochs: this.sql.exec(HELD_SCOPE_EPOCHS_SQL).toArray() as unknown as NonNullable<HeldKeyTombstones['epochs']>,
+      };
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4682,6 +4699,10 @@ export class ControlPlaneDO extends DurableObject {
         },
       });
       reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
+      // #37: the epoch raise and the held rows are written before the mirror's triggers are back (below), so no
+      // change is sent for them; `markRestored` starts a new refill of every tenant object instead, and that
+      // refill carries the raised epochs (directory-backfill.test.ts holds it), so no object keeps a lower fence.
+      reapplyKeyTombstones((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, tombstones);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.

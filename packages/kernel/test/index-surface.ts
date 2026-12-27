@@ -237,8 +237,16 @@ export const INDEX_VALUE_EXPORTS = [
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
+  // A directory restore carries the key tombstones across the replace; both adapters read them.
+  'HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL',
   // #4828 (1): the connection revocations a directory restore carries across the replace.
   'HELD_CONNECTION_REVOCATIONS_SQL',
+  // #37: the owed subject erasures a directory restore carries across the replace, beside the key tombstones.
+  'HELD_DEPENDENT_ERASURES_SQL',
+  'HELD_OWED_ERASURES_SQL',
+  // A directory restore raises every scope's erasure epoch past the copy's and its own, never lowers it.
+  'HELD_SCOPE_EPOCHS_SQL',
+  'HELD_SUBJECT_KEY_TOMBSTONES_SQL',
   // #2993: scope types on a host — the type a provision fixes and the modules it runs; both adapters read them.
   'HOME_SCOPE_TYPE',
   'IDEMPOTENCY_DDL',
@@ -1618,6 +1626,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reapTenantThroughScopes',
   // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
   'reapplyConnectionRevocations',
+  // A directory restore writes again the key tombstones it is about to replace; both adapters run it.
+  'reapplyKeyTombstones',
   'reassertActionOf',
   'reassertEntry',
   'reassertOffRow',
