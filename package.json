@@ -17,6 +17,7 @@
     "lint:mtls-wasm": "node tools/mtls-wasm-emit.mjs",
     "lint:bound-fetch": "node tools/bound-fetch.mjs",
     "lint:vite-proxy": "node tools/vite-proxy-host.mjs",
+    "lint:sign-in-pages": "node tools/sign-in-pages.mjs",
     "lint:workspace-cli": "node tools/workspace-cli.mjs",
     "lint:like-pattern": "node tools/like-pattern-length.mjs",
     "lint:invocation-log": "node tools/invocation-log.mjs",
@@ -160,6 +161,7 @@
     "test:lifecycle-writes": "node --test tools/lifecycle-writes.test.mjs",
     "test:role-seat-paths": "node --test tools/role-seat-paths.test.mjs",
     "test:problem-refusals": "node --test tools/problem-refusals.test.mjs",
+    "test:sign-in-pages": "node --test tools/sign-in-pages.test.mjs",
     "test:problem-codes": "tsx --test tools/problem-codes-emit.test.mts"
   },
   "devDependencies": {

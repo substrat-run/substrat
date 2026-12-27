@@ -116,7 +116,13 @@ try {
 `manyfold` and `ticket0` both mount it, and so does the `create-substrat` template —
 through `workerDoor` rather than by calling it: the door takes the `AUTH` directory binding, reads
 the instance's configuration with `instanceAuthFor`, and mounts `/api/auth/*`, `/api/me` and
-`/api/claim-owner`. A worker that wants something other than the door's composition calls
+`/api/claim-owner`. A sign-in that binds nobody here ends on the door's own page rather than
+back on the app: who the person is signed in as, that this account has no access, and "Use
+another account" and "Sign out". For an unclaimed owner seat it says the seat is reserved for
+the address the app was installed with (never which), or that the owner claims it from the
+dashboard. So a page that only offers "sign in" never sends that person back to the issuer to be
+signed straight in again. An app that shows the case itself, or has a public front a signed-in
+visitor without a seat may use, sets `noAccessPage: false` in its door module. A worker that wants something other than the door's composition calls
 `instanceAuthFor` itself, as above. Member invites are not in the door: mount `mountInviteRoutes`
 from `@substrat-run/vertical-auth` with your own admin gate.
 
@@ -285,7 +291,11 @@ Its `sub → principal` mapping is **provider-agnostic** and used under both OID
   when there is no session, and `{ status: 'no-access', principal: null, display, email }` when
   the person is signed in and holds no seat here. `unbound.extra` adds the app's own fields to
   the second, such as a site picker or a sign-up state. A person with no seat reads them, so they
-  must say nothing about the tenant. `needs-setup` still comes first. The client's matching
+  must say nothing about the tenant. `needs-setup` still comes first for a visitor with no
+  session; a signed-in person on an unclaimed seat (their issuer verified another address than
+  the one it is reserved for) is `no-access` with `ownerSeatUnclaimed: true`, and
+  `ownerAddressReserved: true` when the seat waits for an address, so the page does not send
+  them to sign in again. The client's matching
   setting is `session: { "unbound": true }` (see the CLI's `substrat client`).
 - `resolveSignedIn(directory, scopeId, subject)` — the principal a signed-in subject is in a
   scope, for a worker that resolves its own callers: `resolvePrincipal`, then the claim of a seat

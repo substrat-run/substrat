@@ -755,6 +755,14 @@ so the shorthand puts the login callback on the API's port. Nine of eleven demo 
 carried it and every suite stayed green, because a scenario drives the module and never
 reaches `server.ts`, #1388. A whole file opts out with `vite-proxy-allow: <reason>` —
 `demos/auth-server` does, taking its origin from `PORT` instead),
+`lint:sign-in-pages` (`tools/sign-in-pages.mjs`, fixtures via `pnpm test:sign-in-pages`: an example,
+demo or starter app whose pages link to `/api/auth/login` reads the session and tells "signed in without
+access here" from signed out — the `no-access` answer `unbound` adds, or an element that reads it. A page
+that only offers "sign in" sends a person the issuer signed in, and gave no seat, straight back to be
+signed in again: the owner of nearly every new app met it, since the install reserves the seat for the
+dashboard address and the team's issuer often holds another. Judged per app; `ALLOWED` only shrinks.
+The door covers the rest at run time: a sign-in that seats nobody ends on its own no-access page unless
+the door module sets `noAccessPage: false`),
 `lint:peer-floor` (`tools/peer-floor.mjs`, tests via `pnpm test:peer-floor`: every package under
 `engines/` and `connectors/` takes `@substrat-run/kernel` and `@substrat-run/contracts` as **peers**
 in the shape `>=X.Y.Z <1.0.0`, with a `workspace:*` devDependency, never as a regular dependency —

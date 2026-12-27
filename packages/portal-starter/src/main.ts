@@ -1,4 +1,4 @@
-/** The shell: theme, top bar, user menu and hash routing. Screens live in `screens.ts`. */
+/** The shell: theme, sign-in gate, top bar, user menu and hash routing. Screens live in `screens.ts`. */
 import { connect, start } from '@substrat-run/app-client';
 import { queryStore } from '@substrat-run/app-client/query';
 import { html, render } from 'lit';
@@ -19,8 +19,12 @@ const root = document.getElementById('root')!;
 function draw(): void {
   const path = location.hash.replace(/^#\/?/, '').split('?')[0];
   const current = screens.find((s) => s.path === path) ?? screens[0]!;
+  // The gate reads `/api/me` and shows the app only to someone signed in with access here; it
+  // draws signed out, and signed in without access (another account, sign out), itself. `landing`:
+  // a signed-out visitor clicks "Sign in" rather than being sent to the issuer at once.
   render(
     html`
+      <sub-auth-gate mode="landing">
       <header class="bar">
         <nav>
           ${screens.filter((s) => s.nav !== false).map(
@@ -30,6 +34,7 @@ function draw(): void {
         <sub-user-menu show="name"></sub-user-menu>
       </header>
       <main>${current.render()}</main>
+      </sub-auth-gate>
     `,
     root,
   );

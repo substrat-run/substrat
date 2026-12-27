@@ -53,14 +53,23 @@
     });
   }
   (async () => {
-    const r = await fetch('/api/me');
+    // Three states, read from the session before any sign-in link is drawn: signed in, signed in
+    // without access here (`no-access`, with `unbound` on the door), and signed out. Someone the
+    // issuer already signed in is never offered "Sign in": it would sign them straight back in.
+    const r = await fetch('/api/me', { headers: { accept: 'application/json' } });
     const body = await r.json().catch(() => ({}));
     const a = $('auth');
     if (r.ok && body.principal) {
       $('who').textContent = 'signed in as ' + (body.display || '') + ' (' + body.principal + ')';
       a.textContent = 'Sign out'; a.href = '/api/auth/logout?federated';
+    } else if (r.ok && body.status === 'no-access') {
+      $('who').textContent = 'signed in as ' + (body.email || body.display || '') + ', with no access here';
+      a.textContent = 'Use another account'; a.href = '/api/auth/login?prompt=select_account';
+      const out = document.createElement('a');
+      out.textContent = 'Sign out'; out.href = '/api/auth/logout?federated';
+      a.after(' ', out);
     } else {
-      $('who').textContent = 'not signed in';
+      $('who').textContent = body.status === 'needs-setup' ? 'not signed in; this app has no owner yet' : 'not signed in';
       a.textContent = 'Sign in';
     }
   })();

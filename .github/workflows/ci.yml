@@ -289,6 +289,13 @@ jobs:
           # sign-in and every suite was green: a scenario drives the module and never
           # reaches `server.ts` (#1388). Only a source check can see this.
           pnpm lint:vite-proxy
+          # A page that offers a sign-in reads the session first and tells "signed in without access
+          # here" from signed out: a page that only offers "sign in" sends a person the issuer already
+          # signed in, and gave no seat, straight back to be signed in again — the owner of nearly
+          # every new app met it. Judged per app over every example, demo and starter page; ALLOWED
+          # (tools/sign-in-pages.mjs) only shrinks. Held by its own fixtures first.
+          pnpm test:sign-in-pages
+          pnpm lint:sign-in-pages
           # A workflow here runs the CLI built from this checkout, never `npx @substrat-run/cli`:
           # `substrat push` gates on the layer rules its bundled boundary-lint carries, so a
           # registry CLI judges main by the LAST RELEASE's rules while the lint:boundaries above

@@ -160,6 +160,7 @@ import {
 } from '@substrat-run/vertical-auth/invite-routes';
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
+import { noAccessPage } from './no-access-page.js';
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
 import { DelegatedTokenError, delegatedToken, personTokenCache, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
@@ -267,6 +268,16 @@ export interface WorkerDoorDeps<E extends object> {
    * sends a signed-out visitor straight to the issuer needs it (`<sub-auth-gate>`), or it loops.
    */
   unbound?: true;
+  /**
+   * A sign-in that binds nobody here ends on the host's own page (`no-access-page.ts`): who the
+   * person is signed in as, that this account has no access, and what to do — another account,
+   * sign out, or ask the owner. On by default, so no page of the app has to tell this case apart:
+   * a page that only offers "sign in" would send them back to the issuer, whose own session signs
+   * them straight in again. `false` returns the callback to the page the sign-in began on, as
+   * before: for an app that shows this case itself (`unbound` and `<sub-auth-gate>`), or one with
+   * a public front a signed-in visitor without a seat may use.
+   */
+  noAccessPage?: false;
   /**
    * The tenant's scopes are picked in-app (#3524, multi-scope-manyfold.md): a request may select
    * another scope of the ROUTED tenant, by id in `x-scope` or by slug in `x-site`, resolved through
@@ -1114,6 +1125,41 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   };
 
   /**
+   * The login callback's redirect, or the no-access page in its place (`noAccessPage`). The
+   * session the callback just set is resolved the way any later request resolves it, so the
+   * owner's claim by address, an invite and open sign-up all bind here first, and only a person
+   * none of them binds gets the page. It carries the callback's cookies, so they are signed in and
+   * "Sign out" ends the issuer's session too. Anything that fails while deciding returns the
+   * redirect unchanged: this page never stands between anyone and a sign-in.
+   */
+  const landing = async (env: E, req: Request, res: Response): Promise<Response> => {
+    try {
+      const set = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      const fresh = set.map((c) => c.split(';', 1)[0]!).filter((pair) => !pair.endsWith('='));
+      if (fresh.length === 0) return res;
+      const headers = new Headers(req.headers);
+      headers.set('cookie', fresh.join('; '));
+      const { node, subject, principal } = await callerOf(env, new Request(req.url, { headers }));
+      if (!subject || principal) return res;
+      const seat = await deps.directory(env, node).ownerSeat(node.scopeId);
+      const { display, email } = sessionAnswer('', subject);
+      const returnTo = res.headers.get('location') ?? '/';
+      return noAccessPage(
+        {
+          display,
+          ...(email ? { email } : {}),
+          ...(seat.state === 'unclaimed' ? { seat: seat.addressReserved ? ('reserved' as const) : ('unclaimed' as const) } : {}),
+          returnTo: returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/',
+        },
+        set,
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ host: 'door-landing-failed', message: err instanceof Error ? err.message : String(err) }));
+      return res;
+    }
+  };
+
+  /**
    * Someone signed in and bound to nobody here, admitted by the address their issuer verified: as
    * the owner, when a manager provisioned this tenant for that address (#3202), or by an open
    * member invite naming it (K-61 phase 3). Null for everybody else, who is answered as before. A second first request racing this one can lose the invite's single use to it, so a
@@ -1753,7 +1799,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
   return {
     mount(app) {
-      app.on(['GET', 'POST'], '/api/auth/*', async (c) => (await authProvider(c.env, c.req.raw)).handle(c.req.raw));
+      app.on(['GET', 'POST'], '/api/auth/*', async (c) => {
+        const res = await (await authProvider(c.env, c.req.raw)).handle(c.req.raw);
+        if (deps.noAccessPage === false || c.req.path !== '/api/auth/callback' || res.status !== 302) return res;
+        return landing(c.env, c.req.raw, res);
+      });
       mountSession(app, {
         caller: (c) => callerOf(c.env, c.req.raw),
         directory: deps.directory,

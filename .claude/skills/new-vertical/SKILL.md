@@ -266,6 +266,16 @@ columns matter. The app tells a 403 wall from an empty list; keep that.
   written out. The string shorthand expands to `changeOrigin: true`, the API builds its
   OIDC `redirect_uri` from the Host it is handed, and the login callback lands on the wrong
   port. `pnpm lint:vite-proxy` refuses the shorthand (#1388).
+- **Every page shows three states: signed out, signed in, and signed in without access.**
+  Set `unbound: true` in the module `substrat.entry.door` names (`demos/todo/src/door.ts`), so
+  `/api/me` answers `{ status: 'signed-out' }` and `{ status: 'no-access', display, email? }`
+  instead of one 401, and wrap the app in `<sub-auth-gate>` from `@substrat-run/elements`
+  (`demos/todo/app/src/elements.tsx`), which draws each. Never show a bare "Sign in" link: a
+  person the issuer already signed in who has no seat here (an owner who installed with another
+  address, say) is sent to the issuer and signed straight back in, and the page looks broken.
+  The host ends such a sign-in on its own no-access page; an app that shows the case itself sets
+  `noAccessPage: false` beside `unbound`. `pnpm lint:sign-in-pages` refuses a page that links to
+  `/api/auth/login` without reading the session.
 - **Keep view state in the URL.** The active screen (and its key/id) belongs in the `#/…`
   hash, not just React state — otherwise a refresh drops the user back to the root view.
   A tiny `parseHash()/viewToHash()/useHashRoute()` trio is enough.
@@ -292,14 +302,17 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $OTHER" \
      localhost:<api>/api/<denied-path>            # expect 403
 ```
 
-Confirm three things the tests structurally cannot:
+Confirm four things the tests structurally cannot:
 
 1. **The login resolves.** `/api/me` answers with the principal the seed linked to that
    `sub`, in the tenant the persona lives in.
-2. **Denials keep their meaning through the transport.** `PermissionDenied` → 403, refused
+2. **Somebody with no seat is told so.** Sign in as a persona the seed never linked: the login
+   callback ends on the host's no-access page (or, with `noAccessPage: false`, the app's own
+   screen), never on a page offering "Sign in" again.
+3. **Denials keep their meaning through the transport.** `PermissionDenied` → 403, refused
    transitions and guard refusals → 409, unknown → 404. A denial that arrives as a generic
    400 has lost the thing the demo exists to show.
-3. **The Vite proxy reaches the kernel** — `curl localhost:<web>/api/...`, not just the API
+4. **The Vite proxy reaches the kernel** — `curl localhost:<web>/api/...`, not just the API
    port, so `PORT`/`WEB_PORT` are genuinely wired at both ends.
 
 One assertion trap: **the cross-tenant denial over HTTP legitimately looks like `200 []`,
