@@ -2059,8 +2059,9 @@ the platform's audit records and the scope's own records):
       minted for, if one was given; `_substrat_download_links`: the minter, the revoker, the record
       and the file. Both are kept as tombstones and never deleted.
     - `_substrat_source_uploads` and `_substrat_source_reads`: the minter, a hash of the target or
-      item (never its name), its size and type and the record, for 90 days;
-      `_substrat_source_upload_proofs` and `_substrat_store_proofs`: the minter, until they expire.
+      item (never its name), its size and type and the record, for at least 90 days;
+      `_substrat_source_upload_proofs` and `_substrat_store_proofs`: the minter, at least until they
+      expire. Both are removed at a later mint in the scope, so a scope that stops minting keeps them.
     - `_substrat_capabilities`: the minter, the principal and the revoker, kept as tombstones.
     - Permission tuples, the scope's membership log and fences, `_substrat_denials` and
       `_substrat_refusals`: the principal acted on and the acting principal, until deleted; an

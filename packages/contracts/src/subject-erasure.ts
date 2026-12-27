@@ -327,7 +327,14 @@ export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemaind
       (receipt.remainingNotes && receipt.remainingNotes.length > 0 ? ": see the receipt's remainingNotes." : '.'),
   ];
   const events = receipt.remaining?.attachmentEvents;
-  if (events === null) notes.push('The file events the erasure keeps were not counted: the count could not be made.');
+  if (receipt.remaining === undefined) {
+    // No remainder at all: an app version that counts nothing, or a read the count needs that failed. The
+    // receipt does not say which, so neither does this.
+    notes.push(
+      "The file events the erasure keeps were not counted: the app's version at that erasure could not count them, " +
+        'or a read the count needs failed. If the app has been pushed again since, or the read failed, erase again to count them.',
+    );
+  } else if (events === null) notes.push('The file events the erasure keeps were not counted: the count could not be made.');
   else if (events === undefined) {
     notes.push("The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).");
   }

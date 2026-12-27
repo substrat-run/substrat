@@ -73,8 +73,16 @@ describe('the file events a remainder counts', () => {
     expect(shredStatusNoteOf({ remaining: events(0), remainingNotes: ['x'] })).toBe(`${done}: see the receipt's remainingNotes.`);
     expect(shredStatusNoteOf({ remaining: events(null), remainingNotes: ['x'] })).toMatch(/remainingNotes\. The file events the erasure keeps were not counted: the count could not be made\.$/);
     expect(shredStatusNoteOf({ remaining: events(undefined), remainingNotes: ['x'] })).toMatch(/this app's version cannot count them/);
-    // A receipt minted before remainingNotes existed is not pointed at them.
-    expect(shredStatusNoteOf({})).toBe(`${done}. The file events the erasure keeps were not counted: this app's version cannot count them (push it again and erase again to count them).`);
+  });
+
+  it('does not say which it was when the receipt holds no remainder at all: an app version that counts nothing, or a failed read', () => {
+    const done = "Done means that what the app declares for erasure and the platform's classified events are erased in this scope. " +
+      'Some records are kept, and an address or text about the person can be among them';
+    const why = "The file events the erasure keeps were not counted: the app's version at that erasure could not count them, " +
+      'or a read the count needs failed. If the app has been pushed again since, or the read failed, erase again to count them.';
+    // A receipt minted before remainingNotes existed is not pointed at them; a failed read's receipt is.
+    expect(shredStatusNoteOf({})).toBe(`${done}. ${why}`);
+    expect(shredStatusNoteOf({ remainingNotes: ['Files and kept text were not counted.'] })).toBe(`${done}: see the receipt's remainingNotes. ${why}`);
   });
 });
 
