@@ -11,7 +11,7 @@ import { warmControlPlane } from './do-warmup.js';
  * default number of rows a page and no more, and both of its walks seek an index. What it lists is
  * held by `subjectFileAccessContractSuite`; the small-bound pages by adapter-sqlite's own test.
  */
-describe("the subject access read's file event walks on a Durable Object", () => {
+describe("the subject access read's bounded walks on a Durable Object", () => {
   const staff = platformActorId.parse(ulid());
   const alice = principalId.parse(ulid());
   const someone = principalId.parse(ulid());
@@ -63,6 +63,20 @@ describe("the subject access read's file event walks on a Durable Object", () =>
     });
     expect(plans[0]).toContain('INDEX _substrat_outbox_type_at (type=? AND occurred_at>?)');
     // One seek and no sort, however many events share one time.
+    expect(plans[0]).not.toContain('TEMP B-TREE');
+    expect(plans[1]).toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
+  });
+
+  it("walks the scope's runs on the rowid and reads a run's end on the entity index", async () => {
+    const plans = await runInDurableObject(stub(), (_i, state) => {
+      const plan = (q: string, ...p: (string | number)[]) =>
+        state.storage.sql.exec(`EXPLAIN QUERY PLAN ${q}`, ...p).toArray().map((r) => String(r['detail'])).join(' | ');
+      return [
+        plan('SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?', 0, 2000),
+        plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`, 'job-run', 'x', '0', 'job.run-ended'),
+      ];
+    });
+    expect(plans[0]).toContain('USING INTEGER PRIMARY KEY (rowid>?)');
     expect(plans[0]).not.toContain('TEMP B-TREE');
     expect(plans[1]).toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
   });

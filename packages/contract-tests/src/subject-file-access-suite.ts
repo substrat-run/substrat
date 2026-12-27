@@ -111,7 +111,7 @@ export function subjectFileAccessContractSuite(adapterName: string, makeFixture:
           review: 'file-name',
         }),
       ]);
-      expect(read.scans.map((x) => [x.source, x.done])).toEqual([['record-files', true], ['named-files', true]]);
+      expect(read.scans.map((x) => [x.source, x.done])).toEqual([['record-files', true], ['named-files', true], ['runs', true]]);
     });
 
     it("lists the person's acts on other people's records as the act, the file and the record's type only", async () => {
@@ -155,7 +155,7 @@ export function subjectFileAccessContractSuite(adapterName: string, makeFixture:
       expect(paged.pages).toBeGreaterThan(whole.pages);
       expect(paged.fileEvents).toEqual(whole.fileEvents);
       expect(paged.events).toEqual(whole.events);
-      expect(paged.scans.at(-1)).toEqual(expect.objectContaining({ source: 'named-files', done: true }));
+      expect(paged.scans.filter((x) => x.source === 'named-files').at(-1)).toEqual(expect.objectContaining({ done: true }));
     });
 
     it('shows an erased person what is left of their events, marked erased, never as nothing held', async () => {

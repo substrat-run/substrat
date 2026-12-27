@@ -43,6 +43,7 @@ import {
   attachmentBytesContractSuite,
   fileEventSubjectContractSuite,
   subjectFileAccessContractSuite,
+  subjectRunAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -1002,6 +1003,17 @@ attachmentBytesContractSuite('adapter-sqlite', attachmentHostFixture);
 // A kernel-written file event's subject: the record's person, else the person who acted.
 fileEventSubjectContractSuite('adapter-sqlite', attachmentHostFixture);
 subjectFileAccessContractSuite('adapter-sqlite', attachmentHostFixture);
+subjectRunAccessContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-subject-runs-'));
+  const host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #1575: attachment text — extraction, the FTS5 index and the search gate on node SQLite.
 attachmentTextContractSuite('adapter-sqlite', async (options = {}) => {

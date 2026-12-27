@@ -30,6 +30,8 @@ import {
   ATTACHMENT_REMOVED,
   ATTACHMENT_UPLOAD_LINK_REDEEMED,
   ATTACHMENT_UPLOAD_LINK_REVOKED,
+  JOB_RUN_ENDED,
+  JOB_RUN_ENTITY_TYPE,
   SUBJECT_READ_PAGE_DEFAULT,
   SUBJECT_READ_PAGE_MAX,
   SUBJECT_SCAN_ROWS_DEFAULT,
@@ -40,11 +42,13 @@ import {
   type SubjectReadPage,
   type SubjectReadRequest,
   type SubjectRecords,
+  type SubjectRun,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { base64UrlToBytes, bytesToBase64Url } from '@substrat-run/contracts/scope-store-envelope';
 import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
 import type { ScopedSql } from './scope-host.js';
+import { isRedactedPayloadText } from './subject-redaction.js';
 import { readSubjectEvents, SUBJECT_EVENT_COLUMNS, subjectEventOfRow, type SubjectEventRow } from './timeline.js';
 
 /** Where an entity's rows resume: after a primary key, or after `offset` rows in scan order. */
@@ -61,7 +65,8 @@ type SubjectCursor =
   | { source: 'events'; after?: string }
   | { source: 'records'; entity: number; at?: RowPosition }
   | { source: 'record-files'; entity: number; key?: KeyValue[]; after?: string }
-  | { source: 'named-files'; type: number; at?: [string, number] };
+  | { source: 'named-files'; type: number; at?: [string, number] }
+  | { source: 'runs'; after: number };
 
 /** The `after` of a record whose file events are not read yet: below every outbox id. */
 const RECORD_START = '0';
@@ -75,6 +80,7 @@ const OFFSET_CURSOR = /^r:(\d{1,6}):(\d{1,9})$/;
 const KEY_CURSOR = /^r:(\d{1,6}):k:([A-Za-z0-9_-]{1,4096})$/;
 const RECORD_FILES_CURSOR = /^a:(\d{1,6})(?::k:([A-Za-z0-9_-]{1,4096})(?::e:([0-9A-Z]{1,26}))?)?$/;
 const NAMED_FILES_CURSOR = /^b:(\d{1,2})(?::([A-Za-z0-9_-]{1,1024}))?$/;
+const RUNS_CURSOR = /^c:(\d{1,16})$/;
 
 const notACursor = () =>
   substratError('validation_failed', 'readSubject: not a cursor this read issued', { reason: 'subject_cursor' });
@@ -123,6 +129,12 @@ function parseCursor(cursor: string | undefined): SubjectCursor {
     if (at.length !== 2 || typeof at[0] !== 'string' || !Number.isSafeInteger(at[1])) throw notACursor();
     return { source: 'named-files', type, at: at as [string, number] };
   }
+  const runs = RUNS_CURSOR.exec(cursor);
+  if (runs) {
+    const after = Number(runs[1]);
+    if (!Number.isSafeInteger(after)) throw notACursor();
+    return { source: 'runs', after };
+  }
   throw notACursor();
 }
 
@@ -133,6 +145,9 @@ const recordFilesCursor = (entity: number, key?: readonly KeyValue[], after?: st
 
 const namedFilesCursor = (type: number, at?: readonly [string, number]): string =>
   at === undefined ? `b:${type}` : `b:${type}:${encodeKey(at)}`;
+
+/** After the run at `rowid` (0: before the first). A rowid is renumbered by a restore: for one package only. */
+const runsCursor = (after: number): string => `c:${after}`;
 
 const recordsCursor = (entity: number, at: RowPosition): string =>
   'offset' in at
@@ -398,6 +413,96 @@ function readNamedFiles(
 }
 
 /**
+ * (c) The job and process runs whose declared subject is the subject (`_substrat_job_runs.subject_id`,
+ * which erasure redacts by). No index finds them: the table is indexed for the drive, not by subject.
+ * So the scope's runs are walked by rowid, at most `scanRows` a page, reading only the id and subject
+ * of each, and a run that matches is then read whole by its rowid. Its `job.run-ended` event is read
+ * on the outbox's entity index, and listed with it only when it is not keyed to the subject (one
+ * keyed to them is in `events`). The cursor is the last rowid read: a restore renumbers rowids, so it
+ * is for one package only.
+ *
+ * A run's result and error are the app's own text and can name another person, so a run that carries
+ * either is marked for review. An erased run is listed as what is left of it: its row, `erased`.
+ */
+function readRuns(
+  sql: Pick<ScopedSql, 'query'>,
+  subjectId: string,
+  from: Extract<SubjectCursor, { source: 'runs' }>,
+  budget: number,
+  scanRows: number,
+): { entries: SubjectRun[]; scan: SubjectScan; next: string | null } {
+  const entries: SubjectRun[] = [];
+  let rowsRead = 0;
+  let after = from.after;
+  let reachedAt: string | undefined;
+  const stop = (): { entries: SubjectRun[]; scan: SubjectScan; next: string | null } => ({
+    entries,
+    scan: { source: 'runs', rowsRead, done: false, ...(reachedAt ? { reachedAt } : {}) },
+    next: runsCursor(after),
+  });
+  for (;;) {
+    if (budget === 0 || rowsRead >= scanRows) return stop();
+    const room = scanRows - rowsRead;
+    const rows = sql.query<{ rid: number; subject_id: string | null; started_at: string }>(
+      'SELECT rowid AS rid, subject_id, started_at FROM _substrat_job_runs WHERE rowid > ? ORDER BY rowid LIMIT ?',
+      [after, room],
+    );
+    rowsRead += rows.length;
+    for (const row of rows) {
+      after = row.rid;
+      reachedAt = row.started_at;
+      if (row.subject_id !== subjectId) continue;
+      entries.push(runOf(sql, subjectId, row.rid));
+      budget -= 1;
+      if (budget === 0 && row !== rows[rows.length - 1]) return stop();
+    }
+    if (rows.length < room) return { entries, scan: { source: 'runs', rowsRead, done: true }, next: null };
+  }
+}
+
+/** One matched run, read whole by its rowid, with its end event when no other source lists it. */
+function runOf(sql: Pick<ScopedSql, 'query'>, subjectId: string, rid: number): SubjectRun {
+  const [run] = sql.query<{
+    id: string; module_id: string; job: string; instance: string; status: string; payload: string;
+    cursor: string | null; last_error: string | null; started_at: string; ended_at: string | null;
+  }>(
+    'SELECT id, module_id, job, instance, status, payload, cursor, last_error, started_at, ended_at FROM _substrat_job_runs WHERE rowid = ?',
+    [rid],
+  );
+  const erased = isRedactedPayloadText(run!.payload, subjectId);
+  let result: unknown;
+  if (!erased && run!.status === 'done' && run!.cursor !== null) {
+    try {
+      result = JSON.parse(run!.cursor);
+    } catch {
+      result = run!.cursor;
+    }
+  }
+  const lastError = erased ? null : run!.last_error;
+  // `+type`: the type is a filter, never the index. On `_substrat_outbox_type_id` this would walk every
+  // run's end in the scope; on the entity index it reads this run's few events.
+  const [ended] = sql.query<SubjectEventRow & { subject_id: string | null }>(
+    `SELECT ${SUBJECT_EVENT_COLUMNS} FROM _substrat_outbox
+      WHERE entity_type = ? AND entity_id = ? AND id > ? AND +type = ? ORDER BY id LIMIT 1`,
+    [JOB_RUN_ENTITY_TYPE, run!.id, RECORD_START, JOB_RUN_ENDED],
+  );
+  return {
+    id: run!.id,
+    module: run!.module_id,
+    job: run!.job,
+    instance: run!.instance,
+    status: run!.status,
+    startedAt: run!.started_at,
+    endedAt: run!.ended_at,
+    ...(result !== undefined ? { result } : {}),
+    lastError,
+    erased,
+    ...(result !== undefined || lastError !== null ? { review: 'run-output' as const } : {}),
+    ...(ended && ended.subject_id !== subjectId ? { ended: subjectEventOfRow(ended) } : {}),
+  };
+}
+
+/**
  * One page of what this scope holds about `subjectId`. `sql` is the kernel's own handle on the
  * scope, never module code's; the caller runs this inside one read so the page is consistent, and
  * applies the scope's pending migrations first so every declared table exists.
@@ -520,6 +625,18 @@ export function readSubjectPage(input: {
       const read = readNamedFiles(sql, entities, subjectId, cursor, budget, scanRows);
       fileEvents.push(...read.entries);
       scans.push(read.scan);
+      budget -= read.entries.length;
+      if (read.next !== null) nextCursor = read.next;
+      else cursor = { source: 'runs', after: 0 };
+    }
+  }
+  const runs: SubjectRun[] = [];
+  if (cursor.source === 'runs' && nextCursor === null) {
+    if (budget === 0) nextCursor = runsCursor(cursor.after);
+    else {
+      const read = readRuns(sql, subjectId, cursor, budget, scanRows);
+      runs.push(...read.entries);
+      scans.push(read.scan);
       if (read.next !== null) nextCursor = read.next;
     }
   }
@@ -529,6 +646,7 @@ export function readSubjectPage(input: {
     records,
     ...unreachedOf(plans),
     ...(fileEvents.length > 0 || scans.length > 0 ? { fileEvents } : {}),
+    ...(scans.some((x) => x.source === 'runs') ? { runs } : {}),
     ...(scans.length > 0 ? { scans } : {}),
     nextCursor,
   };

@@ -254,6 +254,26 @@ describe('the subject access package carries file events (D-74)', () => {
     expect(html).toContain('<h2>Files</h2>');
     expect(html).toContain('udoc (a record not matched to you)');
   });
+
+  it("carries the subject's runs with their end event masked as an event is, counted, and on the page", async () => {
+    const run = {
+      id: 'run-1', module: '@app/billing', job: 'send-invoices', instance: 'monthly', status: 'done', startedAt: at, endedAt: at,
+      result: { sent: 3 }, lastError: null, erased: false, review: 'run-output',
+      ended: { ...fileAdded('run-1', colleague, null), type: 'job.run-ended', entity: { entityType: 'job-run', entityId: 'run-1' }, payload: { runId: 'run-1' } },
+    };
+    const { package: pkg, receipt } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-2', salt: 'salt', pages: [page({ runs: [run] as never })],
+    });
+    expect(pkg.runs).toEqual([
+      expect.objectContaining({ id: 'run-1', review: 'run-output', result: { sent: 3 }, ended: expect.objectContaining({ type: 'job.run-ended', actor: { kind: 'person', ref: expect.any(String) } }) }),
+    ]);
+    expect(JSON.stringify(pkg)).not.toContain(colleague);
+    expect(receipt.runs).toBe(1);
+    const html = renderSubjectAccessHtml(pkg);
+    expect(html).toContain('<h2>Runs about you</h2>');
+    expect(html).toContain('@app/billing / send-invoices');
+  });
 });
 
 describe('the subject access package when the walks reach their limit (D-74)', () => {
@@ -333,8 +353,13 @@ describe('the subject access package when the walks reach their limit (D-74)', (
           source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z',
           text: expect.stringContaining('attachment.added events recorded after 2026-12-01T00:00:03.000Z'),
         },
+        // The walk after it, not begun.
+        { source: 'runs', text: expect.stringContaining('were not searched for runs about you') },
       ]);
-      expect(answer.receipt.notSearched).toEqual([{ source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z' }]);
+      expect(answer.receipt.notSearched).toEqual([
+        { source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z' },
+        { source: 'runs' },
+      ]);
       expect(answer.html).toContain(answer.package.notSearched![0]!.text);
     } finally {
       await w.close();
@@ -384,6 +409,20 @@ describe('the subject access package when the walks reach their limit (D-74)', (
       events: [], records: [], unreachedEntities: [], hookEntities: [], fileEvents: [],
       scans: [{ source: 'record-files', rowsRead: 3, done: true }], nextCursor: 'b:0',
     } as unknown as SubjectReadPage;
-    expect(notSearchedOf(page)).toEqual([{ source: 'named-files', reached: 'attachment.added' }]);
+    expect(notSearchedOf(page)).toEqual([{ source: 'named-files', reached: 'attachment.added' }, { source: 'runs' }]);
+  });
+
+  it('says where the walk over the runs stopped', async () => {
+    const page = {
+      events: [], records: [], unreachedEntities: [], hookEntities: [], runs: [],
+      scans: [{ source: 'runs', rowsRead: 2, done: false, reachedAt: '2026-12-01T00:00:05.000Z' }], nextCursor: 'c:9',
+    } as unknown as SubjectReadPage;
+    const notSearched = notSearchedOf(page);
+    expect(notSearched).toEqual([{ source: 'runs', reachedAt: '2026-12-01T00:00:05.000Z' }]);
+    const { package: pkg } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: 'who', jurisdiction: 'global', vertical: { slug: null, versionId: null },
+      generatedAt: '2026-12-01T00:00:00.000Z', reference: 'DSAR-3', salt: 'salt', pages: [page], notSearched,
+    });
+    expect(pkg.notSearched?.[0]?.text).toContain('started after 2026-12-01T00:00:05.000Z were not searched for runs about you');
   });
 });

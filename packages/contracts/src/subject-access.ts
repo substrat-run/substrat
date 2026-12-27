@@ -98,6 +98,40 @@ export const subjectFileEvent = z.discriminatedUnion('via', [subjectRecordFileEv
 export type SubjectFileEvent = z.infer<typeof subjectFileEvent>;
 
 /**
+ * A job or process run whose declared subject is the subject (`_substrat_job_runs.subject_id`): what
+ * it was, how it went, and what it left. Never its start payload or its step memos, which are the
+ * caller's working data. A run started without a declared subject is not found.
+ */
+export const subjectRun = z.object({
+  id: z.string().min(1),
+  /** The module that declared the job and the job's name: together, what the run was. */
+  module: z.string().min(1),
+  job: z.string().min(1),
+  instance: z.string().min(1),
+  status: z.string().min(1),
+  startedAt: z.string().min(1),
+  endedAt: z.string().min(1).nullable(),
+  /** A `done` run's result as stored: the cursor its last pass committed. Absent otherwise. */
+  result: z.unknown().optional(),
+  /** Why the last pass failed, as stored. */
+  lastError: z.string().nullable(),
+  /** An erasure of the subject emptied the run's payload, result and error: what is left is the row. */
+  erased: z.boolean(),
+  /**
+   * `run-output`: the result or the error is the app's own text, and it can name another person (so
+   * can the same fields in `ended`). The controller judges it before the package reaches the subject
+   * (Art. 15(4)).
+   */
+  review: z.literal('run-output').optional(),
+  /**
+   * The run's `job.run-ended` event, when it is not keyed to the subject (written before runs were
+   * classified, or keyed to another person): one keyed to the subject is in `events`, once.
+   */
+  ended: subjectEvent.optional(),
+});
+export type SubjectRun = z.infer<typeof subjectRun>;
+
+/**
  * How far one of the read's bounded walks got on this page. Each walk reads at most a host's number of
  * rows a page (`SUBJECT_SCAN_ROWS_DEFAULT`), whatever they hold, so a page with few or no entries is
  * not the end: only `done` is. The limit is per walk: a page on which one walk ends and the next
@@ -113,9 +147,11 @@ export type SubjectFileEvent = z.infer<typeof subjectFileEvent>;
  *   event's record id by. The records source lists their rows all the same.
  * - `named-files`: every file event in the scope, oldest first per type, matched against the subject.
  *   `reached` is the event type, and `reachedAt` the time of the last event read.
+ * - `runs`: every job and process run in the scope, in the order they were written, matched against
+ *   the subject's id as their declared subject. `reachedAt` is the start time of the last run read.
  */
 export const subjectScan = z.object({
-  source: z.enum(['record-files', 'named-files']),
+  source: z.enum(['record-files', 'named-files', 'runs']),
   rowsRead: z.number().int().nonnegative(),
   done: z.boolean(),
   reached: z.string().min(1).optional(),
@@ -133,7 +169,8 @@ export const SUBJECT_SCAN_ROWS_DEFAULT = 2000;
 
 /**
  * One page of `readSubject`. Each source is walked in turn, the events first, then each declared
- * entity, then the file events on the person's records and the file events naming them, until the
+ * entity, then the file events on the person's records and the file events naming them, then the
+ * runs whose declared subject they are, until the
  * page's budget is spent; `nextCursor` resumes where it stopped and is null once every source is
  * exhausted. Opaque to the caller, and a cursor an earlier version issued still resumes.
  *
@@ -153,15 +190,22 @@ export const subjectReadPage = z.object({
    * page an older kernel produced, which did not read them.
    */
   fileEvents: z.array(subjectFileEvent).optional(),
+  /** The runs whose declared subject is the subject. Read after the file events. Absent from a page an older kernel produced. */
+  runs: z.array(subjectRun).optional(),
   /** How far each bounded walk this page touched got. Absent when it touched none. */
   scans: z.array(subjectScan).optional(),
   nextCursor: z.string().min(1).nullable(),
 });
 export type SubjectReadPage = z.infer<typeof subjectReadPage>;
 
-/** What a page carries to the package: its events, its rows and its file events. The access log counts these. */
+/** What a page carries to the package: its events, its rows, its file events and its runs. The access log counts these. */
 export function subjectReadPageCount(page: SubjectReadPage): number {
-  return page.events.length + page.records.reduce((n, r) => n + r.rows.length, 0) + (page.fileEvents?.length ?? 0);
+  return (
+    page.events.length +
+    page.records.reduce((n, r) => n + r.rows.length, 0) +
+    (page.fileEvents?.length ?? 0) +
+    (page.runs?.length ?? 0)
+  );
 }
 
 /**
@@ -225,6 +269,8 @@ export const subjectAccessReceipt = z.object({
   erasedEvents: z.number().int().nonnegative(),
   /** The file events the package carries that are the subject's and not keyed to them. Absent from a receipt written before they were read. */
   fileEvents: z.number().int().nonnegative().optional(),
+  /** The runs the package carries whose declared subject is the subject. Absent from a receipt written before they were read. */
+  runs: z.number().int().nonnegative().optional(),
   records: z.array(accessedEntityCount),
   /** The scope stores read. Empty: a scope with a store is refused until a driver can answer. */
   stores: z.array(z.object({ binding: z.string().min(1), rows: z.number().int().nonnegative() })),

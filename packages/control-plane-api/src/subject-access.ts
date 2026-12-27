@@ -33,6 +33,7 @@ import {
   type SubjectNotSearched,
   type SubjectReadPage,
   type SubjectRecords,
+  type SubjectRun,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { FILE_EVENT_TYPES } from '@substrat-run/kernel';
@@ -46,6 +47,9 @@ export const SUBJECT_ACCESS_LIMITS = [
   'free-text',
   'unclassified-events',
   'events-without-subject',
+  // A run started with no declared subject is found by nobody's read; one the person started is
+  // found by its end event, which is keyed to its starter.
+  'runs-without-subject',
   'request-logs',
 ] as const;
 
@@ -91,6 +95,9 @@ export type PackageFileEvent =
   | (PackageEvent & { via: 'record'; review?: 'file-name' })
   | Extract<SubjectFileEvent, { via: 'named' }>;
 
+/** A run whose declared subject is the person, its end event masked as an event is. */
+export type PackageRun = Omit<SubjectRun, 'ended'> & { ended?: PackageEvent };
+
 export interface PackageRecords {
   module: string;
   entityType: string;
@@ -117,6 +124,7 @@ export interface SubjectAccessPackage {
   events: PackageEvent[];
   records: PackageRecords[];
   fileEvents: PackageFileEvent[];
+  runs: PackageRun[];
   bindings: never[];
   stores: never[];
   categories: { entities: { entityType: string; fields: string[] }[]; events: string[] };
@@ -156,10 +164,12 @@ const idIn = (v: unknown): string | null => (v === null || v === undefined ? nul
 function fold(pages: readonly SubjectReadPage[]) {
   const events: SubjectEvent[] = [];
   const fileEvents: SubjectFileEvent[] = [];
+  const runs: SubjectRun[] = [];
   const records = new Map<string, SubjectRecords>();
   for (const page of pages) {
     events.push(...page.events);
     fileEvents.push(...(page.fileEvents ?? []));
+    runs.push(...(page.runs ?? []));
     for (const r of page.records) {
       const key = JSON.stringify([r.module, r.entityType]);
       const held = records.get(key);
@@ -171,6 +181,7 @@ function fold(pages: readonly SubjectReadPage[]) {
   return {
     events,
     fileEvents,
+    runs,
     records: [...records.values()],
     unreachedEntities: first?.unreachedEntities ?? [],
     hookEntities: first?.hookEntities ?? [],
@@ -196,15 +207,21 @@ const FILE_TYPES = new Set<string>(FILE_EVENT_TYPES);
  */
 export function notSearchedOf(page: SubjectReadPage): SubjectNotSearched[] {
   const scans = page.scans ?? [];
-  const named: SubjectNotSearched = { source: 'named-files', reached: FILE_EVENT_TYPES[0]! };
+  // The walks in the order the read takes them, each as it reads when not begun.
+  const walks: SubjectNotSearched[] = [
+    { source: 'record-files' },
+    { source: 'named-files', reached: FILE_EVENT_TYPES[0]! },
+    { source: 'runs' },
+  ];
   const open = scans.find((s) => !s.done);
   if (open) {
     const at = { source: open.source, ...(open.reached ? { reached: open.reached } : {}), ...(open.reachedAt ? { reachedAt: open.reachedAt } : {}) };
-    return open.source === 'record-files' ? [at, named] : [at];
+    return [at, ...walks.slice(walks.findIndex((w) => w.source === open.source) + 1)];
   }
   if (!page.nextCursor) return [];
   // Every walk on the page ran to its end and the read goes on: what is left is the walks not begun.
-  return scans.some((s) => s.source === 'record-files') ? [named] : [{ source: 'record-files' }, named];
+  const last = Math.max(-1, ...scans.map((s) => walks.findIndex((w) => w.source === s.source)));
+  return walks.slice(last + 1);
 }
 
 /** The subject's record types whose file events no walk read, from every page's scans: no single-column key. */
@@ -217,6 +234,11 @@ function unkeyedOf(pages: readonly SubjectReadPage[]): SubjectNotSearched[] {
 function notSearchedText(n: SubjectNotSearched): string {
   if (n.unkeyed) {
     return `File events on your records of type ${n.reached} were not read: that type has no single-column key to match them by.`;
+  }
+  if (n.source === 'runs') {
+    return n.reachedAt
+      ? `Runs of the app's jobs and processes started after ${n.reachedAt} were not searched for runs about you.`
+      : "Runs of the app's jobs and processes were not searched for runs about you.";
   }
   if (n.source === 'record-files') {
     return n.reached
@@ -280,7 +302,8 @@ export async function assembleSubjectAccess(
     }
   }
   const recordFiles = folded.fileEvents.filter((e): e is Extract<SubjectFileEvent, { via: 'record' }> => e.via === 'record');
-  for (const e of [...folded.events, ...recordFiles]) {
+  const runEnds = folded.runs.flatMap((r) => (r.ended ? [r.ended] : []));
+  for (const e of [...folded.events, ...recordFiles, ...runEnds]) {
     if (typeof e.actor === 'string' && e.actor !== subjectId) others.add(e.actor);
     for (const x of filePeopleOf(e.type, e.payload)) if (x.id !== subjectId) others.add(x.id);
   }
@@ -321,6 +344,7 @@ export async function assembleSubjectAccess(
     erased: e.erased,
   });
   const events: PackageEvent[] = folded.events.map(packageEvent);
+  const runs: PackageRun[] = folded.runs.map(({ ended, ...run }) => ({ ...run, ...(ended ? { ended: packageEvent(ended) } : {}) }));
   const fileEvents: PackageFileEvent[] = folded.fileEvents.map((e) =>
     e.via === 'record' ? { ...packageEvent(e), via: 'record' as const, ...(e.review ? { review: e.review } : {}) } : e,
   );
@@ -348,6 +372,7 @@ export async function assembleSubjectAccess(
     events,
     records,
     fileEvents,
+    runs,
     bindings: [],
     stores: [],
     categories,
@@ -366,6 +391,7 @@ export async function assembleSubjectAccess(
     events: events.length,
     erasedEvents: events.filter((e) => e.erased).length,
     fileEvents: fileEvents.length,
+    runs: runs.length,
     records: records.map((r) => ({ module: r.module, entityType: r.entityType, rows: r.rows.length })),
     stores: [],
     unreachedEntities: folded.unreachedEntities,
@@ -413,6 +439,14 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
           `<td>${cell(`you, as ${e.role}`)}</td><td>${cell(e.file)}</td></tr>`,
     )
     .join('');
+  const runRows = pkg.runs
+    .map(
+      (r) =>
+        `<tr><td>${cell(`${r.module} / ${r.job}`)}</td><td>${cell(r.instance)}</td><td>${cell(r.status)}</td>` +
+        `<td>${cell(r.startedAt)}</td><td>${cell(r.endedAt)}</td>` +
+        `<td>${r.erased ? '<em>erased</em>' : cell(r.result ?? r.lastError)}</td></tr>`,
+    )
+    .join('');
   const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
@@ -436,6 +470,11 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
       ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th></tr></thead><tbody>${fileRows}</tbody></table>`
       : '<p>No file events beyond those above.</p>'
   }${(pkg.notSearched ?? []).map((n) => `<p><strong>Not searched.</strong> ${escapeHtml(n.text)}</p>`).join('')}
+<h2>Runs about you</h2>${
+    pkg.runs.length
+      ? `<table><thead><tr><th>What</th><th>Instance</th><th>Status</th><th>Started</th><th>Ended</th><th>Result or error</th></tr></thead><tbody>${runRows}</tbody></table>`
+      : '<p>No runs.</p>'
+  }
 <h2>Categories of data</h2><p>${escapeHtml(pkg.categories.entities.map((c) => `${c.entityType}: ${c.fields.join(', ')}`).join('; ') || 'No records.')}</p>
 <p>Events: ${escapeHtml(pkg.categories.events.join(', ') || 'none')}.</p>
 <h2>Where copies are kept</h2><ul>${storage}</ul>

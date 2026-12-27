@@ -506,7 +506,7 @@ const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
    WHERE id = ?`;
 
 /** Recognise a previous complete payload tombstone without relying on its timestamp. */
-function isRedactedPayloadText(text: string, subjectId: string): boolean {
+export function isRedactedPayloadText(text: string, subjectId: string): boolean {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     return isRedactedPayload(parsed) &&

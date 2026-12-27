@@ -65,6 +65,7 @@ import {
   attachmentBytesContractSuite,
   fileEventSubjectContractSuite,
   subjectFileAccessContractSuite,
+  subjectRunAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -473,6 +474,14 @@ downloadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
 // A kernel-written file event's subject: the record's person, else the person who acted.
 fileEventSubjectContractSuite('adapter-cloudflare', attachmentHostFixture);
 subjectFileAccessContractSuite('adapter-cloudflare', attachmentHostFixture);
+subjectRunAccessContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+  });
+  return { host, cleanup: async () => host.close() };
+});
 
 // #2314: the orphan-byte sweep, judged by the real ScopeDO (the tombstone, the insert's and the
 // load's refusals, the copy refusal) over a bucket whose puts a test can hold. Its listing
