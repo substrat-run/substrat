@@ -1048,6 +1048,10 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+/** K-69: how long a step of the alarm that threw waits before it asks again: the wake's own back-off cap. */
+const ALARM_RECOVERY_MS = 15 * 60_000;
+/** K-69: the alarm prune that could not judge is asked again after this, well inside its day. */
+const OUTBOX_PRUNE_RECOVERY_MS = 60 * 60_000;
 
 /**
  * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it
@@ -4822,10 +4826,12 @@ function scopeClass(
      * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      let armed = false;
       try {
         const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
-        const scope = scopeIdOf.safeParse(this.ctx.id.name);
         if (!state || !scope.success) return;
+        armed = true;
         const now = Date.now();
         if (now < state.armedFor) {
           await this.armOutboxPrune(state.armedFor);
@@ -4852,8 +4858,15 @@ function scopeClass(
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
         await this.armOutboxPrune(next.armedFor);
       } catch (err) {
-        // Never thrown into the shared alarm: the next compare visit sees it overdue.
-        console.error('substrat: the alarm prune could not judge', err);
+        // Never thrown into the shared alarm. Asked again within the day, not left to the next compare visit.
+        console.error('substrat: the alarm prune could not judge', { scopeId: scope.success ? scope.data : undefined, err });
+        if (armed) {
+          try {
+            await this.armOutboxPrune(Date.now() + OUTBOX_PRUNE_RECOVERY_MS);
+          } catch (again) {
+            console.error('substrat: the alarm prune could not be armed again', again);
+          }
+        }
       }
     }
 
@@ -7103,7 +7116,14 @@ function scopeClass(
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
       try {
-        await this.armLiveExpiry();
+        // Its own catch: a throw here used to skip the four steps below and fail the alarm, which the runtime
+        // retries a few times and then drops.
+        try {
+          await this.armLiveExpiry();
+        } catch (err) {
+          console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
+          await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        }
         await this.runScopeWake();
         await this.retryHandoff();
         await this.runPurgeAlarm();
@@ -7992,8 +8012,10 @@ function scopeClass(
      * Never throws: a thrown alarm is retried by the runtime.
      */
     private async runPurgeAlarm(): Promise<void> {
+      let held: PurgeAlarmState | null = null;
       try {
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        held = state;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
         // K-69: so too where the scope's own roster gate holds it (`ownPathHeld`), with no sweeper asked.
@@ -8176,7 +8198,22 @@ function scopeClass(
         await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));
       } catch (err) {
-        console.error('substrat: due alarm failed; the sweeper pass re-arms it', err);
+        console.error('substrat: due alarm failed; asking again after the recovery wait', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
+        // A throw before the record was kept leaves nothing armed: the scope asks again by itself, on a wait
+        // that does not depend on the pass. Only where a record said it was due.
+        if (held) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+      }
+    }
+
+    /**
+     * K-69: the alarm one step of `alarm()` leaves for itself when it throws, earliest wins like every other
+     * arm. Only reached from a catch, so a healthy run writes and arms nothing more. It never throws.
+     */
+    private async armRecovery(at: number): Promise<void> {
+      try {
+        await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: the recovery alarm could not be armed', err);
       }
     }
 
@@ -8225,7 +8262,15 @@ function scopeClass(
       if (!this.wakeKick()) return;
       try {
         const prior = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
-        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), Date.now());
+        const now = Date.now();
+        // A look stored in the past with no alarm behind it was asked for and never ran (a wake that threw
+        // before it armed the next). The commit arms the alarm for it and writes nothing: the look is the
+        // wake's own, and while the alarm runs (it holds that very look) or is set, it is no stuck one.
+        const stored = wakeDueAt(prior);
+        if (runtime !== 'facet' && stored !== null && stored <= now && this.#alarmRuns === 0 && (await this.ctx.storage.getAlarm()) === null) {
+          await this.armAlarmBy(now);
+        }
+        const next = wakeAfterCommit(prior, { tenantId, scopeId }, this.commitWork(), now);
         if (!next) return;
         await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
         const at = wakeDueAt(next);
@@ -8238,8 +8283,12 @@ function scopeClass(
     /** K-69: the wake's half of the alarm. Never throws: a thrown alarm is retried by the runtime. */
     private async runScopeWake(): Promise<void> {
       const kick = this.wakeKick();
+      // Where a failure happened and what the wake held, for the line that names them.
+      let step = 'read';
+      let held: ScopeWakeState | null = null;
       try {
         const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        held = state;
         if (!state) return;
         if (!kick) {
           // The binding went away (a re-upload without it): nothing can be asked, so nothing is kept.
@@ -8251,6 +8300,7 @@ function scopeClass(
         let answeredLake = false;
         let answeredRelay = false;
         let answeredPeer = false;
+        step = 'kick';
         const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
@@ -8261,30 +8311,44 @@ function scopeClass(
           answeredPeer = answer?.brokerPeer === true;
           return answer;
         });
+        // The next look is stored and armed BEFORE anything the answer asks of this scope, so a step
+        // that throws below leaves the wake asking on its back-off instead of a look due in the past
+        // with no alarm, which no commit would ever replace. The object took other calls while the kick
+        // was out: keep what a commit stored meanwhile.
+        step = 'store';
+        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
+        if (next) {
+          await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
+          const at = wakeDueAt(next);
+          if (at !== null) await this.armAlarmBy(at);
+        } else {
+          await this.ctx.storage.delete(SCOPE_WAKE_KEY);
+        }
         // A5: the delivery mode the control plane holds for this tenant, on the same answer, and
         // (#3639) the named environment whose broker it hands off to, and (A6) whether the lake is
         // that broker's, and (K-74) whether its events go to the relay as well, and (D-90) whether its
         // queued peer calls are the broker's own to deliver.
         if (answered) {
+          step = 'delivery-mode';
           const wentLive = await this.applyDeliveryMode(
             state.tenantId, state.scopeId, answered, answeredEnvironment, answeredLake, answeredRelay, answeredPeer,
           );
-          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed below.
+          // K-74: asked for once. One that does not land leaves them to the wake's next look, armed above.
           if (wentLive && this.wakeWork().pendingIntents) {
+            step = 'live-ask';
             await kick({ tenantId: state.tenantId, scopeId: state.scopeId, platformRequests: true, events: false, source: 'scope', brokerEnvironments: true, broker: true }).catch(() => null);
           }
         }
-        // The object took other calls while the kick was out: keep what a commit stored meanwhile.
-        const next = keepRegisteredMeanwhile(state, ran, (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null);
-        if (!next) {
-          await this.ctx.storage.delete(SCOPE_WAKE_KEY);
-          return;
-        }
-        await this.ctx.storage.put(SCOPE_WAKE_KEY, next);
-        const at = wakeDueAt(next);
-        if (at !== null) await this.armAlarmBy(at);
       } catch (err) {
-        console.error('substrat: scope wake failed; the pass is the backstop', err);
+        // Named by tenant and scope, what the wake held and the step, so the failure can be found: the
+        // line used to carry the error alone, and a scope failing every hour was one of many.
+        console.error('substrat: scope wake failed; the pass is the backstop', {
+          tenantId: held?.tenantId,
+          scopeId: held?.scopeId,
+          due: held?.due,
+          step,
+          err,
+        });
       }
     }
 
@@ -8519,8 +8583,10 @@ function scopeClass(
 
     /** K-74: the handoff's half of the alarm. Never throws. */
     private async retryHandoff(): Promise<void> {
+      let held: HandoffState | null = null;
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+        held = state;
         if (state?.due === undefined) return;
         // The alarm is shared: another of its users may have fired it first. Keep this one's time.
         if (!handoffDue(state, Date.now())) {
@@ -8532,7 +8598,20 @@ function scopeClass(
         if (!tenant.success || !scope.success) return;
         await this.handOffCommitted(tenant.data, scope.data);
       } catch (err) {
-        console.error('substrat: delivery handoff retry failed', err);
+        console.error('substrat: delivery handoff retry failed', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
+        // A handoff that threw outside its own accounting left `due` in the past with nothing armed: the next
+        // step of its back-off is stored and armed, as a failed round stores it.
+        if (held?.due !== undefined) {
+          try {
+            // Read again: the round may have been acknowledged, and a mark never moves back (`keepHandoff`).
+            const fresh = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? held;
+            const next = handoffAfterFailure(fresh, undefined, Date.now());
+            await this.keepHandoff(next);
+            await this.armRecovery(next.due!);
+          } catch (again) {
+            console.error('substrat: the handoff retry could not be kept', again);
+          }
+        }
       }
     }
 
