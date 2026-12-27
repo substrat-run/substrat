@@ -88,9 +88,14 @@ the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
-from the tenant argument of `invoke`, which the platform resolved before the call. It pins it only
-when the facet's receipt (the tenant the scope was provisioned for, returned with the reply) names
-the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
+from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
+platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
+final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
+load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
+facet; and the tenant the sweeper's
+roster holds, on its pass's schedule read (`dueScheduleGate`), so a scope moved before a move pinned is
+pinned by its next pass. It pins it only when the facet's receipt (the tenant the scope was provisioned
+for, returned with the reply) names the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
 tenant's place (`unbound-<object id>`), which shares with no other scope. A pinned tenant never
 moves, whatever the facet claims later.
 
@@ -581,7 +586,17 @@ pass (under a moved hint, and without one: the object form answers "moved" and t
 supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
 made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
 the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
-held call then runs in the object form. Before this the way back held nothing, and in TEST a
+held call then runs in the object form. A call the bound lets in before the route is back is not sent to the
+sealed facet. The supervisor answers it "moved", and the route asks the object form a second time
+(`routeBack`, on `serveCall` and `serveSigned` alike): there, finding the facet sealed toward its copy and the
+record still naming the facet, the object form finishes the route back as the scope's next wake would
+(`routeSealedRollback`, the same function: its own transition claim, the seal checked, the route fenced and only to
+the load the seal names), or waits once for the run holding the claim to move it, at most
+`FACET_ROUTE_BACK_WAIT_MS` (500 ms), and serves the call only once the route is back. A call that waited that long is refused
+as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
+the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
+of this, so a call to a moved scope that is not mid-rollback pays nothing for it
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
 rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
 or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
 three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
@@ -760,7 +775,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
   named for, and refused when it names another, or when no tenant is pinned yet. Until the
-  platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
+  platform's first call that pins it (§2), a facet's handoff, kick and sweep are refused like any failure
   of theirs: the handoff keeps its retry, and the pass covers the rest.
 
   The broker's environment is pinned the same way, and never taken from the facet. When the control

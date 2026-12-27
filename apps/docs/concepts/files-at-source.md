@@ -218,6 +218,42 @@ dialog says so. Two new keys for one connection are written one at a time: while
 another is refused and can be tried again a moment later. If setting read-write fails after the key was
 stored, the form's answer says the folder stays read only.
 
+#### Before the folder is connected
+
+On a first connection there is no folder yet, so the form can only ask about the one the app says it will
+connect. Name it in the request: `bindOptions` holds the options your app will bind the connection with in this
+space, in the form your connector's `bind` returns them. The form shows each one whole, as the app's own words
+for the folder, and asks, with **read only** checked. A yes waits 10 minutes for the space's first bind, and the
+folder opens for uploads only if that bind is new, no other key came first, and both the options your app sends
+the bind and the options its connector stores are exactly the ones shown: the same keys, text equal character
+for character, and a number never equal to text. Anything else leaves the folder read only, and the first bind
+uses the choice up whatever it names.
+
+If your connector's `bind` rewrites the options, send them already rewritten, or the folder never opens this way.
+Say your connector's `bind` ends every folder with a slash and strips a leading one, so it is sent `prefix: '/team/in'`
+and stores `prefix: 'team/in/'`. Then the request carries the stored form:
+
+```ts
+// What bind stores, not what a person typed: no leading slash, one trailing slash.
+bindOptions: { bucket: 'box', prefix: 'team/in/' }
+```
+
+and your app binds with exactly that, `{ bucket: 'box', prefix: 'team/in/' }`. Sending `'team/in'` or
+`'/team/in/'` in either place leaves the folder read only. The same holds for a default your `bind` fills in: send
+it in both.
+
+The page after the submit says the same in one sentence and has a **Do not allow uploads** button. It only ever
+narrows: before the bind it cancels the choice; after a bind that opened the folder with it, it sets the folder back
+to read only, as long as nobody has chosen the folder's mode since. If somebody has, it changes nothing and says
+uploads are allowed, and the connection's page is where to stop them. While the app is connecting the folder, the
+page changes nothing, says so, and the button can be pressed again later; that can take up to a quarter of an hour,
+and the connection's page stops uploads without waiting.
+
+`bindOptions` takes plain values only: text up to 200 characters with no invisible or control character, finite
+numbers, true and false, in objects at most 3 deep, at most 16 values in all, keys of letters, digits, `_` and
+`-` (but not `__proto__`). A request with anything else is refused when your operation writes it, locally as on the platform, so a
+person is never shown a value cut short. Not asked in a preview, or in a space a team connection is shared into.
+
 ### What the storage key must be allowed
 
 The key the connection holds needs, on the connected prefix only: `s3:PutObject`,

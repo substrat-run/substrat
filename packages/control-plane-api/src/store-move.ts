@@ -202,9 +202,12 @@ export async function stepStoreMoves(
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** A move past one request's budget with nothing to go on in: the data is too large for the request, not broken. */
+export class StoreMoveOverBudget extends ControlPlaneError {}
+
 /** The refusal a move past one request's budget answers where nothing can go on with it. */
 const overBudgetRefusal = (what: string, budget: StoreRequestBudget): ControlPlaneError =>
-  new ControlPlaneError(
+  new StoreMoveOverBudget(
     409,
     `${what} take more than one request's budget of ${budget.pages} pages or ${budget.ms / 1000} s to move, so nothing was changed`,
   );

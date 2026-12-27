@@ -371,10 +371,16 @@ Three decisions worth not re-litigating:
   taken and checked while the scope still serves, and one that cannot be taken (no store, a copy that
   does not hold the data, an app too large for one request's budget, a pinned jurisdiction) refuses the
   archive with the scope as it was. The dashboard's delete and bulk retire and the console's retire send
-  it. The reap still takes its final copy after the archive, when nothing can be written. The reap's
-  copy is not a job today, so an app past one request's budget cannot be retired by those paths. The
-  staff way is explicit: a plain archive (the console's Archive, which sends no body), the copy taken as
-  a job (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+  it. The reap still takes its final copy after the archive, when nothing can be written. A copy past one
+  request's budget is refused as `backup_too_large`, and the reap takes it in the copy job only when asked
+  (`POST …/reap` with `{ "copyAs": "job" }`, an option no other caller sends): it answers `202 copying`
+  until a whole, checked copy captured after the archive exists, wipes nothing meanwhile, and a call after
+  that copy is whole wipes on it. The copy is made before the hostname guard, so with a name still bound the
+  reap refuses `names_bound` with the copy whole, and the caller unbinds and asks again. The dashboard's
+  delete of such an app takes it offline plainly, asks for the job, and says so; the record goes after
+  the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
+  still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
+  (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
@@ -397,7 +403,9 @@ the default — keeps a living app's copies for good, the same opt-in posture as
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
-window allows removal on the next sweep. A null field means that window is unset. A null
+backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
+least: `0` reads as unset, since the sweep takes no copy first and a scope would be erased on the pass
+after it is archived. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
@@ -1689,6 +1697,12 @@ restore → keep serving), which is what turns this from a claim into a procedur
    says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
    was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
    per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
+   `newestSizes` is the newest copy's own count of each table, largest first: the rows its pages carry and the bytes
+   they take in the stored pages (the table's JSON), and whether the table was read from the snapshot the copy's
+   first page takes or by reference. The copy counts them while it writes the pages it stores anyway, so no read is
+   added; a pause carries the count to the pass that resumes it, and the manifest keeps it (`tableSizes`). A copy
+   written before sizes were kept, or resumed from a pause that carried none, has `null`. The snapshot is one
+   transaction over every table read from it, so the `snapshot` rows are the ones to watch.
 
    **What a restore from a by-reference copy finds.** The copy stores the rows it read: the pages hold the tables
    themselves, so nothing in it points at a live table. What it leaves out is what already left the directory

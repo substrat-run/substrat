@@ -4261,11 +4261,13 @@ describe('control-plane API', () => {
       const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), directoryBackups: store, directoryBackupByReference: 'on' });
       const read = async () => (await (await api.request('/directory/backups/reference', { headers: auth })).json()) as DirectoryCopyReferenceReadout;
       const table = { name: 'tenants', ddl: 'CREATE TABLE tenants (id TEXT)', columns: ['id'], rows: [['t1']] };
-      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary) => {
+      const big = { name: 'verticals', ddl: 'CREATE TABLE verticals (slug TEXT)', columns: ['slug'], rows: [['todo'], ['ticket0'], ['manyfold']] };
+      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary, tables = [table]) => {
         const w = store.begin({ capturedAt });
-        await w.put(0, [table]);
-        await w.commit({ entries: 1, tables: 1, ...(reference ? { reference } : {}) });
+        await w.put(0, tables);
+        await w.commit({ entries: 1, tables: tables.length, ...(reference ? { reference } : {}) });
       };
+      const size = (t: typeof table) => new TextEncoder().encode(JSON.stringify(t)).length;
 
       expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
 
@@ -4277,12 +4279,25 @@ describe('control-plane API', () => {
       expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+      // The copy's own count of each table, and how it was read.
+      expect((await read()).newestSizes).toEqual({
+        capturedAt: '2026-12-26T00:00:00.000Z',
+        tables: [{ table: 'tenants', rows: 1, bytes: size(table), read: 'reference' }],
+      });
 
       // A newer copy taken the old way: the last by reference is older, and the fault says why.
-      await put('2026-12-27T00:00:00.000Z');
+      await put('2026-12-27T00:00:00.000Z', undefined, [table, big]);
       await host.admin.recordOpsFailure({ actor: staff, operation: 'directory.backup.reference', stage: 'refused', message: 'directory copy of 2026-12-27 (by reference): refused' });
       const after = await read();
       expect(after).toMatchObject({ verdict: 'newest-not-by-reference', newestCapturedAt: '2026-12-27T00:00:00.000Z' });
+      // The newest copy's sizes, largest first, every table from the snapshot.
+      expect(after.newestSizes).toEqual({
+        capturedAt: '2026-12-27T00:00:00.000Z',
+        tables: [
+          { table: 'verticals', rows: 3, bytes: size(big), read: 'snapshot' },
+          { table: 'tenants', rows: 1, bytes: size(table), read: 'snapshot' },
+        ],
+      });
       expect(after.faults).toEqual([expect.objectContaining({ cause: 'refused', message: expect.stringContaining('refused') })]);
 
       // Not bound: the same 501 as the list, never an answer that reads like "nothing held".
