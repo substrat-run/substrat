@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,17 +53,23 @@ beforeAll(async () => {
     mkdirSync(join(copy, dir));
     for (const file of dir === 'spec' ? ['model.ts'] : ['connectors.ts', 'module.ts']) cpSync(join(fixture, dir, file), join(copy, dir, file));
   }
-  process.env.CALLBACKS_OAUTH_HOST = 'idp.trial.test';
+  // connectors.ts reads its provider host from the package.json beside src/, the one the deployed worker bundles too.
+  writeFileSync(join(copy, 'package.json'), JSON.stringify({ substrat: { outbound: ['idp.trial.test'] } }));
   loaded = (await import(pathToFileURL(join(copy, 'src', 'connectors.ts')).href)) as Loaded;
   fixtureModule = ((await import(pathToFileURL(join(copy, 'src', 'module.ts')).href)) as { fixtureModule: ModuleRegistration }).fixtureModule;
 });
 afterAll(() => {
-  delete process.env.CALLBACKS_OAUTH_HOST;
   rmSync(copy, { recursive: true, force: true });
 });
 
 describe('examples/connector-callbacks', () => {
-  it('declares what a push carries: a github webhook whose secret goes nowhere, and an OAuth round against the host given at push time', () => {
+  it('has a worker entry that hands its connectors to the platform surface (a generated one mounts none: probe and call answer 501)', () => {
+    const entry = readFileSync(join(fixture, 'src', 'worker.ts'), 'utf8');
+    expect(entry).toMatch(/import \{ connectors \} from '\.\/connectors\.js'/);
+    expect(entry).toMatch(/mountPlatformSurface<Env>\(app, \{[^]*?\n  connectors,/);
+  });
+
+  it('declares what a push carries: a github webhook whose secret goes nowhere, and an OAuth round against the host package.json lists', () => {
     const declared = loaded.connectors.declarations().map((d) => verticalConnectorDeclaration.parse(d));
     const hook = declared.find((d) => d.provider === 'fixture.hook')!;
     const idp = declared.find((d) => d.provider === 'fixture.idp')!;

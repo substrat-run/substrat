@@ -7,18 +7,21 @@
  *   this code on every call) and answers the provider before `handle` runs. `handle` lands ONE row per bound
  *   scope, by the delivery's id, through the module's `callbacks/land`.
  * - `fixture.idp` is connected by a consent round the platform runs (`oauth`, no credential in this code). The
- *   provider's host is given AT PUSH TIME in `CALLBACKS_OAUTH_HOST` (a plain host name, no scheme) and must also
- *   be listed in package.json `substrat.outbound`; without it a placeholder that resolves nowhere stands in, so
- *   the module still checks out. The app's OAuth client is the platform's, never this app's.
+ *   provider's host is the one entry of package.json `substrat.outbound` (a placeholder that resolves nowhere until
+ *   it is edited, so the module still checks out). The app's OAuth client is the platform's, never this app's.
  *
  * Nothing here is a credential, an account or a real provider.
  */
 import { ConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import { CREDENTIAL_REF_HEADER, credentialRefHeader } from '@substrat-run/contracts';
 import { defineConnectors, injectedConnector } from '@substrat-run/vertical-host/connectors';
+import pkg from '../package.json' with { type: 'json' };
 
-/** The provider host of the OAuth connector: given at push time, a placeholder otherwise. */
-export const OAUTH_HOST = (typeof process !== 'undefined' ? process.env?.CALLBACKS_OAUTH_HOST : undefined)?.trim() || 'idp.example.test';
+/**
+ * The provider host of the OAuth connector: the one host `substrat.outbound` lists, read from package.json, which both runs
+ * see (the push reads this module in Node; the deployed worker bundles it). Edit that one entry before the push.
+ */
+export const OAUTH_HOST: string = pkg.substrat.outbound[0]!;
 
 const IDP = 'fixture.idp';
 

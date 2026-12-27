@@ -18,7 +18,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
 import { globalFetch } from '@substrat-run/kernel';
-import type { EntryRoutes, Env } from './worker.generated.js';
+import type { EntryRoutes, Env } from './worker.js';
 
 /** `CONTROL_PLANE_URL` is injected into every pushed vertical; the generated `Env` does not name it. */
 type FixtureEnv = Env & { CONTROL_PLANE_URL?: string };
@@ -63,7 +63,7 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
       createdBy: principal,
     });
     const connectionId = (made.body as { connectionId?: unknown } | null)?.connectionId;
-    if (made.status !== 200 || typeof connectionId !== 'string') return c.json({ step: 'store', status: made.status, body: made.body }, made.status as 400);
+    if (made.status !== 200 || typeof connectionId !== 'string') return c.json({ step: 'store', status: made.status, body: made.body }, made.status === 200 ? 502 : (made.status as 400));
     const bound = await post(cp, '/internal/connections/bind', { tenantId: node.tenantId, scopeId: node.scopeId, connectionId, boundBy: principal });
     if (bound.status !== 200) return c.json({ step: 'bind', connectionId, status: bound.status, body: bound.body }, bound.status as 400);
     await scope.invoke('callbacks/remember-connection', { provider: 'fixture.hook', connectionId });

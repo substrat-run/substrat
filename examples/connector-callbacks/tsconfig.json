@@ -5,6 +5,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "resolveJsonModule": true,
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
@@ -13,5 +14,5 @@
   },
   "include": ["spec", "src"],
   // The generated entry and the routes written against it compile under tsconfig.worker.json.
-  "exclude": ["src/worker.generated.ts", "src/routes.ts", "src/host.ts"]
+  "exclude": ["src/worker.ts", "src/routes.ts", "src/host.ts"]
 }

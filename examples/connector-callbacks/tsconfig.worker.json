@@ -6,8 +6,9 @@
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types"],
     "strict": true,
+    "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/worker.generated.ts", "src/routes.ts", "src/host.ts", "src/provision.ts", "src/module.ts", "spec/model.ts"]
+  "include": ["src/worker.ts", "src/routes.ts", "src/host.ts", "src/provision.ts", "src/module.ts", "spec/model.ts"]
 }

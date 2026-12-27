@@ -12,17 +12,8 @@
     "outbound": [
       "idp.example.test"
     ],
-    "entry": {
-      "out": "src/worker.generated.ts",
-      "model": "spec/model.ts",
-      "operations": [
-        "fixtureOperations"
-      ],
-      "ownerRole": "operator",
-      "routes": "src/routes.ts"
-    },
     "runtimeNeeds": {
-      "entry": "src/worker.generated.ts",
+      "entry": "src/worker.ts",
       "stores": [
         {
           "binding": "SCOPE",
@@ -43,10 +34,9 @@
     }
   },
   "scripts": {
-    "entry": "substrat entry",
-    "typecheck": "substrat entry && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
-    "check": "substrat entry && substrat push --check",
-    "push": "substrat entry && substrat push"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat push --check",
+    "push": "substrat push"
   },
   "dependencies": {
     "@substrat-run/adapter-cloudflare": "^0.304.0",

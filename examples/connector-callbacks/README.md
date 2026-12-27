@@ -6,8 +6,8 @@ tries two switches on TEST: a provider's **webhook** the platform verifies befor
 `APP_CONNECTOR_OAUTH`).
 
 Like `examples/environment-effects`, `environment-edge` and `environment-recorded`, it installs from npm and is not
-a workspace member. Its worker entry (`src/worker.generated.ts`), `model.json` and `PERMISSIONS.md` are emitted by
-`substrat entry` and `substrat surface`. No real account, provider, secret or address is in it, and nothing here
+a workspace member. Its worker entry (`src/worker.ts`) is written by hand, because the generated entry mounts no `connectors` module
+yet and the connector routes would answer 501; `model.json` and `PERMISSIONS.md` are emitted by `substrat surface`. No real account, provider, secret or address is in it, and nothing here
 is deployed by a workflow.
 
 ## What it is
@@ -16,10 +16,9 @@ is deployed by a workflow.
   - `fixture.hook` declares `webhook: { scheme: 'github', secretField: 'signingSecret' }`. The secret is typed by
     the person running the trial, goes nowhere (`sentTo: { hosts: [] }`) and is withheld from the app's code. `handle`
     lands ONE row per bound scope, keyed by the delivery's id, so a repeated delivery lands once.
-  - `fixture.idp` declares `oauth` and holds no credential. Its provider host is **given at push time**:
-    `CALLBACKS_OAUTH_HOST=<host> pnpm run push`, and the same host in `substrat.outbound` in `package.json` (the push
-    refuses a mismatch, in so many words). Without it a placeholder that resolves nowhere stands in, so
-    `pnpm run check` passes with no provider at all.
+  - `fixture.idp` declares `oauth` and holds no credential. Its provider host is the one entry of `substrat.outbound` in
+    `package.json`, which the push and the deployed worker both read: edit it once before the push. Until then a
+    placeholder that resolves nowhere stands in, so `pnpm run check` passes with no provider at all.
 - [`spec/model.ts`](spec/model.ts), [`src/module.ts`](src/module.ts): `GET /api/deliveries` reads what landed, and
   `callbacks/land` is the landing `fixture.hook` writes through, as the connection (its key, `callbacks:land`, is
   the connector's standing grant and no role's).
