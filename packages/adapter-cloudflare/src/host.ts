@@ -1433,7 +1433,8 @@ export interface ControlPlaneStub {
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   bumpScopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
-  dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
+  dueDependentErasures(now: string, limit: number, tenantId?: string): Promise<OwedDependentErasure[]>;
+  claimDependentErasure(tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): Promise<boolean>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
   recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
@@ -13978,11 +13979,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,
           this.adminEntry(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }));
       },
-      dueDependentErasures: async (actor, now, limit) => {
-        const owed = await this.cp.dueDependentErasures(now, limit);
-        await this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, owed.length);
+      dueDependentErasures: async (actor, now, limit, tenantId) => {
+        const owed = await this.cp.dueDependentErasures(now, limit, tenantId);
+        await this.recordAccess(actor, 'dueDependentErasures', { tenantId: tenantId ?? null }, { now, limit }, owed.length);
         return owed;
       },
+      claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
+        this.cp.claimDependentErasure(tenantId, subjectId, scopeId, readNextAt, until),
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
       },

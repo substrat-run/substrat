@@ -890,6 +890,8 @@ import {
   recordOwedErasureIn,
   type OwedErasureRow,
   type OwedErasureSql,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -16899,15 +16901,19 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }, now);
         })();
       },
-      dueDependentErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit) as {
-          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number;
+      dueDependentErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit)
+          : this.directory.prepare(DEPENDENT_ERASURE_DUE_OF_SQL).all(tenantId, now, limit)) as {
+          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number; next_at: string;
         }[];
-        this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, rows.length);
+        this.recordAccess(actor, 'dueDependentErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map((r) => ({
-          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
+          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts, nextAt: r.next_at,
         }));
       },
+      claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
+        this.directory.prepare(DEPENDENT_ERASURE_CLAIM_SQL).get(until, tenantId, subjectId, scopeId, readNextAt) !== undefined,
       holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) =>
         this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString()))(),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) => {

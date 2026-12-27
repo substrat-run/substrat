@@ -170,6 +170,10 @@ export const INDEX_VALUE_EXPORTS = [
   'DENIAL_WINDOW_QUERY',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURES_DDL',
+  // K-63 with K-69: a due row claimed by one of two starters (the pass and the tenant's alarm).
+  'DEPENDENT_ERASURE_CLAIM_SQL',
+  // K-63 with K-69: one tenant's owed dependent erasures, for its alarm's `erasures` item.
+  'DEPENDENT_ERASURE_DUE_OF_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_DUE_SQL',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
@@ -1028,6 +1032,8 @@ export const INDEX_VALUE_EXPORTS = [
   'denialSummaryQuery',
   'denialTotalsQuery',
   'denyAllChecker',
+  // K-63 with K-69: where a claim leaves a dependent's row, the rung its next try would.
+  'dependentErasureClaimUntil',
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
   // Both directory adapters share the bounded deployment projection and its audit reads.
   'deploymentPage',

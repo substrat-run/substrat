@@ -1589,6 +1589,8 @@ export {
 export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-query.js';
 export {
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1598,6 +1600,7 @@ export {
   DEPENDENT_ERASURE_LIST_SQL,
   type OwedLedger,
   type OwedLedgerSql,
+  dependentErasureClaimUntil,
   holdDependents,
   nextDependentErasureAt,
   reachDependents,

@@ -13718,8 +13718,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     /**
      * K-63: door first. An erasure owed at a scope whose people door is still owed for the same person (a dependent's
      * own data, held by its master's erasure) waits until the door has answered: otherwise an admission could write
-     * rows as the person after their own data was redacted. The door is the dependents' pass's to ask, which the
-     * scheduled run makes just before this one, so this only reads its ledger: no second ask and no admin row here.
+     * rows as the person after their own data was redacted. The door is the dependents' retry's to ask, which both
+     * starters make just before this one (the scheduled pass, and the tenant alarm's `erasures` item, K-69), so this
+     * only reads its ledger: no second ask and no admin row here.
      * Answers why it waits, or null to go on.
      */
     const doorFirst = async (row: DueOwedErasure): Promise<string | null> => {
