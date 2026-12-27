@@ -165,11 +165,11 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(alarm).toBe(Date.parse(later.nextAt));
 
     // The last row settles elsewhere: the next run finds nothing, and the item is gone with its alarm. What it
-    // writes is the access row of each of its two reads, with its index entries; an idle tenant has no item, so
-    // it never runs at all.
+    // writes is the access row of each of its three reads (the dependents' doors, K-63, once; the subject
+    // erasures due and earliest), with its index entries; an idle tenant has no item, so it never runs at all.
     await h.admin.recordOwedErasure!(actor, t, notYet.scope, notYet.subject, { outcome: 'done' });
     const written = await writtenBy(() => fire(t));
-    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
   });
 });

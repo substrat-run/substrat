@@ -2617,9 +2617,11 @@ describe('directory cut-over, switch records and owed work (K-68 step 3e)', () =
       { scopeId: gone, vertical: 'meridian', outcome: 'outstanding', attempts: 1, error: 'no answer' },
     ] as never, tried as never);
     expect(await adminIds(directory, [tried.id])).toEqual([tried.id]);
-    expect((await directory.dueDependentErasures('2999-01-01T00:00:00.000Z', 10)).filter((d) => d.tenantId === t)).toEqual([
-      expect.objectContaining({ subjectId: 'ann', scopeId: gone, attempts: 1 }),
-    ]);
+    const [owed] = (await directory.dueDependentErasures('2999-01-01T00:00:00.000Z', 10, t)).filter((d) => d.tenantId === t);
+    expect(owed).toEqual(expect.objectContaining({ subjectId: 'ann', scopeId: gone, attempts: 1 }));
+    // K-69: a claim runs in the object, where the ledger is written, once; the copy the due read came from follows.
+    expect(await directory.claimDependentErasure(t, 'ann', gone, owed!.nextAt!, '2999-01-01T00:00:00.000Z')).toBe(true);
+    expect(await directory.claimDependentErasure(t, 'ann', gone, owed!.nextAt!, '2999-01-01T00:00:00.000Z')).toBe(false);
 
     // The reads are the object's, not the copy's.
     await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_system_switches SET position = 'on' WHERE tenant_id = ?`, t));
@@ -2631,7 +2633,7 @@ describe('directory cut-over, switch records and owed work (K-68 step 3e)', () =
     await directory.deleteScopeDirectory(gone, undefined, t);
     await directory.archiveScopeFamilyOrRefusal(t, a, ['active'], 'archive');
     await directory.transitionScopeOrRefusal(t, a, ['archived'], 'reaped', 'reap');
-    for (const stub of [tenantObject(t), directory]) expect(await switchesIn(stub, t)).toEqual([`erasure ann ${gone} 1`]);
+    for (const stub of [tenantObject(t), directory]) expect(await switchesIn(stub, t)).toEqual([`erasure ann ${gone} 2`]);
 
     expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
     await directory.settleDirectoryMirror();

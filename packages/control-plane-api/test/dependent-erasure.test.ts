@@ -110,7 +110,7 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
       },
     ]);
     const owed = async () => (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
-    expect(await owed()).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 1 }]);
+    expect(await owed()).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 1, nextAt: expect.any(String) }]);
 
     // The pass, as `apps/control-plane` runs it: still unreachable keeps it owed, reachable settles it.
     const pass = () =>
@@ -259,7 +259,7 @@ describe('an erasure owed to a dependent survives a failure after the master era
       expect(((await res.json()) as SubjectShredReceipt).dependents).toMatchObject([{ vertical: 'notes', scopeId: notes, outcome: 'outstanding' }]);
 
       const owed = (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
-      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0 }]);
+      expect(owed).toEqual([{ tenantId: t, subjectId: subject, vertical: 'notes', scopeId: notes, attempts: 0, nextAt: expect.any(String) }]);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

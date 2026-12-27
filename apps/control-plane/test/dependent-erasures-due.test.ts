@@ -1,0 +1,200 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
+import { platformActorId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { DEPENDENT_ERASURE_RETRY_MS, nextDependentErasureAt, ulid } from '@substrat-run/kernel';
+import worker, { TenantDueWorkDO } from '../src/worker.js';
+
+/**
+ * K-63 with K-69: the erasures owed to a master's dependents (their people doors) are tried on the tenant's
+ * alarm too, in the same `erasures` item as its owed subject erasures, doors first. The directory arms the
+ * item when it holds a door's row or keeps one owed; the pass arms it for a row it meets, and still tries the
+ * row itself, claimed, so the two try it once. An idle tenant holds no item.
+ */
+const actor = platformActorId.parse(ulid());
+const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+
+let t: TenantId;
+/** Two dependent scopes of one app, whose doors answer (`up`) or are down (`down`). */
+let up: ScopeId;
+let down: ScopeId;
+/** Each door by its scope: both scopes are served by the one app's script, and the ask names the scope. */
+const doorOf = new Map<string, 'up' | 'down'>();
+const asked: string[] = [];
+
+/** What the alarm needs to reach a deployment: the doors, by the scope's script. */
+const reach = {
+  PLATFORM_SECRET: 'test-secret',
+  DISPATCH: {
+    get: () => ({
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const request = new Request(input as string, init);
+        if (new URL(request.url).pathname !== '/internal/people/erase') return new Response('not here', { status: 404 });
+        const door = doorOf.get(((await request.json()) as { scopeId?: string }).scopeId ?? '');
+        if (!door) return new Response('not here', { status: 404 });
+        asked.push(door);
+        return door === 'up' ? Response.json({ logins: 1, seats: 1 }) : new Response('away', { status: 503 });
+      },
+    }),
+  },
+};
+
+beforeAll(async () => {
+  const h = host();
+  t = tenantId.parse(ulid());
+  await h.admin.createTenant(actor, { id: t, slug: `dep-due-${t.toLowerCase()}`, name: 'Dependent due' });
+  const slug = `acme/notes-${t.toLowerCase().slice(-10)}`;
+  const versionId = ulid();
+  await h.admin.registerVertical(actor, { slug, name: slug, source: 'cli', ownerTenant: t });
+  await h.admin.publishVersion(actor, {
+    id: versionId, verticalSlug: slug, version: `1.0.${versionId.toLowerCase()}`, manifestDigest: `m-${versionId}`, permissionDigest: 'p', migrationDigest: 'g',
+    deploymentRef: `notes-${versionId.toLowerCase()}`, manifestJson: JSON.stringify({}),
+  });
+  await h.admin.setVerticalServing(actor, slug, { versionId, ref: `notes-${versionId.toLowerCase()}`, doClasses: [], migrationTag: 'v1' });
+  [up, down] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+  for (const [s, door] of [[up, 'up'], [down, 'down']] as const) {
+    await h.provisionScope(actor, { tenantId: t, scopeId: s, vertical: slug });
+    await h.admin.activateScope(actor, t, s);
+    doorOf.set(s, door);
+  }
+});
+
+function ownerOf(tenant: string) {
+  const ns = Reflect.get(env, 'TENANT_DUE_WORK') as DurableObjectNamespace;
+  return ns.get(ns.idFromName(tenantDueWorkName(tenant)));
+}
+
+/** Fire the tenant's alarm with its `erasures` row due now, in one turn of its object. */
+async function fire(tenant: string) {
+  await runInDurableObject(ownerOf(tenant), async (_instance, state) => {
+    const owner = new TenantDueWorkDO(state, { ...env, ...reach } as never);
+    await owner.ensure(tenant, [{ kind: 'erasures', unit: tenant, dueAt: Date.now() - 1 }]);
+    await state.storage.setAlarm(Date.now() + 60_000);
+    await owner.alarm();
+  });
+}
+
+const itemOf = (tenant: string) =>
+  runInDurableObject(ownerOf(tenant), async (_instance, state) => ({
+    row: await state.storage.get<{ nextAt: number }>(`row:erasures:${tenant}`),
+    alarm: await state.storage.getAlarm(),
+  }));
+
+/** Rows the directory wrote while `run` went on, per table (`rowsWritten`, index entries included). */
+async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, number>> {
+  const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
+  await runInDurableObject(directory(), (_i, state) => {
+    const sql = state.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const open: { q: string; c: { rowsWritten: number } }[] = [];
+    Object.assign(globalThis, { __depDueOpen: open, __depDueExec: exec });
+    sql.exec = ((q: string, ...b: unknown[]) => {
+      const c = exec(q, ...b);
+      open.push({ q, c });
+      return c;
+    }) as typeof sql.exec;
+  });
+  try {
+    await run();
+  } finally {
+    // eslint-disable-next-line no-unsafe-finally
+    return runInDurableObject(directory(), (_i, state) => {
+      const g = globalThis as unknown as { __depDueOpen: { q: string; c: { rowsWritten: number } }[]; __depDueExec: typeof state.storage.sql.exec };
+      state.storage.sql.exec = g.__depDueExec;
+      const per: Record<string, number> = {};
+      for (const { q, c } of g.__depDueOpen) if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
+      return per;
+    });
+  }
+}
+
+const doorsOf = async (tenant: TenantId) => (await host().admin.owedErasures!(actor, tenant)).dependents;
+
+describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
+  it('is armed by the directory one rung after a door is held, at the next try of one kept owed, and not for one that answered', async () => {
+    const armed: TenantDueItem[] = [];
+    const capture = {
+      idFromName: (name: string) => name,
+      get: () => ({ ensure: async (_to: string, items: TenantDueItem[]) => void armed.push(...items) }),
+    };
+    const other = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const audit = () => ({ id: ulid(), actor, action: 'eraseAtDependents', tenantId: other, scopeId: null, vertical: null, before: null, after: null, at: new Date().toISOString() });
+    await runInDurableObject(directory(), async (_instance, state) => {
+      const plane = new ControlPlaneDO(state, { ...env, ...reach, TENANT_DUE_WORK: capture } as never);
+      const before = Date.now();
+      await plane.holdDependentErasures(other, 'ann', [{ vertical: 'notes', scopeId: s }]);
+      await vi.waitFor(() => expect(armed).toHaveLength(1));
+      expect(armed[0]!.dueAt).toBeGreaterThanOrEqual(before + DEPENDENT_ERASURE_RETRY_MS);
+      const kept = audit();
+      await plane.recordDependentErasures(other, 'ann', [{ vertical: 'notes', scopeId: s, outcome: 'outstanding', attempts: 2, error: 'away' }], kept);
+      await vi.waitFor(() => expect(armed).toHaveLength(2));
+      expect(armed[1]).toEqual({ kind: 'erasures', unit: other, dueAt: Date.parse(nextDependentErasureAt(kept.at, 2)) });
+      await plane.recordDependentErasures(other, 'ann', [{ vertical: 'notes', scopeId: s, outcome: 'erased', logins: 1, seats: 1, attempts: 3 }], audit());
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(armed).toHaveLength(2);
+  });
+
+  it('asks the doors first, so own data goes on past an answered door in the same run; a door down holds up no other; wakes at the earliest left', async () => {
+    const h = host();
+    const subject = ulid();
+    await h.admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: up }, { vertical: 'notes', scopeId: down }]);
+    // The dependent's own data at `up`, owed behind its door, due now.
+    await h.admin.holdOwedErasure!(actor, t, up, subject, null);
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+    });
+    asked.length = 0;
+
+    await fire(t);
+    expect(asked.sort()).toEqual(['down', 'up']);
+    // `up` answered and left the ledger; `down` is kept, one try on, on its own ladder.
+    const doors = (await doorsOf(t)).filter((d) => d.subjectId === subject);
+    expect(doors).toMatchObject([{ scopeId: down, attempts: 1 }]);
+    // Its door answered first, so the own data was tried in this run rather than waiting on the door.
+    const own = (await h.admin.owedErasures!(actor, t)).erasures.filter((e) => e.subjectId === subject);
+    expect(own.map((e) => e.reason ?? '')).not.toContainEqual(expect.stringContaining('people door'));
+    const next = [...doors.map((d) => Date.parse(d.nextAt)), ...own.map((e) => Date.parse(e.nextAt))];
+    const { row, alarm } = await itemOf(t);
+    expect(row?.nextAt).toBe(Math.min(...next));
+    expect(alarm).toBe(Math.min(...next));
+  });
+
+  it('is armed by the pass for a door row it meets, which the pass still tries once; an idle tenant gets no item, and an empty run writes only its reads', async () => {
+    const met = tenantId.parse(ulid());
+    const idle = tenantId.parse(ulid());
+    for (const id of [met, idle]) await host().admin.createTenant(actor, { id, slug: `dep-due-${id.toLowerCase()}`, name: 'Due' });
+    // A door's row the directory wrote with no arm, past due, as a version before the item left it (or an arm lost).
+    await runInDurableObject(directory(), (_i, state) => {
+      const past = new Date(Date.now() - 60_000).toISOString();
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_dependent_erasures (tenant_id, subject_id, scope_id, vertical, attempts, next_at, last_error, first_at)
+         VALUES (?, 'bea', ?, 'notes', 1, ?, 'away', ?)`,
+        met, scopeId.parse(ulid()), past, past,
+      );
+    });
+    const handed: [string, TenantDueItem][] = [];
+    const capture = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        ensure: async (to: string, items: TenantDueItem[]) => {
+          for (const i of items) if (i.kind === 'erasures') handed.push([to, i]);
+          return { held: 0, started: items.length, overdue: 0 };
+        },
+      }),
+    };
+    await worker.scheduled({} as ScheduledController, { ...env, ...reach, TENANT_DUE_WORK: capture } as never);
+    expect(handed.filter(([to]) => to === met || to === idle)).toEqual([[met, { kind: 'erasures', unit: met, dueAt: expect.any(Number) }]]);
+    // Its scope is not in the directory, so the door is not reached: one try on, and not due again this pass.
+    const [row] = await doorsOf(met);
+    expect(row).toMatchObject({ subjectId: 'bea', attempts: 2 });
+    expect(Date.parse(row!.nextAt)).toBeGreaterThan(Date.now());
+
+    // The item for a tenant with nothing owed: its reads' access rows only, and it is gone with its alarm.
+    const written = await writtenBy(() => fire(idle));
+    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
+    expect(await itemOf(idle)).toEqual({ row: undefined, alarm: null });
+  });
+});
