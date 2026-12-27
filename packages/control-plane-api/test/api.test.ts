@@ -4261,22 +4261,43 @@ describe('control-plane API', () => {
       const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), directoryBackups: store, directoryBackupByReference: 'on' });
       const read = async () => (await (await api.request('/directory/backups/reference', { headers: auth })).json()) as DirectoryCopyReferenceReadout;
       const table = { name: 'tenants', ddl: 'CREATE TABLE tenants (id TEXT)', columns: ['id'], rows: [['t1']] };
-      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary) => {
+      const big = { name: 'verticals', ddl: 'CREATE TABLE verticals (slug TEXT)', columns: ['slug'], rows: [['todo'], ['ticket0'], ['manyfold']] };
+      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary, tables = [table]) => {
         const w = store.begin({ capturedAt });
-        await w.put(0, [table]);
-        await w.commit({ entries: 1, tables: 1, ...(reference ? { reference } : {}) });
+        await w.put(0, tables);
+        await w.commit({ entries: 1, tables: tables.length, ...(reference ? { reference } : {}) });
       };
+      const size = (t: typeof table) => new TextEncoder().encode(JSON.stringify(t)).length;
 
       expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
 
+      // A copy stored not whole: the note never tells a person to turn the switch off.
+      await put('2026-12-25T00:00:00.000Z', { whole: false, problems: ['tenants lost 1 row(s)'], tables: [{ table: 'tenants', kind: 'append-only', expected: 2, read: 1 }] });
+      const notWhole = await read();
+      expect(notWhole.verdict).toBe('not-whole');
+      expect(notWhole.note).toContain('Leave the switch as it is and report the copy');
+      expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+      // The copy's own count of each table, and how it was read.
+      expect((await read()).newestSizes).toEqual({
+        capturedAt: '2026-12-26T00:00:00.000Z',
+        tables: [{ table: 'tenants', rows: 1, bytes: size(table), read: 'reference' }],
+      });
 
       // A newer copy taken the old way: the last by reference is older, and the fault says why.
-      await put('2026-12-27T00:00:00.000Z');
+      await put('2026-12-27T00:00:00.000Z', undefined, [table, big]);
       await host.admin.recordOpsFailure({ actor: staff, operation: 'directory.backup.reference', stage: 'refused', message: 'directory copy of 2026-12-27 (by reference): refused' });
       const after = await read();
       expect(after).toMatchObject({ verdict: 'newest-not-by-reference', newestCapturedAt: '2026-12-27T00:00:00.000Z' });
+      // The newest copy's sizes, largest first, every table from the snapshot.
+      expect(after.newestSizes).toEqual({
+        capturedAt: '2026-12-27T00:00:00.000Z',
+        tables: [
+          { table: 'verticals', rows: 3, bytes: size(big), read: 'snapshot' },
+          { table: 'tenants', rows: 1, bytes: size(table), read: 'snapshot' },
+        ],
+      });
       expect(after.faults).toEqual([expect.objectContaining({ cause: 'refused', message: expect.stringContaining('refused') })]);
 
       // Not bound: the same 501 as the list, never an answer that reads like "nothing held".
@@ -4934,6 +4955,21 @@ describe('control-plane API — vertical registry', () => {
     expect((await pinned(id, `acme-pinned-${id.toLowerCase()}`)).status).toBe(201);
     const other = ulid();
     expect((await pinned(other, `pinned-${other.toLowerCase()}`)).status).toBe(400);
+  });
+
+  it("serves no version whose stored deployment ref is not the derived name: a preview over it is refused", async () => {
+    // The host stores what it is given; serving judges the stored ref.
+    await host.admin.registerVertical(staff, { slug: 'staleref', name: 'Stale Ref', source: 'cli', ownerTenant: t1 });
+    const id = ulid();
+    await host.admin.publishVersion(staff, { ...version(id, { verticalSlug: 'staleref' }), deploymentRef: `other-${ulid().toLowerCase()}` } as never);
+    const papp = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run', 'global.substrat.run'],
+    });
+    const res = await papp.request('/verticals/staleref/previews', {
+      method: 'POST', headers: auth, body: JSON.stringify({ tag: 'stale-ref', versionId: id, empty: true }),
+    });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toMatch(/deployment ref is not the name derived/);
   });
 
   it('refuses to publish under an unregistered vertical (404)', async () => {

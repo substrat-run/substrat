@@ -90,6 +90,7 @@ import {
   type OperationHandler,
   type ScopeHost,
   type ScopeWalkPage,
+  STORE_LOCAL_META_KEYS,
 } from '@substrat-run/kernel';
 import {
   billedMod,
@@ -4478,29 +4479,28 @@ export function scopeHostContractSuite(
 
         // Same tables and row counts as the source (the spine came across too), but for the one
         // row every copy adds: where it came from, and the mark (#1686, and #2005: an empty copy
-        // holds it too, which is how a host with no directory knows a copy). And but for the
-        // source's executor walk stamps (K-69), which record what its own drains read and leave in
-        // no dump: a host that keeps them in `_substrat_meta` has one per executor it drained.
-        const srcTables = await host.admin.listScopeTables(staff, t1, s1);
-        const walkStamps = async (): Promise<number> => {
-          if (!srcTables.some((t) => t.name === '_substrat_meta')) return 0;
-          const meta = await host.admin.readScopeTable(staff, t1, s1, { table: '_substrat_meta', limit: 200, offset: 0 });
-          const key = meta.columns.indexOf('key');
-          return meta.rows.filter((r) => String(r[key]).startsWith('executor-walk:')).length;
+        // holds it too, which is how a host with no directory knows a copy). Nor does a `_substrat_meta`
+        // key that is a fact about the storage it is in count, which no dump carries: a store-local key
+        // (`STORE_LOCAL_META_KEYS`; a host that binds a version id stamps its migration proof on wake) and
+        // the source's executor walk stamps (K-69), which record what its own drains read.
+        const tablesOf = async (scope: typeof s1, isCopy: boolean) => {
+          const tables = await host.admin.listScopeTables(staff, t1, scope);
+          let local = 0;
+          if (tables.some((t) => t.name === '_substrat_meta')) {
+            const meta = await host.admin.readScopeTable(staff, t1, scope, { table: '_substrat_meta', limit: 200, offset: 0 });
+            const keyCol = meta.columns.indexOf('key');
+            local = meta.rows.filter((r) => STORE_LOCAL_META_KEYS.includes(String(r[keyCol])) || String(r[keyCol]).startsWith('executor-walk:')).length;
+          }
+          return tables
+            .map((t) =>
+              t.name === '_substrat_copy_origin' && !isCopy ? `${t.name}:1`
+              : t.name === '_substrat_meta' ? `${t.name}:${t.rowCount - local}`
+              : `${t.name}:${t.rowCount}`,
+            )
+            .sort();
         };
-        const stamps = await walkStamps();
-        const src = srcTables
-          .map((t) =>
-            t.name === '_substrat_copy_origin'
-              ? `${t.name}:1`
-              : t.name === '_substrat_meta'
-                ? `${t.name}:${t.rowCount - stamps}`
-                : `${t.name}:${t.rowCount}`,
-          )
-          .sort();
-        const dst = (await host.admin.listScopeTables(staff, t1, copy))
-          .map((t) => `${t.name}:${t.rowCount}`)
-          .sort();
+        const src = await tablesOf(s1, false);
+        const dst = await tablesOf(copy, true);
         expect(dst).toEqual(src);
 
         // The vertical's data is present in the copy.

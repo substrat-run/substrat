@@ -34,7 +34,7 @@ const KEY_ID = 'AKIDPLATFORM';
 const MiB = 1024 * 1024;
 const PLATFORM = ['substrat.test'];
 
-type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number; startAnswer?: { status?: number; body: string } };
+type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-error-credential' | '400-credential' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number; startAnswer?: { status?: number; body: string } };
 
 /** An S3-compatible server: objects, multipart uploads, every request's SigV4 checked against the key it was given. */
 class SigningS3 {
@@ -168,6 +168,8 @@ class SigningS3 {
       if (typeof as === 'number') return this.xml(as, '<Error><Code>Whatever</Code></Error>');
       if (as === '200-error') return this.xml(200, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
       if (as === '200-error-precondition') return this.xml(200, '<Error><Code>PreconditionFailed</Code></Error>');
+      if (as === '200-error-credential') return this.xml(200, '<Error><Code>AccessDenied</Code></Error>');
+      if (as === '400-credential') return this.xml(400, '<Error><Code>InvalidAccessKeyId</Code></Error>');
       if (as === '200-garbage') return this.xml(200, 'not xml at all');
       if (as === '409-conflict') return this.xml(409, '<Error><Code>ConditionalRequestConflict</Code></Error>');
       const upload = this.uploads.get(uploadId);
@@ -290,6 +292,23 @@ describe('the five calls, made and signed by the platform', () => {
     const started = await call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart });
     const uploadId = started.ok && started.answer.ok ? started.answer.uploadId! : '';
     expect(await call({ op: 'complete', key: 'team/c', uploadId, parts: [{ number: 1, etag: '"p1"' }], ifNoneMatch: true })).toEqual({ ok: true, answer: { ok: false, refused } });
+  });
+
+  // The use a call is recorded as: a credential refusal read from an error body is a failed use with a fixed
+  // text (it must not clear a connection's error), the answer unchanged; 'exists' and 'incomplete' mean the
+  // storage worked and stay a successful use.
+  it.each<[string, 'start' | 'complete', Mode, 'credential' | 'exists']>([
+    ['a start answered 200 with an AccessDenied body', 'start', { startAnswer: { body: '<Error><Code>AccessDenied</Code></Error>' } }, 'credential'],
+    ['a complete answered 200 with an AccessDenied body', 'complete', { completeAs: '200-error-credential' }, 'credential'],
+    ['a complete answered 400 with an InvalidAccessKeyId body', 'complete', { completeAs: '400-credential' }, 'credential'],
+    ['a complete answered 200 with a PreconditionFailed body', 'complete', { completeAs: '200-error-precondition' }, 'exists'],
+  ])('records %s as the use it is', async (_name, op, mode, refused) => {
+    const { call, uses } = calls(mode);
+    const answer = op === 'start'
+      ? await call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart })
+      : await call({ op: 'complete', key: 'team/c', uploadId: 'up/9', parts: [{ number: 1, etag: '"p1"' }], ifNoneMatch: true });
+    expect(answer).toEqual({ ok: true, answer: { ok: false, refused } });
+    expect(uses.at(-1)).toEqual(refused === 'credential' ? { ok: false, error: `upload ${op}: the storage refused the credential (an error answer)` } : { ok: true });
   });
 
   it.each<[string, Mode, string, RegExp]>([

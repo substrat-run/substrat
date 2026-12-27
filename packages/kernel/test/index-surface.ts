@@ -229,6 +229,7 @@ export const INDEX_VALUE_EXPORTS = [
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
   'FilterNotDeclared',
+  'GENERATED_COLUMNS_SQL',
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
@@ -531,6 +532,7 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_HISTORY_LIMIT_MAX',
   // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
   'STORAGE_SAMPLE_DATASETS',
+  'STORED_COLUMNS_SQL',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
   'STORE_APP_HOLD_TRIES',
   'STORE_APP_HOLD_TTL_MS',
@@ -1020,6 +1022,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'entityOfRef',
   'entitySeqParams',
+  // The archive/trash guard triggers' version: adapter-cloudflare's migration stamp names it in its digest.
+  'entityStateGuardVersion',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -1511,6 +1515,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2498: both adapters land an upload's bytes through it, a buffer or a stream.
   'putAttachmentBytes',
   'queueAttachmentTextBackfill',
+  'quotedColumnList',
   'raiseScopeMembershipFence',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'reachDependents',
@@ -2011,6 +2016,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
   'withheldOpsFailure',
   'withheldStaffFailure',
+  'withoutGeneratedColumns',
   'withoutPersonal',
   'withoutTenantRoles',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.

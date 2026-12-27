@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compact, duration, errorRate, fleetRows } from '../src/lib/fleet-rows';
+import { appVerdict, compact, duration, errorRate, fleetRows } from '../src/lib/fleet-rows';
 import { FleetHealth } from '../src/views/FleetHealth';
 import { Apps } from '../src/views/Apps';
 import { api, teamApi, type AppHealthRow, type AppRow } from '../src/lib/api';
@@ -12,6 +12,14 @@ import { settle } from './settle';
 const app = (id: string, status: AppRow['status'] = 'active') => ({ app_scope_id: id, name: `App ${id}`, vertical_slug: 'todo', status }) as AppRow;
 const health = (scopeId: string, state: AppHealthRow['state']) =>
   ({ scopeId, name: `App ${scopeId}`, vertical: 'todo', state, reason: `${state} reason`, failures: 0, sweepFailures: 0, stale: 0, lastSweepAt: null }) as AppHealthRow;
+
+describe('an app whose deletion did not finish', () => {
+  it('reads as such, never as a failed install, and is told apart from one that did fail', () => {
+    const half = { ...app('half', 'failed'), provision_result: 'delete_unfinished' } as AppRow;
+    expect(appVerdict(half, undefined).verdict).toBe('delete-unfinished');
+    expect(appVerdict(app('broke', 'failed'), undefined).verdict).toBe('install-failed');
+  });
+});
 
 describe('fleetRows (#1767)', () => {
   it('keeps name order before and after health and traffic load', () => {
