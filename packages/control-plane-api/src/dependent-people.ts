@@ -120,11 +120,14 @@ export function erasePersonAtScope(deps: {
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
     const outcome = await deployment.erasePerson({ tenantId, scopeId, principal }).catch((err: unknown) => {
-      // A deployment with no door (404: pushed before the route; 501: its version wires none) is told apart from one
-      // that is down, by a mark at the head of the reason the ledger keeps (`doorWaitOf`).
-      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) {
+      // A deployment with no door (501: its version wires none; a 404 that is not the door's own problem document:
+      // pushed before the route existed) is told apart from one that is down, by a mark at the head of the reason the
+      // ledger keeps (`ownDataWaitOf`). A 404 the door answers itself is its word that it holds no one under the id:
+      // done, so a person nobody holds is not owed for ever.
+      if (err instanceof ControlPlaneError && (err.status === 501 || (err.status === 404 && !isProblemDocument(err)))) {
         throw new Error(`${DOOR_MISSING}: ${err.message}`);
       }
+      if (err instanceof ControlPlaneError && err.status === 404) return { logins: 0, seats: 0 };
       throw err;
     });
     // The person's rows in the dependent scope changed, so its erasure epoch moves — after the
@@ -133,6 +136,11 @@ export function erasePersonAtScope(deps: {
     await deps.admin.bumpScopeErasureEpoch(deps.actor, tenantId as TenantId, scopeId as ScopeId);
     return outcome;
   };
+}
+
+/** A refusal the app's own error envelope wrote (`application/problem+json`), not a plain-text miss of a route it lacks. */
+function isProblemDocument(err: ControlPlaneError): boolean {
+  return (err.headers?.get('content-type') ?? '').toLowerCase().includes('application/problem+json');
 }
 
 /** K-63: why a dependent's own data waits: its door has not answered, and the door goes first. */
@@ -152,6 +160,33 @@ export function ownDataWaitOf(reason: string): 'door-missing' | 'door-down' | 'e
   if (reason.startsWith(`${DOOR_MISSING}: `)) return 'door-missing';
   if (reason.startsWith(`${DOOR_DOWN}: `)) return 'door-down';
   return 'erasure';
+}
+
+/**
+ * K-63: a dependent whose app runs no people door cannot let the erased person in again (its people come from the
+ * master, whose door is closed first), so its own data is erased at once rather than waiting on a door that may never
+ * come. A sign-in answered before the erasure is still let in until its kept answer expires (`PEOPLE_TTL_SECONDS` at
+ * most) and may write in that time, so the data is erased once more on the next try, which the owed ladder puts after
+ * that bound, and once more when the door first answers. The rounds done so far are kept in the row's reason.
+ */
+export const OWN_DATA_ERASED_ONCE = 'erased at once; erased again once a sign-in kept from before has run out, and once more when its people door first answers';
+export const OWN_DATA_ERASED_TWICE = 'erased at once and again after a kept sign-in ran out; erased once more when its people door first answers';
+
+/** How many rounds a dependent with no door has had of its own data, read off its owed row's reason. */
+export function ownDataRoundsOf(reason: string): 0 | 1 | 2 {
+  if (reason.startsWith(`${DOOR_MISSING}: ${OWN_DATA_ERASED_TWICE}`)) return 2;
+  if (reason.startsWith(`${DOOR_MISSING}: ${OWN_DATA_ERASED_ONCE}`)) return 1;
+  return 0;
+}
+
+/** The reason kept after a round of a dependent's own data erased with no door: the round, what it found, the door's own reason. */
+export function ownDataRoundReason(round: 1 | 2, found: DependentOwnData | null, doorError: string): string {
+  const detail = doorError.startsWith(`${DOOR_MISSING}: `) ? doorError.slice(DOOR_MISSING.length + 2) : doorError;
+  const counts = found === null ? ''
+    : found.outcome === 'erased' ? ` (${found.eventsRedacted} event payloads, ${found.rowsErased} rows)`
+    : found.outcome === 'nothing-declared' ? ` (${found.eventsRedacted} event payloads; the version declares no erasure of its own)`
+    : '';
+  return `${DOOR_MISSING}: ${round === 1 ? OWN_DATA_ERASED_ONCE : OWN_DATA_ERASED_TWICE}${counts}: ${detail}`;
 }
 
 /** The reason a dependent's own data waits on its door, from the door's own reason, its kind at the head. */

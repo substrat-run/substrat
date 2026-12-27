@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { retryOwedDependentErasures, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type ScopeId, type SubjectShredReceipt } from '@substrat-run/contracts';
 import {
+  ControlPlaneError,
   createControlPlaneApi,
   dependentsOf,
   DEV_ACTOR_HEADER,
@@ -125,6 +126,23 @@ describe('an erasure at the master reaches every dependent (K-63)', () => {
     expect(await pass()).toMatchObject({ erased: 1 });
     expect(await owed()).toEqual([]);
     expect(notesState.asked).toHaveLength(3);
+  });
+
+  // K-63: a deployment with no door route is told from a door that answered it holds no one, so neither stays owed wrongly.
+  it.each<[string, number, string, 'missing' | 'done' | 'down']>([
+    ['a 501 from a version that wires no door', 501, 'application/problem+json', 'missing'],
+    ['a plain 404 from a deployment pushed before the route', 404, 'text/plain', 'missing'],
+    ["the door's own 404 problem document", 404, 'application/problem+json', 'done'],
+    ['a 503', 503, 'application/problem+json', 'down'],
+  ])('reads %s', async (_name, status, type, read) => {
+    const refusing = { erasePerson: async () => {
+      throw new ControlPlaneError(status, 'refused', undefined, { body: '', statusText: '', headers: new Headers({ 'content-type': type }) });
+    } } as unknown as VerticalClient;
+    const erase = erasePersonAtScope({ admin: host.admin, actor: staff, deploymentOf: async () => refusing });
+    const asked = erase({ tenantId: t, scopeId: notes }, dataSubjectId.parse(ulid()));
+    if (read === 'done') await expect(asked).resolves.toEqual({ logins: 0, seats: 0 });
+    else if (read === 'missing') await expect(asked).rejects.toThrow(/^door-missing: /);
+    else await expect(asked).rejects.toThrow(/^refused$/);
   });
 
   it("moves the dependent scope's own erasure epoch after the rows, and a bump that fails leaves it owed until the retry bumps", async () => {

@@ -478,11 +478,16 @@ every event about them is removed, your stores are asked to erase them, and the 
 is destroyed, so no backup or copy of those payloads can be read or brought back. The receipt says,
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
-`owed` line carries its `kind`: `door-down` and `erasure` pass on a later try, while `door-missing`
-means the plugin's deployment runs no people door (it was pushed before the door existed, or its
-version wires none). Nothing on the platform's side ends that one: push a version of the plugin
-that runs the door, and the next scheduled pass erases the person there. Staff are told after a
-few tries. Only
+`owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
+goes first, strictly: the plugin's own data waits until it answers. `door-missing` means the
+plugin's deployment runs no people door (it was pushed before the door existed, or its version
+wires none). Such a plugin cannot let the person in again, since its people come from the other
+app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
+the erasure is still let in until its kept answer runs out (the people TTL, five minutes at most),
+so the data is erased once more on the next try, which comes after that, and once more when a
+version with the door first answers. Until then the door stays owed, the line stays `owed`, and
+staff are told after a few tries. A door that answers 404 itself has no one under that id, which
+counts as answered. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
 
 **A plugin of a plugin is reached too, to the end of the chain.** An app may take its people from a

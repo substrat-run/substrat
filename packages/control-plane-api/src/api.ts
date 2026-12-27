@@ -385,7 +385,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
-import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
+import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
@@ -13239,7 +13239,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     beforeSettle?: () => Promise<void>,
     /** Passed to `shredOnce`. */
     shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
-  ): Promise<{ receipt: SubjectShredReceipt } | { owed: DueOwedErasure } | { refused: unknown }> => {
+    /**
+     * K-63: an erasure that lands and still owes another round (a dependent's own data with no people door): the reason
+     * the row is kept owed under, from the receipt, instead of settling it. The row moves one try on its ladder.
+     */
+    stayOwed?: (receipt: SubjectShredReceipt) => string,
+  ): Promise<{ receipt: SubjectShredReceipt; owed?: DueOwedErasure } | { owed: DueOwedErasure } | { refused: unknown }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
     const key = [actor, scope.tenantId, scope.id, before.subjectId] as const;
@@ -13261,6 +13266,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (ERASURE_REAL_NO.has(status)) await alertRefused(c, before, owed, status);
       await alertLongOwed(c, before, owed);
       return { owed };
+    }
+    if (stayOwed) {
+      const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason: stayOwed(receipt), actors: actors ?? null }).catch((e) => {
+        console.error('owed erasure: record failed', e);
+        return undefined;
+      });
+      return owed ? { receipt, owed } : { receipt };
     }
     // Erased: a settle that fails leaves a row whose retry converges on the same receipt.
     await admin.recordOwedErasure!(...key, { outcome: 'done' }).catch((e) => console.error('owed erasure: settle failed', e));
@@ -13294,12 +13306,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   const ownDataAt = async (c: ReqCtx, tenantId: TenantId, door: DependentErasure, row: DueOwedErasure): Promise<DependentOwnData> => {
-    if (door.outcome !== 'erased') {
+    // A door that is down goes first, strictly. A door the app does not run at all cannot let the person in again, so the
+    // own data is erased at once, and the row stays owed for the rounds after (`OWN_DATA_ERASED_ONCE`).
+    const missing = door.outcome !== 'erased' && ownDataWaitOf(ownDataWaitReason(door.error)) === 'door-missing';
+    if (door.outcome !== 'erased' && !missing) {
       const reason = ownDataWaitReason(door.error);
       return { outcome: 'owed', reason, kind: ownDataWaitOf(reason) };
     }
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, door.scopeId).catch(() => undefined);
     if (!scope) return { outcome: 'owed', reason: `scope ${door.scopeId} could not be read from the directory`, kind: 'erasure' };
+    if (door.outcome !== 'erased') {
+      const doorError = door.error;
+      const tried = await tryOwedErasure(c, scope, row, undefined, undefined, { walk: 'none' },
+        (receipt) => ownDataRoundReason(1, ownDataOfReceipt(receipt), doorError));
+      if ('receipt' in tried) return { outcome: 'owed', kind: 'door-missing', reason: ownDataRoundReason(1, ownDataOfReceipt(tried.receipt), doorError) };
+      if ('owed' in tried) return { outcome: 'owed', reason: tried.owed.reason, kind: 'erasure' };
+      return { outcome: 'owed', reason: `the try could not be recorded (${mapError(tried.refused).status}); it stays held for the scheduled pass`, kind: 'erasure' };
+    }
     const tried = await tryOwedErasure(c, scope, row, undefined, undefined, { walk: 'none' });
     if ('receipt' in tried) return ownDataOfReceipt(tried.receipt);
     if ('owed' in tried) return { outcome: 'owed', reason: tried.owed.reason, kind: 'erasure' };
@@ -13459,7 +13482,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!admin.owedErasures) return null;
       if (!doorsOwed.has(row.tenantId)) doorsOwed.set(row.tenantId, admin.owedErasures(input.actor, row.tenantId as TenantId).then((l) => l.dependents));
       const door = (await doorsOwed.get(row.tenantId)!).find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
-      return door ? ownDataWaitReason(door.reason) : null;
+      return door ? door.reason : null;
     };
     for (const row of due) {
       try {
@@ -13470,12 +13493,31 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           tally.settled += 1;
           continue;
         }
-        const waiting = await doorFirst(row);
-        if (waiting !== null) {
-          // A door that never answers (down for good, or an app whose version runs none) keeps the own data owed for
-          // good, never erased unasked and never reported erased; staff are told once it has been owed a week.
+        const doorReason = await doorFirst(row);
+        const waiting = doorReason === null ? null : ownDataWaitReason(doorReason);
+        const rounds = ownDataRoundsOf(row.reason);
+        if (doorReason !== null && waiting !== null && ownDataWaitOf(waiting) === 'door-missing' && rounds < 2) {
+          // An app that runs no people door: its own data is erased now (the first round, if the request's did not land)
+          // or once more (the second, which the ladder puts after any sign-in kept from before the erasure has run out).
+          // The row stays owed for the round after the door first answers, and the door's row stays owed for staff.
+          const round = rounds === 0 ? 1 : 2;
+          const tried = await tryOwedErasure(c, scope, row, row.actors ?? undefined, undefined, { walk: 'none' },
+            (receipt) => ownDataRoundReason(round, ownDataOfReceipt(receipt), doorReason));
+          const owed = 'owed' in tried ? tried.owed : undefined;
+          if ('receipt' in tried && owed) {
+            await alertLongOwed(c, row, owed);
+            if (owed.attempts === DOOR_MISSING_ALERT_ATTEMPTS) await alertDoorMissing(c, owed);
+          }
+          tally.owed += 1;
+          continue;
+        }
+        if (doorReason !== null && waiting !== null) {
+          // A door that is down keeps the own data owed until it answers, never erased unasked; one that runs no door
+          // and has had both rounds waits for the round after it first answers. Staff are told once it has been owed a
+          // week, and of a missing door after a few tries.
+          const reason = rounds === 2 ? ownDataRoundReason(2, null, doorReason) : waiting;
           const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'owed', reason: waiting, actors: row.actors ?? null });
+            { outcome: 'owed', reason, actors: row.actors ?? null });
           if (owed) {
             await alertLongOwed(c, row, owed);
             if (ownDataWaitOf(waiting) === 'door-missing' && owed.attempts === DOOR_MISSING_ALERT_ATTEMPTS) await alertDoorMissing(c, owed);

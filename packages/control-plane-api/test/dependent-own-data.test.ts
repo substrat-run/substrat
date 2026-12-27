@@ -8,6 +8,7 @@ import { erasureMod } from '@substrat-run/contract-tests';
 import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
+  PEOPLE_TTL_SECONDS,
   principalId,
   platformActorId,
   scopeId,
@@ -205,27 +206,37 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
-  it("keeps a dependent's own data owed while its app runs no door, untouched, says so by kind, and tells staff after three tries", async () => {
+  it("erases a dependent's own data at once while its app runs no door, once more after a kept sign-in has run out, and once more when the door first answers", async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;
+    const redactions = () => calls.filter((call) => call === `redact:${declaring}`).length;
+    const ownRow = async () => (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).find((o) => o.subjectId === subject && o.scopeId === declaring);
+    const alerts = async (stage: string) =>
+      (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject) && f.stage === stage);
+    const doorsOwed = async () => (await host.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject).map((o) => o.scopeId);
     noDoor.add(declaring);
     try {
+      const asked = Date.now();
       const receipt = await shred(subject);
       expect(receipt.dependents.find((d) => d.scopeId === declaring)).toMatchObject({
         outcome: 'outstanding',
-        ownData: { outcome: 'owed', kind: 'door-missing', reason: expect.stringContaining('this app takes no people from another app') },
+        error: expect.stringContaining('this app takes no people from another app'),
+        ownData: { outcome: 'owed', kind: 'door-missing', reason: expect.stringContaining('erased at once; erased again once a sign-in kept from before has run out') },
       });
-      const alerts = async (stage: string) =>
-        (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject) && f.stage === stage);
+      // Erased at once, and the next round is not tried before a sign-in kept from before the erasure has run out.
+      expect(redactions()).toBe(1);
+      expect(Date.parse((await ownRow())!.nextAt) - asked).toBeGreaterThan(PEOPLE_TTL_SECONDS * 1000);
+      // The second round, then no more while the door is missing; the door stays owed, and staff are told on the third try.
       await pass(subject);
-      await pass(subject);
+      expect(redactions()).toBe(2);
+      expect((await ownRow())!.reason).toContain('erased at once and again after a kept sign-in ran out');
       expect(await alerts('refused')).toEqual([]);
       await pass(subject);
-      expect(await alerts('refused')).toEqual([expect.objectContaining({ operation: 'subject-erasure', scopeId: declaring, status: 501 })]);
       await pass(subject);
-      expect(await alerts('refused')).toHaveLength(1);
-      expect(calls).not.toContain(`redact:${declaring}`);
-      expect(await owedAt(subject)).toEqual([declaring]);
+      expect(redactions()).toBe(2);
+      expect((await ownRow())!.reason).toContain('erased at once and again after a kept sign-in ran out');
+      expect(await alerts('refused')).toEqual([expect.objectContaining({ operation: 'subject-erasure', scopeId: declaring, status: 501 })]);
+      expect(await doorsOwed()).toEqual([declaring]);
       expect(await status(subject)).toMatchObject({
         state: 'done-here',
         stillOwed: { ownData: [declaring] },
@@ -240,9 +251,16 @@ describe("an erasure at the master erases each dependent's own data, after its d
       await pass(subject);
       await pass(subject);
       expect(await alerts('owed')).toHaveLength(1);
+      expect(redactions()).toBe(2);
     } finally {
       noDoor.delete(declaring);
     }
+    // A version with the door: it is asked, then the own data is erased once more, and nothing is owed.
+    await pass(subject);
+    expect(redactions()).toBe(3);
+    expect(await owedAt(subject)).toEqual([]);
+    expect(await doorsOwed()).toEqual([]);
+    expect(await status(subject)).toMatchObject({ state: 'done' });
   });
 
   it('follows people.master to the end of the chain: the app behind a refusing one is erased and named with via, and the pass asks nothing twice', async () => {

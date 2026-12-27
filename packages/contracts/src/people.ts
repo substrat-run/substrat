@@ -217,8 +217,9 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     outcome: z.literal('owed'),
     reason: z.string(),
     /**
-     * Why it waits: `door-missing` (the app's version runs no people door, so only a version with one ends the wait),
-     * `door-down` (the door did not answer, which passes), `erasure` (the door answered; the erasure did not land).
+     * Why it is owed: `door-missing` (the app's version runs no people door: the data is erased at once and once more
+     * after a kept sign-in has run out, and stays owed for the round after a door first answers), `door-down` (the door
+     * did not answer, which passes; the data waits for it), `erasure` (the door answered; the erasure did not land).
      * Absent on an answer from before it.
      */
     kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),

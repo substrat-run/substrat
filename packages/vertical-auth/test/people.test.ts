@@ -363,6 +363,23 @@ describe('an erased person is not written back', () => {
     expect(w.state.bound).toEqual([]);
   });
 
+  // K-63: the bound the platform erases a plugin's own data once more after, where its door is missing.
+  it('with no door asked, a sign-in answered before the erasure is let in until its copy expires, and no longer', async () => {
+    await admitPerson(w.deps, SCOPE, login('bjorn'));
+    w.state.answer = { person: null };
+    w.later(PEOPLE_TTL_SECONDS - 1);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: true, principal: BJORN });
+    w.later(1);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+  });
+
+  it('with its door asked, the same sign-in is refused at once', async () => {
+    await admitPerson(w.deps, SCOPE, login('bjorn'));
+    w.state.answer = { person: null };
+    await erasePerson(eraseDeps(), SCOPE, BJORN as never);
+    expect(await admitPerson(w.deps, SCOPE, login('bjorn'))).toEqual({ admitted: false, reason: 'unknown' });
+  });
+
   it('a login the master stops answering for keeps its principal, so the erasure still removes it', async () => {
     await admitPerson(w.deps, SCOPE, login('bjorn'));
     w.state.answer = { person: null };
