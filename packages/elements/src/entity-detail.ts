@@ -131,7 +131,7 @@ export class SubEntityDetail<T = unknown> extends SubstratElement {
   declare related: RelatedList<T, any>[];
   declare labels: Partial<EntityDetailLabels> | undefined;
   declare heading: string | undefined;
-  declare view: DetailState<T> | undefined;
+  protected declare view: DetailState<T> | undefined;
 
   readonly #translations = new LabelsController<EntityDetailLabels>(this, PREFIX, ENTITY_DETAIL_LABELS);
   #model: EntityDetailModel<T> | undefined;

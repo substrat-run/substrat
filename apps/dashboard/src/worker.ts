@@ -1,4 +1,4 @@
-import { LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -3773,6 +3773,8 @@ const connectionView = (r: {
   lastError: r.lastError,
   lastErrorAt: r.lastErrorAt,
   createdAt: r.createdAt,
+  // #4806: a lapse records exactly this reason and leaves the row in `error` (refreshConnectorOAuth).
+  lapsed: r.status === 'error' && r.lastError === CONNECTOR_OAUTH_LAPSED_REASON,
 });
 
 const providerForm = (spec: ProviderSpec, env: Env) => ({
@@ -4172,6 +4174,33 @@ async function disconnectTeamConnectionIn(ctx: TeamContext, wantedId: string) {
 }
 
 /**
+ * #4315 (rfc §25): which of the team's apps one storage connection is bound into, each with its mode as it applies
+ * now, for the team Integrations page, asked when a person opens the connection. Gated on the in-scope
+ * `dashboard:manage-integrations` check before the control plane is asked anything. The folder's name is never
+ * shown here: it comes from what the app supplied, and managing the team's integrations does not make a person
+ * someone the app lets read its records; one app's connection page shows it where the person chooses uploads.
+ */
+async function connectionFoldersIn(ctx: TeamContext, provider: string, wantedId: string) {
+  const { c, node } = ctx;
+  if (!isVerticalConnectorProvider(provider)) throw new HTTPException(404, { message: 'no such connection' });
+  const dash = await teamScope(ctx);
+  await dash.invoke('dashboard/begin-connection', { provider });
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) => r.id === wantedId && r.provider === provider && r.status !== 'revoked',
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const list = await controlPlaneFor(c.env, node.tenantId, node.principal).connectionFolders(row.id);
+  // Uploads off on the plane, or a connector the app's serving version declares no upload for: no mode to show.
+  if (!list || !list.takesUploads) return { offered: false, folders: [], elsewhere: 0, beyond: 0 };
+  const names = new Map((await allApps(dash)).map((a) => [a.app_scope_id, a.name]));
+  const folders = list.folders.flatMap((f) => {
+    const name = names.get(f.scopeId);
+    return name === undefined ? [] : [{ scopeId: f.scopeId as string, name, mode: f.mode, setAt: f.setAt, boundAt: f.boundAt }];
+  });
+  return { offered: true, folders, elsewhere: list.folders.length - folders.length, beyond: list.total - list.folders.length };
+}
+
+/**
  * D-99: the share list of one of the team's own connections, as the Integrations page shows it. Gated on the
  * in-scope `dashboard:manage-integrations` check, which names the person: that name is compared with who
  * connected it, and only the holder is told they may add. Anyone else who may manage integrations sees the
@@ -4543,10 +4572,12 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
           // #3201: a scope's own connection is that one app's, not every app of its vertical's.
           apps: apps
             .filter((a) => a.vertical_slug === r.vertical && servesApp(r, a.app_scope_id))
-            .map((a) => ({ scopeId: a.app_scope_id, name: a.name })),
+            .map((a) => ({ scopeId: a.app_scope_id, name: a.name, hostname: a.hostname ?? null })),
           sweepRuns: sweepByConnection.get(r.id) ?? [],
         })),
         connectTargets: targets,
+        // #4315 (rfc §25): the connector takes platform-signed uploads, so its folders have a mode to list.
+        takesUploads: spec.uploads === true,
       };
     }),
   };
@@ -7941,6 +7972,7 @@ const routeHandlers = {
   'dashboard/set-app-mail-in': async (ctx, { scopeId: app, action, allowlist }) => actOnAppMailInIn(ctx, app, { action, allowlist }),
   'dashboard/list-team-integrations': async (ctx) => teamIntegrationsIn(ctx),
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
+  'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
   'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
   'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
   'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),

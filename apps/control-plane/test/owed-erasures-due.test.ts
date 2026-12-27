@@ -170,13 +170,14 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(alarm).toBe(Date.parse(later.nextAt));
 
     // The last row settles elsewhere: the next run finds nothing, and the item is gone with its alarm. What it
-    // writes is the access row of each of its two reads, with its index entries; what it reads is the owed ledger
-    // and the read model's outbox, never the copy ledger (#5537: an erasure's stranded copies are read only when one
+    // writes is the access row of each of its three reads (the dependents' doors, K-63, once; the subject erasures due
+    // and earliest), with its index entries; what it reads is the two erasure ledgers and the read model's outbox,
+    // never the copy ledger (#5537: an erasure's stranded copies are read only when one
     // lands). An idle tenant has no item, so it never runs at all.
     await h.admin.recordOwedErasure!(actor, t, notYet.scope, notYet.subject, { outcome: 'done' });
     const { read, written } = await rowsBy(() => fire(t));
-    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, route_read_model_outbox: 4 });
-    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, _substrat_dependent_erasures: 1, route_read_model_outbox: 6 });
+    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
   });
 
@@ -204,7 +205,7 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     const clean = await reaped();
     const { read, written } = await rowsBy(() => fire(t));
     expect(read.scope_script_copies ?? 0, `read per table: ${JSON.stringify(read)}`).toBe(0);
-    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 12, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
     expect(await reasonOf(clean.subject)).toContain('nothing is left to erase there');
 
     // A stranded entry: the reason says what is left.
@@ -244,11 +245,11 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
       state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM scope_script_copies WHERE state = 'stranded'").one().n);
     const first = await rowsBy(() => fire(t, counted));
     expect(first.read, `read per table: ${JSON.stringify(first.read)}`).toEqual({
-      _substrat_owed_erasures: 9, route_read_model_outbox: 29, scopes: 9, _substrat_dependent_erasures: 1, _substrat_admin_log: 7,
+      _substrat_owed_erasures: 9, route_read_model_outbox: 31, scopes: 9, _substrat_dependent_erasures: 2, _substrat_admin_log: 7,
       _substrat_ops_failures: 1, _substrat_issues: 1, _substrat_sweep_runs: 2, scope_script_copies: strandedInDirectory + 1,
     });
     expect(first.written, `written per table: ${JSON.stringify(first.written)}`).toEqual({
-      _substrat_access_log: 30, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
+      _substrat_access_log: 33, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
     });
     expect((await h.admin.owedErasures!(actor, t)).erasures).toEqual([]);
     expect(calls).toBe(0);
@@ -256,10 +257,10 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
 
     // A second run, forced, as one already due would be: what it reads, writes and calls is what an emptied tenant's
-    // run costs (the owed ledger, the read model's outbox, the access rows of those two reads), never the copy ledger.
+    // run costs (the two erasure ledgers, the read model's outbox, the access rows of those three reads), never the copy ledger.
     const { read, written } = await rowsBy(() => fire(t, counted));
-    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, route_read_model_outbox: 4 });
-    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, _substrat_dependent_erasures: 1, route_read_model_outbox: 6 });
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
     expect(calls).toBe(0);
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
 

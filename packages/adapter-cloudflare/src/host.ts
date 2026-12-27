@@ -305,6 +305,7 @@ import {
   type OwedDependentErasure,
   owedErasureList,
   type SubjectReadPage,
+  subjectReadPageCount,
   type SubjectReadRequest,
   type ScopeId,
   connectorDispatchKind,
@@ -1205,7 +1206,7 @@ export interface ControlPlaneStub {
     tenantId?: string,
   ): Promise<void>;
   listScopes(
-    filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string } & ListPage,
+    filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string; unsettled?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
   /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
@@ -1217,6 +1218,8 @@ export interface ControlPlaneStub {
   } | null>;
   /** #2178: `PROVISIONED_VERSIONS_SQL` — the versions the scopes a promote or a serve moves last reconciled. */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): Promise<InstallsReconciled[]>;
+  /** K-68 step 3f: the app's install index's mark (`HostAdmin.appInstallsMark`), null where no index answers. */
+  appInstallsMark(vertical: string): Promise<string | null>;
   /** #2993 part 4: the types other than `home` the vertical's unreaped scopes hold. */
   scopeTypesHeldBy(vertical: string, servingRef?: string): Promise<string[]>;
   /** The getScope gate's refusal as data, null when access is allowed (#1718). */
@@ -1431,7 +1434,8 @@ export interface ControlPlaneStub {
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   bumpScopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
-  dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
+  dueDependentErasures(now: string, limit: number, tenantId?: string): Promise<OwedDependentErasure[]>;
+  claimDependentErasure(tenantId: string, subjectId: string, scopeId: string, readNextAt: string, until: string): Promise<boolean>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
   recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
@@ -10462,6 +10466,7 @@ export class CloudflareScopeHost implements ScopeHost {
           : undefined,
         vertical: filter?.vertical,
         ...(filter?.parentScopeId ? { parentScopeId: filter.parentScopeId } : {}),
+        ...(filter?.unsettled ? { unsettled: filter.unsettled } : {}),
         limit: filter?.limit,
         cursor: filter?.cursor,
         order: filter?.order,
@@ -12989,9 +12994,13 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       listScopes: async (actor, filter?: ScopeFilter): Promise<Scope[]> => {
         const rows = await scopeRows(filter);
-        await this.recordAccess(actor, 'listScopes', { tenantId: filter?.tenantId ?? null }, filter, rows.length);
+        // The access row records the read's filter as before: a display read's name is no part of what was read.
+        const { unsettled: _shown, ...read } = filter ?? {};
+        await this.recordAccess(actor, 'listScopes', { tenantId: filter?.tenantId ?? null }, filter ? read : filter, rows.length);
         return rows.map(mapScope);
       },
+      // A count over the app's installs that names no tenant, scope or row, so it leaves no access row.
+      appInstallsMark: async (_actor, vertical) => this.cp.appInstallsMark(vertical),
       listFleetScopes: async (actor, filter: FleetScopeFilter): Promise<FleetScopePage | null> => {
         const status = filter.status ? (Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
         const page = await this.cp.listFleetScopes({
@@ -13827,7 +13836,7 @@ export class CloudflareScopeHost implements ScopeHost {
           'readSubject',
           { tenantId, scopeId },
           { subjectId },
-          read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0),
+          subjectReadPageCount(read),
         );
         return read;
       },
@@ -13971,11 +13980,13 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,
           this.adminEntry(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }));
       },
-      dueDependentErasures: async (actor, now, limit) => {
-        const owed = await this.cp.dueDependentErasures(now, limit);
-        await this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, owed.length);
+      dueDependentErasures: async (actor, now, limit, tenantId) => {
+        const owed = await this.cp.dueDependentErasures(now, limit, tenantId);
+        await this.recordAccess(actor, 'dueDependentErasures', { tenantId: tenantId ?? null }, { now, limit }, owed.length);
         return owed;
       },
+      claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
+        this.cp.claimDependentErasure(tenantId, subjectId, scopeId, readNextAt, until),
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
       },

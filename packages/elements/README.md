@@ -22,6 +22,25 @@ element's attributes or slots.
   Awesome's translation registry by the table's `lang` (`registerEntityTableLabels('sv', {…})`),
   reusing the words Web Awesome already has (`columns`, `rowsPerPage`, …); the same `lang`
   formats its numbers and dates.
+- **`<sub-filter-bar>`** (import `@substrat-run/elements/filter-bar`) — the views, equality filters and
+  search of a read, bound to a `TableQuery`; the table's own toolbar, usable beside a table or a board.
+  It keeps no query: it draws the one it is given and sends the next (`sub-filter-change`) for whoever
+  holds the state to apply. `FilterBarModel` is its logic with no DOM.
+- **`<sub-activity>`** (import `@substrat-run/elements/activity`, not the root) — one record's timeline,
+  newest first: what happened, when and by whom. The app's own read is a function; a name appears only
+  through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
+  with no DOM.
+- **`context-menu` on `<sub-entity-table>`** (its menu loads from `@substrat-run/elements/row-menu` on first use) — the
+  row's own actions at a right-click, the menu key or a long touch press, with the browser's menu kept on
+  links, inputs and selected text; a danger action asks first.
+- **`<sub-chart>`** and **`<sub-stat-tile>`** (import `@substrat-run/elements/chart`, `/stat-tile`, not the
+  root) — a bar or line chart and a number tile, drawn without a charting library. The app's own aggregate
+  is a function; values stay decimal strings; the same numbers are always a table; series differ by more
+  than colour; a chart past its limits says so instead of dropping points.
+- **`<sub-attachments>`** (import `@substrat-run/elements/attachments`, not the root) — one record's
+  files: list, upload through a link the app mints, preview for a fixed list of safe types, remove.
+  The app's list route and mint operation are given as functions; hiding a control is a courtesy and
+  the server decides. `AttachmentsModel` is its logic with no DOM.
 - **`<sub-entity-detail>`** (import `@substrat-run/elements/entity-detail`, not the root) — one
   record's read view: its fields as label/value pairs in the table's kinds and formatting, its related
   lists as embedded tables, and the table's `RowAction`s on it. Loading, not found, not allowed and
@@ -61,6 +80,13 @@ element's attributes or slots.
   on the fields they name, says a 403 is a wall, and on a 412 offers the latest while keeping what was
   typed. A create sends every field and empties for the next; an edit sends only what changed.
   `EntityFormModel` is its logic with no DOM.
+- **`<sub-app-shell>`** (import `@substrat-run/elements/app-shell`, its logic from `/app-shell-model`; neither is in the root import, so an app that imports the root pays nothing for `wa-page` and `wa-drawer`) — the frame of an app, on Web Awesome's `wa-page`: a header with the app's
+  name and `<sub-user-menu>`, the navigation (`items`: `id`, `label`, `href`, optional `group`) as a
+  sidebar or, with `layout="top"`, in the header, and the page inside `<main>`. On a narrow screen the
+  navigation is a menu button that opens it in a drawer. The current item follows the location and
+  carries `aria-current`; the header, navigation and page are landmarks, and the first Tab stop skips
+  to the page. Its words are `labels` (`AppShellLabels`, `registerAppShellLabels`). `currentItem`,
+  `groupItems` and `placementOf` are its logic with no DOM.
 - **`<sub-user-menu>`** — the account menu: who is signed in, your own items (slotted
   `<wa-dropdown-item>`s), then "Switch user" and "Sign out", which it owns because it knows
   the auth endpoints (`/api/auth/*`). Every built-in part is a slot with a default, and

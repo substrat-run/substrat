@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAppearance } from '@substrat-run/ui/use-appearance';
 import { deleteUnfinished } from '../lib/fleet-rows';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
@@ -1929,12 +1930,14 @@ function Model({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?
     };
   }, [teamId, scope]);
 
+  const { dark } = useAppearance();
   const running = view?.running;
   const html = useMemo(() => {
     if (!running?.model) return null;
     const coordinate = `${app.vertical_slug}@${running.version ?? running.versionId ?? 'unknown'}`;
-    return renderModelHtml(running.model, { source: coordinate, title: coordinate });
-  }, [running, app.vertical_slug]);
+    // Pinned to the page's theme: the frame's own media query would answer for the system.
+    return renderModelHtml(running.model, { source: coordinate, title: coordinate, theme: dark ? 'dark' : 'light' });
+  }, [running, app.vertical_slug, dark]);
 
   if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the model — {err}</div>;
   if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading model…</div>;

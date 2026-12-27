@@ -29,6 +29,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { wholeInstallsOf } from './installs-mark.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import {
   contractBindingPlan,
@@ -119,7 +120,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals' | 'peerBindings' | 'getScopeRecord'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals' | 'peerBindings' | 'getScopeRecord' | 'appInstallsMark'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -421,6 +422,33 @@ export interface BoundUseBreak {
 }
 
 /**
+ * Every live install of `slug`, in every tenant, for a refusal that must not miss one: the pages are read
+ * whole first, settled and bracketed by the install index's mark (`wholeInstallsOf`), and then visited.
+ */
+async function walkLiveInstalls(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
+  slug: string,
+  visit: (page: Scope[]) => Promise<void>,
+): Promise<void> {
+  const installs = await wholeInstallsOf(deps.admin, deps.actor, slug, async () => {
+    const all: Scope[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await deps.admin.listScopes(deps.actor, {
+        vertical: slug,
+        status: [...LIVE_INSTALL_STATUSES],
+        limit: LIST_PAGE_MAX,
+        ...(cursor ? { cursor } : {}),
+      });
+      all.push(...page);
+      if (page.length < LIST_PAGE_MAX) return all;
+      cursor = page.at(-1)!.id;
+    }
+  });
+  await visit(installs);
+}
+
+/**
  * App-contracts §6, the push check: the bound uses a new version of `slug` would break, offering
  * `offers`. A use is bound when an install's running version uses a contract an install of `slug`
  * offers today and one of its peer bindings names that install and carries it, not invalidated, as the
@@ -441,14 +469,7 @@ export async function boundUseBreaksOf(
   const offering = new Map<TenantId, { scope: Scope; running: Offers }[]>();
   // Installs of one version share its manifest, read once.
   const offeredBy = new Map<string, Promise<Offers>>();
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.admin.listScopes(deps.actor, {
-      vertical: slug,
-      status: [...LIVE_INSTALL_STATUSES],
-      limit: LIST_PAGE_MAX,
-      ...(cursor ? { cursor } : {}),
-    });
+  await walkLiveInstalls(deps, slug, async (page) => {
     for (const scope of page.filter((s) => !s.forkedFrom && s.kind !== 'preview')) {
       const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
       if (!versionId) continue;
@@ -461,9 +482,7 @@ export async function boundUseBreaksOf(
       const running = await offeredBy.get(versionId)!;
       if (Object.keys(running).length > 0) offering.set(scope.tenantId, [...(offering.get(scope.tenantId) ?? []), { scope, running }]);
     }
-    if (page.length < LIST_PAGE_MAX) break;
-    cursor = page.at(-1)!.id;
-  }
+  });
   const breaks: BoundUseBreak[] = [];
   for (const [tenantId, targets] of offering) {
     const installs = await contractInstallsOf(deps, tenantId, LIVE_INSTALL_STATUSES);
@@ -521,14 +540,7 @@ export async function boundUseMovesOf(
     return runningUsedWith.get(versionId)!;
   };
   const breaks: BoundUseBreak[] = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.admin.listScopes(deps.actor, {
-      vertical: slug,
-      status: [...LIVE_INSTALL_STATUSES],
-      limit: LIST_PAGE_MAX,
-      ...(cursor ? { cursor } : {}),
-    });
+  await walkLiveInstalls(deps, slug, async (page) => {
     for (const scope of page.filter((s) => !s.forkedFrom && s.kind !== 'preview')) {
       const rows = (await heldBindingsOf(deps.admin, deps.actor, { tenantId: scope.tenantId, scopeId: scope.id })).filter(
         (b) => !b.invalidated && b.app !== null && (b.contracts ?? []).some((c) => Object.hasOwn(usedWith, c)),
@@ -552,9 +564,7 @@ export async function boundUseMovesOf(
         }
       }
     }
-    if (page.length < LIST_PAGE_MAX) break;
-    cursor = page.at(-1)!.id;
-  }
+  });
   return breaks.sort((a, b) => a.tenantId.localeCompare(b.tenantId) || a.scopeId.localeCompare(b.scopeId) || a.contract.localeCompare(b.contract));
 }
 

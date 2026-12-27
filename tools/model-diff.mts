@@ -54,7 +54,7 @@ const APPS = 'apps';
  * so — as for `lint:entry` — its model loads from the copy `template-sync` materializes into
  * `packages/template-check`, where `@substrat-run/*` resolves, and the artifact is written back
  * into the template. Nothing in it names the project. Every template `create-substrat` writes
- * (`templates()`).
+ * (`templates()`, the blank one too, #4590).
  */
 
 /**

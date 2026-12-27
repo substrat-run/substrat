@@ -54,6 +54,7 @@ import {
   WALK_HOLD_BINDINGS_MAX,
   type DeploymentWireAuth,
   type PlatformActorId,
+  type Scope,
   type ScopeId,
   type ScopeStatus,
   type TenantId,
@@ -62,6 +63,7 @@ import {
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
+import { wholeInstallsOf } from './installs-mark.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
 import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wirePlatformHostOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
@@ -283,21 +285,27 @@ async function otherLiveScripts(admin: HostAdmin, actor: PlatformActorId, vertic
   // #417: a scope may name a prefixed vertical by its bare name. Its version says which it is bound to.
   const bare = vertical.includes('/') ? vertical.slice(vertical.indexOf('/') + 1) : null;
   for (const name of bare === null ? [vertical] : [vertical, bare]) {
-    let cursor: ScopeId | undefined;
-    for (;;) {
-      const scopes = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
-      for (const scope of scopes) {
-        const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
-        if (name !== vertical && ref === null) continue;
-        if (!scope.servingRef) {
-          if (ref !== null) add({ deploymentRef: ref, versionId: scope.verticalVersionId, kind: 'version' });
-        } else if (scope.servingRef !== serving?.ref && !found.has(scope.servingRef)) {
-          const at = { deploymentRef: scope.servingRef, tenantId: scope.tenantId };
-          add({ ...at, versionId: await servedVersionOf(admin, actor, { vertical, ...at }), kind: 'serving' });
-        }
+    // Settled and whole (`wholeInstallsOf`): the readiness report counts a script this misses as not
+    // blocking a key drop or the credential's withdrawal, so an install being added is never left out.
+    const scopes = await wholeInstallsOf(admin, actor, name, async () => {
+      const all: Scope[] = [];
+      let cursor: ScopeId | undefined;
+      for (;;) {
+        const page = await admin.listScopes(actor, { vertical: name, status: LIVE_SCOPES, limit: LIST_PAGE_MAX, ...(cursor ? { cursor } : {}) });
+        all.push(...page);
+        if (page.length < LIST_PAGE_MAX) return all;
+        cursor = page.at(-1)!.id;
       }
-      if (scopes.length < LIST_PAGE_MAX) break;
-      cursor = scopes.at(-1)!.id;
+    });
+    for (const scope of scopes) {
+      const ref = scope.verticalVersionId ? await refOf(scope.verticalVersionId) : null;
+      if (name !== vertical && ref === null) continue;
+      if (!scope.servingRef) {
+        if (ref !== null) add({ deploymentRef: ref, versionId: scope.verticalVersionId, kind: 'version' });
+      } else if (scope.servingRef !== serving?.ref && !found.has(scope.servingRef)) {
+        const at = { deploymentRef: scope.servingRef, tenantId: scope.tenantId };
+        add({ ...at, versionId: await servedVersionOf(admin, actor, { vertical, ...at }), kind: 'serving' });
+      }
     }
   }
   return [...found.values()].sort((a, b) => (a.deploymentRef < b.deploymentRef ? -1 : 1));
