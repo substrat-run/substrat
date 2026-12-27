@@ -286,7 +286,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
@@ -13329,15 +13329,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * A row settles only when its erasure lands, or when the directory no longer has the scope or has
    * reaped it: nothing is left to erase there. Every other answer keeps it on its ladder. One
    * row's failure is logged and leaves it for a later pass; the rest are still tried.
+   *
+   * Two starters run it (the scheduled pass, and the tenant's alarm's `erasures` item, K-69), so each
+   * row is claimed before it is tried (`claimOwedErasure`): a row another starter, or a request's own
+   * try, has moved since it was read is left to that one, and counted nowhere. The guard and the rows
+   * are the same whoever starts it.
    */
   const retryOwedErasures = async (input: { actor: PlatformActorId; now?: string; limit?: number; due?: readonly DueOwedErasure[] }) => {
     const tally = { erased: 0, settled: 0, owed: 0 };
     const admin = host.admin;
     if (!admin.dueOwedErasures || !admin.recordOwedErasure) return tally;
-    const due = input.due ?? await admin.dueOwedErasures(input.actor, input.now ?? new Date().toISOString(), input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
+    const now = input.now ?? new Date().toISOString();
+    const due = input.due ?? await admin.dueOwedErasures(input.actor, now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
     const c: ReqCtx = { get: () => input.actor, var: { host, admin } };
     for (const row of due) {
       try {
+        if (admin.claimOwedErasure && !(await admin.claimOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId,
+          row.subjectId, row.nextAt, owedErasureClaimUntil(now, row.attempts)))) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
         if (!scope || scope.status === 'reaped') {
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,

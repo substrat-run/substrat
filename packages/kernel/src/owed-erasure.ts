@@ -52,7 +52,7 @@ export const OWED_ERASURES_LEDGER: OwedLedger = {
   carried: ['actors'],
 };
 
-/** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due and row. */
+/** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due, dueOf, row and claim. */
 export const OWED_ERASURE_SQL = owedLedgerSql(OWED_ERASURES_LEDGER);
 
 /** What a tenant is owed, oldest first: tenant. */
@@ -193,4 +193,20 @@ export function recordOwedErasureIn(
   sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
   const owed = dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
   return { owed, audit: { subjectId: key.subjectId, outcome: 'owed', attempts, nextAt, reason } };
+}
+
+/**
+ * Claim a due row for one try, so two starters at once (the scheduled pass and the tenant's alarm)
+ * try it once between them: its `next_at` moves to the rung the try would leave it on, only while it
+ * still holds the `next_at` the starter read. True when this starter has it. A starter that stops
+ * after the claim leaves the row due at that rung, as a failed try would. The try records itself as
+ * it always does (`recordOwedErasureIn`), which settles the row or sets the same rung again.
+ */
+export function claimOwedErasureIn(sql: OwedErasureSql, key: OwedErasureKey, readNextAt: string, until: string): boolean {
+  return sql.one(OWED_ERASURE_SQL.claim, until, key.tenantId, key.scopeId, key.subjectId, readNextAt) !== undefined;
+}
+
+/** Where a claim leaves a row read with `attempts` tries: the rung its next try would. */
+export function owedErasureClaimUntil(now: string, attempts: number): string {
+  return nextOwedErasureAt(now, attempts + 1);
 }

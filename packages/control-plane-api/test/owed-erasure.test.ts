@@ -204,6 +204,33 @@ describe('a subject erasure the platform owes (#37)', () => {
     expect(await alerts()).toHaveLength(1);
   });
 
+  it("two starters at once (the pass and the tenant's alarm) try a row read by both once; a row a request moved since is left to it", async () => {
+    deployment.state = 'unreachable';
+    const subject = dataSubjectId.parse(ulid());
+    expect((await shred(subject)).status).toBe(202);
+    // Both starters read the same due row, as the pass's fleet read and the tenant's own read would.
+    const due = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === subject);
+    expect(due).toHaveLength(1);
+    deployment.state = 'reachable';
+    const before = deployment.redacted;
+    const [a, b] = await Promise.all([
+      app.retryOwedErasures({ actor: staff, due }),
+      app.retryOwedErasures({ actor: staff, due }),
+    ]);
+    expect(deployment.redacted - before).toBe(1);
+    expect([a, b]).toEqual(expect.arrayContaining([{ erased: 1, settled: 0, owed: 0 }, { erased: 0, settled: 0, owed: 0 }]));
+    expect(await triesOf(subject)).toEqual(['owed', 'done']);
+
+    // Read by a starter, then tried by a second request first: the starter leaves it to the request's rung.
+    deployment.state = 'unreachable';
+    const moved = dataSubjectId.parse(ulid());
+    expect((await shred(moved)).status).toBe(202);
+    const stale = (await host.admin.dueOwedErasures!(staff, LATER, 100, t)).filter((o) => o.subjectId === moved);
+    expect((await shred(moved)).status).toBe(202);
+    expect(await app.retryOwedErasures({ actor: staff, due: stale })).toEqual({ erased: 0, settled: 0, owed: 0 });
+    expect((await owedList()).erasures.find((e) => e.subjectId === moved)).toMatchObject({ attempts: 2 });
+  });
+
   it('settles an erasure owed at a scope that is gone: nothing is left to erase there', async () => {
     const gone = scopeId.parse(ulid());
     const subject = dataSubjectId.parse(ulid());

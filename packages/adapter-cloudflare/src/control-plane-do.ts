@@ -219,6 +219,7 @@ import {
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -8982,7 +8983,22 @@ export class ControlPlaneDO extends DurableObject {
    */
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): DueOwedErasure {
     const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    const held = this.ctx.storage.transactionSync(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, now));
+    this.armOwedErasures(tenantId, held.nextAt);
+    return held;
+  }
+
+  /**
+   * K-69: the tenant's alarm owes its `erasures` item from a row's next try, after the ledger committed,
+   * as a copy's is armed. The item tries the tenant's due rows and re-arms at the earliest left; the pass
+   * keeps its own phase, so an arm that is lost here is the pass's to find.
+   */
+  private armOwedErasures(tenantId: string, nextAt: string): void {
+    const dueAt = Date.parse(nextAt);
+    // The item runs only where the alarm reaches what an erasure calls: the copy cleanup's rule.
+    if (Number.isFinite(dueAt) && scopeCopyOwnedByTenant(this.env as ScopeCopyOwnerEnv, tenantId)) {
+      this.armTenantDueWork(tenantId, [{ kind: 'erasures', unit: tenantId, dueAt }]);
+    }
   }
 
   /** #37: one try at an owed erasure, with its admin row when the try is worth one, in one unit. */
@@ -8992,12 +9008,21 @@ export class ControlPlaneDO extends DurableObject {
       recorded = recordOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, attempt, audit.at);
       return recorded.audit !== null;
     }, () => ({ ...audit, after: recorded.audit }));
+    if (recorded.owed) this.armOwedErasures(tenantId, recorded.owed.nextAt);
     return recorded.owed;
   }
 
-  /** #37: the owed subject erasures due at `now`, the whole fleet's, oldest due first. */
-  dueOwedErasures(now: string, limit: number): DueOwedErasure[] {
-    return (this.sql.exec(OWED_ERASURE_SQL.due, now, limit).toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  /** #37: the owed subject erasures due at `now`, oldest due first: the whole fleet's, or one tenant's. */
+  dueOwedErasures(now: string, limit: number, tenantId?: string): DueOwedErasure[] {
+    const rows = tenantId === undefined
+      ? this.sql.exec(OWED_ERASURE_SQL.due, now, limit)
+      : this.sql.exec(OWED_ERASURE_SQL.dueOf, tenantId, now, limit);
+    return (rows.toArray() as unknown as OwedErasureRow[]).map(dueOwedErasureOf);
+  }
+
+  /** #37: claim a due owed erasure for one try (`claimOwedErasureIn`). */
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): boolean {
+    return claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until);
   }
 
   /** #37: what a tenant is owed in erasures, at its scopes and at its masters' dependents, as rows. */

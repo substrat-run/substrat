@@ -69,8 +69,19 @@ export interface OwedLedgerSql {
   settle: string;
   /** The owed erasures due at `now`, oldest due first: now, limit. */
   due: string;
+  /**
+   * One tenant's owed erasures due at `now`, oldest due first: tenant, now, limit. Read on the key's
+   * tenant prefix, so it needs no index of its own. With a `now` far ahead it answers the earliest.
+   */
+  dueOf: string;
   /** One owed erasure: key. */
   row: string;
+  /**
+   * Claim a due row for one try: move its `next_at` to the next rung, only while it still holds the
+   * `next_at` the starter read. Answers the row when claimed, nothing when another starter (or a
+   * request's own try) moved it first: until, key, next_at read.
+   */
+  claim: string;
 }
 
 /** The statements of `ledger`. */
@@ -91,7 +102,10 @@ export function owedLedgerSql(ledger: OwedLedger): OwedLedgerSql {
     settle: `DELETE FROM ${ledger.table} WHERE ${keyed}`,
     due: `SELECT ${columns.join(', ')}
   FROM ${ledger.table} WHERE next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
+    dueOf: `SELECT ${columns.join(', ')}
+  FROM ${ledger.table} WHERE tenant_id = ? AND next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
     row: `SELECT ${columns.join(', ')} FROM ${ledger.table} WHERE ${keyed}`,
+    claim: `UPDATE ${ledger.table} SET next_at = ? WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
   };
 }
 

@@ -1431,7 +1431,8 @@ export interface ControlPlaneStub {
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
   recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
-  dueOwedErasures(now: string, limit: number): Promise<DueOwedErasure[]>;
+  dueOwedErasures(now: string, limit: number, tenantId?: string): Promise<DueOwedErasure[]>;
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   owedErasures(tenantId: string): Promise<{ erasures: unknown[]; dependents: unknown[] }>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
@@ -13953,11 +13954,13 @@ export class CloudflareScopeHost implements ScopeHost {
       holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) =>
         this.cp.recordOwedErasure(tenantId, scopeId, subjectId, attempt, this.adminEntry(actor, 'subjectShredOwed', { tenantId, scopeId }, null, null)),
-      dueOwedErasures: async (actor, now, limit) => {
-        const owed = await this.cp.dueOwedErasures(now, limit);
-        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, owed.length);
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const owed = await this.cp.dueOwedErasures(now, limit, tenantId);
+        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, owed.length);
         return owed;
       },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        this.cp.claimOwedErasure(tenantId, scopeId, subjectId, readNextAt, until),
       owedErasures: async (actor, tenantId) => {
         const owed = owedErasureList.parse(await this.cp.owedErasures(tenantId));
         await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);
