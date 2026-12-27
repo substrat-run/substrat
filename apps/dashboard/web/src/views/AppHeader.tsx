@@ -3,7 +3,7 @@ import { Badge, Button, IconButton } from '@substrat-run/ui/wa';
 import type { AppEnvironmentRow, AppHealthRow, AppRow } from '../lib/api';
 import { PRODUCTION_ENVIRONMENT, environmentLabel } from '../lib/app-objects';
 import { reads, refreshLive, settledOf, useLive } from '../lib/live';
-import { VERDICTS, appVerdict } from '../lib/fleet-rows';
+import { VERDICTS, appVerdict, deleteUnfinished } from '../lib/fleet-rows';
 import { compareNamed } from '../lib/name-order';
 import { appPagePath, navigate, obsPath, teamPath, isPlainClick } from '../lib/router';
 import { Ic } from '../lib/icons';
@@ -73,7 +73,7 @@ export function AppHeader({
   const related = health ? pluginsAround(health, app.app_scope_id) : null;
   const go = (view: string) => () => navigate(obsPath({ app: app.app_scope_id, view }));
   const named = shownEnvironment !== PRODUCTION_ENVIRONMENT;
-  const hostname = named ? environments?.find((e) => !e.production && e.name === shownEnvironment)?.hostname ?? null : app.hostname;
+  const hostname = named ? environments?.find((e) => !e.production && e.name === shownEnvironment)?.hostname ?? null : (deleteUnfinished(app) ? null : app.hostname);
   const obsTitle = named ? `Opens production's; Observability is not narrowed to ${environmentLabel(shownEnvironment)}` : undefined;
 
   return (

@@ -456,6 +456,7 @@ export const CAPTURE_REFUSALS = {
   gone: 'the copy\'s capture of this scope is gone (it ended, expired or a load replaced the store); start the copy again',
   schemaMoved: 'the scope\'s schema changed while it was copied (a migration ran, or a table was rebuilt); start the copy again',
   expressionIndex: 'a table with a unique index on an expression cannot be copied while it takes writes; copy it at a quiet moment',
+  followBound: 'the copy\'s capture logged more rows than a copy following it may hold, so it ended; copy the scope frozen',
 } as const;
 
 export const scopeDumpChange =scopeDumpPageTable.extend({ deleted: z.array(z.number().int()) });
@@ -471,6 +472,21 @@ export const scopeDumpChanges = z.object({
   tables: z.array(scopeDumpChange),
   final: z.boolean(),
   revision: z.string().min(1).nullable(),
+  /**
+   * The batch was asked with `follow` and the capture follows: it stays open after a `final` batch and is never cut.
+   * Absent on a batch asked with `follow`: the source predates it, so its `final` ended the capture.
+   */
+  followed: z.literal(true).optional(),
+  /**
+   * Asked with `counts`: the rows a dump of the store moves, per table, read in the same turn as `revision`, so they
+   * are the store's at that revision (a scope class move compares them with its load's before it holds the calls).
+   */
+  counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
+  /**
+   * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
+   * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
+   */
+  sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 
@@ -537,6 +553,12 @@ export const scopeBackup = z.object({
   tables: z.number().int().nonnegative(),
   /** When the platform deletes this copy: a promote's safety copy (K-79) and every copy of a deleted scope (K-84) have one. */
   expiresAt: z.string().min(1).optional(),
+  /**
+   * The scope's erasure epoch (`HostAdmin.scopeErasureEpoch`) read BEFORE the copy's first page. An erasure moves it after
+   * the rows it changes, so a copy whose epoch equals the scope's now holds nobody erased since. Absent on a copy written
+   * before the field, which therefore never counts as one.
+   */
+  erasureEpoch: z.number().int().nonnegative().optional(),
 });
 export type ScopeBackup = z.infer<typeof scopeBackup>;
 
@@ -658,6 +680,19 @@ export const directoryCopyReferenceSummary = z.object({
 export type DirectoryCopyReferenceSummary = z.infer<typeof directoryCopyReferenceSummary>;
 
 /**
+ * What one copy holds of one table: the rows its pages carry and the bytes they take in the stored pages (the
+ * table's own JSON, without the page's frame). Counted while the copy is written, from the pages it stores anyway,
+ * so a night's copy measures itself with no read of its own. Kept in the copy's manifest; a copy written before
+ * it, or one resumed from a pause that carried none, has no sizes.
+ */
+export const directoryCopyTableSize = z.object({
+  table: z.string().min(1),
+  rows: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type DirectoryCopyTableSize = z.infer<typeof directoryCopyTableSize>;
+
+/**
  * What staff read to rely on the daily copy's by-reference read (#3389): whether the last copy that read by
  * reference was whole and when, whether a restore from it finds everything it refers to, and the faults filed
  * against it. `verdict` says it in one word; `note` says what a person does about it.
@@ -684,6 +719,17 @@ export const directoryCopyReferenceReadout = z.object({
       bookmark: z.boolean(),
     })
     .nullable(),
+  /**
+   * The newest copy's size per table, largest first, and whether each was read from the snapshot taken at the
+   * copy's first page or by reference. Null when the newest copy carries no sizes (written before they were kept).
+   */
+  newestSizes: z
+    .object({
+      capturedAt: z.string().min(1),
+      tables: z.array(directoryCopyTableSize.extend({ read: z.enum(['snapshot', 'reference']) })),
+    })
+    .nullable()
+    .optional(),
   /** Faults filed against the by-reference read in the last seven days, newest first. */
   faults: z.array(z.object({ at: z.string().min(1), cause: z.string().nullable(), message: z.string() })),
   note: z.string(),

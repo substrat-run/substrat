@@ -32,6 +32,7 @@ import type { Jurisdiction } from '@substrat-run/contracts';
 import { directoryObjectSchema, tableOfStatement } from './directory-placement.js';
 import { listScopesIn, type ScopeListFilter } from './directory-tenant-scopes.js';
 import type { ScopeRow } from './control-plane-do.js';
+import { tableExists } from './table-exists.js';
 
 // ── switches and addressing ─────────────────────────────────────────────────────────────────────
 
@@ -252,8 +253,7 @@ const INTENT_DDL = [
   `CREATE INDEX IF NOT EXISTS ${INSTALL_INTENTS_TABLE}_settle ON ${INSTALL_INTENTS_TABLE} (settle_after)`,
 ];
 
-const hasIntents = (sql: SqlStorage): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_INTENTS_TABLE).toArray().length > 0;
+const hasIntents = (sql: SqlStorage): boolean => tableExists(sql, INSTALL_INTENTS_TABLE);
 
 /** What a registration names: one install about to enter this index's app. */
 export interface InstallIntent {
@@ -362,8 +362,7 @@ const CLOSURES_DDL = `CREATE TABLE IF NOT EXISTS ${INSTALL_CLOSURES_TABLE} (
   closed_until TEXT NOT NULL
 )`;
 
-const hasClosures = (sql: SqlStorage): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_CLOSURES_TABLE).toArray().length > 0;
+const hasClosures = (sql: SqlStorage): boolean => tableExists(sql, INSTALL_CLOSURES_TABLE);
 
 /** Until when the index is closed (the latest live row's `closed_until`), or null: no live row. */
 export function liveClosureIn(sql: SqlStorage, nowMs: number): { closedUntil: string } | null {
@@ -940,8 +939,7 @@ export interface InstallProjectionState {
   apps: { vertical: string; version: number; installs: number; sentAt: string }[];
 }
 
-const hasTable = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+const hasTable = tableExists;
 
 const readRow = (sql: SqlStorage): ProjectionRow =>
   sql.exec(`SELECT * FROM ${INSTALL_PROJECTION_STATE_TABLE} WHERE id = 1`).one() as unknown as ProjectionRow;

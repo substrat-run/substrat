@@ -1,5 +1,65 @@
 # @substrat-run/engine-test-kit
 
+## 0.3.232
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [1d4b896]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+  - @substrat-run/adapter-sqlite@0.304.0
+
+## 0.3.231
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/adapter-sqlite@0.303.0
+
+## 0.3.230
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [f1d77c4]
+  - @substrat-run/adapter-sqlite@0.302.0
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.3.229
+
+### Patch Changes
+
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/adapter-sqlite@0.301.0
+
 ## 0.3.228
 
 ### Patch Changes

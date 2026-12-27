@@ -186,6 +186,11 @@ export const connectionFilter = z.object({
    * ones. Omitted ⇒ both, so a console still lists every connection a tenant holds.
    */
   ownerScopeId: scopeId.nullable().optional(),
+  /**
+   * That scope's own connections AND the tenant-owned ones, in one read: what a call made for the scope
+   * may use. Never another scope's own. Not with `ownerScopeId`, which it would contradict.
+   */
+  ownerScopeOrTenant: scopeId.optional(),
   /** Revoked connections are evidence, not roster — excluded unless asked for. */
   includeRevoked: z.boolean().optional(),
 });

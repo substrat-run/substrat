@@ -93,6 +93,9 @@ describe('defineConnectors', () => {
       'acme.mailbox': def({ grants: ['documents:land'], events: ['documents.files-requested'], dispatch: async () => {}, bind: async (_, o) => o }),
     });
     expect(c.providers).toEqual([P, 'acme.mailbox']);
+    // #4315: where the app connects it is declared only when set, so a manifest without it is unchanged.
+    expect(defineConnectors({ [P]: def({ connect: 'app-scope' }) }).declarations()[0]).toMatchObject({ connect: 'app-scope' });
+    expect(c.declarations()[0]).not.toHaveProperty('connect');
     // #3376: the flag appears only when the hook does.
     expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepConnection: async () => ({ scopes: [] }) }) }).declarations()[0]).toMatchObject({ sweeps: true, sweepsConnection: true });
     expect(c.declarations()).toEqual([
@@ -424,6 +427,14 @@ describe('runConnectorCall', () => {
     const bare = harness(def());
     expect(await bare.run(bindReq({}))).toMatchObject({ ok: true, result: { options: {} } });
     expect(await bare.run(bindReq({ folder: '/in' }))).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/takes no binding options/) });
+  });
+
+  it('answers the text a connector gives for where a binding points, trimmed and cut, and none for a blank one (#4315)', async () => {
+    const bindReq = { role: 'bind', provider: P, connection, scopeId: SCOPE, options: { folder: '/in' } };
+    const labelled = (text: string) => harness(def({ bind: async (_ctx, o) => o, bindLabel: () => text }));
+    expect((await labelled('  Inbox  ').run(bindReq)) as unknown).toMatchObject({ ok: true, result: { options: { folder: '/in' }, label: 'Inbox' } });
+    expect(((await labelled('x'.repeat(250)).run(bindReq)) as { result: { label: string } }).result.label).toHaveLength(200);
+    expect(((await labelled('   ').run(bindReq)) as { result: object }).result).not.toHaveProperty('label');
   });
 });
 

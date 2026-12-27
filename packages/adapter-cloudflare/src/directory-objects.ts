@@ -491,7 +491,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     return applyMirrorBatch(
       {
         sql: this.sql, transaction: (fn) => this.tx(fn), tables: this.placed, now: () => Date.now(),
-        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
+        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET, removesOutsideRanges: true } : {}),
       },
       batch,
     );
@@ -509,6 +509,8 @@ abstract class DirectoryObjectBase extends DurableObject {
     // Step 3e: a key this object wrote first and still owes the directory is in flight, like a parked one.
     const owed = owedKeysIn(this.sql, req.table, [...result.missing, ...result.differs, ...result.extra]);
     if (owed.length > 0) result.parked = [...new Set([...result.parked, ...owed])];
+    const removed = this.sql.exec('SELECT removed FROM directory_mirror_removed WHERE tbl = ?', req.table).toArray()[0] as { removed: number } | undefined;
+    if (removed) result.removed = Number(removed.removed);
     return result;
   }
 

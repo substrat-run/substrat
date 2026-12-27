@@ -90,6 +90,7 @@ import {
   type OperationHandler,
   type ScopeHost,
   type ScopeWalkPage,
+  STORE_LOCAL_META_KEYS,
 } from '@substrat-run/kernel';
 import {
   billedMod,
@@ -4478,14 +4479,28 @@ export function scopeHostContractSuite(
 
         // Same tables and row counts as the source (the spine came across too), but for the one
         // row every copy adds: where it came from, and the mark (#1686, and #2005: an empty copy
-        // holds it too, which is how a host with no directory knows a copy).
-        const srcTables = await host.admin.listScopeTables(staff, t1, s1);
-        const src = srcTables
-          .map((t) => (t.name === '_substrat_copy_origin' ? `${t.name}:1` : `${t.name}:${t.rowCount}`))
-          .sort();
-        const dst = (await host.admin.listScopeTables(staff, t1, copy))
-          .map((t) => `${t.name}:${t.rowCount}`)
-          .sort();
+        // holds it too, which is how a host with no directory knows a copy). Nor does a `_substrat_meta`
+        // key that is a fact about the storage it is in count, which no dump carries: a store-local key
+        // (`STORE_LOCAL_META_KEYS`; a host that binds a version id stamps its migration proof on wake) and
+        // the source's executor walk stamps (K-69), which record what its own drains read.
+        const tablesOf = async (scope: typeof s1, isCopy: boolean) => {
+          const tables = await host.admin.listScopeTables(staff, t1, scope);
+          let local = 0;
+          if (tables.some((t) => t.name === '_substrat_meta')) {
+            const meta = await host.admin.readScopeTable(staff, t1, scope, { table: '_substrat_meta', limit: 200, offset: 0 });
+            const keyCol = meta.columns.indexOf('key');
+            local = meta.rows.filter((r) => STORE_LOCAL_META_KEYS.includes(String(r[keyCol])) || String(r[keyCol]).startsWith('executor-walk:')).length;
+          }
+          return tables
+            .map((t) =>
+              t.name === '_substrat_copy_origin' && !isCopy ? `${t.name}:1`
+              : t.name === '_substrat_meta' ? `${t.name}:${t.rowCount - local}`
+              : `${t.name}:${t.rowCount}`,
+            )
+            .sort();
+        };
+        const src = await tablesOf(s1, false);
+        const dst = await tablesOf(copy, true);
         expect(dst).toEqual(src);
 
         // The vertical's data is present in the copy.
@@ -6197,6 +6212,52 @@ export function scopeHostContractSuite(
         expect(await host.admin.listSweepRuns(staff, { unit })).toHaveLength(2);
       });
 
+      it('writes nothing for an entry that repeats its unit\'s newest row inside its window, on both hosts (SWEEP_REPEAT)', async () => {
+        // Relative to the real clock: the host prunes rows older than its retention against Date.now().
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const sched = `${s1}:${ulid()}/nightly`;
+        const failed = (error: string, min: number) =>
+          host.admin.recordSweepRun({ kind: 'schedule', unit: sched, outcome: 'failed', tenantId: t1, scopeId: s1, operation: 'acme/nightly', error, at: at(min) });
+        await failed('handler threw', 0);
+        await failed('handler threw', 1); // the same failure inside fifteen minutes: held
+        await failed('handler threw again', 2); // a changed error: written at once
+        await failed('handler threw again', 17); // its window is over: written
+        expect((await host.admin.listSweepRuns(staff, { unit: sched })).map((r) => r.at)).toEqual([at(17), at(2), at(0)]);
+
+        const conn = ulid();
+        const ok = (min: number, mayRepeat: boolean) =>
+          host.admin.recordSweepRun({ kind: 'connector', unit: conn, outcome: 'ok', tenantId: t1, connectionId: conn, at: at(min), ...(mayRepeat ? { mayRepeat } : {}) });
+        await ok(0, true); // nothing to repeat yet: written
+        await ok(15, true); // marked, the same, inside the hour: held
+        await ok(30, false); // unmarked: always written
+        expect((await host.admin.listSweepRuns(staff, { unit: conn })).map((r) => r.at)).toEqual([at(30), at(0)]);
+      });
+
+      it('moves a scope\'s liveness pulse on instead of writing another row, until a later row of the scope\'s comes in, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/nightly`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/nightly' } as const;
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const times = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => r.at);
+        await pulse(0);
+        const [first] = await host.admin.listSweepRuns(staff, { unit });
+        await pulse(3); // inside the window: held
+        await pulse(9); // past it, nothing later: the row's time moves on
+        expect(await times()).toEqual([at(9)]);
+        // The move changes the time and nothing else: the same id, unit, tenant, scope, app and version.
+        expect(await host.admin.listSweepRuns(staff, { unit })).toEqual([{ ...first!, at: at(9) }]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(20) }); // a real run: a later row
+        await pulse(30); // a row of its own: the newest by id must still be a pulse
+        expect(await times()).toEqual([at(30), at(20), at(9)]);
+        await pulse(40); // and from there it moves again
+        expect(await times()).toEqual([at(40), at(20), at(9)]);
+        // Another version of the app is a row of its own, not the old one's time moved on.
+        await host.admin.recordSweepRun({ ...base, outcome: 'skipped', version: 'v2', at: at(50) });
+        expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
+      });
+
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
         const unit = ulid();
         await host.admin.recordSweepRun({
@@ -6419,6 +6480,69 @@ export function scopeHostContractSuite(
         expect(after!.lastOkAt).not.toBeNull();
       });
 
+      // #5412: the health line is written on change, inside CONNECTION_USE_WINDOW. A run records one use
+      // per provider fetch, so a run of twenty OKs must not rewrite the same line twenty times.
+      describe('the health line is written on change (#5412)', () => {
+        const line = async (id: ConnectionId) =>
+          (await host.admin.listConnections(staff, { tenantId: t1, includeRevoked: true })).find((c) => c.id === id)!;
+        /** Each case its own app: a tenant holds one live connection per app and provider. */
+        const fresh = async () => {
+          const id = connectionId.parse(ulid());
+          await host.admin.createConnection(staff, { id, tenantId: t1, vertical: `health-${id.toLowerCase()}`, provider: 'scrive', label: 'health', secret: { apiToken: 'x' } });
+          return id;
+        };
+        /** Past the stamp's millisecond, so a use that wrote would show a different stamp. */
+        const after = (stamp: string) => { while (Date.now() <= Date.parse(stamp) + 1) { /* a millisecond or two */ } };
+
+        it('a run of twenty OK uses writes the line once', async () => {
+          const id = await fresh();
+          await host.admin.recordConnectionUse(id, { ok: true });
+          const first = (await line(id)).lastOkAt!;
+          after(first);
+          for (let i = 1; i < 20; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          expect(await line(id)).toMatchObject({ status: 'active', lastOkAt: first, lastError: null });
+        });
+
+        it('an error in the middle of a run is kept at once, a repeat of it is not, and the first OK after it is', async () => {
+          const id = await fresh();
+          for (let i = 0; i < 10; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          const okBefore = (await line(id)).lastOkAt!;
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 503 from provider' });
+          const failed = await line(id);
+          expect(failed).toMatchObject({ status: 'error', lastError: 'HTTP 503 from provider', lastOkAt: okBefore });
+          after(failed.lastErrorAt!);
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 503 from provider' });
+          expect((await line(id)).lastErrorAt).toBe(failed.lastErrorAt); // the same error again: held back
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 502 from provider' });
+          const changed = await line(id);
+          expect(changed).toMatchObject({ status: 'error', lastError: 'HTTP 502 from provider' });
+          after(changed.lastErrorAt!);
+          for (let i = 0; i < 9; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          const healed = await line(id);
+          expect(healed).toMatchObject({ status: 'active', lastError: null, lastErrorAt: null });
+          expect(healed.lastOkAt! > changed.lastErrorAt!).toBe(true);
+        });
+
+        it('a revoked connection stays revoked through an OK and an error, and still takes the error once', async () => {
+          const id = await fresh();
+          await host.admin.recordConnectionUse(id, { ok: true });
+          await host.admin.revokeConnection(staff, id);
+          await host.admin.recordConnectionUse(id, { ok: true });
+          expect((await line(id)).status).toBe('revoked');
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 401 from provider' });
+          const refused = await line(id);
+          expect(refused).toMatchObject({ status: 'revoked', lastError: 'HTTP 401 from provider' });
+          after(refused.lastErrorAt!);
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 401 from provider' });
+          expect(await line(id)).toMatchObject({ status: 'revoked', lastErrorAt: refused.lastErrorAt });
+          // An OK inside the window still clears the error: the line says an error, so it is a change,
+          // although a revoked status is not 'error'. Held back, the error would stand for good.
+          await host.admin.recordConnectionUse(id, { ok: true });
+          expect(await line(id)).toMatchObject({ status: 'revoked', lastError: null, lastErrorAt: null });
+          await expect(host.admin.recordConnectionUse(connectionId.parse(ulid()), { ok: true })).resolves.toBeUndefined();
+        });
+      });
+
       it('revoking destroys the credential but keeps the record as evidence', async () => {
         const [row] = await host.admin.listConnections(staff, {
           tenantId: t1,
@@ -6554,6 +6678,8 @@ export function scopeHostContractSuite(
         expect((await host.admin.openConnection(t1, 'owned', 'planima', undefined, a))?.secret).toEqual({ token: 'a' });
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: b })).map((c) => c.label)).toEqual(['b']);
         expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeId: null })).map((c) => c.label)).toEqual(['tenant']);
+        // What a call made for a scope may use, in one read: its own and the tenant's, never another scope's.
+        expect((await host.admin.listConnections(staff, { tenantId: t1, vertical: 'owned', ownerScopeOrTenant: a })).map((c) => c.label).sort()).toEqual(['a', 'tenant']);
       });
     });
 

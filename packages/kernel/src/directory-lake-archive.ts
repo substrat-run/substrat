@@ -26,7 +26,9 @@ import type { DirectoryLakeRow } from './directory-lake.js';
  * `SecretBox` and the tombstone rule (a shredded owner is never minted a key again) are
  * `createSubjectKeys`'s, over this table instead of `_substrat_subject_keys`, whose keys are a scope's
  * subjects'. The keys live in the directory and travel in its backups, so a directory restored to a
- * point before a shred brings the key back, as it does a subject's (K-37 limit 5).
+ * point before a shred keeps the tombstones the replaced directory holds, as it does a subject's; a
+ * restore onto an empty directory carries the copy's own tombstones, and the erasures after the copy are
+ * re-applied from the admin log (K-37 limit 5).
  *
  * **Off by default.** The sweep seals only with `archiveAdminLog` (`DIRECTORY_LAKE_ADMIN_ARCHIVE=on` on
  * the control plane). Off, an admin lake row is the projection alone, as before. On, a row is never

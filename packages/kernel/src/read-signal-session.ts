@@ -435,6 +435,9 @@ export interface ReadSignalHost {
 const PASS_TURN_READS = 8;
 const PASS_TURN_MS = 20;
 
+/** Passes in a row whose runs failed as a whole before a session closes the sockets they were for with `poll`. */
+const READ_PASS_FAILURES = 3;
+
 /**
  * The signal sockets of one scope: a page's messages, the pass a write queues, and what an ask over
  * HTTP teaches them. One per scope, held by its host for as long as the host lives.
@@ -454,6 +457,11 @@ export class ReadSignalSession {
   private firstUnsignalled: number | null = null;
   /** The rest after a costly pass, so passes take a tenth of the scope (RFC §8). */
   private passRest = 0;
+  /**
+   * Passes in a row in which a run failed as a whole. A pass whose runs all ran clears it; a close does not,
+   * so a socket reopened on a scope still failing is closed after its first failed pass.
+   */
+  private failedPasses = 0;
   /** Messages and passes, one at a time: each reads a socket's state and writes it back. */
   private chain: Promise<void> = Promise.resolve();
 
@@ -823,6 +831,14 @@ export class ReadSignalSession {
         },
       );
     }
+    // A scope whose runs keep failing (its migrations failing closed) would pass every `passDelay` for as long
+    // as a page stays open, and a socket closed at the end of its life is opened again at once: its pages poll.
+    if (count.failed > 0) {
+      if (++this.failedPasses >= READ_PASS_FAILURES) {
+        for (const ws of touched.keys()) ws.close(READ_SIGNAL_CLOSE.poll, 'this scope could not check its reads; poll instead');
+        return false;
+      }
+    } else if (count.ran > 0) this.failedPasses = 0;
     return again;
   }
 
