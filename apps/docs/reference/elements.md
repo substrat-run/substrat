@@ -364,13 +364,14 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   an input or an editable field, over selected text, with Shift held, and when the row has no action to
   offer. Every action is also reachable without the gesture, by the row's buttons and "More". Arrows, Home
   and End move, Enter or Space picks, Escape closes and the focus returns to the row.
-  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused.
+  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused. The row's own buttons and "More" do not ask, so
+  an app that already asks inside its `run()` asks twice when the action is picked from the menu.
   `RowAction.allowed(row)` narrows what is offered per row. It is **synchronous only** and has to return
   exactly `true`: a throw, a promise, anything else, or a call over 50 ms leaves the action out, and the
   menu opens regardless. An action the host refused with a 403 is left out until the next read. The
   menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
   table's own part of it, in the root, is 5.6 KiB minified (2.4 KiB gzipped), so the root is now
-  598.7 KiB minified (146.9 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a long press is their lift.
+  598.7 KiB minified (146.9 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
   Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
