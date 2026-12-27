@@ -1043,6 +1043,8 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+/** K-69: how long a step of the alarm that threw waits before it asks again: the wake's own back-off cap. */
+const ALARM_RECOVERY_MS = 15 * 60_000;
 
 /**
  * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it
@@ -7936,8 +7938,10 @@ function scopeClass(
      * Never throws: a thrown alarm is retried by the runtime.
      */
     private async runPurgeAlarm(): Promise<void> {
+      let held: PurgeAlarmState | null = null;
       try {
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        held = state;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
         // K-69: so too where the scope's own roster gate holds it (`ownPathHeld`), with no sweeper asked.
@@ -8106,7 +8110,22 @@ function scopeClass(
         await this.ctx.storage.put(PURGE_ALARM_KEY, keep(floor, floor === cadence));
         await this.armAlarmBy(Math.max(next, floor));
       } catch (err) {
-        console.error('substrat: due alarm failed; the sweeper pass re-arms it', err);
+        console.error('substrat: due alarm failed; asking again after the recovery wait', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
+        // A throw before the record was kept leaves nothing armed: the scope asks again by itself, on a wait
+        // that does not depend on the pass. Only where a record said it was due.
+        if (held) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+      }
+    }
+
+    /**
+     * K-69: the alarm one step of `alarm()` leaves for itself when it throws, earliest wins like every other
+     * arm. Only reached from a catch, so a healthy run writes and arms nothing more. It never throws.
+     */
+    private async armRecovery(at: number): Promise<void> {
+      try {
+        await this.armAlarmBy(at);
+      } catch (err) {
+        console.error('substrat: the recovery alarm could not be armed', err);
       }
     }
 

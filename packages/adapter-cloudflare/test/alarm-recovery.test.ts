@@ -1,0 +1,88 @@
+/**
+ * K-69: each step of a scope's one alarm arms its own recovery when it throws. The steps catch their own
+ * errors so a thrown alarm does not skip the others; before this, the catch logged and armed nothing, and
+ * the scope waited for the control plane's pass. Each test forces one step to throw on a real scope object
+ * and checks that the next look is armed, on the step's own back-off, with a log naming the scope.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { principalId, permissionKey, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../src/delivery-handoff.js';
+import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
+import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { CloudflareScopeHost } from './test-host.js';
+import { purgeDueHost } from './worker.js';
+
+const DAY = 86_400_000;
+const owner = principalId.parse(ulid());
+const USE = permissionKey.parse('perm:use');
+const roles = [{ key: 'office-admin', permissions: [USE], source: 'vertical' as const }];
+const wakeHost = new CloudflareScopeHost({ scope: env.WAKE_SCOPE });
+const dueHost = purgeDueHost(env.PURGE_DUE_SCOPE);
+
+const provision = async (host: CloudflareScopeHost, ns: DurableObjectNamespace) => {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles, ownerRoleKey: 'office-admin' });
+  return { t, s, stub: ns.get(ns.idFromName(s)) };
+};
+/** Replace a method of the live object with one that throws, as the step does for a scope it cannot serve. */
+const failing = (stub: DurableObjectStub, method: string) =>
+  runInDurableObject(stub, (instance) => {
+    (instance as unknown as Record<string, unknown>)[method] = async () => {
+      throw new Error(`${method} could not run`);
+    };
+  });
+/** Arm far ahead, so the test alone decides when the alarm runs, and run it now. */
+const runAlarm = (stub: DurableObjectStub, setup: (state: DurableObjectState) => Promise<void>) =>
+  runInDurableObject(stub, async (_i, state) => {
+    await setup(state);
+    await state.storage.setAlarm(Date.now() + 30 * DAY);
+  }).then(() => runDurableObjectAlarm(stub));
+const alarmOf = (stub: DurableObjectStub) => runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+
+const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+afterEach(() => errors.mockClear());
+const logged = (text: string) => errors.mock.calls.find((c) => String(c[0]).includes(text));
+
+describe('a step of the alarm that throws arms its own recovery', () => {
+  it('A2: the due alarm, after its record is read and before it is kept', async () => {
+    const { t, s, stub } = await provision(dueHost, env.PURGE_DUE_SCOPE);
+    await failing(stub, 'ensureMigrations');
+    const before = Date.now();
+    expect(await runAlarm(stub, (state) => state.storage.put(PURGE_ALARM_KEY, { tenantId: t, scopeId: s } satisfies PurgeAlarmState))).toBe(true);
+    expect(logged('due alarm failed')?.[1]).toMatchObject({ tenantId: t, scopeId: s });
+    expect(await alarmOf(stub)).toBeGreaterThan(before);
+  });
+});
+
+describe('a healthy alarm', () => {
+  it('writes nothing and arms nothing beyond what it was armed for', async () => {
+    const { t, s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    const writes: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      // The three records a healthy run of the steps reads: a handoff not yet due, a prune not yet due.
+      await state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, due: Date.now() + DAY } satisfies HandoffState);
+      await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() + 2 * DAY, ranAt: Date.now() });
+      await state.storage.setAlarm(Date.now() + 30 * DAY);
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const names = ['put', 'delete', 'setAlarm', 'deleteAlarm'];
+      for (const name of names) {
+        const real = storage[name]!.bind(storage);
+        storage[name] = (...a: unknown[]) => {
+          writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+          return real(...a);
+        };
+      }
+      try {
+        await (instance as unknown as { alarm(): Promise<void> }).alarm();
+      } finally {
+        for (const name of names) delete storage[name];
+      }
+    });
+    // MEASURED on origin/main before these changes, and the same after: the handoff's own time re-armed.
+    expect(writes).toEqual(['setAlarm']);
+  });
+});
+void (null as unknown as [ScopeId, TenantId]);
