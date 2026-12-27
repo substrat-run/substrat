@@ -9,7 +9,11 @@
  * - `compare:<apps>`: the drain objects of those apps' scopes note and clear; the pass still walks every
  *   scope as before, reads the index beside its walk, and logs what an index-driven net would have found
  *   and missed. Who is visited does not change.
- * - `on:` is refused until the net that would replace the walk is built.
+ * - `on:<apps>`: the drain objects note and clear as under `compare`, and the pass's intent phase asks
+ *   only the scopes of those apps that the index lists as overdue past the check's grace; the rest are
+ *   neither read nor called for their intents (the walk still visits them for everything else). A scope
+ *   whose index read fails is walked as before. `off`, or the setting unset, is the undo: the next pass
+ *   walks every scope again.
  *
  * The apps are `all`, or exact registry app IDs (a vertical's slug), as the other per-app settings read
  * them (`appsNamed`).
@@ -23,13 +27,13 @@ const INTENT_DRAIN_NET_VALUES: ReadonlySet<string> = new Set(['compare', 'on', '
 
 export type IntentDrainNet =
   | { state: 'none' }
-  | { state: 'selected'; mode: 'compare'; apps: ReadonlySet<string> | 'all' }
+  | { state: 'selected'; mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' }
   | { state: 'refused'; reason: string };
 
 /** `compare:` followed by `all` or exact registry app IDs. Unset or blank selects none; anything else is refused and selects none. */
 export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   if (setting === undefined || (typeof setting === 'string' && !setting.trim())) return { state: 'none' };
-  const refused = { state: 'refused', reason: 'expected `compare:` followed by `all` or exact registry app IDs, such as compare:acme/todo' } as const;
+  const refused = { state: 'refused', reason: 'expected `compare:` or `on:` followed by `all` or exact registry app IDs, such as compare:acme/todo' } as const;
   if (typeof setting !== 'string') return refused;
   const colon = setting.indexOf(':');
   if (colon < 0) return refused;
@@ -37,14 +41,18 @@ export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   // A clear the pass decides from a directory read carries the stamp and the oldest of the row it read
   // (`decidedAt`, `decidedOldestAt` on `noteScopeDue`), and the index refuses it under a newer note or one of
   // the same stamp holding another oldest, so a note written in between (a scope made active again, an app
-  // selected again) is not removed with it. `on` waits for the net that replaces the walk.
-  if (mode === 'on') return { state: 'refused', reason: '`on` is not built yet: only `compare` is, which changes nothing about who is visited' };
-  if (mode !== 'compare') return refused;
+  // selected again) is not removed with it (#5512, #5519), which is what `on` waited on.
+  if (mode !== 'compare' && mode !== 'on') return refused;
   const apps = appsNamed(setting.slice(colon + 1));
   // The switch's own value written where the apps go would read as an app of that name: refused, as
   // `VERTICAL_SWEEP_NET` refuses its own (#5402).
   if (apps.state !== 'selected' || (apps.apps !== 'all' && [...apps.apps].some((app) => INTENT_DRAIN_NET_VALUES.has(app)))) return refused;
-  return { state: 'selected', mode: 'compare', apps: apps.apps };
+  return { state: 'selected', mode, apps: apps.apps };
+}
+
+/** Whether the setting is `on` for this vertical: its scopes' intents are asked only where the index lists them. */
+export function intentDrainNetOn(net: IntentDrainNet, vertical: string | null | undefined): boolean {
+  return net.state === 'selected' && net.mode === 'on' && intentDrainNetSelects(net, vertical);
 }
 
 /** Whether the setting selects a scope of this vertical. */
@@ -210,7 +218,7 @@ export const INTENT_DRAIN_NET_NAMED = 10;
 export interface IntentDrainNetComparison {
   /** The `intent-drain-net` log line. */
   line: {
-    mode: 'compare';
+    mode: 'compare' | 'on';
     /** Overdue rows read, oldest first. */
     rows: number;
     /** The read stopped at its cap: more rows were overdue than it took. */
@@ -245,11 +253,13 @@ export function intentDrainNetCompare(input: {
   /** Epoch ms: an intent requested before this is older than the grace. */
   holdFromMs: number;
   walk: ReadonlyMap<string, ScopeDueWalked>;
+  /** `on`: the walk drained only the scopes the rows name, for the apps it names. `compare` unless said. */
+  mode?: 'compare' | 'on';
 }): IntentDrainNetComparison {
   const indexed = new Set(input.rows.map((r) => r.scopeId));
   const lastRowAt = input.rows.at(-1)?.oldestAt;
   const line: IntentDrainNetComparison['line'] = {
-    mode: 'compare', rows: input.rows.length, capped: input.capped, woke: input.walk.size,
+    mode: input.mode ?? 'compare', rows: input.rows.length, capped: input.capped, woke: input.walk.size,
     missed: 0, missedScopes: [], beyondCap: 0, staleRows: 0, outdated: 0, unreached: 0,
   };
   const forward: IntentDrainNetComparison['forward'] = [];

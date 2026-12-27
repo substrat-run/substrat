@@ -253,6 +253,7 @@ export {
   INTENT_DRAIN_NET_SETTING,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,

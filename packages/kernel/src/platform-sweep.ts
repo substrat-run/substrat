@@ -414,6 +414,13 @@ export interface PlatformSweepOptions {
     unsettleable?: { count: number; ids: (string | null)[] };
   }>;
   /**
+   * K-69 (#3540), the intent drain's net: a scope the platform-intent phase leaves to the net, decided
+   * from the listed scope before anything is read or called for it. True: the phase does not drain it
+   * this pass, and counts it in `platformRequestNetLeft`. Unset (the default): every active scope is
+   * drained, as before.
+   */
+  platformRequestsLeftToNet?: (scope: Scope) => boolean;
+  /**
    * Re-run one scope's provision in the vertical's own deployment (#1172).
    *
    * Injected like `drainPlatformRequestsFn` and for the same reason: the kernel cannot
@@ -848,6 +855,11 @@ export interface PlatformSweepReport {
    * nothing of theirs is in `platformRequestTotals`. Each is still asked on every pass.
    */
   platformRequestNotHeld?: { tenantId: TenantId; scopeId: ScopeId }[];
+  /**
+   * K-69 (#3540): active scopes the platform-intent phase left to the net (`platformRequestsLeftToNet`),
+   * neither read nor called. Absent when no filter was given.
+   */
+  platformRequestNetLeft?: number;
   /**
    * WHERE `platformRequestTotals.unsettleable` stands (#1637): one entry per scope whose queue
    * holds a row nothing can settle — ABSENT when no scope's does. Like `eventDrain.skipped`, a
@@ -2200,9 +2212,15 @@ async function runPlatformSweepPass(
   const drain = options.drainPlatformRequestsFn;
   if (drain) {
     const scopes = await listScopes({ status: 'active' });
+    const leftToNet = options.platformRequestsLeftToNet;
+    if (leftToNet) report.platformRequestNetLeft = 0;
     await mapBounded(scopes, concurrency, async (s) => {
       if (failedThisPass.has(s.id)) {
         report.platformRequestTotals.skipped += 1;
+        return;
+      }
+      if (leftToNet?.(s)) {
+        report.platformRequestNetLeft! += 1;
         return;
       }
       try {

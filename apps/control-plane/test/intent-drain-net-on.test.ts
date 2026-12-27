@@ -1,0 +1,180 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CloudflareScopeHost, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
+import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { scopeScriptKey } from '@substrat-run/control-plane-api';
+import { ulid } from '@substrat-run/kernel';
+import worker from '../src/worker.js';
+import { warmControlPlane } from './do-warmup.js';
+
+/**
+ * K-69 (#3540), `INTENT_DRAIN_NET=on`, through the real scheduled handler against the real directory and
+ * tenant due index: a scope of an app it names is asked for its intents only when the index lists it as
+ * overdue past the hour. The rest are neither read nor called for their intents; `compare` still walks
+ * every scope. One app with many scopes, each served by a deployment that counts the calls it is sent.
+ */
+const staff = platformActorId.parse(ulid());
+const tenant = tenantId.parse(ulid());
+const tail = tenant.toLowerCase().slice(-10);
+const app = `acme/net-${tail}`;
+const other = `acme/other-${tail}`;
+const MANY = 24;
+const scopes: { id: ScopeId; script: string }[] = [];
+let unselected: ScopeId;
+const HOUR = 60 * 60_000;
+
+const hostOf = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+const indexes = (env as unknown as { TENANT_DUE_INDEX: DurableObjectNamespace }).TENANT_DUE_INDEX;
+const index = () => indexes.get(indexes.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
+
+beforeAll(async () => {
+  await warmControlPlane(env.CONTROL_PLANE);
+  const host = hostOf();
+  await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'T' });
+  for (const slug of [app, other]) {
+    const versionId = ulid();
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: tenant });
+    await host.admin.publishVersion(staff, {
+      id: versionId, verticalSlug: slug, version: `1.0.${versionId.toLowerCase()}`, manifestDigest: `m-${versionId}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `net-${versionId.toLowerCase()}`, manifestJson: JSON.stringify({}),
+    });
+    await host.admin.setVerticalServing(staff, slug, { versionId, ref: `${slug === app ? 'net' : 'other'}-${tail}`, doClasses: [], migrationTag: 'v1' });
+    for (let i = 0; i < (slug === app ? MANY : 1); i++) {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, tenant, s);
+      if (slug === other) unselected = s;
+      else scopes.push({ id: s, script: scopeScriptKey((await host.admin.getScopeRecord(staff, tenant, s))!) });
+    }
+  }
+});
+afterEach(() => void vi.restoreAllMocks());
+
+/** An intent requested two hours ago, which the pass's check would rescue. */
+const oldIntent = () => ({
+  id: ulid(), kind: 'test.unknown-kind', payload: {}, requestedBy: ulid(), status: 'pending', attempts: 0,
+  lastError: null, result: null, requestedAt: new Date(Date.now() - 2 * HOUR).toISOString(), settledAt: null,
+});
+
+/** Rows written per table in one Durable Object while `run` went on (`rowsWritten`, index entries included). */
+async function writtenIn(stub: DurableObjectStub, key: string, run: () => Promise<unknown>): Promise<Record<string, number>> {
+  const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
+  await runInDurableObject(stub, (_i, state) => {
+    const sql = state.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const open: { q: string; c: { rowsWritten: number } }[] = [];
+    Object.assign(globalThis, { [`__open${key}`]: open, [`__exec${key}`]: exec });
+    sql.exec = ((q: string, ...b: unknown[]) => {
+      const c = exec(q, ...b);
+      open.push({ q, c });
+      return c;
+    }) as typeof sql.exec;
+  });
+  try {
+    await run();
+  } finally {
+    // eslint-disable-next-line no-unsafe-finally
+    return runInDurableObject(stub, (_i, state) => {
+      const g = globalThis as unknown as Record<string, unknown>;
+      state.storage.sql.exec = g[`__exec${key}`] as typeof state.storage.sql.exec;
+      const per: Record<string, number> = {};
+      for (const { q, c } of g[`__open${key}`] as { q: string; c: { rowsWritten: number } }[]) {
+        if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
+      }
+      return per;
+    });
+  }
+}
+
+/** One pass with `settings`; the intents calls each of this file's scopes was sent, and the net's line. */
+async function pass(settings: Record<string, unknown>, pending: (s: string) => unknown[] = () => []) {
+  const asked = new Map<string, number>();
+  const b = {
+    ...env,
+    DIRECTORY_BACKUPS: undefined,
+    PLATFORM_SECRET: 'test-secret',
+    ...settings,
+    DISPATCH: {
+      get: () => ({
+        fetch: async (input: string | Request, init?: RequestInit) => {
+          const request = new Request(input as string, init);
+          const url = new URL(request.url);
+          if (url.pathname === '/internal/platform-requests') {
+            const s = url.searchParams.get('scopeId') ?? '';
+            asked.set(s, (asked.get(s) ?? 0) + 1);
+            const requests = pending(s);
+            return Response.json({ requests, next: null, pending: requests.length });
+          }
+          if (url.pathname === '/internal/undrained-events') return Response.json([]);
+          return new Response('not here', { status: 404 });
+        },
+      }),
+    },
+  };
+  const logged: unknown[] = [];
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => void logged.push(args));
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  await worker.scheduled({} as ScheduledController, b as never);
+  vi.restoreAllMocks();
+  const line = logged.flatMap((args) => {
+    const first = (args as unknown[])[0];
+    return typeof first === 'string' && first.includes('"intent-drain-net"') ? [JSON.parse(first) as Record<string, unknown>] : [];
+  });
+  return { asked: (s: string) => asked.get(s) ?? 0, mine: scopes.reduce((n, s) => n + (asked.get(s.id) ?? 0), 0), line };
+}
+
+describe('INTENT_DRAIN_NET=on in the scheduled pass', () => {
+  it("an idle pass asks none of the app's scopes for intents, where compare asks every one, and writes the same rows", async () => {
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    const idx = indexes.get(indexes.idFromName(TENANT_DUE_INDEX_NAME));
+    const measure = async (setting: string) => {
+      let result!: Awaited<ReturnType<typeof pass>>;
+      let indexRows: Record<string, number> = {};
+      const directoryRows = await writtenIn(directory, 'd', async () => {
+        indexRows = await writtenIn(idx, 'i', async () => {
+          result = await pass({ INTENT_DRAIN_NET: setting });
+        });
+      });
+      return { ...result, directoryRows, indexRows };
+    };
+    // A first pass takes the day's once-a-day work (meter days, stale scopes); the two measured after it are like for like.
+    await pass({ INTENT_DRAIN_NET: `compare:${app}` });
+    const compare = await measure(`compare:${app}`);
+    const on = await measure(`on:${app}`);
+    expect({ compare: compare.mine, on: on.mine }).toEqual({ compare: MANY, on: 0 });
+    // An app it does not name is walked as before.
+    expect(on.asked(unselected)).toBe(1);
+    expect(on.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY })]);
+    // Rows written per idle pass, per table, the same both ways: the walk's reads were already one access row a pass
+    // (K-73), and an idle scope notes nothing. What `on` takes away is the call into the app's deployment per scope.
+    const rows = { directory: { _substrat_access_log: 3, _substrat_cost_day_reads: 6, _substrat_sweep_runs: 6 }, index: { tenant_due_evidence: 4 } };
+    expect({ directory: compare.directoryRows, index: compare.indexRows }, 'compare').toEqual(rows);
+    expect({ directory: on.directoryRows, index: on.indexRows }, 'on').toEqual(rows);
+  });
+
+  it('a scope with an old intent whose note was lost is not asked by the pass; a note, as its own wake leaves one, has it asked', async () => {
+    const lost = scopes[0]!;
+    const pending = (s: string) => (s === lost.id ? [oldIntent()] : []);
+    // `compare` walks it and finds the intent (what the net would have missed).
+    expect((await pass({ INTENT_DRAIN_NET: `compare:${app}` }, pending)).asked(lost.id)).toBe(1);
+    // `on`, no row: the pass leaves it, this pass and the next. Only its own wake, or its next call, reaches it.
+    for (let i = 0; i < 2; i++) expect((await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending)).asked(lost.id)).toBe(0);
+    // Its wake's drain leaves the intent pending (a run that failed) and notes it: overdue past the hour, the next pass asks it.
+    await index().noteScope({ tenantId: tenant, scopeId: lost.id, script: lost.script }, Date.now(), Date.now() - 2 * HOUR);
+    const found = await pass({ INTENT_DRAIN_NET: `on:${app}` }, pending);
+    expect(found.asked(lost.id)).toBe(1);
+    expect(found.line).toEqual([expect.objectContaining({ mode: 'on', leftToNet: MANY - 1 })]);
+  });
+
+  it("walks every scope when the index cannot be read, and with on but no drain objects, as compare does", async () => {
+    const unreadable = {
+      idFromName: (n: string) => indexes.idFromName(n),
+      get: (id: DurableObjectId) => {
+        const real = indexes.get(id) as unknown as Record<string, unknown>;
+        return new Proxy(real, { get: (t, k) => (k === 'overdueScopes' ? async () => { throw new Error('index away'); } : Reflect.get(t, k)) });
+      },
+    };
+    expect((await pass({ INTENT_DRAIN_NET: `on:${app}`, TENANT_DUE_INDEX: unreadable })).mine).toBe(MANY);
+    expect((await pass({ INTENT_DRAIN_NET: `on:${app}`, PLATFORM_DRAIN_KICK: undefined })).mine).toBe(MANY);
+  });
+});

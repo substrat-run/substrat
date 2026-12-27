@@ -11,6 +11,7 @@ import {
   drainScopePlatformRequests,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   SCOPE_DUE_NOTED_KEY,
@@ -25,7 +26,7 @@ import {
 } from '../src/index.js';
 
 describe('INTENT_DRAIN_NET', () => {
-  it('selects with compare only, refuses on and anything malformed, and selects none unset', () => {
+  it('selects with compare or on, refuses anything malformed, and selects none unset', () => {
     expect(intentDrainNetOf(undefined)).toEqual({ state: 'none' });
     expect(intentDrainNetOf('  ')).toEqual({ state: 'none' });
     expect(intentDrainNetOf('compare:all')).toEqual({ state: 'selected', mode: 'compare', apps: 'all' });
@@ -34,11 +35,16 @@ describe('INTENT_DRAIN_NET', () => {
     expect(intentDrainNetSelects(named, 'ticket0')).toBe(true);
     expect(intentDrainNetSelects(named, 'manyfold')).toBe(false);
     expect(intentDrainNetSelects(named, null)).toBe(false);
-    // The switch's own words where the apps go are refused, as `VERTICAL_SWEEP_NET` refuses its own.
-    for (const bad of ['on:all', 'compare', 'all', 'compare:', 'compare:compare', 'compare:on', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
+    expect(intentDrainNetOn(named, 'ticket0')).toBe(false);
+    // `on` notes as `compare` does, and asks only the scopes the index lists, for the apps it names.
+    const on = intentDrainNetOf('on: ticket0');
+    expect(on).toMatchObject({ state: 'selected', mode: 'on' });
+    expect([intentDrainNetSelects(on, 'ticket0'), intentDrainNetOn(on, 'ticket0'), intentDrainNetOn(on, 'manyfold')]).toEqual([true, true, false]);
+    // The switch's own words where the apps go are refused, as `VERTICAL_SWEEP_NET` refuses its own. `off` has no apps
+    // and selects nothing, as it did before `on` existed.
+    for (const bad of ['off', 'compare', 'all', 'compare:', 'on:', 'compare:compare', 'compare:on', 'on:off', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
       expect(intentDrainNetOf(bad), String(bad)).toMatchObject({ state: 'refused' });
     }
-    expect(intentDrainNetSelects(intentDrainNetOf('on:all'), 'ticket0')).toBe(false);
   });
 });
 

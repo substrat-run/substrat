@@ -356,6 +356,7 @@ import {
   staleIntentAfterMs,
   intentDrainNetCompare,
   intentDrainNetOf,
+  intentDrainNetOn,
   intentDrainNetSelects,
   noteScopeDue,
   scopeDueOf,
@@ -2105,7 +2106,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * objects note in the tenant due index when the oldest intent their drain left pending was requested,
    * and the pass reads the index beside its walk and logs what an index-driven net would have found
    * (`intent-drain-net`). The walk is unchanged: who is visited does not depend on it. Unset (the default)
-   * notes, reads and logs nothing. `on:` is refused until the net that replaces the walk is built.
+   * notes, reads and logs nothing. `on:` then the same apps: they note as under `compare`, and the pass's
+   * intent phase asks only the scopes of theirs the index lists overdue past the hour, so the walk neither
+   * reads nor calls the rest for their intents (`leftToNet` on the line). Undo: `compare:` or unset, and the
+   * next pass walks every scope again.
    */
   INTENT_DRAIN_NET?: string;
   /**
@@ -5584,9 +5588,18 @@ let intentDrainNetRefusalLogged = false;
  * K-69 (#3540): what `INTENT_DRAIN_NET` selects here. None where the tenant due index is not bound, since
  * there is nowhere to note; a setting that does not parse is logged once per isolate and selects none.
  */
-export function intentDrainNetFor(env: Pick<Env, 'INTENT_DRAIN_NET' | 'TENANT_DUE_INDEX'>): IntentDrainNet {
+export function intentDrainNetFor(env: Pick<Env, 'INTENT_DRAIN_NET' | 'TENANT_DUE_INDEX' | 'PLATFORM_DRAIN_KICK'>): IntentDrainNet {
   if (!env.TENANT_DUE_INDEX) return { state: 'none' };
   const net = intentDrainNetOf(env.INTENT_DRAIN_NET);
+  // `on` leaves a scope's intents to the notes its drain object writes. Without drain objects nothing notes, so
+  // nothing would ever be listed: it is taken as `compare`, which walks every scope.
+  if (net.state === 'selected' && net.mode === 'on' && !env.PLATFORM_DRAIN_KICK) {
+    if (!intentDrainNetRefusalLogged) {
+      intentDrainNetRefusalLogged = true;
+      console.error('INTENT_DRAIN_NET on needs the drain objects (PLATFORM_DRAIN_KICK), which write the notes; taken as compare');
+    }
+    return { ...net, mode: 'compare' };
+  }
   if (net.state !== 'refused') return net;
   if (!intentDrainNetRefusalLogged) {
     intentDrainNetRefusalLogged = true;
@@ -5624,8 +5637,11 @@ async function compareIntentDrainNet(
   read: ScopeDueOverduePage,
   walk: ReadonlyMap<string, ScopeDueWalked>,
   holdFromMs: number,
+  /** `on`: the scopes the intent phase left to the net this pass (`platformRequestNetLeft`). */
+  leftToNet?: number,
 ): Promise<void> {
-  const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk });
+  const mode = net.state === 'selected' ? net.mode : 'compare';
+  const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
   let forwarded = 0;
   let gone = 0;
   let deselected = 0;
@@ -5648,7 +5664,7 @@ async function compareIntentDrainNet(
       else gone += 1;
     }
   }
-  console.log(JSON.stringify({ substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld }));
+  console.log(JSON.stringify({ substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld, ...(mode === 'on' ? { leftToNet: leftToNet ?? 0 } : {}) }));
 }
 
 /**
@@ -8292,6 +8308,14 @@ export default {
           })
         : null;
       const intentNetWalk = intentNetRead ? new Map<string, ScopeDueWalked>() : null;
+      // K-69 (#3540), `INTENT_DRAIN_NET=on`: a scope of an app it names is asked for its intents only when the index
+      // read above lists it as overdue past the grace. The rest are its own wake's, as they are under `compare` until
+      // the hour; the walk does not read or call them for their intents. No read (an index that failed): every scope
+      // is walked, as under `compare`.
+      const intentNetDue = intentNetRead ? new Set(intentNetRead.scopes.map((r) => `${r.tenantId}/${r.scopeId}`)) : null;
+      const leftToNet = intentNetDue && intentNet.state === 'selected' && intentNet.mode === 'on'
+        ? (scope: Scope) => intentDrainNetOn(intentNet, scope.vertical) && !intentNetDue.has(`${scope.tenantId}/${scope.id}`)
+        : undefined;
       const platformDrain = timedDrain(async (t: TenantId, s: ScopeId, o?: { skip?: readonly string[] }) => {
         // A5: a live tenant's intents younger than K-69's hour are its broker's; older ones are rescued here.
         // #3461: and holds only what the scope's own wake has asked about since it was requested.
@@ -8385,6 +8409,7 @@ export default {
         // execute each with platform authority, and settle back. The same `drainOneScope` the router
         // kick calls on demand — the sweep is the reliability backstop, the kick is the latency path.
         drainPlatformRequestsFn: platformDrain.drain,
+        ...(leftToNet ? { platformRequestsLeftToNet: leftToNet } : {}),
         // #1524: the stored storage gauge. The kernel reads only scopes the drain above just
         // reached, so a reading lands on a DO that is already awake and never wakes an idle one.
         // K-69 (#3540): where the tenants' due-work objects can run it, it hands them to their tenant's alarm.
@@ -8483,7 +8508,7 @@ export default {
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
       if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS)
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())
