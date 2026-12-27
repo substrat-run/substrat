@@ -308,7 +308,7 @@ describe('the five calls, made and signed by the platform', () => {
       ? await call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart })
       : await call({ op: 'complete', key: 'team/c', uploadId: 'up/9', parts: [{ number: 1, etag: '"p1"' }], ifNoneMatch: true });
     expect(answer).toEqual({ ok: true, answer: { ok: false, refused } });
-    expect(uses.at(-1)).toEqual(refused === 'credential' ? { ok: false, error: `upload ${op}: the storage refused the credential (an error answer)` } : { ok: true });
+    expect(uses.at(-1)).toEqual(refused === 'credential' ? { ok: false, error: `upload ${op}: the storage refused the credential (an error answer)`, step: op, status: expect.any(Number) } : { ok: true });
   });
 
   it.each<[string, Mode, string, RegExp]>([
@@ -320,7 +320,7 @@ describe('the five calls, made and signed by the platform', () => {
     const { s3, call, uses } = calls(mode);
     expect(await call({ op: 'status', key: 'team/c', uploadId: 'up/9' })).toEqual({ ok: true, answer: { ok: false, refused } });
     expect(s3.seen).toHaveLength(1);
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(error) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(error), step: 'status' }]);
   });
 
   // An S3-compatible server that names the root `InitiateMultipartUpload` is read by content: one UploadId
@@ -376,7 +376,7 @@ describe('the five calls, made and signed by the platform', () => {
     const platformOwn = platformS3UploadCalls(target({ typedHost: 'files.substrat.test' }), { fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
     expect(await platformOwn.call({ op: 'status', key: 'team/a', uploadId: null })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
     expect(fetch).not.toHaveBeenCalled();
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/not the connection's own typed host/) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/not the connection's own typed host/), step: 'status' }]);
   });
 
   // The limit is the platform's own, never trusted to the runtime: a fetch that ignores the signal is
@@ -390,7 +390,7 @@ describe('the five calls, made and signed by the platform', () => {
     const started = Date.now();
     expect(await platform.call({ op: 'status', key: 'team/a', uploadId: 'up/1' })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
     expect(Date.now() - started).toBeLessThan(500);
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/did not answer in time/) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/did not answer in time/), step: 'status' }]);
   });
 });
 
@@ -523,5 +523,50 @@ describe('the relay on the platform-signed calls (the relay does not change)', (
     await step('abort', other);
     expect(s3.uploads.size).toBe(0);
     expect(settled.at(-1)).toMatchObject({ kind: 'ended', outcome: 'aborted' });
+  });
+});
+
+/**
+ * A 401/403 is a credential refusal only when the storage's own answer says so (measured against a real
+ * S3 server, rclone 1.76.1: a wrong key is `InvalidAccessKeyId`, a wrong secret `SignatureDoesNotMatch`).
+ * The same status also comes from a clock more than 15 minutes off (`RequestTimeTooSkewed`, with the key
+ * perfectly good) and from a proxy in front of the storage, which answers a page of HTML. Neither is a
+ * refusal of the connection's credential, and telling a person to "reconnect it" for either is wrong.
+ */
+describe('a 401 or 403 is read for what it says', () => {
+  const canned = (status: number, body: string, contentType = 'application/xml') => {
+    const uses: PlatformS3Use[] = [];
+    const platform = platformS3UploadCalls(target(), {
+      fetch: async () => ({ status, type: 'basic', headers: new Headers({ 'content-type': contentType }), body: new Response(body).body }) as never,
+      platformDomains: PLATFORM,
+      now: () => NOW_MS,
+      onUse: (u) => void uses.push(u),
+    });
+    return { uses, platform };
+  };
+  const statusCall = { op: 'status', key: 'team/a', uploadId: 'up-1' } as const;
+
+  it.each<[string, number, string, string]>([
+    ['InvalidAccessKeyId', 403, '<Error><Code>InvalidAccessKeyId</Code></Error>', 'credential'],
+    ['SignatureDoesNotMatch', 403, '<Error><Code>SignatureDoesNotMatch</Code></Error>', 'credential'],
+    ['AccessDenied', 403, '<Error><Code>AccessDenied</Code></Error>', 'credential'],
+    ['a 401 with an error document', 401, '<Error><Code>Unauthorized</Code></Error>', 'credential'],
+    ['no body at all', 403, '', 'credential'],
+    ['RequestTimeTooSkewed', 403, '<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the current time is too large.</Message></Error>', 'unreachable'],
+    ['a page of HTML, as a proxy in front of the storage answers', 403, '<!DOCTYPE html><html><body>Access denied</body></html>', 'unreachable'],
+  ])('%s is read as the same', async (_name, status, body, refused) => {
+    const { platform, uses } = canned(status, body, body.startsWith('<!') ? 'text/html' : 'application/xml');
+    expect(await platform.call(statusCall)).toEqual({ ok: true, answer: { ok: false, refused } });
+    const use = uses.at(-1)!;
+    expect(use).toMatchObject({ ok: false, step: 'status', status });
+    // What is recorded is a fixed class, never the server's own text.
+    expect(JSON.stringify(use)).not.toMatch(/Message|difference|Access denied/);
+    if (refused === 'unreachable') expect(use).toMatchObject({ error: expect.not.stringMatching(/refused the credential/) });
+  });
+
+  it('names the step and the status of a failed call, and of one the storage did not answer', async () => {
+    const { platform, uses } = canned(500, '<Error><Code>InternalError</Code></Error>');
+    await platform.call({ op: 'abort', key: 'team/a', uploadId: 'up-1' });
+    expect(uses.at(-1)).toEqual({ ok: false, error: 'upload abort: the storage answered HTTP 500', step: 'abort', status: 500 });
   });
 });
