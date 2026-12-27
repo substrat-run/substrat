@@ -116,6 +116,30 @@ export function countRowsWritten(): RowsWritten {
         return original.apply(this, a);
       };
     }
+    // `storage.kv` (the synchronous key-value API) writes the same `_cf_KV` table and bills the same rows. The kv
+    // object does not name its storage, so the storage's `kv` getter notes which one handed it out.
+    const owners = new WeakMap<object, DurableObjectStorage>();
+    const kvGetter = Object.getOwnPropertyDescriptor(storageProto, 'kv');
+    if (kvGetter?.get) {
+      const get = kvGetter.get;
+      Object.defineProperty(storageProto, 'kv', {
+        ...kvGetter,
+        get(this: DurableObjectStorage) {
+          const kv = get.call(this) as object;
+          owners.set(kv, this);
+          return kv;
+        },
+      });
+    }
+    const kvProto = Object.getPrototypeOf(probeStorage().kv) as { put: (...a: unknown[]) => unknown; delete: (...a: unknown[]) => unknown };
+    for (const method of ['put', 'delete'] as const) {
+      const original = kvProto[method];
+      kvProto[method] = function (this: object, ...a: unknown[]) {
+        const owner = owners.get(this);
+        add(`${owner ? kindOf(s, owner.sql, exec) : 'other'} _cf_KV`, 1);
+        return original.apply(this, a);
+      };
+    }
   }
   const s = state;
   const settle = () => {
