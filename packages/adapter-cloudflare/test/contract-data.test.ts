@@ -558,6 +558,10 @@ containerPassContractSuite('adapter-cloudflare', async (containerPasses) => ({
     runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
       state.storage.sql.exec('DELETE FROM _substrat_tuples WHERE subject = ?', `system:${moduleId}`);
     }),
+  abandonRun: (_tenant, scope, runId) =>
+    runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(scope)), (_, state) => {
+      state.storage.sql.exec("UPDATE _substrat_job_runs SET status = 'failed', lease_owner = NULL, lease_began_at = NULL, ended_at = updated_at WHERE id = ?", runId);
+    }),
 }));
 
 // #2501: a scope's attachment bytes, from the upload to the storage gauge.
