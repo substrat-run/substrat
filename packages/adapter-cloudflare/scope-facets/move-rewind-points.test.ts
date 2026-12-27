@@ -6,7 +6,8 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import type { ScopeId } from '@substrat-run/contracts';
-import { e, existingScope, facetOnly, routed } from './move-fixture.js';
+import { copyAndSeal } from '../src/scope-facet-move.js';
+import { e, existingScope, facetOnly, routed, side } from './move-fixture.js';
 
 const RECORDED = 'recorded-before-the-move';
 const RAW = 'raw-bookmark-nobody-can-place';
@@ -59,4 +60,18 @@ it('writes nothing for an ordinary restore into the same object, whose own histo
   expect((await routed.migrationBookmarksLocal(s)).map((b) => b.bookmark)).toEqual([RECORDED]);
   await expect(rewind(RECORDED, false)).rejects.toThrow(NOT_HERE);
   await expect(rewind(RAW, true)).rejects.toThrow(NOT_HERE);
+}, 60_000);
+
+it('writes held-since in the last step of a load that runs in steps, so a move too large for one step refuses the old points too', async () => {
+  const { t, s } = await existingScope();
+  await record(s);
+  // Small pieces and a small page: the stage is read in several steps, and only the last one closes the load.
+  await copyAndSeal({
+    scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised', maxBytes: 512, loadPieceRows: 3,
+  });
+  expect(await heldSince(s)).toBeNull();
+  await (e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as { setScopeClassHere(to: 'supervised'): Promise<unknown> })
+    .setScopeClassHere('supervised');
+  await expect(routed.rewindScopeLocal(s, RECORDED, { force: true, tenantId: t })).rejects.toThrow(MOVED);
+  await expect(routed.rewindScopeLocal(s, RAW, { force: true, tenantId: t })).rejects.toThrow(MOVED);
 }, 60_000);
