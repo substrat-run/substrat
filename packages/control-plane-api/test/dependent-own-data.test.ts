@@ -48,7 +48,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
   let bare: ScopeId;
   /** Its deployment refuses the redaction while it is in `refusing`. */
   let distant: ScopeId;
-  /** Takes its people from `declaring`'s app: one level further than the master's erasure reaches own data. */
+  /** Takes its people from `declaring`'s app: one link further down the chain. */
   let further: ScopeId;
   /** Every call the deployments took, in order: `door:<scope>` and `redact:<scope>`. */
   const calls: string[] = [];
@@ -60,9 +60,12 @@ describe("an erasure at the master erases each dependent's own data, after its d
 
   /** Every door ask, answered or not. */
   const asks: string[] = [];
+  /** The same, as `<scope>:<person>`. */
+  const asksFor: string[] = [];
   const deployment = {
-    erasePerson: async (input: { scopeId: string }) => {
+    erasePerson: async (input: { scopeId: string; principal: string }) => {
       asks.push(input.scopeId);
+      asksFor.push(`${input.scopeId}:${input.principal}`);
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
       if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
@@ -145,7 +148,9 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const receipt = await shred(subject);
 
     const line = (s: ScopeId) => receipt.dependents.find((d) => d.scopeId === s);
-    expect(receipt.dependents).toHaveLength(3);
+    // The three that take their people from the master, and the one behind `declaring`, further down the chain.
+    expect(receipt.dependents).toHaveLength(4);
+    expect(line(further)).toMatchObject({ via: 'notes', outcome: 'erased', ownData: { outcome: 'erased' } });
     expect(line(declaring)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'erased', eventsRedacted: 1, rowsErased: 1 } });
     expect(line(bare)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'erased', eventsRedacted: 0, rowsErased: 0 } });
     // Gone from the dependent's own store: the row blanked, the event's payload removed.
@@ -240,20 +245,25 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   });
 
-  it("reaches own data one level from the master, inline and in the pass: the next app's door is asked, its data is not", async () => {
+  it('follows people.master to the end of the chain: the app behind a refusing one is erased and named with via, and the pass asks nothing twice', async () => {
     const subject = dataSubjectId.parse(ulid());
     calls.length = 0;
     refusing.add(declaring);
     try {
-      await shred(subject);
+      const receipt = await shred(subject);
+      expect(receipt.dependents?.find((d) => d.scopeId === further)).toMatchObject({ via: 'notes', outcome: 'erased', ownData: { outcome: 'erased' } });
+      expect(receipt.dependents?.find((d) => d.scopeId === declaring)).not.toHaveProperty('via');
       expect(await owedAt(subject)).toEqual([declaring]);
     } finally {
       refusing.delete(declaring);
     }
+    expect(calls).toContain(`redact:${further}`);
     await pass(subject);
     expect(calls).toContain(`redact:${declaring}`);
-    expect(calls).toContain(`door:${further}`);
-    expect(calls).not.toContain(`redact:${further}`);
+    // Each door once in all: the pass found the app behind already erased and walked no further.
+    expect(asksFor.filter((a) => a === `${further}:${subject}`)).toHaveLength(1);
+    expect(asksFor.filter((a) => a === `${declaring}:${subject}`)).toHaveLength(1);
     expect(await owedAt(subject)).toEqual([]);
+    expect((await status(subject)).receipt?.dependents?.find((d) => d.scopeId === further)).toMatchObject({ via: 'notes' });
   });
 });

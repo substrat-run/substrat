@@ -485,6 +485,19 @@ that runs the door, and the next scheduled pass erases the person there. Staff a
 few tries. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
 
+**A plugin of a plugin is reached too, to the end of the chain.** An app may take its people from a
+plugin that takes them from the other app. When the plugin hands its people on under the ids it got,
+the person has the same id at every app in the chain, so the erasure follows `people.master` from
+app to app, asks each one's door and erases each one's own data after it. Each further app has its
+own line on the receipt, and `via` names the app it takes its people from. The chain is read from
+the apps' declarations before anything is erased, so an app in the middle that is down holds up
+nobody behind it: it stays `outstanding` and is retried, and the ones behind it are erased. Two apps
+that name each other end the walk where it began. An archived app in the middle is erased like any
+other, and an uninstalled one, which holds nothing, is passed through to the apps behind it. A
+further app whose door knew no login and no seat under the person's id, and whose own erasure found
+nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
+id of its own, and the reason on the line says so.
+
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
 `personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about

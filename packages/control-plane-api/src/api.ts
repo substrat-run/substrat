@@ -286,7 +286,7 @@ import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
+import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
@@ -385,7 +385,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
-import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataWaitOf, ownDataWaitReason, takesPeopleFromAnother } from './dependent-people.js';
+import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
@@ -13038,11 +13038,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     subjectId: string,
     given: readonly string[] | undefined,
     /**
-     * K-63: whether each dependent's own data is erased after its door (`reachOwnData`). Off for the try at a
-     * dependent made from its master's erasure, so a dependent's own dependents are asked at their door and the
-     * fan-out stops at one level, as the doors' does.
+     * K-63: which apps that take their people from this one (`people.master` followed to the end of the chain) this
+     * try reaches: their doors asked, and their own data erased after each one's door (`reachOwnData`).
+     * - `all`: every one, the request's way.
+     * - `new`: only those that hold nothing for the person yet (no owed door, no owed erasure, no tombstone), the
+     *   scheduled pass's way: an app with a row is tried by its own row, and one erased already is not walked into
+     *   again, which also ends two apps naming each other.
+     * - `none`: none, for the try at a dependent made from its master's erasure, which reached the whole chain itself.
      */
-    { ownData = true }: { ownData?: boolean } = {},
+    { walk = 'all' }: { walk?: 'all' | 'new' | 'none' } = {},
   ): Promise<SubjectShredReceipt> => {
     const tenantId = scope.tenantId;
     const scopeId = scope.id;
@@ -13050,7 +13054,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-63 (#3624): the apps that take their people from this one, found BEFORE anything is erased,
     // so a scope whose running version cannot be read refuses the erasure rather than being missed.
     // They are held as owed only once every check that may refuse has passed (below).
-    const dependents = await dependentsOf(c.var.admin, c.get('actor'), scope);
+    const chain = walk === 'none' ? [] : await dependentsOf(c.var.admin, c.get('actor'), scope);
+    const dependents = walk === 'new' ? await holdingNothing(c, tenantId, subjectId, chain) : chain;
     const eraseAt = erasePersonAtScope({
       admin: c.var.admin,
       actor: c.get('actor'),
@@ -13078,6 +13083,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         return dependents.map((d) => ({
           vertical: d.vertical,
           scopeId: d.scopeId,
+          ...(d.via === undefined ? {} : { via: d.via }),
           outcome: 'outstanding' as const,
           attempts: 1,
           error: 'held for the scheduled pass: this try could not record what the door answered',
@@ -13130,7 +13136,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // here too, in the owed-erasure ledger its own scope's erasure uses, so a failure anywhere after this leaves it
     // for the scheduled pass. A host without that ledger reaches no dependent's own data, and the receipt says
     // nothing of it.
-    if (ownData && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
+    if (dependents.length > 0 && c.var.admin.holdOwedErasure && c.var.admin.recordOwedErasure) {
       const hold = c.var.admin.holdOwedErasure;
       ownDataHeld = new Map();
       for (const d of dependents) {
@@ -13192,6 +13198,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * K-63: the apps of `chain` that hold nothing for the person yet: no door owed, no erasure owed and no tombstone.
+   * The scheduled pass reaches only these, so an app already held is tried by its own rows, and one erased already is
+   * not walked into again. A host that keeps no ledgers reaches every one, as a request does.
+   */
+  const holdingNothing = async (c: ReqCtx, tenantId: TenantId, subjectId: string, chain: readonly DependentScope[]): Promise<DependentScope[]> => {
+    if (chain.length === 0 || !c.var.admin.owedErasures) return [...chain];
+    const ledgers = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    const held = new Set([...ledgers.erasures, ...ledgers.dependents].filter((o) => o.subjectId === subjectId).map((o) => o.scopeId as string));
+    const fresh: DependentScope[] = [];
+    for (const d of chain) {
+      if (held.has(d.scopeId) || (await hasTombstone(c, tenantId, d.scopeId, subjectId))) continue;
+      fresh.push(d);
+    }
+    return fresh;
+  };
+
+  /**
    * #37: try an erasure held as owed once, and record what came of it. Every copy answered: the row
    * settles and the receipt is answered. Any refusal met inside the try keeps the row, one attempt on:
    * the request's own refusals (a malformed body or subject id, an unknown scope) are answered before
@@ -13215,7 +13238,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      */
     beforeSettle?: () => Promise<void>,
     /** Passed to `shredOnce`. */
-    shredOptions: { ownData?: boolean } = {},
+    shredOptions: { walk?: 'all' | 'new' | 'none' } = {},
   ): Promise<{ receipt: SubjectShredReceipt } | { owed: DueOwedErasure } | { refused: unknown }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
@@ -13265,7 +13288,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         reached.push(door);
         continue;
       }
-      reached.push({ ...door, ownData: await ownDataAt(c, tenantId, door, row) });
+      reached.push({ ...door, ownData: ownDataSeenAt(door, await ownDataAt(c, tenantId, door, row)) });
     }
     return reached;
   };
@@ -13277,7 +13300,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, door.scopeId).catch(() => undefined);
     if (!scope) return { outcome: 'owed', reason: `scope ${door.scopeId} could not be read from the directory`, kind: 'erasure' };
-    const tried = await tryOwedErasure(c, scope, row, undefined, undefined, { ownData: false });
+    const tried = await tryOwedErasure(c, scope, row, undefined, undefined, { walk: 'none' });
     if ('receipt' in tried) return ownDataOfReceipt(tried.receipt);
     if ('owed' in tried) return { outcome: 'owed', reason: tried.owed.reason, kind: 'erasure' };
     return { outcome: 'owed', reason: `the try could not be recorded (${mapError(tried.refused).status}); it stays held for the scheduled pass`, kind: 'erasure' };
@@ -13471,12 +13494,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const known = new Set((kept?.forks ?? []).map((f) => f.scopeId as string));
         const actors = row.actors ?? undefined;
         const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known) : [];
-        // K-63: a dependent's own data is tried at the depth its master's erasure tried it: its own dependents' doors
-        // are asked, their own data is not reached from here.
-        const ownData = !(await takesPeopleFromAnother(admin, input.actor, scope));
+        // K-63: the chain behind this scope was held by the erasure that held this row, as far as it got before a
+        // refusal: the pass reaches only the apps that hold nothing for the person yet, so none is asked twice in a run.
         const tried = await tryOwedErasure(c, scope, row, actors,
           searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined,
-          { ownData });
+          { walk: 'new' });
         if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? []);
         if ('receipt' in tried) tally.erased += 1;
         else if ('owed' in tried) tally.owed += 1;
@@ -13618,18 +13640,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<DependentErasure[]> => {
     const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: 'eraseAtDependents', order: 'desc', limit: SHRED_STATUS_ROWS });
     const newest = new Map<string, DependentErasure>();
+    // K-63: the app a line further down the chain takes its people from, from whichever row named it: the dependents'
+    // own pass asks a door without knowing the chain, so its row does not.
+    const viaOf = new Map<string, string>();
     for (const row of rows) {
       if (since !== undefined && row.at <= since) break;
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
       if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
       for (const d of after.dependents) {
         const parsed = dependentErasure.safeParse(d);
-        if (parsed.success && !newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+        if (!parsed.success) continue;
+        if (!newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+        if (parsed.data.via !== undefined && !viaOf.has(parsed.data.scopeId)) viaOf.set(parsed.data.scopeId, parsed.data.via);
       }
     }
-    return [...newest.values()].map((d) => {
+    return [...newest.values()].map((line) => {
+      const via = viaOf.get(line.scopeId);
+      const d = via === undefined ? line : { ...line, via };
       const open = owedDependents.find((o) => o.subjectId === subjectId && o.scopeId === d.scopeId);
-      return open ? { vertical: d.vertical, scopeId: d.scopeId, outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason } : d;
+      return open
+        ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
+        : d;
     });
   };
 
@@ -13680,7 +13711,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const dependents: DependentErasure[] = [];
       for (const d of doors) {
         const ownData = await ownDataNow(c, tenantId, d.scopeId, subjectId, previous?.at, owedNow);
-        dependents.push(ownData ? { ...d, ownData } : d);
+        dependents.push(ownData ? { ...d, ownData: ownDataSeenAt(d, ownData) } : d);
       }
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),

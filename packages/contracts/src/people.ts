@@ -223,6 +223,15 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      */
     kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),
   }),
+  /**
+   * An app further down the chain (one with `via`) whose door knew no login and no seat under the person's id, and whose
+   * own erasure found nothing under it either. The app it takes its people from may have given the person an id of its
+   * own, which an erasure under this id cannot reach, so the receipt does not say erased: `reason` says so.
+   */
+  z.object({
+    outcome: z.literal('not-found'),
+    reason: z.string(),
+  }),
 ]);
 export type DependentOwnData = z.infer<typeof dependentOwnData>;
 
@@ -230,6 +239,11 @@ export const dependentErasure = z.discriminatedUnion('outcome', [
   z.object({
     vertical: verticalSlug,
     scopeId,
+    /**
+     * The app it takes its people from, when that is not the app the person was erased at: an app further down the chain
+     * (`people.master` followed to its end). Absent for an app that takes them from the erased app itself.
+     */
+    via: verticalSlug.optional(),
     outcome: z.literal('erased'),
     logins: z.number().int().nonnegative(),
     seats: z.number().int().nonnegative(),
@@ -241,6 +255,11 @@ export const dependentErasure = z.discriminatedUnion('outcome', [
   z.object({
     vertical: verticalSlug,
     scopeId,
+    /**
+     * The app it takes its people from, when that is not the app the person was erased at: an app further down the chain
+     * (`people.master` followed to its end). Absent for an app that takes them from the erased app itself.
+     */
+    via: verticalSlug.optional(),
     outcome: z.literal('outstanding'),
     attempts: z.number().int().positive(),
     error: z.string(),

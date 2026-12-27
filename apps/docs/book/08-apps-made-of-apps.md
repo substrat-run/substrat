@@ -245,7 +245,9 @@ and the profile copy. Once a door has answered, the plugin's own data about the 
 for good: the same erasure the first app's scope had, run in the plugin's scope, over what its
 running version declares. The receipt names each plugin, its door's outcome and its own data's
 (`erased`, `owed` and retried, or `nothing-declared`), and one that does not answer is kept as
-outstanding and asked again until it does, holding up no other plugin.
+outstanding and asked again until it does, holding up no other plugin. An app that takes its
+people from a plugin is reached the same way, to the end of the chain, on a line whose `via` names
+the plugin between.
 
 The app that owns the people implements the operation with that input and output, declares
 its key `holder: 'system'` so no person's role can carry it (chapter 6), and allowlists the

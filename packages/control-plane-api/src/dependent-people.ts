@@ -9,7 +9,7 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { peopleOfManifestJson, type DependentErasure, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -19,15 +19,22 @@ import type { VerticalClient } from './vertical-client.js';
 const VERSION_PAGE = 100;
 
 /**
- * The dependent scopes of `master`'s tenant: each one whose running version declares
- * `people.master` as `master`'s app. Read BEFORE anything is erased, so a directory read that fails
- * refuses the erasure whole rather than leaving a dependent off it.
+ * The dependent scopes of `master`'s tenant: each one whose running version declares `people.master` as `master`'s app,
+ * then each one whose version declares one of THOSE apps, and so on to the end of the chain (an add-on of an add-on holds
+ * the person under the same id when the app between hands its people on as it got them). Read BEFORE anything is
+ * erased, from the directory and the pushed manifests alone, so a directory read that fails refuses the erasure whole
+ * rather than leaving a dependent off it, and an app down in the middle of the chain hides none behind it.
+ *
+ * A scope is reached once, and never one of `master`'s own app: two apps naming each other end the walk where it began.
+ * A scope further down than `master`'s own dependents carries `via`, the app it takes its people from.
  *
  * A scope served by a script that resolves to no version may still run a door holding the person,
  * so it is never skipped on that ground. It is judged by every version its app has pushed: if any
- * declares `master`'s app as its master, the scope is a dependent (held as owed, and asked until it
+ * declares an app of the chain as its master, the scope is a dependent (held as owed, and asked until it
  * answers); if none does, no version of it could have kept that person. A scope never bound to a
- * version has run no door, and holds no one's rows.
+ * version has run no door, and holds no one's rows. A reaped scope (an app uninstalled) holds nothing and is not one, but
+ * it is still a link: the version it last ran is read, and the apps that take their people from its app are reached
+ * through it. An app whose every install is gone from the directory altogether is no link.
  */
 export async function dependentsOf(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions' | 'getTenant'>,
@@ -44,19 +51,21 @@ export async function dependentsOf(
     if (!manifests.has(key)) manifests.set(key, admin.versionManifest(actor, vertical, versionId));
     return manifests.get(key)!;
   };
-  const declares = async (vertical: string, versionId: string) => {
-    const declared = peopleOfManifestJson(await manifestOf(vertical, versionId))?.master;
-    return declared !== undefined && samePeerVertical(masterApp, declared, tenantSlug);
-  };
-  const anyVersion = new Map<string, Promise<boolean>>();
-  const anyVersionDeclares = (vertical: string) => {
+  const masterOf = async (vertical: string, versionId: string) => peopleOfManifestJson(await manifestOf(vertical, versionId))?.master;
+  /** Every master any version of an app has declared. */
+  const anyVersion = new Map<string, Promise<string[]>>();
+  const anyVersionMasters = (vertical: string) => {
     if (!anyVersion.has(vertical)) {
       anyVersion.set(vertical, (async () => {
+        const found = new Set<string>();
         let cursor: string | undefined;
         for (;;) {
           const page = await admin.listVersions(actor, vertical, { limit: VERSION_PAGE, ...(cursor ? { cursor } : {}) });
-          for (const version of page) if (await declares(vertical, version.id)) return true;
-          if (page.length < VERSION_PAGE) return false;
+          for (const version of page) {
+            const declared = await masterOf(vertical, version.id);
+            if (declared !== undefined) found.add(declared);
+          }
+          if (page.length < VERSION_PAGE) return [...found];
           cursor = page.at(-1)!.id;
         }
       })());
@@ -64,14 +73,34 @@ export async function dependentsOf(
     return anyVersion.get(vertical)!;
   };
 
-  const dependents: DependentScope[] = [];
+  // What each scope of the tenant takes its people from, read once.
+  const candidates: { scope: Scope; masters: string[]; link: boolean }[] = [];
   for (const scope of await admin.listScopes(actor, { tenantId: master.tenantId })) {
-    if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp || scope.status === 'reaped') continue;
+    if (scope.id === master.id || !scope.vertical || scope.vertical === masterApp) continue;
+    if (scope.status === 'reaped') {
+      const last = scope.verticalVersionId ? await masterOf(scope.vertical, scope.verticalVersionId) : undefined;
+      if (last !== undefined) candidates.push({ scope, masters: [last], link: true });
+      continue;
+    }
     const { versionId } = await runningVersionOf(admin, actor, scope);
-    const dependent = versionId
-      ? await declares(scope.vertical, versionId)
-      : Boolean(scope.servingRef) && (await anyVersionDeclares(scope.vertical));
-    if (dependent) dependents.push({ vertical: scope.vertical, scopeId: scope.id });
+    const masters = versionId
+      ? [await masterOf(scope.vertical, versionId)].filter((m): m is string => m !== undefined)
+      : scope.servingRef ? await anyVersionMasters(scope.vertical) : [];
+    if (masters.length > 0) candidates.push({ scope, masters, link: false });
+  }
+
+  // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once.
+  const dependents: DependentScope[] = [];
+  const reached = new Set<string>();
+  const apps = [masterApp];
+  for (let i = 0; i < apps.length; i += 1) {
+    const app = apps[i]!;
+    for (const { scope, masters, link } of candidates) {
+      if (reached.has(scope.id) || scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
+      reached.add(scope.id);
+      if (!link) dependents.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
+      if (!apps.includes(scope.vertical!)) apps.push(scope.vertical!);
+    }
   }
   return dependents;
 }
@@ -146,16 +175,20 @@ export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedac
 }
 
 /**
- * K-63: whether a scope's running version takes its people from another app, so an owed erasure at it is a dependent's
- * own data, which the pass tries at the depth its master's erasure tried it (one level: `shredOnce`'s `ownData`).
+ * K-63: the receipt's word for an app further down the chain (`via`) whose door knew no login and no seat under the
+ * person's id and whose own erasure found nothing under it: the app between may know the person by an id of its own,
+ * which no erasure under this id reaches. Any other line is as its own data shows it.
  */
-export async function takesPeopleFromAnother(
-  admin: Pick<HostAdmin, 'verticalServing' | 'versionManifest' | 'listVersions'>,
-  actor: PlatformActorId,
-  scope: Scope,
-): Promise<boolean> {
-  if (!scope.vertical) return false;
-  const { versionId } = await runningVersionOf(admin, actor, scope);
-  if (!versionId) return false;
-  return peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master !== undefined;
+export function ownDataSeenAt(door: DependentErasure, ownData: DependentOwnData): DependentOwnData {
+  if (door.via === undefined || door.outcome !== 'erased' || door.logins > 0 || door.seats > 0 || (door.profiles ?? 0) > 0) return ownData;
+  const foundNothing = ownData.outcome === 'erased'
+    ? ownData.eventsRedacted === 0 && ownData.rowsErased === 0
+    : ownData.outcome === 'nothing-declared' && ownData.eventsRedacted === 0;
+  return foundNothing ? { outcome: 'not-found', reason: notFoundReason(door.via) } : ownData;
+}
+
+/** Why a line further down the chain says `not-found`, naming the app the person's id came through. */
+export function notFoundReason(via: string): string {
+  return `nothing was found under the person's id here: no login, no seat and no data. This app takes its people from '${via}', ` +
+    'which may know the person by an id of its own; an erasure under this id does not reach that one';
 }
