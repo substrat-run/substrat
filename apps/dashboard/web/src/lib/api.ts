@@ -548,6 +548,8 @@ export interface AccountIntegration {
     }
   >;
   connectTargets: Array<{ scopeId: string; name: string; vertical: string; connected: boolean }>;
+  /** #4315 (rfc §25): the connector takes uploads, so the page offers its folders' list. */
+  takesUploads?: boolean;
 }
 
 /** One outstanding consent-round link (#1220) — single-use, revocable, expiring. */

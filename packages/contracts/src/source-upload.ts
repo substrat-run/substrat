@@ -331,6 +331,33 @@ export type SourceBindingModeView = z.infer<typeof sourceBindingModeView>;
 export const sourceBindingModeChange = z.object({ mode: sourceBindingMode, changedBy: z.string().min(1).max(200) }).strict();
 export type SourceBindingModeChange = z.infer<typeof sourceBindingModeChange>;
 
+/** How many bound folders one connection's list answers (rfc §25): the rest are counted in `total`. */
+export const SOURCE_BINDING_FOLDERS_MAX = 200;
+
+/**
+ * #4315 (rfc §25): one of a connection's bound folders as the team's list shows it: the scope, when the folder
+ * was bound, its mode as it applies now ({@link sourceBindingModeOf}) and when that mode was chosen. It carries
+ * no folder name and no binding option, by construction: those come from what the app supplied, and the list is
+ * shown to whoever manages the team's integrations, who need not be someone the app lets read its records.
+ */
+export const sourceBindingFolder = z.object({ scopeId, boundAt: instant, mode: sourceBindingMode, setAt: instant.nullable() }).strict();
+export type SourceBindingFolder = z.infer<typeof sourceBindingFolder>;
+
+/**
+ * A connection's bound folders, at most {@link SOURCE_BINDING_FOLDERS_MAX}, and how many it has in all. `takesUploads`
+ * is false for a connector the app's serving version declares no platform-signed upload for (or one that could not be
+ * read): its folders have no mode to show, so none are listed.
+ */
+export const sourceBindingFolders = z
+  .object({
+    connectionId: z.string().min(1),
+    takesUploads: z.boolean(),
+    folders: z.array(sourceBindingFolder).max(SOURCE_BINDING_FOLDERS_MAX),
+    total: z.number().int().nonnegative(),
+  })
+  .strict();
+export type SourceBindingFolders = z.infer<typeof sourceBindingFolders>;
+
 // ─── The provider's limits and the plan (§5.2) ───────────────────────────────────────────────────
 
 const bytes = z.number().int().positive();

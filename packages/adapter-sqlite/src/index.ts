@@ -332,6 +332,7 @@ import {
   studioInstallConfirmation,
   supportGrantInput,
   supportReadInput,
+  subjectReadPageCount,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -890,6 +891,8 @@ import {
   recordOwedErasureIn,
   type OwedErasureRow,
   type OwedErasureSql,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1850,6 +1853,12 @@ export interface SqliteScopeHostOptions {
    */
   scheduleClaimMs?: number;
   /**
+   * How many rows each bounded walk of the subject access read takes at most a page (the file events on
+   * the subject's records, the file events naming them). Default `SUBJECT_SCAN_ROWS_DEFAULT`; a test
+   * passes a small one.
+   */
+  subjectScanRows?: number;
+  /**
    * #4315 (source-item-presign.md §5.8): work done as a connection just before it ends: before a revoke,
    * before the team turns `deleting`, and before a scope is archived (an app's uninstall). Run outside
    * any transaction and bounded (`beforeConnectionsEnd`): it never holds up or undoes the change. The
@@ -2165,6 +2174,8 @@ const KERNEL_DDL = `
   -- over a table that is never pruned. Unindexed, that is a full history scan.
   -- A subject erasure's count of the file events it keeps (kernel module-erasure.ts, fileEventsOf)
   -- reads by type through this index too: without it, that count scans the whole outbox.
+  -- The subject access read's walk over the file events that name a person (kernel subject-access.ts,
+  -- readNamedFiles) seeks this index too: without it, every page of that walk scans the outbox.
   CREATE INDEX IF NOT EXISTS _substrat_outbox_type_at ON _substrat_outbox (type, occurred_at);
   -- #1334: the drain's read — WHERE drained_at IS NULL ORDER BY id. No existing index
   -- starts with drained_at, so without this one SQLite walks the PRIMARY KEY from the
@@ -3363,6 +3374,7 @@ export class SqliteScopeHost implements ScopeHost {
   /** Who is running which scope's schedule right now (`ScheduleClaims`), and for how long a claim lasts. */
   private readonly scheduleClaims = new ScheduleClaims();
   private readonly scheduleClaimMs: number;
+  private readonly subjectScanRows: number | undefined;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
@@ -3440,6 +3452,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.subjectScanRows = options.subjectScanRows;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
@@ -16743,14 +16756,14 @@ export class SqliteScopeHost implements ScopeHost {
         // One read transaction on the scope actor, so the page is consistent and no invoke's open
         // transaction is read half-written.
         const read = await rt.actor.turn(() =>
-          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlansOf(scopeId), subjectId, ...(page ? { page } : {}) }))(),
+          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlansOf(scopeId), subjectId, ...(this.subjectScanRows === undefined ? {} : { scanRows: this.subjectScanRows }), ...(page ? { page } : {}) }))(),
         );
         this.recordAccess(
           actor,
           'readSubject',
           { tenantId, scopeId },
           { subjectId },
-          read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0),
+          subjectReadPageCount(read),
         );
         return read;
       },
@@ -16899,15 +16912,19 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }, now);
         })();
       },
-      dueDependentErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit) as {
-          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number;
+      dueDependentErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit)
+          : this.directory.prepare(DEPENDENT_ERASURE_DUE_OF_SQL).all(tenantId, now, limit)) as {
+          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number; next_at: string;
         }[];
-        this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, rows.length);
+        this.recordAccess(actor, 'dueDependentErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map((r) => ({
-          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
+          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts, nextAt: r.next_at,
         }));
       },
+      claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
+        this.directory.prepare(DEPENDENT_ERASURE_CLAIM_SQL).get(until, tenantId, subjectId, scopeId, readNextAt) !== undefined,
       holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) =>
         this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString()))(),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) => {

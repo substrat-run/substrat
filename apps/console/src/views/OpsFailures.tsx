@@ -29,6 +29,57 @@ function useDebounced(value: string, ms = 400): string {
   return settled;
 }
 
+type StrandedCopies = Awaited<ReturnType<Api['listStrandedCopies']>>;
+
+/**
+ * #5537: the copies reaps could not wipe, because the script holding them predates the delete call. They
+ * stay named in the copy ledger (state `stranded`) after the scope is gone, so staff can see what is left
+ * and where. Shows nothing while there are none; one page, oldest first.
+ */
+function StrandedStorage({ api, tenants }: { api: Api; tenants: Map<TenantId, Tenant> }) {
+  const [list, setList] = useState<StrandedCopies>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    api.listStrandedCopies().then(
+      (r) => live && (setList(r), setError(undefined)),
+      (e: unknown) => live && setError((e as Error).message),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+  if (error) {
+    return (
+      <Card>
+        <span style={{ fontSize: 13, color: 'var(--status-danger-fg)' }}>Stranded storage could not be read: {error}</span>
+      </Card>
+    );
+  }
+  if (!list || list.copies.length === 0) return null;
+  return (
+    <Card
+      padding={0}
+      footer={
+        'Copies a reap could not wipe: the script holding each predates the delete call. Each is also a ' +
+        'scope.reap · storage-stranded failure below. An entry stays listed here; deleting its script later does not clear it.' +
+        (list.truncated ? ' More than this page holds; the oldest are shown.' : '')
+      }
+    >
+      <Table
+        label="Stranded storage"
+        rows={list.copies}
+        rowKey={(r) => `${r.tenantId}/${r.scopeId}/${r.scriptRef}/${r.moveId}`}
+        columns={[
+          { header: 'Tenant', render: (r) => <Tag mono>{tenants.get(r.tenantId)?.slug ?? r.tenantId}</Tag> },
+          { header: 'Scope', mono: true, render: (r) => r.scopeId },
+          { header: 'Script', mono: true, render: (r) => r.scriptRef },
+        ]}
+      />
+    </Card>
+  );
+}
+
 export interface OpsFailuresProps {
   api: Api;
   tenants: Map<TenantId, Tenant>;
@@ -158,6 +209,8 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
           <span style={{ fontSize: 13, color: 'var(--status-danger-fg)' }}>{error}</span>
         </Card>
       )}
+
+      <StrandedStorage api={api} tenants={tenants} />
 
       <Card
         padding={0}

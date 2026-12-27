@@ -283,7 +283,7 @@ import {
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { sourceBindingModeChange } from '@substrat-run/contracts';
-import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
+import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
@@ -320,7 +320,9 @@ import {
   type ScriptMajor,
   type NoticeVersionFacts,
   isExportBreakUnjudged,
+  isLiveCopyState,
   isPrimaryScope,
+  STRANDED_COPY_STATE,
   seatedEntitlementsOf,
   environmentOfPreviewSlug,
   promoteReviewDigest,
@@ -471,18 +473,28 @@ import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, typ
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
-import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
-import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
+import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml } from './subject-access.js';
+import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, subjectReadPageCount, type SubjectNotSearched, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
 import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
- * The most `readSubject` pages one access request assembles (D-74): past it the package would not
- * fit one response, and the request is refused rather than truncated. A later phase writes such a
- * package to an object and returns a link.
+ * How many full `readSubject` pages of data one access request assembles (D-74): past that many
+ * items (events, rows and file events) the package would not fit one response, and the request is
+ * refused rather than truncated. A later phase writes such a package to an object and returns a link.
+ * Items are counted, not pages: a walk page carrying one entry counts as one.
  */
-const SUBJECT_ACCESS_MAX_PAGES = 50;
+export const SUBJECT_ACCESS_MAX_PAGES = 50;
+
+/**
+ * The most pages of the file walks one access request reads. A walk over the file events naming the
+ * person reads every file event of the scope, a host's number of rows a page, so its pages grow with
+ * the scope rather than with the person. Past this the request stops walking and returns the package,
+ * saying in it, its HTML page and the receipt which walk stopped, at which event type and time.
+ * Each page is a round trip and an access-log row; 150 pages of 2000 rows reach 300 000 file events.
+ */
+export const SUBJECT_ACCESS_WALK_PAGES = 150;
 import { openDump, sealDump, type SubjectSealer } from './seal.js';
 import {
   assertSandboxContract,
@@ -892,6 +904,12 @@ export interface DirectoryRegistryReads {
 }
 
 export interface ControlPlaneApiOptions {
+  /**
+   * The subject access request's limits: how many full pages of items it assembles
+   * (`SUBJECT_ACCESS_MAX_PAGES`) and the pages of the file walks it reads (`SUBJECT_ACCESS_WALK_PAGES`).
+   * A test makes them small.
+   */
+  subjectAccess?: { maxPages?: number; walkPages?: number } | undefined;
   /**
    * The console's assistant (`assistant.ts`): the model behind `POST /assistant/ask` and its daily
    * limit, which the host builds because the AI SDK stays out of this package. Absent ⇒ 501.
@@ -3571,6 +3589,9 @@ export const REVIEW_USAGE_READ_MAX = 500;
 // the pin check is what each entry rests on, and the sweep is what catches a second
 // tenant id riding along in a place the entry did not think about.
 type TenantPin = 'path' | 'query' | 'catalog' | 'body' | 'owner' | 'grantee';
+/** #5537: how many stranded copies the staff list answers in one page. */
+export const STRANDED_COPIES_PAGE = 200;
+
 const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] = [
   { method: 'GET', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
   { method: 'POST', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
@@ -3606,6 +3627,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // #4315: one bound folder's mode, read or read-write, on the same pin.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/folders$/, pin: 'path' },
   // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
@@ -7184,6 +7206,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The person the page is shown to, so the answer can say whether they may allow uploads (D-99).
     const askedBy = z.string().min(1).max(200).optional().parse(c.req.query('askedBy') || undefined);
     return c.json(await readSourceBindingMode(c.var.host, c.get('actor'), { ...modeTarget(c), ...(askedBy ? { askedBy } : {}) }, modes(c.var.host)));
+  });
+  /**
+   * #4315 (rfc §25): every bound folder of one of the tenant's connections, for the team's list: the scope, when it
+   * was bound, its mode as it applies now and when that was chosen, never a folder name or a binding option
+   * (`listSourceBindingFolders`). Tenant-callable, as one folder's mode is: the dashboard checks the person's right
+   * first. Reads the connection's stored state alone. Not served where uploads are off.
+   */
+  app.get('/tenants/:tenantId/connections/:id/folders', async (c) => {
+    const modes = options.sourceBindingModes;
+    if (!modes) return refuse(c, 'not_found', 'no such route');
+    return c.json(await listSourceBindingFolders(c.var.host, c.get('actor'), {
+      tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+      connectionId: z.string().min(1).parse(c.req.param('id')),
+    }, modes(c.var.host)));
   });
   app.put('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
     const modes = options.sourceBindingModes;
@@ -12450,6 +12486,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ tenantId, scopeId, status: scope.status, copies });
   });
 
+  // #5537: the copies reaps could not wipe, still named in the ledger (state `stranded`), across the fleet.
+  // Staff only (on no tenant or builder allowlist). One page, oldest first: the fleet-wide ledger read has no
+  // cursor, so `truncated` says when there are more than the page holds.
+  app.get('/scope-copies/stranded', async (c) => {
+    const limit = STRANDED_COPIES_PAGE;
+    const rows = await c.var.admin.listScopeScriptCopies(c.get('actor'), { state: STRANDED_COPY_STATE, limit: limit + 1 });
+    const copies = rows.slice(0, limit).map(({ tenantId, scopeId, scriptRef, moveId }) => ({ tenantId, scopeId, scriptRef, moveId }));
+    return c.json({ copies, truncated: rows.length > limit });
+  });
+
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
   // tenant or builder allowlist), wherever a job can be (`storeMoveJobs`), whether or not the opt-in
   // still admits its tenant and app. It reads the job record
@@ -13267,7 +13313,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return { ...receipt, storeErasures: [...receipt.storeErasures, ...(storeErasures ?? [])] };
     };
     if (!options.resolveVerticalRef) {
-      if (currentRef || copies.some((copy) => copy.state !== 'done')) {
+      if (currentRef || copies.some((copy) => isLiveCopyState(copy.state))) {
         throw new ControlPlaneError(502, `scope ${scopeId} has script copies, but this control plane cannot reach their deployments`);
       }
       return withDependents(await shredHere());
@@ -13276,10 +13322,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // it was provisioned), so erasure reaches that deployment too, as reap does (`reapScopeStorage`).
     const reached = currentRef ? undefined : await deploymentForScope(c, scope);
     const bySlug = reached?.client;
-    if (!currentRef && !bySlug && copies.every((copy) => copy.state === 'done')) {
+    if (!currentRef && !bySlug && !copies.some((copy) => isLiveCopyState(copy.state))) {
       return withDependents(await shredHere());
     }
-    const refs = new Set(copies.filter((copy) => copy.state !== 'done').map((copy) => copy.scriptRef));
+    // A stranded entry (#5537) belongs to a reaped scope, and its script cannot be reached: not asked.
+    const refs = new Set(copies.filter((copy) => isLiveCopyState(copy.state)).map((copy) => copy.scriptRef));
     if (currentRef) refs.add(currentRef);
     const redactions = [];
     for (const ref of refs) {
@@ -13698,7 +13745,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * #37: the scheduled pass's half. Tries each owed erasure due now, at most `limit`, as the route
    * does, and answers how many landed, how many settled without erasing, and how many are still owed.
    * A row settles only when its erasure lands, or when the directory no longer has the scope or has
-   * reaped it: nothing is left to erase there. Every other answer keeps it on its ladder. One
+   * reaped it: nothing an erasure can reach is left there (its reason names storage a reap stranded, #5537).
+   * Every other answer keeps it on its ladder. One
    * row's failure is logged and leaves it for a later pass; the rest are still tried.
    *
    * Two starters run it (the scheduled pass, and the tenant's alarm's `erasures` item, K-69), so each
@@ -13718,8 +13766,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     /**
      * K-63: door first. An erasure owed at a scope whose people door is still owed for the same person (a dependent's
      * own data, held by its master's erasure) waits until the door has answered: otherwise an admission could write
-     * rows as the person after their own data was redacted. The door is the dependents' pass's to ask, which the
-     * scheduled run makes just before this one, so this only reads its ledger: no second ask and no admin row here.
+     * rows as the person after their own data was redacted. The door is the dependents' retry's to ask, which both
+     * starters make just before this one (the scheduled pass, and the tenant alarm's `erasures` item, K-69), so this
+     * only reads its ledger: no second ask and no admin row here.
      * Answers why it waits, or null to go on.
      */
     const doorFirst = async (row: DueOwedErasure): Promise<string | null> => {
@@ -13737,8 +13786,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (claimed === false) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
         if (!scope || scope.status === 'reaped') {
+          // #5537: a reap that could not wipe some of the scope's storage left it named in the ledger. Then the
+          // reason says so, rather than that nothing is left; the row settles either way, as no erasure reaches it.
+          const stranded = scope
+            ? (await admin.listScopeScriptCopies(input.actor, { tenantId: scope.tenantId, scopeId: scope.id, state: STRANDED_COPY_STATE, limit: 1 })).length > 0
+            : false;
+          const reason = stranded
+            ? `scope ${row.scopeId} is gone, but some of its storage could not be wiped when it was reaped and is recorded as stranded; no erasure can reach it`
+            : `scope ${row.scopeId} is gone: nothing is left to erase there`;
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'refused', reason: `scope ${row.scopeId} is gone: nothing is left to erase there`, ...(claimed ? { claimed } : {}) });
+            { outcome: 'refused', reason, ...(claimed ? { claimed } : {}) });
           tally.settled += 1;
           continue;
         }
@@ -14213,23 +14270,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const page = { limit: SUBJECT_READ_PAGE_MAX, ...(cursor ? { cursor } : {}) };
         if (!vertical) return c.var.admin.readSubject(actor, tenantId, scopeId, subjectId, page).catch(relayHostRefusal);
         const read = await vertical.readSubject(scopeId, subjectId, page);
-        await c.var.admin
-          .recordSubjectRead(actor, tenantId, scopeId, subjectId, read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0))
-          .catch(relayHostRefusal);
+        await c.var.admin.recordSubjectRead(actor, tenantId, scopeId, subjectId, subjectReadPageCount(read)).catch(relayHostRefusal);
         return read;
       };
+      const maxPages = options.subjectAccess?.maxPages ?? SUBJECT_ACCESS_MAX_PAGES;
+      const walkPages = options.subjectAccess?.walkPages ?? SUBJECT_ACCESS_WALK_PAGES;
       const pages: SubjectReadPage[] = [];
+      // What the package carries, counted in items: a walk page may carry one entry, and fifty such
+      // pages are a small package, not a full one.
+      const maxItems = maxPages * SUBJECT_READ_PAGE_MAX;
+      let carried = 0;
+      let walked = 0;
+      let notSearched: SubjectNotSearched[] = [];
       let cursor: string | undefined;
       do {
-        if (pages.length >= SUBJECT_ACCESS_MAX_PAGES) {
+        if (carried >= maxItems) {
           throw new ControlPlaneError(
             413,
-            `subject ${subjectId} has more than ${SUBJECT_ACCESS_MAX_PAGES * SUBJECT_READ_PAGE_MAX} events and rows in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
+            `subject ${subjectId} has more than ${maxItems} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
           );
         }
         const page = await readPage(cursor);
         pages.push(page);
+        carried += subjectReadPageCount(page);
+        if (page.scans?.length) walked++;
         cursor = page.nextCursor ?? undefined;
+        // The walks' own limit: the package is returned, and says where they stopped.
+        if (cursor && walked >= walkPages) {
+          notSearched = notSearchedOf(page);
+          break;
+        }
       } while (cursor);
       const { package: pkg, receipt } = await assembleSubjectAccess({
         tenantId,
@@ -14240,6 +14310,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         generatedAt: new Date().toISOString(),
         reference: parsed.data.reference,
         pages,
+        notSearched,
         salt: crypto.randomUUID(),
       });
       // The admin row, with `onBehalfOf` from the attributed view (#977). The read is already in the

@@ -3738,7 +3738,7 @@ export interface HostAdmin {
   touchScopeScriptCopy(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, scriptRef: string, moveId: string): Promise<void>;
   listScopeScriptCopies(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
   /**
@@ -5337,8 +5337,18 @@ export interface HostAdmin {
     subjectId: string,
     dependents: readonly { vertical: string; scopeId: ScopeId }[],
   ): Promise<void>;
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
-  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`: the whole
+   * fleet's, or one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 with K-69: claim a due owed dependent erasure for one try (`DEPENDENT_ERASURE_CLAIM_SQL`): its next
+   * try moves to `until`, only while it still holds the `readNextAt` the starter read. True when this starter
+   * has it; false when another starter, or a request's own try, moved or settled it first. Not audited: the
+   * try is.
+   */
+  claimDependentErasure?(actor: PlatformActorId, tenantId: TenantId, subjectId: string, scopeId: ScopeId, readNextAt: string, until: string): Promise<boolean>;
   /**
    * #37: record which forks of an erased scope the erasure held as owed (`forksReaching`), and what was
    * true of each when it was asked, as one `eraseAtForks` admin row on the erased scope: the fork outcomes
@@ -7121,7 +7131,8 @@ export interface ScopeScriptCopy {
   scopeId: ScopeId;
   scriptRef: string;
   moveId: string;
-  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done';
+  /** `stranded` (#5537): a copy a reap could not wipe, kept named; no live copy (`isLiveCopyState`). */
+  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done' | 'stranded';
   loadStamp: string | null;
   revision: string | null;
   role: ScopeCopyRole | null;
