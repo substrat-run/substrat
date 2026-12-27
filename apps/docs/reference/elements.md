@@ -541,9 +541,12 @@ app.get('/api/contracts/:id/files', async (c) => {
   each file right before sending it, then sends the file to the link with no credentials and no referrer,
   carrying an `Idempotency-Key`. A link that has expired (410) is minted once more; a second 410 says the
   upload could not be completed. A lost network keeps the same link and key for the retry, and before
-  that retry the list is read: a file with the same name and size that was not there before is taken as the
-  one that was stored, and is not sent again. What is still possible: a retry whose list read fails goes
-  ahead, and so can a second file of the same name and size added by someone else in between be taken for it. The link is
+  that retry the list is read: a record that was not there when the link was minted and whose `sha256` is
+  the file's (hashed in the browser, only on this retry) is the one that was stored, and the file is not
+  sent again. Name and size are not compared, since another person's file could share them. So the list's
+  records should carry `sha256` (the door's upload answer has it). With no hash in the list, a list that
+  cannot be read, or a hash that cannot be made, the retry goes ahead; what is still possible is a file
+  stored twice, never one that is not stored. The link is
   a secret: it is not in the DOM, an attribute, an event, a log line or an error text, and it is never
   held longer than the one upload and its retry.
 - **An upload is told to the app however it ends**: `sub-attachment-uploaded` `{ name, source }` and

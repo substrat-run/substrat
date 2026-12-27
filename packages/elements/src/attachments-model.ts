@@ -27,6 +27,8 @@ export interface AttachmentItem {
   filename: string;
   contentType: string;
   size: number;
+  /** The stored file's SHA-256 (lower-case hex), when the app's list carries it: what a retry after a lost reply is judged by. */
+  sha256?: string;
   createdAt?: string;
 }
 
@@ -92,7 +94,12 @@ export interface AttachmentsDeps {
   put(url: string, file: UploadFile & Blob, idempotencyKey: string): Promise<PutResult>;
   /** A fresh key for one link's request, so a repeat of a lost reply is not stored twice. */
   newKey(): string;
+  /** The file's SHA-256 as lower-case hex. Absent, a retry after a lost reply cannot tell whether it was stored, and sends again. */
+  sha256?(file: UploadFile & Blob): Promise<string>;
 }
+
+/** The platform's upload limit is under 25 MiB, so a larger file was never stored and is not hashed. */
+const MAX_HASHED = 25 * 1024 * 1024;
 
 const statusOf = (error: unknown): number | undefined => {
   const status = (error as { status?: unknown } | null)?.status;
@@ -283,14 +290,20 @@ export class AttachmentsModel {
   }
 
   /**
-   * Before a retry of a request that got no answer: does the list now hold a file this upload could
-   * have stored (same name and size, not there when the link was minted)? A list that cannot be read
-   * says no, so the retry goes ahead.
+   * Before a retry of a request that got no answer: does the list now hold THIS file — a record not
+   * there when the link was minted whose `sha256` is the file's? Name and size are not enough: they
+   * would let another person's file stand for this one, which would then never be stored. No hash in
+   * the list, no way to hash, a file over the platform's upload limit or a list that cannot be read
+   * all say no, so the retry goes ahead (and can at worst store the file twice).
    */
-  async #stored(before: ReadonlySet<string>, file: UploadFile): Promise<boolean> {
+  async #stored(before: ReadonlySet<string>, file: UploadFile & Blob): Promise<boolean> {
+    const digest = this.deps.sha256;
+    if (!digest || file.size >= MAX_HASHED) return false;
     try {
-      const items = await this.source.list();
-      return items.some((i) => !before.has(i.id) && i.filename === file.name && i.size === file.size);
+      const fresh = (await this.source.list()).filter((i) => !before.has(i.id) && typeof i.sha256 === 'string');
+      if (fresh.length === 0) return false;
+      const hash = (await digest(file)).toLowerCase();
+      return fresh.some((i) => i.sha256!.toLowerCase() === hash);
     } catch {
       return false;
     }

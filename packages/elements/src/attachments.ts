@@ -171,6 +171,11 @@ async function putToLink(url: string, file: UploadFile & Blob, idempotencyKey: s
   return { status: response.status };
 }
 
+async function sha256Of(file: Blob): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+  return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class SubAttachments extends SubstratElement {
   static properties = {
     source: { attribute: false },
@@ -229,7 +234,7 @@ export class SubAttachments extends SubstratElement {
     // A replaced model's late answers are not drawn over the new one's.
     const model: AttachmentsModel = new AttachmentsModel(
       source,
-      { put: putToLink, newKey: () => crypto.randomUUID() },
+      { put: putToLink, newKey: () => crypto.randomUUID(), sha256: sha256Of },
       (state) => {
         if (this.#model === model) this.view = state;
       },

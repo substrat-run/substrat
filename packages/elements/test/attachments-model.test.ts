@@ -214,43 +214,74 @@ describe('a remove', () => {
 });
 
 describe('a retry after a lost reply', () => {
-  const lost = (extra: Partial<AttachmentItem> = {}) => {
-    const r = rig({ statuses: ['network', 201] });
-    return { ...r, storeIt: () => r.setListed([{ id: 's1', filename: 'a.pdf', contentType: 'application/pdf', size: 5, ...extra }]) };
-  };
-
-  it('does not send again when the list already holds the file', async () => {
-    const { model, puts, storeIt } = lost();
+  const HASH = 'ab'.repeat(32);
+  const run = async (stored: Partial<AttachmentItem>, options: { hash?: () => Promise<string>; withHash?: boolean; listFails?: boolean } = {}) => {
+    let listed: AttachmentItem[] = [];
+    let failList = false;
+    const puts: string[] = [];
+    let first = true;
+    const model = new AttachmentsModel(
+      { list: async () => (failList ? Promise.reject(new Refusal(500)) : listed), mintUpload: async () => ({ url: SECRET }) },
+      {
+        put: async (url) => {
+          puts.push(url);
+          if (first) {
+            first = false;
+            throw new TypeError('lost');
+          }
+          return { status: 201 };
+        },
+        newKey: () => 'k',
+        ...(options.withHash === false ? {} : { sha256: options.hash ?? (async () => HASH) }),
+      },
+      () => undefined,
+    );
     await model.load();
     model.add([file('a.pdf')]);
     await settle(model);
-    expect(model.state.uploads[0]).toMatchObject({ state: 'failed', reason: 'network' });
-    storeIt();
+    listed = [{ id: 's1', filename: 'a.pdf', contentType: 'application/pdf', size: 5, sha256: HASH, ...stored }];
+    failList = options.listFails ?? false;
     model.retry(model.state.uploads[0]!.key);
     await settle(model);
+    return { puts, model };
+  };
+
+  it('does not send again when the list holds a record with this file’s hash', async () => {
+    const { puts, model } = await run({});
     expect(puts).toHaveLength(1);
     expect(model.state.uploads).toEqual([]);
     expect(model.state.items.map((i) => i.id)).toEqual(['s1']);
   });
 
-  it('sends again when the list holds nothing like it, or cannot be read', async () => {
-    const other = lost({ size: 99 });
-    await other.model.load();
-    other.model.add([file('a.pdf')]);
-    await settle(other.model);
-    other.storeIt();
-    other.model.retry(other.model.state.uploads[0]!.key);
-    await settle(other.model);
+  it('sends again for another person’s file of the same name and size, whatever else holds', async () => {
+    const other = await run({ sha256: 'cd'.repeat(32) });
     expect(other.puts).toHaveLength(2);
-    let fail = false;
-    const r = rig({ statuses: ['network', 201], list: async () => (fail ? Promise.reject(new Refusal(500)) : []) });
-    await r.model.load();
-    r.model.add([file('a.pdf')]);
-    await settle(r.model);
-    fail = true;
-    r.model.retry(r.model.state.uploads[0]!.key);
-    await settle(r.model);
-    expect(r.puts).toHaveLength(2);
+    expect(other.model.state.items.map((i) => i.id)).toEqual(['s1']);
+  });
+
+  it('sends again with no hash in the list, no way to hash, a hash that fails, or a list that cannot be read', async () => {
+    const { sha256: _omit, ...noHash } = { sha256: '' } as Partial<AttachmentItem>;
+    expect((await run({ ...noHash, sha256: undefined })).puts).toHaveLength(2);
+    expect((await run({}, { withHash: false })).puts).toHaveLength(2);
+    expect((await run({}, { hash: () => Promise.reject(new Error('x')) })).puts).toHaveLength(2);
+    expect((await run({}, { listFails: true })).puts).toHaveLength(2);
+  });
+
+  it('does not take a file that was in the list before the link was minted', async () => {
+    let listed: AttachmentItem[] = [{ id: 'old', filename: 'a.pdf', contentType: 'application/pdf', size: 5, sha256: HASH }];
+    const puts: string[] = [];
+    let first = true;
+    const model = new AttachmentsModel(
+      { list: async () => listed, mintUpload: async () => ({ url: SECRET }) },
+      { put: async (url) => (puts.push(url), first ? ((first = false), Promise.reject(new TypeError('lost'))) : { status: 201 }), newKey: () => 'k', sha256: async () => HASH },
+      () => undefined,
+    );
+    await model.load();
+    model.add([file('a.pdf')]);
+    await settle(model);
+    model.retry(model.state.uploads[0]!.key);
+    await settle(model);
+    expect(puts).toHaveLength(2);
   });
 
   it('tells the owner how each file ended, with no link', async () => {
