@@ -309,6 +309,22 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(armed.alarm).not.toBeNull();
   });
 
+  it('K-69: nothing but a commit or an alarm arms a scope stuck in the past: a read, and the object loading again, leave it as it was', async () => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    const stuck = { tenantId: t, scopeId: s, due: { events: Date.now() - 3_600_000 }, retries: {} } satisfies ScopeWakeState;
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      await state.storage.put(SCOPE_WAKE_KEY, stuck);
+      await state.storage.deleteAlarm();
+    });
+    // A read commits nothing, and a fresh load of the object (its constructor) arms nothing of the wake's.
+    await stub.invoke('platform/read-requests');
+    await runInDurableObject(stubOf(s), (_i, state) => state.abort('reload to see what the constructor arms')).catch(() => undefined);
+    await (await host.getScope(owner, t, s)).invoke('platform/read-requests');
+    expect(await wakeOf(s)).toEqual({ wake: stuck, alarm: null });
+  });
+
   it('K-69: a healthy wake writes what it wrote before: the wake key once and nothing else', async () => {
     const s = scopeId.parse(ulid());
     await provision(s);
