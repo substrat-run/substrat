@@ -224,10 +224,11 @@ it('a load that brings a stamp with its events, as an older adapter exports one,
   expect(executor().delivered).toEqual(old);
 });
 
-it('a load in pieces that brings a stamp drops it at its last step, and the next drain walks', async () => {
+it('a load in pieces that brings a stamp drops it and the mark at its last step, and the next drain walks', async () => {
   const s = await provisioned();
   const old = await inScope(s, (sql) => plantOld(sql, s, 3));
   await drain(s);
+  expect(await markOf(s)).not.toBeNull();
   const tables = await staleStampDump(s);
   const stub = scopeDo(s) as unknown as {
     stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
@@ -242,6 +243,7 @@ it('a load in pieces that brings a stamp drops it at its last step, and the next
   }
   expect(step.done).toBe(true);
   expect(await stampOf(s)).toBeNull();
+  expect(await markOf(s)).toBeNull();
   await drain(s);
   expect(executor().delivered).toEqual(old);
 });
@@ -382,4 +384,105 @@ it('a stamp that was untrue is caught by the day’s walk, which delivers the ev
   } finally {
     warn.mockRestore();
   }
+});
+
+/**
+ * `n` delivered events of the executor's type spread between `fromMs` and `toMs` ago, inside the window,
+ * each id minted at its own time, in one statement.
+ */
+function plantRecent(sql: SqlStorage, s: ScopeId, n: number, fromMs: number, toMs: number): void {
+  const now = Date.now();
+  const rows = Array.from({ length: n }, (_, i) => {
+    const at = now - fromMs + Math.floor(((fromMs - toMs) * i) / n);
+    return [ulidFloor(at).slice(0, 10) + ulid().slice(10), new Date(at).toISOString()] as const;
+  });
+  sql.exec(
+    `INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, payload, operation, entity_seq, drained_at)
+     SELECT j.value ->> 0, '${TYPE}', 1, j.value ->> 1, '${tenant}', '${s}', '${ACTOR}', 'tick', j.value ->> 0, 'none', '{}', 'sched/tick', 1, j.value ->> 1 FROM json_each(?) j`,
+    JSON.stringify(rows),
+  );
+  sql.exec(`INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, attempts) SELECT j.value ->> 0, '${DELIVERY}', j.value ->> 1, 1 FROM json_each(?) j`, JSON.stringify(rows));
+}
+const HOUR = 3_600_000;
+const MARK = executorWalks.deliveredKey(DELIVERY, TYPE);
+const markOf = (s: ScopeId) =>
+  inScope(s, (sql) => (sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, MARK).toArray()[0] as { value: string } | undefined)?.value ?? null);
+/** The read the alarm arms itself by (`firstAttemptDueAt`, as `leavesFirstAttempts` calls it). */
+const dueAtOf = (s: ScopeId) =>
+  runInDurableObject(scopeDo(s), (instance) =>
+    (instance as unknown as { firstAttemptDueAt(pairs: Record<string, string>, since: string | null): number | null }).firstAttemptDueAt({ [DELIVERY]: TYPE }, null),
+  );
+
+/** A drain, or the alarm's due-time read, with the window and the delivery's mark standing. */
+const MARK_BUDGET: RowsByTable = {
+  sqlite_master: { read: 140, written: 0 },
+  // The walk stamp and the mark, and the scope's own reads around a drain.
+  _substrat_meta: { read: 6, written: 0 },
+  // The seek from the mark on `_substrat_outbox_type_id`, with the copy floor beside it.
+  _substrat_outbox: { read: 2, written: 0 },
+  _substrat_deliveries: { read: 1, written: 0 },
+};
+
+it('with the mark standing, a drain and the alarm’s due-time read each read the same few rows at 1 000 and 4 000 delivered events of the last day, and write none', async () => {
+  const seen: Record<number, RowsByTable[]> = {};
+  for (const n of [1_000, 4_000]) {
+    const s = await provisioned();
+    await inScope(s, (sql, storage) => {
+      useStorage(storage);
+      plantRecent(sql, s, n, 23 * HOUR, 2 * HOUR);
+    });
+    // The day's walk: nothing owed, so it stamps the walk and sets the mark, an hour or two back.
+    await drain(s);
+    expect(await markOf(s)).not.toBeNull();
+    const rows = countRowsWritten();
+    rows.take();
+    rows.takeReads();
+    await drain(s);
+    const drained = take(rows);
+    expect(executor().delivered).toEqual([]);
+    await dueAtOf(s);
+    const armed = take(rows);
+    expect(overBudget(drained.tables, MARK_BUDGET), `drain at ${n}:\n${drained.worst}`).toEqual([]);
+    expect(overBudget(armed.tables, MARK_BUDGET), `alarm's read at ${n}:\n${armed.worst}`).toEqual([]);
+    seen[n] = [drained.tables, armed.tables];
+  }
+  expect(seen[4_000]).toEqual(seen[1_000]);
+}, 30_000);
+
+it('an event without its journal row holds the mark below it until it is delivered, so no read passes it', async () => {
+  const s = await provisioned();
+  const id = await inScope(s, (sql) => {
+    plantRecent(sql, s, 50, 23 * HOUR, 2 * HOUR);
+    return plantUnattempted(sql, s, Date.now() - 5 * HOUR);
+  });
+  // Read twice and attempted by neither: each finds it, and the mark never passes it.
+  await setStamp(s, Date.now() - 60_000);
+  for (let i = 0; i < 2; i++) {
+    expect((await rpc(s).pendingExecutorDeliveries(DELIVERY, TYPE)).events.map((e) => e.id)).toEqual([id]);
+    expect((await markOf(s))! <= id.slice(0, 10)).toBe(true);
+  }
+  expect(await dueAtOf(s)).not.toBeNull();
+  await drain(s);
+  expect(executor().delivered).toEqual([id]);
+  // Delivered, the next read moves the mark past it.
+  await drain(s);
+  expect((await markOf(s))! > id.slice(0, 10)).toBe(true);
+});
+
+it('a re-drive and a load each drop the mark with the stamps', async () => {
+  const s = await provisioned();
+  const [id] = await inScope(s, (sql) => {
+    const ids = plantOld(sql, s, 20);
+    sql.exec(`UPDATE _substrat_deliveries SET error = 'gave up', attempts = 5 WHERE event_id = ?`, ids[0]);
+    return ids;
+  });
+  await drain(s);
+  expect(await markOf(s)).not.toBeNull();
+  expect(await rpc(s).retryExecutorDelivery(id!, DELIVERY)).toBe(true);
+  expect(await markOf(s)).toBeNull();
+  await drain(s);
+  expect(executor().delivered).toEqual([id]);
+  expect(await markOf(s)).not.toBeNull();
+  await rpc(s).importDump(await rpc(s).exportDump(), s, { sourceScopeId: s });
+  expect(await markOf(s)).toBeNull();
 });
