@@ -417,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -13886,11 +13886,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
       };
+      // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
+      const note = shredStatusNoteOf(receipt);
       if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
         || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined) {
-        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
+      return c.json({ state: 'done', at: done.at, receipt, note } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost.

@@ -339,6 +339,7 @@ import {
   readAttachmentTextPage,
   ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
+  readAttachmentTextRows,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
   type AttachmentTextCarryRow,
@@ -571,6 +572,7 @@ import {
   SCOPE_TRANSITION_FENCE_KEY,
   SCOPE_TRANSITION_ISSUED_KEY,
   SUPERSEDED_TRANSITION_REFUSAL,
+  ROUND_TEXT_LOST,
   type FacetMoveCheck,
   type FacetMoveProgressFacts,
   type FacetMoveRegistration,
@@ -1555,6 +1557,8 @@ const KERNEL_DDL = `
   );
   -- #1232: the freshness evaluator's read - MAX(occurred_at) per type, every pass,
   -- over a table that is never pruned. Unindexed, that is a full history scan.
+  -- A subject erasure's count of the file events it keeps (kernel module-erasure.ts, fileEventsOf)
+  -- reads by type through this index too: without it, that count scans the whole outbox.
   CREATE INDEX IF NOT EXISTS _substrat_outbox_type_at ON _substrat_outbox (type, occurred_at);
   -- #1334: the drain's read - WHERE drained_at IS NULL ORDER BY id. No existing index
   -- starts with drained_at, so without this one SQLite walks the PRIMARY KEY from the
@@ -2204,6 +2208,8 @@ const cutLogOf = (copyId: string): string => `cut:${copyId}`;
 const cutRowsTable = (copyId: string, n: number | ''): string => `_substrat_capture_cut_${copyId}_${n}`;
 /** Rowids per `IN (…)`: a Durable Object's SQLite binds at most 100 parameters to a statement. */
 const CAPTURE_IN_CHUNK = 90;
+/** The scope's attachment text (`ATTACHMENT_TEXT_DDL`), which a capture logs beside the dumped tables (`captureDefsOf`). */
+const ATTACHMENT_TEXT_TABLE = '_substrat_search__attachment_text';
 const CAPTURE_GONE = CAPTURE_REFUSALS.gone;
 const CAPTURE_SCHEMA_MOVED = CAPTURE_REFUSALS.schemaMoved;
 const CAPTURE_EXPRESSION_INDEX = CAPTURE_REFUSALS.expressionIndex;
@@ -14269,8 +14275,8 @@ function scopeClass(
       const defs = this.dumpTableDefs();
       const objects = this.dumpObjects();
       if (capture !== undefined) {
-        if (cursor === null) this.openCapture(capture, defs);
-        else this.heldCapture(capture, defs);
+        if (cursor === null) this.openCapture(capture, this.captureDefsOf(defs));
+        else this.heldCapture(capture, this.captureDefsOf(defs));
       }
       const at = cursor === null ? null : decodeDumpCursor(cursor);
       // #3232: a sampled copy reads every page, and every change batch, under the plan its first page made.
@@ -14505,6 +14511,18 @@ function scopeClass(
     }
 
     /**
+     * The tables a capture logs (#2450): the dumped ones, and the scope's attachment text, which no dump carries but a
+     * move that follows its source carries round by round beside the rows (scope-facets.md §6). Its changes are served
+     * apart from the rows (`ScopeDumpChanges.attachmentText`), and only to a capture that follows.
+     */
+    private captureDefsOf(defs: { name: string; sql: string }[]): { name: string; sql: string }[] {
+      const text = this.sql
+        .exec(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name = ?`, ATTACHMENT_TEXT_TABLE)
+        .toArray()[0] as { name: string; sql: string } | undefined;
+      return text ? [...defs, text] : defs;
+    }
+
+    /**
      * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes and
      * (#2820) their triggers, which the pages carry as the tables' own objects. The capture's own
      * triggers are not part of it: they come and go with captures.
@@ -14584,7 +14602,10 @@ function scopeClass(
         const follow = opts.follow === true ? (opts.followMaxRows ?? CAPTURE_FOLLOW_MAX_ROWS) : null;
         const changes = this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
         // In the same turn as the batch's revision, so the counts are the store's at it (S4, scope-facets.md §6).
-        return opts.counts === true ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()) } : changes;
+        // The attachment text's census beside them, which a move that follows the text compares there and not in its window.
+        return opts.counts === true
+          ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()), attachmentTextCensus: attachmentTextCensus(doSpineSql(this.sql)) }
+          : changes;
       });
     }
 
@@ -14606,11 +14627,12 @@ function scopeClass(
       const follow = followMaxRows !== null;
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a change batch is numbered from 0');
       const defs = this.dumpTableDefs();
-      this.heldCapture(copyId, defs);
+      const logs = this.captureDefsOf(defs);
+      this.heldCapture(copyId, logs);
       // #3232: a row the sample does not keep reads as gone, so a row that left it is deleted there.
       if (sample && !sample.floors) throw substratError('validation_failed', 'a sampled copy catches up under the floors its first page answered');
       const filters = sample ? this.samplingOf(defs, sample).filters : undefined;
-      const sqlOf = new Map(defs.map((d) => [d.name, d.sql]));
+      const sqlOf = new Map(logs.map((d) => [d.name, d.sql]));
       return this.revision.untracked(() => {
         let cut = this.cutOf(copyId);
         const log = () => (cut ? cutLogOf(copyId) : copyId);
@@ -14626,13 +14648,13 @@ function scopeClass(
           }
         }
         if (!cut && !follow && seq >= CAPTURE_CUT_BATCH) {
-          this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
+          this.revision.transactionSync(() => this.cutCapture(copyId, logs, filters));
           cut = this.cutOf(copyId);
         }
         /** Where a table's logged rows are read: the table, or what the cut kept of it (already filtered). */
         const readFrom = (name: string): { from: string; where: string; bindings: unknown[] } =>
           cut
-            ? { from: quoteIdent(cutRowsTable(copyId, defs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
+            ? { from: quoteIdent(cutRowsTable(copyId, logs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
             : { from: quoteIdent(name), ...sampledRowFilter(name, filters) };
         const logged = this.sql
           .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, log(), CAPTURE_BATCH_ROWS)
@@ -14644,9 +14666,46 @@ function scopeClass(
           byTable.set(tbl, rids);
         }
         const tables: ScopeDumpChange[] = [];
+        const text: NonNullable<ScopeDumpChanges['attachmentText']> = { rows: [], deleted: [] };
         let bytes = 0;
+        const markServed = (name: string, served: number[]): void => {
+          for (let i = 0; i < served.length; i += CAPTURE_IN_CHUNK) {
+            const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
+            this.sql.exec(
+              `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
+              seq, log(), name, ...chunk,
+            );
+          }
+        };
         for (const [name, rids] of byTable) {
           if (bytes >= maxBytes) break;
+          if (name === ATTACHMENT_TEXT_TABLE) {
+            // Served apart from the rows. A capture that does not follow (a carry, the frozen load) copies the text
+            // after its final batch if at all, so its logged text rows are only marked served here.
+            if (!follow) {
+              markServed(name, rids);
+              continue;
+            }
+            const served: number[] = [];
+            for (let i = 0; i < rids.length && bytes < maxBytes; i += CAPTURE_IN_CHUNK) {
+              const chunk = rids.slice(i, i + CAPTURE_IN_CHUNK);
+              const found = new Map(readAttachmentTextRows(doSpineSql(this.sql), chunk).map((r) => [r.rid!, r]));
+              for (const rid of chunk) {
+                if (bytes >= maxBytes) break;
+                const row = found.get(rid);
+                if (row) {
+                  text.rows.push({ ...row, rid });
+                  bytes += 64 + (row.body?.length ?? 0) + (row.detail?.length ?? 0);
+                } else {
+                  text.deleted.push(rid);
+                  bytes += 24;
+                }
+                served.push(rid);
+              }
+            }
+            markServed(name, served);
+            continue;
+          }
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
           const { from, where, bindings } = readFrom(name);
@@ -14687,13 +14746,7 @@ function scopeClass(
             }
             tables.push(change);
           }
-          for (let i = 0; i < served.length; i += CAPTURE_IN_CHUNK) {
-            const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
-            this.sql.exec(
-              `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
-              seq, log(), name, ...chunk,
-            );
-          }
+          markServed(name, served);
         }
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
@@ -14703,6 +14756,7 @@ function scopeClass(
           final,
           revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY),
           ...(follow ? { followed: true as const, sequences: this.dumpSequences(defs) } : {}),
+          ...(follow && (text.rows.length > 0 || text.deleted.length > 0) ? { attachmentText: text } : {}),
         };
       });
     }
@@ -14799,7 +14853,9 @@ function scopeClass(
         (this.sql.exec(`SELECT DISTINCT tbl FROM _substrat_capture_changes WHERE copy_id = ?`, copyId).toArray() as { tbl: string }[]).map((r) => r.tbl),
       );
       for (const [n, { name, sql }] of defs.entries()) {
-        if (!logged.has(name)) continue;
+        // Not the attachment text: only a capture that does not follow is cut, and it serves no text, so nothing would
+        // read a body kept here.
+        if (!logged.has(name) || name === ATTACHMENT_TEXT_TABLE) continue;
         const { columns, byRowid } = this.tableShape(name, sql);
         const { where, bindings } = sampledRowFilter(name, filters);
         const cells = columns.map((_, i) => `c${i}`).join(', ');
@@ -15361,6 +15417,12 @@ function scopeClass(
              AND name NOT GLOB '${STAGE_GLOB}'`,
         )
         .toArray() as unknown as { name: string }[];
+      // A capture's triggers go with its log, on a table the drops leave as well: the attachment text, which a
+      // capture logs and which is left alone below, would otherwise log its next write into a table gone.
+      const logTriggers = this.sql
+        .exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '${CAPTURE_GLOB}'`)
+        .toArray() as unknown as { name: string }[];
+      for (const { name } of logTriggers) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
       // Search index tables are left alone here and rebuilt below (#827): dropping a
       // shadow table directly is an error, and `sqlite_master` order would reach one
       // before its virtual table.
@@ -15984,9 +16046,14 @@ function scopeClass(
       stageId: string,
       round: LoadedRound,
       tables: ScopeDumpChange[],
-      opts: { transitionFence?: number; sequences?: { name: string; seq: number }[] } = {},
+      opts: {
+        transitionFence?: number;
+        sequences?: { name: string; seq: number }[];
+        /** The round's attachment text changes (`ScopeDumpChanges.attachmentText`), for a move that follows the text. */
+        attachmentText?: ScopeDumpChanges['attachmentText'];
+      } = {},
     ): Promise<DoReply<{ applied: boolean }>> {
-      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences));
+      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences, opts.attachmentText));
     }
 
     private async applyRound(
@@ -15995,6 +16062,7 @@ function scopeClass(
       tables: ScopeDumpChange[],
       transitionFence?: number,
       sequences?: { name: string; seq: number }[],
+      attachmentText?: ScopeDumpChanges['attachmentText'],
     ): Promise<{ applied: boolean }> {
       if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
@@ -16086,6 +16154,24 @@ function scopeClass(
           }
           // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
           this.setDumpSequences(sequences, (name) => defs.has(name));
+          // The round's attachment text, after its rows (a text row is taken only while its attachment is here), each
+          // row under its rowid, and a rowid the source no longer holds deleted.
+          if (attachmentText) {
+            const spine = doSpineSql(this.sql);
+            // Every row is taken, or the round is refused whole. One batch reads the capture's log in one synchronous
+            // turn, ordered by table, and `_substrat_attachments` sorts before the text table; a batch that stops inside
+            // a table ends there. The source drops an attachment's text in the same transaction as the attachment, so a
+            // text row read live has its attachment logged ahead of it and applied above: one missing here, the copy lost.
+            // (A load's own text pages skip such a row, rightly: an attachment newer than the load comes by the rounds.)
+            const taken = takeAttachmentTextPage(spine, attachmentText.rows, false, { keepRids: true });
+            if (taken < attachmentText.rows.length) {
+              throw substratError('precondition_failed', `${ROUND_TEXT_LOST} (${attachmentText.rows.length - taken} of ${attachmentText.rows.length}); nothing was applied`);
+            }
+            for (let i = 0; i < attachmentText.deleted.length; i += CAPTURE_IN_CHUNK) {
+              const chunk = attachmentText.deleted.slice(i, i + CAPTURE_IN_CHUNK);
+              this.sql.exec(`DELETE FROM ${ATTACHMENT_TEXT_TABLE} WHERE rid IN (${chunk.map(() => '?').join(', ')})`, ...chunk);
+            }
+          }
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
@@ -16150,7 +16236,7 @@ function scopeClass(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; roundsRefused?: string }> {
+    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; takesText?: true; roundsRefused?: string }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
@@ -16165,6 +16251,8 @@ function scopeClass(
       return {
         ...out,
         ...(state.phase !== 'rows' ? { rowsIn: true as const } : {}),
+        // It takes the scope's attachment text before its last step (`takeLoadedAttachmentText`), and in its rounds.
+        ...(state.keepRowids === true ? { takesText: true as const } : {}),
         ...(state.roundsRefused !== undefined ? { roundsRefused: state.roundsRefused } : {}),
       };
     }
@@ -16733,7 +16821,7 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(opts: { counts?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { counts?: boolean; textCensus?: boolean; objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
         // `counts: false` (a move's window, S4): the facts alone, no table counted; the counts were compared before.
@@ -16756,7 +16844,9 @@ function scopeClass(
           peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
-          attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          // `textCensus: false` (a move's window that followed the text): none, since it walks every body's pages and was
+          // compared with the counts.
+          ...(opts.textCensus === false ? {} : { attachmentText: attachmentTextCensus(doSpineSql(this.sql)) }),
           // Track B: whether a move can follow this store round by round, by the rule its load applies when it opens.
           ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
           ...(opts.objects ? this.objectsALoadDrops(defs) : {}),
@@ -16825,7 +16915,37 @@ function scopeClass(
         if (this.carriedAwayCopy) throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
         const maxBytes = opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES;
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw substratError('validation_failed', 'a text page holds at least one byte');
-        return readAttachmentTextPage(doSpineSql(this.sql), after, maxBytes);
+        // `followed`: this store's captures log its text, so a move that follows it takes the text before its hold.
+        return { ...readAttachmentTextPage(doSpineSql(this.sql), after, maxBytes), followed: true as const };
+      });
+    }
+
+    /**
+     * Track B, a move that follows its source (scope-facets.md §6): take one page of the scope's attachment text into
+     * the load `stageId`, once its rows are all in and before its last step, each row under the rowid the source holds
+     * it by, so the rounds that follow find it by the rowid their capture logged. `first` replaces every text row held
+     * here. Fenced on the stage and on the transition token.
+     */
+    takeLoadedAttachmentText(
+      stageId: string,
+      rows: readonly AttachmentTextCarryRow[],
+      { first, transitionFence }: { first: boolean; transitionFence?: number },
+    ): Promise<DoReply<{ taken: number }>> {
+      return replyOf(() => {
+        const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+        if (state?.stageId !== stageId || this.stageHead()?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
+        if (state.keepRowids !== true || state.phase === 'rows') {
+          throw substratError('precondition_failed', 'this load takes the scope\'s attachment text only once its rows are all in under their rowids');
+        }
+        this.revisionSuspended = true;
+        try {
+          return this.revision.transactionSync(() => {
+            if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+            return { taken: takeAttachmentTextPage(doSpineSql(this.sql), rows, first, { keepRids: true }) };
+          });
+        } finally {
+          this.revisionSuspended = false;
+        }
       });
     }
 
