@@ -86,6 +86,7 @@ import {
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
+  dumpObjectsPlan,
   isRuntimeTable,
   type DumpObjectRow,
   replayDumpObjects,
@@ -538,6 +539,8 @@ import {
   facetMoveTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
+  type FacetMoveDroppedObject,
+  UNKNOWN_DROPPED_OBJECT,
   type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
@@ -15935,7 +15938,7 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { objects?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
         const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
@@ -15960,8 +15963,28 @@ function scopeClass(
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
           attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          ...(opts.objects ? this.objectsALoadDrops(defs) : {}),
         };
       });
+    }
+
+    /**
+     * The module's own indexes and triggers a load of this store's dump would leave out (#2836, `dumpObjectsPlan`:
+     * a load keeps a trigger only when it is a guard), each with its table. A move or a rollback refuses a store
+     * that has any before it copies, since the copy would serve without them. A schema the load would refuse whole
+     * is said too (`objectsRefused`, the plan's own words), so the move refuses it before it copies as well.
+     */
+    private objectsALoadDrops(defs: { name: string; sql: string }[]): { dropsObjects: FacetMoveDroppedObject[]; objectsRefused?: string } {
+      const objects = this.dumpObjects();
+      const tables = defs.map(({ name, sql }) => ({ name, ddl: sql, ...objects(name) }));
+      let skipped: readonly string[];
+      try {
+        skipped = dumpObjectsPlan(tables).skipped;
+      } catch (err) {
+        return { dropsObjects: [], objectsRefused: err instanceof Error ? err.message : String(err) };
+      }
+      const named = new Map(tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, { type: o.type, name: o.name, table: t.name }] as const)));
+      return { dropsObjects: skipped.map((name) => named.get(name) ?? { type: UNKNOWN_DROPPED_OBJECT, name, table: '' }) };
     }
 
     /**
@@ -19309,9 +19332,13 @@ function scopeClass(
     }
   };
   // #3316: each RPC entry counts the rows it runs under its origin (`scope-work.ts`). `invoke` is
-  // the vertical's own operation when a person or a connection calls it, and one of its declared
-  // schedules when the platform's sweeper does (`systemModuleId`, its eighth argument) — a purge
-  // schedule apart, since a binned row's purge is the platform's retention, not the vertical's work.
+  // the vertical's own operation when a person or a connection calls it. Through a system door
+  // (`systemModuleId`, its eighth argument) it is one of the vertical's declared schedules only when
+  // the operation is a schedule that module declares (`schedule`); a purge schedule apart, since a
+  // binned row's purge is the platform's retention, not the vertical's work. Any other system-door
+  // call is `system`: the app's own host code or sweep acting as a module, a job pass, a contract
+  // offer's answer. It carries no trigger and is never a fixed cadence's cost, since no declared
+  // schedule ran it.
   // K-69 (#3540): a scheduled origin's point says whether the sweeper's cadence or the scope's own
   // due alarm ran it (`scopeWorkTrigger`), so a fixed cadence is counted in the cost per tenant.
   meterScopeWorkEntries(
@@ -19320,8 +19347,13 @@ function scopeClass(
     {
       invoke: (self, args) => {
         if (typeof args[7] !== 'string') return 'operation';
-        const purges = (self as { purgeSchedules?: ReadonlyMap<string, unknown> }).purgeSchedules;
-        return purges?.has(String(args[0])) ? 'purge' : 'schedule';
+        const declared = self as {
+          purgeSchedules?: ReadonlyMap<string, unknown>;
+          cadenceSchedules?: ReadonlyMap<string, { readonly moduleId: string }>;
+        };
+        const operation = String(args[0]);
+        if (declared.purgeSchedules?.has(operation)) return 'purge';
+        return declared.cadenceSchedules?.get(operation)?.moduleId === args[7] ? 'schedule' : 'system';
       },
     },
     (self) => (self as unknown as { scopeWorkTrigger(): ScopeWorkTrigger | null }).scopeWorkTrigger(),

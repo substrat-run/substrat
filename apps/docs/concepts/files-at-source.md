@@ -456,6 +456,24 @@ other refusal, and a completion that stays short after it has read the status an
 the file `failed` and resumable, so no progress is lost to a session that would have expired on its own. A session it aborts keeps its place until that abort settles (10 s at most, `abortTimeoutMs`), since the platform counts the session until then. A file larger than the queue's byte cap is refused at once as `too-large`, and the rest go on. A subscriber that throws does not stop the queue. A clean-up after a cancel is bounded in the same way (`abortTimeoutMs` on an upload). A file's own `signal` cancels it while it
 waits in the queue.
 
+### Connections the app makes in each space
+
+An app that connects the storage from inside itself, one connection per space, says so on the connector:
+`connect: 'app-scope'` in its definition. The dashboard's Integrations tab then lists the connections of
+the app's spaces instead of offering a Connect of its own: each with the space's name, the folder's mode,
+and whether it can be used (usable, must be connected again to upload, or not usable when the connection
+no longer answers). An archived space is counted, not named, and a preview is not a space of the app. The
+mode, the state, the account, the folder and the archived count show only to someone who may manage
+integrations; anyone else who may open the app sees the active spaces' names alone, up to 50, with any past
+those given as a number. The list is read only:
+a space's connection is managed inside the app.
+
+The field is for display and changes nothing else. Without it, the tab still lists a connection that one of
+the app's other spaces owns, under the provider's card, which keeps its Connect for a connection the app
+may still need of the team or of its first space. Only the field replaces the card's Connect. A manifest
+carrying the field needs a control plane that knows it, so the platform is updated before a CLI that
+sends it.
+
 ## Before the switch goes on
 
 The platform turns reads at the source on for everyone at once. Before it does, these must hold:

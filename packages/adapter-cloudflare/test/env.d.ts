@@ -118,6 +118,7 @@ declare namespace Cloudflare {
     METERED_SCOPE: DurableObjectNamespace;
     UNMETERED_SCOPE: DurableObjectNamespace;
     METER_PROBE: DurableObjectNamespace;
+    METERED_BROKER: DurableObjectNamespace;
     UNBOUND_PROBE: DurableObjectNamespace;
     METERED_REGISTRY: DurableObjectNamespace;
     METERED_CP: DurableObjectNamespace;
