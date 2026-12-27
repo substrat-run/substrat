@@ -5,16 +5,13 @@ import type { Env } from './worker.js';
 /**
  * The router's half of a connector script's signed door (docs/rfc/connector-scripts.md §3.5, D-73).
  *
- * Behind `CONNECTOR_SCRIPT_WIRE`, set in no environment and effective only beside `WIRE_SIGN` and a usable
- * `WIRE_ROUTER_KEY`, the router signs a call to a `substrat-connector-*` script with its K-58 key, for the
+ * Behind `CONNECTOR_SCRIPT_WIRE`, effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`, the router signs a call to a `substrat-connector-*` script with its K-58 key, for the
  * roles the door covers ({@link CONNECTOR_SCRIPT_SIGNED_ROLES}) and no other. The envelope is a router
  * `call`: its audience is the script, its tenant and scope the empty pair (a probe is connection-level and
  * the script is dispatched with the reserved empty scope; the tenant is in the signed body), its actor the
  * platform, and its body the exact bytes sent.
  *
- * Unlike `routerCall`, which refuses a call it cannot sign, a script call that cannot be signed is sent
- * unsigned: the script holds no legacy credential to withhold, and a `signed-only` script refuses the
- * unsigned call itself. Off, nothing here runs and the call is today's, byte for byte.
+ * A call the router does not sign goes as it does today. Off, nothing here runs.
  */
 
 export type ConnectorScriptSigning =

@@ -11,8 +11,8 @@
 // control plane's workerd suite reads this file and fails if a binding appears.
 //
 // The signed door (docs/rfc/connector-scripts.md §3.5, src/wire-door.ts) reads two PUBLIC values
-// here, none of them committed yet, which is why the script is `legacy-only` everywhere. When an
-// environment gets them, a reviewed PR commits, per environment:
+// here; without them the script is `legacy-only`. They are committed by a reviewed PR, per
+// environment:
 //
 //   "env": { "<name>": {
 //     "name": "substrat-connector-bolagsverket",

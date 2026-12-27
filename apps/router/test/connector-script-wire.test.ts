@@ -7,7 +7,7 @@ import { handleConnectorScriptCall, type Env } from '../src/worker.js';
 /**
  * A connector script's signed door, the router's half (docs/rfc/connector-scripts.md §3.5): behind
  * `CONNECTOR_SCRIPT_WIRE`, beside `WIRE_SIGN` and a usable key, a covered role's call carries the router's
- * K-58 envelope over the exact bytes sent; anything else goes as before, unsigned; one line per call names
+ * K-58 envelope over the exact bytes sent; a call the router does not sign goes as it does today; one line per call names
  * the state the script answered.
  */
 
@@ -102,7 +102,7 @@ describe("a connector script's signed door: the router (§3.5)", () => {
     ['WIRE_SIGN off', { wire: true, sign: false, key: 'good' }, target(null), candidate, 'unset'],
     ['an unusable key', { wire: true, sign: true, key: 'bad' }, target(null), candidate, 'key'],
     ['a role the door does not cover', { wire: true, sign: true, key: 'good' }, target(TENANT), lookup, 'uncovered'],
-  ] as const)('sends the call unsigned, as before, with %s', async (_, flags, t, r, reason) => {
+  ] as const)('sends the call as it does today, with %s', async (_, flags, t, r, reason) => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const env: Partial<Env> = {
       ...(flags.wire ? { CONNECTOR_SCRIPT_WIRE: 'on' } : {}),

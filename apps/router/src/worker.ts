@@ -249,8 +249,8 @@ export interface Env {
    * A connector script's signed door (docs/rfc/connector-scripts.md §3.5, `connector-script-wire.ts`):
    * `on` signs a call to a `substrat-connector-*` script with this router's K-58 key, for the roles the
    * door covers (contracts' `CONNECTOR_SCRIPT_SIGNED_ROLES`), and writes one `connector-script-wire` line
-   * per script call. Effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`; a call it cannot
-   * sign is sent unsigned. Anything else is off, and a script call is sent as before. Set in no environment.
+   * per script call. Effective only beside `WIRE_SIGN` and a usable `WIRE_ROUTER_KEY`. A call the router does
+   * not sign goes as it does today. Anything else is off.
    */
   CONNECTOR_SCRIPT_WIRE?: string;
   /**
@@ -1893,7 +1893,7 @@ export async function handleConnectorCall(
  * worker meters the connector under its own name; the empty scope gives it no identity at the
  * relay, a peer or a store. Nothing is sent but the call: no platform secret, because the script holds
  * nothing a caller could reach through it. Every value it uses arrives in the request, which only the
- * control plane makes. Behind `CONNECTOR_SCRIPT_WIRE` (set in no environment), a role the signed door
+ * control plane makes. Behind `CONNECTOR_SCRIPT_WIRE`, a role the signed door
  * covers also carries this router's K-58 envelope over the exact bytes sent (§3.5, `connector-script-wire.ts`).
  *
  * Connection-level roles, and one scoped role: a `dispatch` the platform opened everything for

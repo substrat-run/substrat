@@ -7,8 +7,8 @@
  * needs arrives in the call, and nothing outlives the call.
  *
  * The signed door (§3.5, `wire-door.ts`) stands in front of every call. With no router key list in the
- * script's configuration, which is the case in every environment today, it lets everything through as
- * before; every answer says the script's wire state in its `x-substrat-wire-state` header.
+ * script's configuration it lets everything through as before; every answer says the script's wire state
+ * in its `x-substrat-wire-state` header.
  */
 import { globalFetch } from '@substrat-run/kernel';
 import { serveBolagsverketCall } from './remote.js';
