@@ -25,6 +25,14 @@
       "types": "./dist/assistant-model.d.ts",
       "default": "./dist/assistant-model.js"
     },
+    "./app-shell": {
+      "types": "./dist/app-shell.d.ts",
+      "default": "./dist/app-shell.js"
+    },
+    "./app-shell-model": {
+      "types": "./dist/app-shell-model.d.ts",
+      "default": "./dist/app-shell-model.js"
+    },
     "./avatar": {
       "types": "./dist/avatar.d.ts",
       "default": "./dist/avatar.js"
