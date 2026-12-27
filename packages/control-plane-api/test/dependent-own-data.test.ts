@@ -8,26 +8,53 @@ import { erasureMod } from '@substrat-run/contract-tests';
 import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
+  erasureRemainderNotes,
   PEOPLE_TTL_SECONDS,
   principalId,
   platformActorId,
   scopeId,
+  shredStatusNoteOf,
   tenantId,
+  type ErasureRemainder,
   type ScopeId,
   type SubjectShredReceipt,
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ownDataSeenAt } from '../src/dependent-people.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
+  it("is never 'not-found' where the app's erasure removed store records, intents or job runs under the id", () => {
+    const door = { vertical: 'board', scopeId: scopeId.parse(ulid()), via: 'notes', outcome: 'erased' as const, logins: 0, seats: 0, attempts: 1 };
+    const none = { eventsRedacted: 0, keyDestroyed: true, verticalRows: [], hookRows: [] };
+    expect(ownDataSeenAt(door, ownDataOfReceipt(none)).outcome).toBe('not-found');
+    for (const found of [{ storeErasures: [{ binding: 'GRAPH', erased: 1 }] }, { intentsRedacted: 1 }, { jobRunsRedacted: 2 }]) {
+      expect(ownDataSeenAt(door, ownDataOfReceipt({ ...none, ...found })).outcome, JSON.stringify(found)).not.toBe('not-found');
+    }
+  });
+
   it("is 'erased' only where the version declares an erasure, and 'nothing-declared' where it declares none", () => {
     const counts = { eventsRedacted: 2, keyDestroyed: true };
-    expect(ownDataOfReceipt({ ...counts, verticalRows: [], hookRows: [] })).toEqual({ outcome: 'nothing-declared', ...counts });
+    const note = expect.any(String);
+    expect(ownDataOfReceipt({ ...counts, verticalRows: [], hookRows: [] })).toEqual({ outcome: 'nothing-declared', ...counts, note });
     // A declaring entity that held nothing of theirs is still a declaration that was looked at.
     expect(ownDataOfReceipt({ ...counts, verticalRows: [{ module: 'm', entityType: 'note', mode: 'blank', rows: 0 }], hookRows: [] }))
-      .toEqual({ outcome: 'erased', ...counts, rowsErased: 0 });
+      .toEqual({ outcome: 'erased', ...counts, rowsErased: 0, note });
     expect(ownDataOfReceipt({ ...counts, verticalRows: [{ module: 'm', entityType: 'note', mode: 'delete', rows: 2 }], hookRows: [{ module: 'm', rows: 1 }] }))
-      .toEqual({ outcome: 'erased', ...counts, rowsErased: 3 });
+      .toEqual({ outcome: 'erased', ...counts, rowsErased: 3, note });
+  });
+
+  // A line that reads done says what the app's scope kept, in the words the master's status uses beside `done`.
+  it('carries the note of its own receipt: pointed at remainingNotes when it has them, and saying the file events were not counted when it has no remainder', () => {
+    const base = { eventsRedacted: 1, keyDestroyed: true, verticalRows: [{ module: 'm', entityType: 'note', mode: 'blank' as const, rows: 1 }], hookRows: [] };
+    const remaining: ErasureRemainder = { attachmentsOnReached: [], notCounted: [], uploaded: { total: 0, outsideReached: 0 }, keptText: [], attachmentEvents: 0 };
+    const counted = ownDataOfReceipt({ ...base, remaining, remainingNotes: erasureRemainderNotes(remaining) });
+    expect(counted).toEqual({ outcome: 'erased', eventsRedacted: 1, rowsErased: 1, keyDestroyed: true, note: shredStatusNoteOf({ remaining, remainingNotes: erasureRemainderNotes(remaining) }, 'dependent') });
+    // The receipt the line's reader holds is the master's: the line points at the app's own status, never at that receipt.
+    expect(counted.outcome === 'erased' && counted.note).toMatch(/Some records are kept.*: see remainingNotes on this app's own erasure status, the same status read at its scope/);
+    expect(counted.outcome === 'erased' && counted.note).not.toContain("the receipt's remainingNotes");
+    const uncounted = ownDataOfReceipt({ ...base, verticalRows: [], hookRows: [] });
+    expect(uncounted.outcome === 'nothing-declared' && uncounted.note).toMatch(/Some records are kept, .*\. The file events the erasure keeps were not counted: /);
   });
 });
 
@@ -57,6 +84,10 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const doorDown = new Set<string>();
   /** Answer as an app whose version runs no people door. */
   const noDoor = new Set<string>();
+  /** Its door knows the person only on the first ask: a repeat finds them gone, as a real door does. */
+  const onceOnly = new Set<string>();
+  /** Its door holds no one under the id: 200 with zero counts. */
+  const knowsNone = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   /** Every door ask, answered or not. */
@@ -70,6 +101,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
       if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
+      if (knowsNone.has(input.scopeId)) return { logins: 0, seats: 0 };
+      if (onceOnly.has(input.scopeId) && asksFor.filter((a) => a === `${input.scopeId}:${input.principal}`).length > 1) return { logins: 0, seats: 0 };
       return { logins: 1, seats: 1 };
     },
     redactSubject: async (s: string) => {
@@ -93,6 +126,36 @@ describe("an erasure at the master erases each dependent's own data, after its d
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     await host.admin.bindScopeVersion(staff, t, s, id);
     return s;
+  };
+  /** A tenant of a scenario's own, so its scopes and forks change nothing the other scenarios see. */
+  const tenantOfItsOwn = async (name: string) => {
+    const tn = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tn, slug: `${name}-${tn.toLowerCase()}`, name });
+    await host.admin.grantEntitlement(staff, tn, 'erasure');
+    const at = async (vertical: string, people?: { master: string }, forkedFrom?: ScopeId): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tn, scopeId: s, vertical, ...(forkedFrom ? { forkedFrom, forkedAt: new Date().toISOString() } : {}) });
+      await host.admin.activateScope(staff, tn, s);
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g',
+        deploymentRef: `${vertical}-${id.toLowerCase()}`,
+        manifestJson: JSON.stringify({ version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', digests: { manifest: 'm', permission: 'p', migration: 'g' }, ...(people ? { calls: [people.master], people } : {}) }),
+      });
+      await host.admin.admitVersion(staff, id).catch(() => undefined);
+      await host.admin.bindScopeVersion(staff, tn, s, id);
+      return s;
+    };
+    const post = async (scope: ScopeId, subject: string) => {
+      const res = await app.request(`/tenants/${tn}/scopes/${scope}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as SubjectShredReceipt;
+    };
+    const read = async (scope: ScopeId, subject: string) =>
+      (await (await app.request(`/tenants/${tn}/scopes/${scope}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    const owed = async (subject: string) =>
+      (await host.admin.owedErasures!(staff, tn)).erasures.filter((o) => o.subjectId === subject).map((o) => o.scopeId);
+    return { tn, at, post, read, owed };
   };
   const shred = async (subject: string): Promise<SubjectShredReceipt> => {
     const res = await app.request(`/tenants/${t}/scopes/${master}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
@@ -173,6 +236,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const done = await status(subject);
     expect(done).toMatchObject({ state: 'done' });
     expect(done.state === 'done' && done.receipt.dependents.find((d) => d.scopeId === distant)).toMatchObject({ ownData: { outcome: 'erased' } });
+    // The dependent's line says what its scope kept, as the master's status does beside `done`.
+    const distantLine = done.state === 'done' ? done.receipt.dependents.find((d) => d.scopeId === distant)?.ownData : undefined;
+    expect(distantLine).toMatchObject({ note: expect.stringMatching(/^Done means that .* in this scope\. Some records are kept/) });
+    // The receipt held here is the master's: the line never points at its remainingNotes, which are about the master's scope.
+    expect(distantLine?.outcome === 'erased' && distantLine.note).not.toContain("the receipt's remainingNotes");
+    // The app's own status, the same read at its scope by the same caller, is where its own notes are.
+    const own = (await (await app.request(`/tenants/${t}/scopes/${distant}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(own).toMatchObject({ state: 'done', receipt: { subjectId: subject } });
   });
 
   it("leaves a dependent's own data owed while its door has not answered, and the pass asks the door first", async () => {
@@ -382,5 +453,272 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(asksFor.filter((a) => a === `${declaring}:${subject}`)).toHaveLength(1);
     expect(await owedAt(subject)).toEqual([]);
     expect((await status(subject)).receipt?.dependents?.find((d) => d.scopeId === further)).toMatchObject({ via: 'notes' });
+  });
+
+  it("reaches a dependent app's forks as a direct erasure does: each is held, tried, and keeps the status from done while it is owed", async () => {
+    const { at, post, read, owed } = await tenantOfItsOwn('dependent-fork');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    // A copy of the dependent whose version now takes its people from nowhere: no walk of the chain finds it.
+    const fork = await at('notes', undefined, dep);
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    refusing.add(fork);
+    try {
+      const receipt = await post(m, subject);
+      expect(receipt.dependents?.find((d) => d.scopeId === dep)).toMatchObject({ outcome: 'erased', ownData: { outcome: 'erased' } });
+      expect(await owed(subject)).toEqual([fork]);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [fork] } });
+      // The dependent's own status names it as one of its forks.
+      expect(await read(dep, subject)).toMatchObject({ state: 'done-here', stillOwed: { forks: [fork] } });
+    } finally {
+      refusing.delete(fork);
+    }
+    await pass(subject);
+    expect(calls).toContain(`redact:${fork}`);
+    expect(await owed(subject)).toEqual([]);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("keeps the status from done while a dependent's own data is owed, though the records of its door are gone", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('owed-without-door-rows');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    refusing.add(dep);
+    try {
+      await post(m, subject);
+    } finally {
+      refusing.delete(dep);
+    }
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [dep] } });
+    // The door's records go, as a directory restore from before them, or a run of later erasures, leaves them out of reach.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'eraseAtDependents' AND tenant_id = ?").run(tn);
+    } finally {
+      db.close();
+    }
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [dep] } });
+  });
+
+  it('answers the same status to a repeated erasure: a line confirmed once stays confirmed', async () => {
+    const { at, post, read } = await tenantOfItsOwn('repeat');
+    const m = await at('todo');
+    const mid = await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    onceOnly.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      const first = await read(m, subject);
+      expect(first).toMatchObject({ state: 'done' });
+      await post(m, subject);
+      const second = await read(m, subject);
+      expect(second.state).toBe(first.state);
+      expect(second.state === 'done' && second.receipt.dependents.find((d) => d.scopeId === end)?.ownData?.outcome).not.toBe('not-found');
+      void mid;
+    } finally {
+      onceOnly.delete(end);
+    }
+  });
+
+  /** `count` admin rows for other people, newer than anything before, in one batch: as a busy tenant's later erasures leave them. */
+  const plantOthers = (count: number, row: { action: string; tenant: string; scope?: ScopeId }) => {
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at)
+         SELECT ? || printf('%012d', i), ?, ?, ?, ?, json_object('subjectId', 'other-' || i, 'dependents', json_array()), ? FROM n`,
+      ).run(count, `${ulid().slice(0, 10)}ZZZZ`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
+    } finally {
+      db.close();
+    }
+  };
+  /** The same API over the same host, reading the admin log back two rows a page, two pages at most. */
+  const shortReader = () => createControlPlaneApi({
+    host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: {}, resolveVerticalRef: async () => deployment, erasureStatusLog: { page: 2, pages: 2 },
+  });
+
+  it("keeps a not-found line in view however many rows of other people's erasures come after it, or says the record was not read far enough", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('busy-tenant');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    knowsNone.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      plantOthers(201, { action: 'eraseAtDependents', tenant: tn });
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining('the apps that take their people from here') } });
+      // The defaults: 25 pages of 200 rows, then the same answer.
+      plantOthers(5000, { action: 'eraseAtDependents', tenant: tn });
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining('read back 5000 rows') } });
+    } finally {
+      knowsNone.delete(end);
+    }
+  });
+
+  it("keeps a dependent's own receipt in view however many erasures of other people its scope has had since, or says it was not read far enough", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('busy-dependent');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    knowsNone.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      plantOthers(201, { action: 'shredSubject', tenant: tn, scope: end });
+      expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [end] } });
+      const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining(`the erasure rows of scope ${end}`) } });
+    } finally {
+      knowsNone.delete(end);
+    }
+  });
+
+  /** One admin row, written now unless `at` is given. */
+  const plantRow = (row: { action: string; tenant: string; scope?: ScopeId; after: unknown; at?: string }) => {
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare('INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(ulid(), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), row.at ?? new Date().toISOString());
+    } finally {
+      db.close();
+    }
+  };
+
+  it("keeps a not-found line unconfirmed when the erasure that asked its door stayed owed and landed two tries later", async () => {
+    const { tn, at, read, owed } = await tenantOfItsOwn('three-tries');
+    const m = await at('todo');
+    const mid = await at('notes', { master: 'todo' });
+    // Further down the chain, where a door that finds no one leaves the line `not-found`.
+    const dep = await at('board', { master: 'notes' });
+    const subject = dataSubjectId.parse(ulid());
+    const receipts = async () => (await host.admin.auditLog(staff, { tenantId: tn, scopeId: m, action: 'shredSubject' }))
+      .filter((r) => (r.after as { subjectId?: string } | null)?.subjectId === subject).length;
+    // The fork search after each of the master's first two receipts fails: its own-data row at the dependent has settled
+    // by then, and the master's is still held, which tells it from the dependent's own searches.
+    const real = host.admin.listScopes.bind(host.admin);
+    let failed = 0;
+    let lastFailedAt = 0;
+    host.admin.listScopes = async (actor, filter) => {
+      if (filter?.tenantId === tn && filter.limit !== undefined && failed < 2) {
+        const n = await receipts();
+        const held = await owed(subject);
+        if (n > lastFailedAt && held.includes(m) && !held.includes(dep) && !held.includes(mid)) {
+          failed += 1;
+          lastFailedAt = n;
+          throw new ControlPlaneError(503, 'the directory did not answer');
+        }
+      }
+      return real(actor, filter);
+    };
+    knowsNone.add(dep);
+    try {
+      const res = await app.request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+      expect(res.status).toBe(202);
+      await pass(subject);
+      await pass(subject);
+    } finally {
+      host.admin.listScopes = real;
+      knowsNone.delete(dep);
+    }
+    // Three receipts, the door asked once, on the first try.
+    expect(failed).toBe(2);
+    expect(await receipts()).toBe(3);
+    expect(await owed(subject)).toEqual([]);
+    expect(await read(m, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [dep] } });
+  });
+
+  it("counts another master's line for a dependent until a newer one confirms the person there", async () => {
+    const { at, post, read } = await tenantOfItsOwn('two-masters');
+    const m = await at('todo');
+    const other = await at('todo');
+    await at('notes', { master: 'todo' });
+    const dep = await at('board', { master: 'notes' });
+    const subject = dataSubjectId.parse(ulid());
+    // The other master's erasure reaches the dependent first, and nothing is found there.
+    knowsNone.add(dep);
+    try {
+      await post(other, subject);
+    } finally {
+      knowsNone.delete(dep);
+    }
+    expect(await read(other, subject)).toMatchObject({ state: 'done-here', stillOwed: { unconfirmed: [dep] } });
+    // This master's erasure reaches it again, and the door finds the person: the newest line is what both statuses read.
+    await post(m, subject);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+    expect(await read(other, subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("does not answer done for an erasure a later settle with the scope gone follows, however many such rows of other people come after it", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('gone-behind-others');
+    const m = await at('todo');
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    expect(await read(m, subject)).toMatchObject({ state: 'done' });
+    plantRow({ action: 'subjectShredOwed', tenant: tn, scope: m, after: { subjectId: subject, outcome: 'refused', attempts: 2, reason: 'scope gone' } });
+    plantOthers(201, { action: 'subjectShredOwed', tenant: tn, scope: m });
+    expect((await read(m, subject)).state).not.toMatch(/^done/);
+    const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining("this scope's erasure rows back to its receipt") } });
+  });
+
+  it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('no-own-receipt');
+    const m = await at('todo');
+    // Apps that take no people from the master, so its own erasure never reaches them: their lines are planted, as an
+    // erasure from before dependents' own data was leaves them.
+    const silent = await at('manyfold');
+    const direct = await at('tock');
+    const gone = scopeId.parse(ulid());
+    const line = (vertical: string, s: ScopeId) => ({ vertical, scopeId: s, outcome: 'erased', logins: 1, seats: 1, attempts: 1 });
+    const later = new Date(Date.now() + 1000).toISOString();
+
+    const subject = dataSubjectId.parse(ulid());
+    // Erased at `direct` itself first: its receipt is older than the door line below, so it is no evidence for it.
+    await post(direct, subject);
+    await post(m, subject);
+    plantRow({ action: 'eraseAtDependents', tenant: tn, after: { subjectId: subject, dependents: [line('manyfold', silent), line('tock', direct), line('board', gone)] }, at: later });
+    const status = await read(m, subject);
+    expect(status).toMatchObject({ state: 'done-here' });
+    expect(status.state === 'done-here' && [...(status.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
+    // The master's receipt lost, its key a tombstone: the same lines, first-level apps among them, are unconfirmed.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ? AND json_extract(after, '$.subjectId') = ?").run(m, subject);
+    } finally {
+      db.close();
+    }
+    const lost = await read(m, subject);
+    expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
+
+    // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
+    const twin = dataSubjectId.parse(ulid());
+    await post(m, twin);
+    plantRow({ action: 'eraseAtDependents', tenant: tn, after: { subjectId: twin, dependents: [line('board', gone)] }, at: later });
+    expect(await read(m, twin)).toMatchObject({ state: 'done' });
+  });
+
+  it("answers unknown, never none, when the scope's erasure rows were read to the cap without reaching the person's", async () => {
+    const { tn, at, read } = await tenantOfItsOwn('receipts-capped');
+    const m = await at('todo');
+    const subject = dataSubjectId.parse(ulid());
+    expect(await read(m, subject)).toMatchObject({ state: 'none' });
+    // A restore after the scope was provisioned, older than every row the capped read reaches.
+    const restoredAt = new Date().toISOString();
+    plantRow({ action: 'restoreDirectory', tenant: tn, after: {}, at: restoredAt });
+    await new Promise((r) => setTimeout(r, 5));
+    plantOthers(5, { action: 'shredSubject', tenant: tn, scope: m });
+    const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(short).toMatchObject({ state: 'unknown', note: expect.stringContaining('was not read further back') });
+    // Newest first: the capped read's gap, then the restore's.
+    expect(short.state === 'unknown' && short.gaps.map((g) => g.to === restoredAt)).toEqual([false, true]);
   });
 });

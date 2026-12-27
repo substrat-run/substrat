@@ -9,7 +9,7 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
+import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type DependentNotReached, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -106,46 +106,55 @@ export async function dependentsOf(
     if (masters.length > 0) candidates.push({ scope, masters, link: false, past: true });
   }
 
+  /** The past link a walk that follows contradicted links went through: its scope and app, the app it named, and what a live install names now. */
+  type Block = { scopeId: string; vertical: string; from: string; now: string };
   // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once. `followPast`
-  // also follows a past link a live install contradicts, which finds everything any link leads to.
+  // also follows a past link a live install contradicts, which finds everything any link leads to, and each scope it
+  // takes carries the first such link on the way to it.
   const walk = (followPast: boolean) => {
-    const taken: DependentScope[] = [];
+    const taken: (DependentScope & { block?: Block })[] = [];
     const reached = new Set<string>();
     const apps = [masterApp];
+    const blockOf = new Map<string, Block | undefined>([[masterApp, undefined]]);
     for (let i = 0; i < apps.length; i += 1) {
       const app = apps[i]!;
       for (const { scope, masters, link, past } of candidates) {
         if (scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
         // A past link a live install of the same app contradicts leads nowhere through this app, at every level: the
         // person may be held there under the app it takes its people from now, which nobody asked to erase them.
-        const moved = !followPast && past && (liveMasters.get(scope.vertical!) ?? []).some((m) => !samePeerVertical(app, m, tenantSlug));
-        if (moved) continue;
+        const contradicting = past ? (liveMasters.get(scope.vertical!) ?? []).find((m) => !samePeerVertical(app, m, tenantSlug)) : undefined;
+        if (contradicting !== undefined && !followPast) continue;
+        const block = blockOf.get(app) ?? (contradicting === undefined ? undefined : { scopeId: scope.id, vertical: scope.vertical!, from: app, now: contradicting });
         // Taken once, at the first app that takes it; a scope taken already may still lead on, through a link that holds.
         if (!reached.has(scope.id)) {
           reached.add(scope.id);
-          if (!link) taken.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
+          if (!link) taken.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }), ...(block ? { block } : {}) });
         }
-        if (!apps.includes(scope.vertical!)) apps.push(scope.vertical!);
+        if (!apps.includes(scope.vertical!)) {
+          apps.push(scope.vertical!);
+          blockOf.set(scope.vertical!, block);
+        }
       }
     }
     return taken;
   };
-  const dependents = walk(false);
+  const dependents = walk(false).map(({ block: _block, ...d }) => d);
   // What only a contradicted past link leads to is named, never left out in silence; what any link that holds leads
-  // to is reached. An uninstalled link holds nothing itself, so it is named only through the apps behind it.
+  // to is reached. An uninstalled link holds nothing itself, so it is named only through the apps behind it. The reason
+  // names the install whose past link it was, and what the live install of that app takes its people from now.
   if (notReached) {
     const reachedIds = new Set(dependents.map((d) => d.scopeId as string));
     for (const d of walk(true)) {
       if (reachedIds.has(d.scopeId)) continue;
-      const own = candidates.find((c) => c.scope.id === d.scopeId);
       const via = d.via ?? masterApp;
+      const block = d.block!;
       notReached.push({
         vertical: d.vertical,
         scopeId: d.scopeId,
         via,
-        reason: own?.past
-          ? `not reached: its running version cannot be read and only an earlier one took its people from ${via}, while a live install of ${d.vertical} takes them from another app. To erase the person there, erase them at the app it takes its people from now, or at this app itself`
-          : `not reached: it takes its people from ${via}, which this chain reaches only through a past link (an uninstalled install, or a version that cannot be read) that a live install of ${via} contradicts. To erase the person there, erase them at the app ${via} takes its people from now, or at this app itself`,
+        reason: block.scopeId === d.scopeId
+          ? `not reached: its running version cannot be read and only an earlier one took its people from ${block.from}, while a live install of ${block.vertical} takes them from ${block.now}. To erase the person there, erase them at the app it takes its people from now, or at this app itself`
+          : `not reached: it takes its people from ${via}, which this chain reaches only through a past link of ${block.vertical} (scope ${block.scopeId}: an uninstalled install, or a version that cannot be read, that took its people from ${block.from}), while a live install of ${block.vertical} takes them from ${block.now}. To erase the person there, erase them at the app ${via} takes its people from now, or at this app itself`,
       });
     }
   }
@@ -242,12 +251,21 @@ export function ownDataWaitReason(doorError: string): string {
  * declares no erasure of its own (no entity naming the person, no hook), so a receipt never says `erased` for rows
  * nobody looked at: the payloads, the key and the tombstone are still counted.
  */
-export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed'>): DependentOwnData {
+export function ownDataOfReceipt(
+  receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed' | 'remaining' | 'remainingNotes'>
+    & Partial<Pick<SubjectShredReceipt, 'intentsRedacted' | 'jobRunsRedacted' | 'storeErasures'>>,
+): DependentOwnData {
+  // The words the master's status carries beside `done`, over the app's own receipt: a line that reads done says what was
+  // kept. Pointed at the app's own status, since the receipt the line's reader holds is the master's.
+  const note = shredStatusNoteOf(receipt, 'dependent');
+  // What the platform erased under the id beside the app's own rows and events: its stores' records, intents and job runs.
+  const also = (receipt.intentsRedacted ?? 0) + (receipt.jobRunsRedacted ?? 0) + (receipt.storeErasures ?? []).reduce((n, e) => n + e.erased, 0);
+  const alsoErased = also > 0 ? { alsoErased: also } : {};
   if (receipt.verticalRows.length === 0 && receipt.hookRows.length === 0) {
-    return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed };
+    return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed, ...alsoErased, note };
   }
   const rowsErased = [...receipt.verticalRows, ...receipt.hookRows].reduce((n, r) => n + r.rows, 0);
-  return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed };
+  return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed, ...alsoErased, note };
 }
 
 /**
@@ -258,8 +276,8 @@ export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedac
 export function ownDataSeenAt(door: DependentErasure, ownData: DependentOwnData): DependentOwnData {
   if (door.via === undefined || door.outcome !== 'erased' || door.logins > 0 || door.seats > 0 || (door.profiles ?? 0) > 0) return ownData;
   const foundNothing = ownData.outcome === 'erased'
-    ? ownData.eventsRedacted === 0 && ownData.rowsErased === 0
-    : ownData.outcome === 'nothing-declared' && ownData.eventsRedacted === 0;
+    ? ownData.eventsRedacted === 0 && ownData.rowsErased === 0 && ownData.alsoErased === undefined
+    : ownData.outcome === 'nothing-declared' && ownData.eventsRedacted === 0 && ownData.alsoErased === undefined;
   return foundNothing ? { outcome: 'not-found', reason: notFoundReason(door.via) } : ownData;
 }
 

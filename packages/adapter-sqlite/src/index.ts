@@ -724,6 +724,8 @@ import {
   redactSubjectJobRuns,
   eraseSubjectFromModules,
   readSubjectPage,
+  actingPersonOf,
+  fileEventClassified,
   moduleRowsErased,
   moduleErasurePlan,
   type ModuleErasurePlan,
@@ -2161,6 +2163,8 @@ const KERNEL_DDL = `
   );
   -- #1232: the freshness evaluator's read — MAX(occurred_at) per type, every pass,
   -- over a table that is never pruned. Unindexed, that is a full history scan.
+  -- A subject erasure's count of the file events it keeps (kernel module-erasure.ts, fileEventsOf)
+  -- reads by type through this index too: without it, that count scans the whole outbox.
   CREATE INDEX IF NOT EXISTS _substrat_outbox_type_at ON _substrat_outbox (type, occurred_at);
   -- #1334: the drain's read — WHERE drained_at IS NULL ORDER BY id. No existing index
   -- starts with drained_at, so without this one SQLite walks the PRIMARY KEY from the
@@ -19873,6 +19877,9 @@ export class SqliteScopeHost implements ScopeHost {
       // #2358: type and entity only; the payload stays out of the trace.
       trace?.step({ type: 'emit', eventType: full.type, entity: `${full.entity.entityType}:${full.entity.entityId}` });
     };
+    // A kernel-written file event names its record's subject, or the person who acted (file-event-subject.ts).
+    const kernelWrite = (event: DomainEventInput): void =>
+      writeEvent(fileEventClassified({ sql: spineSql(rt.db), plans: () => this.erasurePlansOf(rt.scopeId) }, event, overrideActor ? null : actingPersonOf(subject)), 'kernel');
     // #2192: the call's invocation id, one reader for `ctx.log` and `ctx.requestId`.
     const requestIdNow = (): string | null => rt.invocationId ?? delivery?.invocationId ?? null;
     const seen = <T>(rows: T[]): T[] => {
@@ -20254,7 +20261,7 @@ export class SqliteScopeHost implements ScopeHost {
                 this.checker.check(subject, permission, { tenantId: rt.tenantId, scopeId: rt.scopeId }, entity),
             }
           : {}),
-        emit: (event) => writeEvent(event, 'kernel'),
+        emit: kernelWrite,
         isOperation: (name) => this.operations.has(name),
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         minted,
@@ -20300,7 +20307,7 @@ export class SqliteScopeHost implements ScopeHost {
         subject: overrideActor ? { kind: 'system', id: overrideActor.system as ModuleId } : subject,
         now: at,
         check: runCheck,
-        emit: (event) => writeEvent(event, 'kernel'),
+        emit: kernelWrite,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         minted,
         targetOf: (entityType) => this.uploadTargetOf(entityType),
@@ -20310,7 +20317,7 @@ export class SqliteScopeHost implements ScopeHost {
         sql: spineSql(rt.db),
         relations,
         now: at,
-        emit: (event) => writeEvent(event, 'kernel'),
+        emit: kernelWrite,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
         isUnreachableParent: (entity) => isUnreachableParent(spineSql(rt.db), statePlans, entity),
         // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
@@ -20327,7 +20334,7 @@ export class SqliteScopeHost implements ScopeHost {
         plans: statePlans,
         now: at,
         check: runCheck,
-        emit: (event) => writeEvent(event, 'kernel'),
+        emit: kernelWrite,
         assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
       }),
       ...createTrashedReads({
@@ -20415,7 +20422,7 @@ export class SqliteScopeHost implements ScopeHost {
         return sealTo({ keyId: key.keyId, publicKey: key.publicKey }, plaintext);
       },
     };
-    kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
+    kernelEmitters.set(ctxRef, kernelWrite);
     // K-85: the fence a kernel read handed this context asks (the attachment search).
     registerContextFence(ctxRef, {
       judged: async () => ({ roots: await fencedRoots(), now: fenceAt }),

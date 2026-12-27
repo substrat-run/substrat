@@ -42,7 +42,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const { bucket, objects } = fakeBucket();
-  const backups = createR2BackupStore(bucket);
+  let reads = 0;
+  const backups = createR2BackupStore({ ...bucket, get: (key: string) => { reads += 1; return bucket.get(key); } });
   const scripts = new Map<string, Map<string, ScopeDumpTable[]>>();
   const at = (ref: string) => {
     if (!scripts.has(ref)) scripts.set(ref, new Map());
@@ -180,6 +181,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     const res = await w.promote(v2.id, await w.acked(v2.id));
     expect(res.status).toBe(200);
     const { safetyCopies } = (await res.json()) as { safetyCopies: PromoteSafetyCopy[] };
+    // #4698: a promote's copy is not a retirement's, so nothing is read back: it gains no read of the bucket.
+    expect(reads).toBe(0);
 
     expect([...events.slice(0, 2)].sort()).toEqual([`copy ${a}`, `copy ${b}`].sort());
     expect(events.slice(2)).toEqual([`serve ${w.stable}`]);

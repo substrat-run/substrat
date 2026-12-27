@@ -121,6 +121,32 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(status).toMatchObject({ state: 'done', receipt: { forks: want.map((f) => ({ ...f, outcome: 'erased' })), forkNotes: [FORK_NOT_SEARCHED_NOTE] } });
   });
 
+  it("says beside 'done' that records are kept, and why the file events were not counted when the receipt could not count them", async () => {
+    // The receipt as the admin log holds it, its count replaced: absent, as from an app pushed before the
+    // count, or `null`, as from a count that could not be made.
+    const status = async (attachmentEvents: number | null | undefined) => {
+      const target = await scope();
+      const subject = dataSubjectId.parse(ulid());
+      expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+      const read = host.admin.auditLog.bind(host.admin);
+      const spy = vi.spyOn(host.admin, 'auditLog').mockImplementation(async (...args) => (await read(...args)).map((e) => {
+        if (e.action !== 'shredSubject') return e;
+        const { attachmentEvents: _, ...rest } = (e.after as { remaining: Record<string, unknown> }).remaining;
+        return { ...e, after: { ...(e.after as object), remaining: attachmentEvents === undefined ? rest : { ...rest, attachmentEvents } } };
+      }));
+      try {
+        return (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const kept = /^Done means that what the app declares for erasure and the platform's classified events are erased in this scope\. Some records are kept, and an address or text about the person can be among them: see the receipt's remainingNotes\./;
+    expect(await status(undefined)).toMatchObject({ state: 'done', note: expect.stringMatching(/this app's version cannot count them/) });
+    expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\.$/) });
+    expect(await status(2)).toMatchObject({ state: 'done', note: expect.stringMatching(kept) });
+    expect((await status(2) as { note: string }).note).not.toMatch(/not counted/);
+  });
+
   it("says 'done' only once no fork and no dependent app is still owed, and names the dependents on the receipt", async () => {
     const target = await scope();
     const fork = await scope(target);
@@ -136,6 +162,7 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
 
     expect(await status()).toMatchObject({
       state: 'done-here',
+      note: expect.stringMatching(/^Done means/),
       stillOwed: { forks: [fork], dependents: [dependent] },
       receipt: { forks: [{ scopeId: fork, outcome: 'owed' }], dependents: [{ ...dependent, outcome: 'outstanding' }] },
     });

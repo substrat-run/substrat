@@ -33,6 +33,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse as parseTypeScript } from '@babel/parser';
 import { repoRoot, toPosix } from './repo-path.mjs';
+import { TEMPLATE_LIST } from './template-sync.mjs';
 
 const ROOT = repoRoot(import.meta.url);
 /**
@@ -40,8 +41,6 @@ const ROOT = repoRoot(import.meta.url);
  * `lint:permissions` renders and `tools/package-registrations.mts` loads, so the three agree.
  */
 const ROOTS = ['demos', 'apps'];
-/** Not a workspace member, and its package.json is written by `create-substrat`: named directly. */
-const TEMPLATE = 'packages/create-substrat/template';
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'test', 'tests', '__tests__', '.wrangler', '.builder', 'app', 'web']);
 const HOSTS = new Set(['SqliteScopeHost', 'CloudflareScopeHost']);
 const ALLOW = /host-permissions-allow:\s*(\S.*)$/m;
@@ -136,7 +135,7 @@ function* sources(dir) {
   }
 }
 
-const packages = [...new Set([...ROOTS.flatMap((r) => [...declaringPackages(join(ROOT, r))]), join(ROOT, TEMPLATE)])];
+const packages = [...new Set([...ROOTS.flatMap((r) => [...declaringPackages(join(ROOT, r))]), ...TEMPLATE_LIST.map((t) => join(ROOT, t.rel))])];
 const offences = [];
 let constructions = 0;
 for (const pkg of packages) {

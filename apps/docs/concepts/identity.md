@@ -474,8 +474,12 @@ platform reads to find a plugin, so a hosted plugin must declare it.
 has answered, the platform runs the same erasure in the plugin's scope that it ran in the other
 app's: each field your model marks `erasable` on a row whose `erasure.subjects` names the person is
 blanked (or the row deleted, for `mode: 'delete'`), each `onSubjectErased` hook runs, the payload of
-every event about them is removed, your stores are asked to erase them, and the scope's key for them
-is destroyed, so no backup or copy of those payloads can be read or brought back. The receipt says,
+each event about them is removed, your stores are asked to erase them, and the scope's key for them
+is destroyed, so no backup or copy of those payloads can be read or brought back. Some events are
+kept as they are: one whose `piiClass` is `'none'` keeps its payload even when it names the person,
+and the file events (a file added or removed, an upload or download link minted, redeemed or revoked)
+keep the file's name and the person who uploaded it or minted the link. The plugin's own erasure
+status (the same status read, at its scope) says in `remainingNotes` what its erasure kept. The receipt says,
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
 `owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
@@ -485,9 +489,10 @@ wires none). Such a plugin cannot let the person in again, since its people come
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
 the erasure is still let in until its kept answer runs out (the people TTL, 300 seconds at most),
 so the data is erased once more on the next try, which comes after that window, and once more when
-a version with the door first answers. That last round runs at the next scheduled try after the
-door answers, which may be up to a day later; by then the data has been erased twice, the second
-time after the window closed. Until then the door stays owed, the line stays `owed`, and
+a version with the door first answers. That last round runs at a scheduled try after the door
+answers. The wait between tries grows to at most a day, which is not a deadline: a try that does not
+land stays owed for a later one, and a busy pass leaves some rows to the next. By then the data has
+been erased twice, the second time after the window closed. Until then the door stays owed, the line stays `owed`, and
 staff are told after a few tries. Every 404 or 501 from the door is a missing door: a door that
 holds no one under the id answers 200 with zero counts, which counts as answered. Only
 what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
@@ -522,7 +527,24 @@ id of its own, and the reason on the line says so. The erasure's status names su
 walk takes the person's id to be the same down the chain, so `not-found` is not proof that the app
 holds nothing about the person: only that it holds nothing under that id. An erasure with such a
 line stays `done-here` for good, even where the person truly never reached that app, so a caller
-waiting for `done` should read `unconfirmed` rather than wait.
+waiting for `done` should read `unconfirmed` rather than wait. A `not-found` line counts however old
+it is, until a newer line or receipt for that app confirms the person there, and wherever it came from:
+another of the tenant's masters reaching the same app names it too. That errs to `done-here`, since an
+erasure that stays owed may ask a door on its first try and not again, and the record does not say
+when that try began.
+
+A dependent app whose own data is not known to be erased is named under `unconfirmed` as well: no
+receipt of an erasure there since its newest door row that erased the person (an app's own data is
+always erased after its door), and no owed row, while the app is still installed. An erasure from
+before dependent apps' own data was erased reads `done-here` that way where it reached a dependent,
+which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
+An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
+
+The status reads the record back page by page, 200 rows a page and 25 pages at most, so other
+people's erasures do not push the person's out of view. When a busy tenant's record is longer than
+those 5,000 rows, the status answers `done-here` with `stillOwed.recordUnread`, saying what it did
+not read, never `done`; and when the person's receipt at the scope is not among them, it answers
+`unknown` with a gap reaching back from the oldest row it read, never `none`.
 
 A copy of the scope that was removed while the deployment holding its storage could not delete it
 keeps part of what it held, and no erasure reaches it. The receipt names each such copy under
