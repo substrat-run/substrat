@@ -471,18 +471,28 @@ import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, typ
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
-import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
-import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
+import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml } from './subject-access.js';
+import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, subjectReadPageCount, type SubjectNotSearched, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
 import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
- * The most `readSubject` pages one access request assembles (D-74): past it the package would not
- * fit one response, and the request is refused rather than truncated. A later phase writes such a
- * package to an object and returns a link.
+ * How many full `readSubject` pages of data one access request assembles (D-74): past that many
+ * items (events, rows and file events) the package would not fit one response, and the request is
+ * refused rather than truncated. A later phase writes such a package to an object and returns a link.
+ * Items are counted, not pages: a walk page carrying one entry counts as one.
  */
-const SUBJECT_ACCESS_MAX_PAGES = 50;
+export const SUBJECT_ACCESS_MAX_PAGES = 50;
+
+/**
+ * The most pages of the file walks one access request reads. A walk over the file events naming the
+ * person reads every file event of the scope, a host's number of rows a page, so its pages grow with
+ * the scope rather than with the person. Past this the request stops walking and returns the package,
+ * saying in it, its HTML page and the receipt which walk stopped, at which event type and time.
+ * Each page is a round trip and an access-log row; 150 pages of 2000 rows reach 300 000 file events.
+ */
+export const SUBJECT_ACCESS_WALK_PAGES = 150;
 import { openDump, sealDump, type SubjectSealer } from './seal.js';
 import {
   assertSandboxContract,
@@ -892,6 +902,12 @@ export interface DirectoryRegistryReads {
 }
 
 export interface ControlPlaneApiOptions {
+  /**
+   * The subject access request's limits: how many full pages of items it assembles
+   * (`SUBJECT_ACCESS_MAX_PAGES`) and the pages of the file walks it reads (`SUBJECT_ACCESS_WALK_PAGES`).
+   * A test makes them small.
+   */
+  subjectAccess?: { maxPages?: number; walkPages?: number } | undefined;
   /**
    * The console's assistant (`assistant.ts`): the model behind `POST /assistant/ask` and its daily
    * limit, which the host builds because the AI SDK stays out of this package. Absent ⇒ 501.
@@ -14214,23 +14230,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const page = { limit: SUBJECT_READ_PAGE_MAX, ...(cursor ? { cursor } : {}) };
         if (!vertical) return c.var.admin.readSubject(actor, tenantId, scopeId, subjectId, page).catch(relayHostRefusal);
         const read = await vertical.readSubject(scopeId, subjectId, page);
-        await c.var.admin
-          .recordSubjectRead(actor, tenantId, scopeId, subjectId, read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0))
-          .catch(relayHostRefusal);
+        await c.var.admin.recordSubjectRead(actor, tenantId, scopeId, subjectId, subjectReadPageCount(read)).catch(relayHostRefusal);
         return read;
       };
+      const maxPages = options.subjectAccess?.maxPages ?? SUBJECT_ACCESS_MAX_PAGES;
+      const walkPages = options.subjectAccess?.walkPages ?? SUBJECT_ACCESS_WALK_PAGES;
       const pages: SubjectReadPage[] = [];
+      // What the package carries, counted in items: a walk page may carry one entry, and fifty such
+      // pages are a small package, not a full one.
+      const maxItems = maxPages * SUBJECT_READ_PAGE_MAX;
+      let carried = 0;
+      let walked = 0;
+      let notSearched: SubjectNotSearched[] = [];
       let cursor: string | undefined;
       do {
-        if (pages.length >= SUBJECT_ACCESS_MAX_PAGES) {
+        if (carried >= maxItems) {
           throw new ControlPlaneError(
             413,
-            `subject ${subjectId} has more than ${SUBJECT_ACCESS_MAX_PAGES * SUBJECT_READ_PAGE_MAX} events and rows in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
+            `subject ${subjectId} has more than ${maxItems} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
           );
         }
         const page = await readPage(cursor);
         pages.push(page);
+        carried += subjectReadPageCount(page);
+        if (page.scans?.length) walked++;
         cursor = page.nextCursor ?? undefined;
+        // The walks' own limit: the package is returned, and says where they stopped.
+        if (cursor && walked >= walkPages) {
+          notSearched = notSearchedOf(page);
+          break;
+        }
       } while (cursor);
       const { package: pkg, receipt } = await assembleSubjectAccess({
         tenantId,
@@ -14241,6 +14270,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         generatedAt: new Date().toISOString(),
         reference: parsed.data.reference,
         pages,
+        notSearched,
         salt: crypto.randomUUID(),
       });
       // The admin row, with `onBehalfOf` from the attributed view (#977). The read is already in the

@@ -236,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
+  // The event types the kernel writes about a file; the access package masks the people they name.
+  'FILE_EVENT_TYPES',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
   // #37: an erasure reaches the copies forked from its scope; what is not searched, and where a deleted copy's lineage is read.

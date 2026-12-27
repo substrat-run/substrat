@@ -305,6 +305,7 @@ import {
   type OwedDependentErasure,
   owedErasureList,
   type SubjectReadPage,
+  subjectReadPageCount,
   type SubjectReadRequest,
   type ScopeId,
   connectorDispatchKind,
@@ -13835,7 +13836,7 @@ export class CloudflareScopeHost implements ScopeHost {
           'readSubject',
           { tenantId, scopeId },
           { subjectId },
-          read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0),
+          subjectReadPageCount(read),
         );
         return read;
       },
