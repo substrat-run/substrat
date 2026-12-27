@@ -196,13 +196,20 @@ export function categoriesOf(data: ChartData): string[] {
  * Whether the data can be drawn: it names no category twice in a series, has a value somewhere, and is
  * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for.
  */
-export function drawable(data: ChartData, limits: ChartLimits = DEFAULT_LIMITS): Drawable {
+/** The limits in force: a number that is not a finite count (a non-numeric attribute reads NaN) is the default, and series never pass six. */
+export function limitsOf(limits: Partial<ChartLimits> = DEFAULT_LIMITS): ChartLimits {
+  const count = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
+  return { series: Math.min(count(limits.series, DEFAULT_LIMITS.series), MAX_SERIES), points: count(limits.points, DEFAULT_LIMITS.points) };
+}
+
+export function drawable(data: ChartData, rawLimits: Partial<ChartLimits> = DEFAULT_LIMITS): Drawable {
+  const limits = limitsOf(rawLimits);
   const duplicate = duplicateOf(data);
   if (duplicate) return { ok: false, reason: 'duplicate', ...duplicate };
   const points = categoriesOf(data).length;
   const series = data.series.length;
   if (!data.series.some((s) => s.points.some((p) => decimalOf(p.value) !== null))) return { ok: false, reason: 'empty', series, points };
-  if (series > Math.min(limits.series, MAX_SERIES) || points > limits.points) return { ok: false, reason: 'too-many', series, points };
+  if (series > limits.series || points > limits.points) return { ok: false, reason: 'too-many', series, points };
   return { ok: true };
 }
 
@@ -335,7 +342,7 @@ export function trendOf(delta: Value, good: 'up' | 'down' | undefined, locale?: 
   const word: TrendWord = sign > 0 ? 'up' : sign < 0 ? 'down' : 'flat';
   const magnitude = formatValue(text.replace(/^[-+]/, ''), locale, format, currency);
   const shown = sign === 0 ? magnitude : `${sign > 0 ? '+' : '−'}${magnitude}`;
-  return { word, verdict: good && word !== 'flat' ? (word === good ? 'better' : 'worse') : null, text: shown };
+  return { word, verdict: (good === 'up' || good === 'down') && word !== 'flat' ? (word === good ? 'better' : 'worse') : null, text: shown };
 }
 
 export interface TileData {

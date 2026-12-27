@@ -11,6 +11,18 @@ class Refusal extends Error {
 }
 
 describe('numbers are decimal strings', () => {
+  it('reads a limit that is not a finite count as the default, so six series stay the most', () => {
+    const seven = data(...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((l): [string, Array<[string, number]>] => [l, [['x', 1]]]));
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 99]) expect(drawable(seven, { series: bad, points: 60 })).toMatchObject({ ok: false, reason: 'too-many' });
+    expect(drawable(data(['a', [['x', 1]]]), { series: 6, points: Number.NaN })).toEqual({ ok: true });
+  });
+
+  it('reads a good that is neither up nor down as unset: no move is better or worse', () => {
+    expect(trendOf('3', 'higher' as unknown as 'up', 'en')?.verdict).toBeNull();
+    expect(trendOf('3', 'Up' as unknown as 'up', 'en')?.verdict).toBeNull();
+    expect(trendOf('3', 'down', 'en')?.verdict).toBe('worse');
+  });
+
   it('takes a decimal string or a finite number and nothing else', () => {
     expect(['1', '-2.50', '+3', 4.5, '0.1'].map(decimalOf)).toEqual(['1', '-2.50', '3', '4.5', '0.1']);
     expect(['', 'abc', '1e', '1,5', '.5', '1e999', null, undefined, NaN, Infinity].map(decimalOf)).toEqual(Array(10).fill(null));

@@ -34,7 +34,7 @@ import {
   DASHES,
   DEFAULT_LIMITS,
   MARKS,
-  MAX_SERIES,
+  limitsOf,
   ReadModel,
   drawable,
   isolated,
@@ -331,8 +331,10 @@ export class SubChart extends SubstratElement {
   }
 
   #ready(data: ChartData, stale: boolean, words: ChartLabels, lang: string) {
+    // Anything but `line` draws bars, in the summary as well as the plot.
+    const kind: ChartKind = this.kind === 'line' ? 'line' : 'bar';
     const verdict = drawable(data, { series: this.maxSeries, points: this.maxPoints });
-    const layout = verdict.ok ? layoutOf(data, this.kind, sizeFor(this.width), lang, this.format, this.currency) : null;
+    const layout = verdict.ok ? layoutOf(data, kind, sizeFor(this.width), lang, this.format, this.currency) : null;
     const tableId = `${this.#id}-table`;
     return html`
       ${stale ? html`<wa-callout lang=${lang} variant="danger" size="s" role="status">${words.staleChart}</wa-callout>` : nothing}
@@ -345,12 +347,12 @@ export class SubChart extends SubstratElement {
           : nothing}
       </header>
       ${verdict.ok
-        ? this.#plot(data, layout!, words, lang)
+        ? this.#plot(data, layout!, words, lang, kind)
         : verdict.reason === 'empty'
           ? html`<p class="quiet" role="status">${words.empty}</p>`
           : verdict.reason === 'duplicate'
             ? html`<p class="quiet" role="alert">${words.duplicate(verdict.series, verdict.x)}</p>`
-          : html`<p class="quiet" role="status">${words.tooMany(verdict.series, verdict.points, { series: Math.min(this.maxSeries, MAX_SERIES), points: this.maxPoints })}</p>`}
+          : html`<p class="quiet" role="status">${words.tooMany(verdict.series, verdict.points, limitsOf({ series: this.maxSeries, points: this.maxPoints }))}</p>`}
       ${verdict.ok || verdict.reason === 'too-many' ? this.#table(data, tableId, words, lang, !verdict.ok || this.table) : nothing}
     `;
   }
@@ -380,13 +382,13 @@ export class SubChart extends SubstratElement {
     }
   }
 
-  #plot(data: ChartData, layout: Layout, words: ChartLabels, lang: string) {
+  #plot(data: ChartData, layout: Layout, words: ChartLabels, lang: string, kind: ChartKind) {
     const { plot } = layout;
     const every = labelEvery(layout.categories.length, plot.right - plot.left);
-    const bars = this.kind === 'bar';
+    const bars = kind === 'bar';
     const single = layout.categories.length === 1;
     return html`
-      <svg class="plot" viewBox="0 0 ${layout.width} ${layout.height}" role="img" aria-label=${words.summary(this.kind, data.series.length, layout.categories.length)}>
+      <svg class="plot" viewBox="0 0 ${layout.width} ${layout.height}" role="img" aria-label=${words.summary(kind, data.series.length, layout.categories.length)}>
         <defs>
           ${data.series.map((_, i) => this.#pattern(i))}
         </defs>
