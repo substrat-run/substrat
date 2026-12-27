@@ -62,7 +62,7 @@ function StrandedStorage({ api, tenants }: { api: Api; tenants: Map<TenantId, Te
       padding={0}
       footer={
         'Copies a reap could not wipe: the script holding each predates the delete call. Each is also a ' +
-        'scope.reap · storage-stranded failure below, and stays listed here until its script is deleted.' +
+        'scope.reap · storage-stranded failure below. An entry stays listed here; deleting its script later does not clear it.' +
         (list.truncated ? ' More than this page holds; the oldest are shown.' : '')
       }
     >
