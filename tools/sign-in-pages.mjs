@@ -33,7 +33,7 @@
  * change to either redeploys every demo on merge, so that wiring waits for the owner.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEMPLATE_LIST } from './template-sync.mjs';
@@ -115,9 +115,11 @@ export function check(files, read, allowed = ALLOWED) {
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   let files;
   try {
-    files = execFileSync('git', ['ls-files', 'examples', 'demos', 'packages/portal-starter', ...TEMPLATE_RELS], { cwd: ROOT, encoding: 'utf8' })
+    // Tracked and untracked (not ignored) alike, so a new page is judged before it is staged; a tracked
+    // file deleted in the working tree is skipped.
+    files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'examples', 'demos', 'packages/portal-starter', ...TEMPLATE_RELS], { cwd: ROOT, encoding: 'utf8' })
       .split('\n')
-      .filter(Boolean);
+      .filter((f) => f && existsSync(resolve(ROOT, f)));
   } catch (err) {
     console.error(`sign-in-pages: cannot list the tracked files: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(2);

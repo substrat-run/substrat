@@ -64,9 +64,20 @@
     // Three states, read from the session before any sign-in link is drawn: signed in, signed in
     // without access here (`no-access`, with `unbound` on the door), and signed out. Someone the
     // issuer already signed in is never offered "Sign in": it would sign them straight back in.
-    const r = await fetch('/api/me', { headers: { accept: 'application/json' } });
-    const body = await r.json().catch(() => ({}));
     const a = $('auth');
+    // A session that could not be read is not "signed out": say so, and offer to read it again.
+    const unknown = () => {
+      $('who').textContent = 'could not read who is signed in';
+      a.textContent = 'Try again'; a.href = location.pathname + location.search;
+    };
+    let r;
+    try {
+      r = await fetch('/api/me', { headers: { accept: 'application/json' } });
+    } catch {
+      return unknown();
+    }
+    if (!r.ok && r.status !== 401) return unknown();
+    const body = await r.json().catch(() => ({}));
     if (r.ok && body.principal) {
       $('who').textContent = 'signed in as ' + (body.display || '') + ' (' + body.principal + ')';
       a.textContent = 'Sign out'; a.href = '/api/auth/logout?federated';
