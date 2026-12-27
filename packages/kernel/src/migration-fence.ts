@@ -69,6 +69,7 @@ import { blankReason, isRuntimeTable, namesSpineTable, substratError, tokenizeSq
 import type { ScopedSql, SqlMigration } from './scope-host.js';
 import { DO_SQL_LIMITS } from './sql-limits.js';
 import { executableSqlStatements } from './sql-statements.js';
+import { VIRTUAL_TABLE_SHADOW_SUFFIXES } from './unreadable-index.js';
 
 /** The storage classes a value can have; NULL is not a value. */
 const CLASSES = ['integer', 'real', 'text', 'blob'] as const;
@@ -135,12 +136,7 @@ function additive(statement: string): boolean {
  * module not listed here has its shadow tables measured too, which can refuse a migration that
  * only reshaped an index — the conservative answer.
  */
-const SHADOW_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
-  fts5: ['data', 'idx', 'content', 'docsize', 'config'],
-  fts4: ['content', 'segments', 'segdir', 'docsize', 'stat'],
-  fts3: ['content', 'segments', 'segdir', 'docsize', 'stat'],
-  rtree: ['node', 'parent', 'rowid'],
-};
+const SHADOW_SUFFIXES = VIRTUAL_TABLE_SHADOW_SUFFIXES;
 
 /**
  * The tables the fence measures, as SQLite names them: the scope's own, without the spine,

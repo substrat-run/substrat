@@ -896,7 +896,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/export` — `dashboard/export-installed-app`
    */
-  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; masked: boolean }>;
+  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; unreadableIndexes?: { name: string; contentTable: string; error: string }[]; masked: boolean }>;
 
   /**
    * Counts of one app scope's events by a selected dimension
@@ -1295,7 +1295,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/tables` — `dashboard/list-app-tables`
    */
-  listAppTables(input: { scopeId: string }): Promise<{ name: string; rowCount: number; system: boolean; liveRowCount?: number }[]>;
+  listAppTables(input: { scopeId: string }): Promise<{ name: string; rowCount: number; system: boolean; liveRowCount?: number; unreadable?: string }[]>;
 
   /**
    * One page of this team's apps, newest first

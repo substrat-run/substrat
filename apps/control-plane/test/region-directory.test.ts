@@ -416,6 +416,19 @@ it('encrypts configuration for the placed app only and never falls back when its
   await expect(placed!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
 });
 
+it('reads a node that lacks the region\'s addresses as incomplete, and a state it does not know as unreachable (what a control plane built before reads of incomplete)', async () => {
+  const region = { id: 'west', baseDomain: 'west.example.test', platformSecretRef: 'REGION_WEST_PLATFORM_SECRET' };
+  const key = await fleetHealthKey('west', fixture.secrets[region.platformSecretRef]!);
+  const poll = (state: string) => pollRegion(region, fixture.secrets, async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const { payload } = await jwtDecrypt(String(init?.body), key, { subject: 'probe', audience: 'west' });
+    return new Response(await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setAudience('west').setSubject('health').setJti(payload.jti!).setIssuedAt().setExpirationTime('30s').encrypt(key));
+  });
+  expect(await poll('incomplete')).toBe('incomplete');
+  // The enum an older control plane parses with has no such state: `parse` throws and the poll's catch answers unreachable.
+  expect(await poll('a-state-no-control-plane-knows')).toBe('unreachable');
+});
+
 it('accepts only a verified health reply to this poll and isolates failures', async () => {
   const region = { id: 'west', baseDomain: 'west.example.test', platformSecretRef: 'REGION_WEST_PLATFORM_SECRET' };
   const key = await fleetHealthKey('west', fixture.secrets[region.platformSecretRef]!);

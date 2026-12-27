@@ -397,7 +397,7 @@ export const SCOPE_RPC_METHODS = [
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
   'executorDeadLetters', 'executorOwed', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
   'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'stageOwedErasures', 'exportDump', 'exportDumpPage',
-  'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
+  'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'unreadableIndexesHere', 'importDump',
   'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
   'stageDumpChanges', 'applyLoadedChanges', 'takeLoadedAttachmentText', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject', 'readSubjectPlatform',
