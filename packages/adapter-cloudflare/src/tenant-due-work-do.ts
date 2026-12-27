@@ -47,8 +47,8 @@ import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
  * staff reap's last step, it acts only once the tenant is `reaped`, and is retried until the studio
  * answers. Last, so a tenant reaped in the same alarm loses its workspace in it.
  */
-export type TenantDueKind = 'meter' | 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant' | 'studio';
-const KIND_ORDER: readonly TenantDueKind[] = ['meter', 'copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant', 'studio'];
+export type TenantDueKind = 'meter' | 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'erasures' | 'retention' | 'tenant' | 'studio';
+const KIND_ORDER: readonly TenantDueKind[] = ['meter', 'copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'erasures', 'retention', 'tenant', 'studio'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {

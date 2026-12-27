@@ -72,7 +72,9 @@ const ASKS_UNANSWERED = 5;
 
 const isCopying = (a: ScopeBackup | ScopeCopying): a is ScopeCopying => 'status' in a && a.status === 'copying';
 const sayCopying = (a: ScopeCopying) => `Copying the app's stores: ${a.storesMoved} of ${a.stores} done, ${a.pages} pages so far.`;
-const sayBackup = (b: ScopeBackup) => `Captured ${b.capturedAt} · ${formatBytes(b.size)} · ${b.tables} tables`;
+const sayBackup = (b: ScopeBackup) =>
+  `Captured ${b.capturedAt} · ${formatBytes(b.size)} · ${b.tables} tables` +
+  (b.unreadableIndexes?.length ? ` · leaves out ${b.unreadableIndexes.length === 1 ? 'a text index' : 'text indexes'} whose table is gone: ${b.unreadableIndexes.join(', ')}` : '');
 
 /**
  * Take a backup and wait until it is one. The first call may take minutes, and may answer that a job

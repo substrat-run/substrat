@@ -1,3 +1,5 @@
+import { secretBoxFor } from './secret-box.js';
+
 /**
  * #3464 (K-37 limit 6): whether the drain seals each event's personal data under its subject's
  * key on the way to the lake (`LAKE_PAYLOAD_SEAL`). Read by the pass and by a scope's kicked
@@ -22,4 +24,35 @@ export function lakePayloadSealOf(raw: string | undefined, warn: (message: strin
     warn(`LAKE_PAYLOAD_SEAL '${raw}' is not on or off; read as on, so the lake's payloads are sealed`);
   }
   return true;
+}
+
+/**
+ * What this control plane does with lake payloads, for staff, since the setting itself cannot be read
+ * back: whether it seals (`lakePayloadSealOf`), whether it holds a wrapping key of the right size, with
+ * neither its id nor the canary checked (whether it is the directory's key is the canary preflight's
+ * answer), and whether the setting's value was one it knows (an unknown one reads as sealed). Never the
+ * value, never the key or its id. Sealing with no key ships nothing and the lake waits, so `sealing` without `wrappingKey` is a
+ * lake that is not being written.
+ */
+export interface LakeSealState {
+  readonly sealing: boolean;
+  readonly wrappingKey: boolean;
+  readonly valueKnown: boolean;
+}
+
+export function lakeSealStateOf(env: { LAKE_PAYLOAD_SEAL?: string; SECRET_BOX_KEY?: string; SECRET_BOX_KEY_ID?: string }): LakeSealState {
+  const value = env.LAKE_PAYLOAD_SEAL?.trim().toLowerCase();
+  let wrappingKey: boolean;
+  try {
+    wrappingKey = secretBoxFor(env) !== undefined;
+  } catch {
+    // A key that does not decode to 32 bytes seals nothing either. A key of the right size reads true
+    // whatever its id, and whether or not it is the directory's key.
+    wrappingKey = false;
+  }
+  return {
+    sealing: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL, () => {}),
+    wrappingKey,
+    valueKnown: value === undefined || value === '' || value === 'on' || value === 'off',
+  };
 }

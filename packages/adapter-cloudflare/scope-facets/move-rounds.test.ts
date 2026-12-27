@@ -6,7 +6,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
-import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { copyAndSeal, FACET_MOVE_CALL_HOLD_MAX_MS, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
@@ -540,17 +540,25 @@ it('stops the move after two copies whose last steps outlast the hold, with both
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   // In every attempt a write is sent once the calls are held, and the last steps take three times the hold's bound:
-  // the hold runs out by itself, the write goes in, and it lands before the seal.
+  // the hold ends, the write goes in, and it lands before the seal. Decided by order, not by how fast the runner is:
+  // the source's door holds for the longest it admits and the test ends the hold itself at the last step (the take),
+  // as the bound would, once three bounds have passed, so no slow step before it can let the write in first.
   const hold = from.holdCalls!.bind(from);
+  const release = from.releaseCalls!.bind(from);
   const writes: Promise<unknown>[] = [];
-  from.holdCalls = async (id, ms) => {
-    const held = await hold(id, ms);
+  let held: { id: string; at: number } | undefined;
+  from.holdCalls = async (id, _ms) => {
+    const out = await hold(id, FACET_MOVE_CALL_HOLD_MAX_MS);
+    held = { id, at: Date.now() };
     writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
-    return held;
+    return out;
   };
   const take = to.takeScopeWorkState.bind(to);
   to.takeScopeWorkState = async (...args) => {
-    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    expect(held).toBeDefined();
+    while (Date.now() < held!.at + 3 * holdMs) await new Promise((r) => setTimeout(r, 5));
+    expect(await release(held!.id)).toEqual({ released: true });
+    await writes[writes.length - 1];
     return take(...args);
   };
   let attempts = 0;
@@ -572,24 +580,33 @@ it('stops the move after two copies whose last steps outlast the hold, with both
 
 it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
   const { t, s } = await existingScope();
-  // The window holds one cold start of the facet: the load's last step pins the tenant, which names the facet's
-  // isolate, so the next call starts it again (about 60 ms locally). The hold covers that, and only the delayed take
-  // below outlasts it.
-  const holdMs = 200;
+  // Decided by order, not by how fast the runner is: the source's door holds the calls for the longest it admits, so
+  // nothing lets the held write in by time, and the test opens the door itself at the load's last step (the take),
+  // where the window is meant to run long. The move judges that write against its own bound of 1 ms, by then passed:
+  // an overrun, and only there.
+  const holdMs = 1;
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   const hold = from.holdCalls!.bind(from);
+  const release = from.releaseCalls!.bind(from);
   const writes: Promise<unknown>[] = [];
-  from.holdCalls = async (id, ms) => {
-    const held = await hold(id, ms);
+  let held: { id: string; at: number } | undefined;
+  from.holdCalls = async (id, _ms) => {
+    const out = await hold(id, FACET_MOVE_CALL_HOLD_MAX_MS);
+    held = { id, at: Date.now() };
     writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
-    return held;
+    return out;
   };
   const take = to.takeScopeWorkState.bind(to);
   let takes = 0;
   to.takeScopeWorkState = async (...args) => {
     takes++;
-    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    // The hold ends here, as its bound would end it: the held write lands before the seal, and the move's clock is
+    // past the bound it judges by.
+    expect(held).toBeDefined();
+    expect(await release(held!.id)).toEqual({ released: true });
+    await writes[writes.length - 1];
+    while (Date.now() <= held!.at + holdMs) await new Promise((r) => setTimeout(r, 1));
     return take(...args);
   };
   // The first attempt overruns; the copy again pauses at its first boundary, before any hold.

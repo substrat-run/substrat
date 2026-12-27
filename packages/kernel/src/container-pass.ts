@@ -140,7 +140,7 @@ export function containerPassRegistration(
      * pass with `containerPassConcurrencyOf(placement)` of them running waits without an attempt, so
      * no more containers than the job declares (or the platform's default) run in one scope at once.
      */
-    slots?: Pick<JobRunStore, 'livePasses'>;
+    slots?: Pick<JobRunStore, 'livePasses' | 'passSlot'>;
   },
 ): JobRegistration | undefined {
   const placement = launcher?.placementOf(run.module_id as ModuleId, run.job);
@@ -149,13 +149,25 @@ export function containerPassRegistration(
   const record = context.record;
   const slots = context.slots;
   const max = containerPassConcurrencyOf(placement);
+  let parkable = false;
   return {
     leaseMs: CONTAINER_PASS_LEASE_MS,
     ...(placement.retry ? { retry: placement.retry } : {}),
-    ...(slots?.livePasses
+    // A pass that waits is parked, and the write that ends one frees its slot (`releaseFreeSlots`): only
+    // against a scope object that answers the slot question. One that does not (an older object, or an
+    // older supervisor in front of it) is asked how many run, as before, and its waiters wait their minute.
+    ...(slots?.passSlot || slots?.livePasses ? { slots: max, parks: () => parkable } : {}),
+    ...(slots?.passSlot || slots?.livePasses
       ? {
           admit: async () => {
-            const live = await slots.livePasses!(run.module_id, run.job, run.id);
+            const slot = slots.passSlot ? await slots.passSlot(run.module_id, run.job, run.id, max) : null;
+            parkable = slot !== null;
+            if (slot !== null) {
+              return slot.admitted
+                ? null
+                : `${CONTAINER_PASS_AT_CAPACITY}: ${slot.live} of ${max} of job '${run.job}' running in this scope, ${slot.ahead} waiting before this run`;
+            }
+            const live = slots.livePasses ? await slots.livePasses(run.module_id, run.job, run.id) : 0;
             return live >= max ? `${CONTAINER_PASS_AT_CAPACITY}: ${live} of ${max} of job '${run.job}' running in this scope` : null;
           },
         }
@@ -333,6 +345,26 @@ export async function serveContainerPassDoor(request: PassDoorRequest, deps: Con
     const status = code === 'forbidden' ? 403 : code === 'not_found' ? 404 : 400;
     return refused(status, code ?? 'bad_request', message(err));
   }
+}
+
+/**
+ * #3823: the scope's one look before a drive: for each container-placed job its modules declare, the
+ * waiting runs that fit the job's free slots are made due (`JobRunStore.releaseSlots`). The pass that
+ * ends frees its slot in its own end's transaction; this finds the slot nothing reported (a container
+ * that died, whose lease ran out) and the cap a promote raised. Answers how many runs it made due.
+ */
+export async function releaseParkedPasses(
+  launcher: ContainerPassLauncher | undefined,
+  store: Pick<JobRunStore, 'releaseSlots'>,
+  jobs: Iterable<{ readonly moduleId: string; readonly job: string }>,
+): Promise<number> {
+  if (!launcher || !store.releaseSlots) return 0;
+  let released = 0;
+  for (const { moduleId, job } of jobs) {
+    const placement = launcher.placementOf(moduleId as ModuleId, job);
+    if (placement) released += await store.releaseSlots(moduleId, job, containerPassConcurrencyOf(placement));
+  }
+  return released;
 }
 
 async function serveFiles(request: PassDoorRequest, deps: ContainerPassDoorDeps): Promise<PassDoorReply> {

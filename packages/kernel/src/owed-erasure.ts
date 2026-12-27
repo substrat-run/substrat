@@ -52,7 +52,7 @@ export const OWED_ERASURES_LEDGER: OwedLedger = {
   carried: ['actors'],
 };
 
-/** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due and row. */
+/** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due, dueOf, row and claim. */
 export const OWED_ERASURE_SQL = owedLedgerSql(OWED_ERASURES_LEDGER);
 
 /** What a tenant is owed, oldest first: tenant. */
@@ -74,13 +74,17 @@ export const OWED_ERASURE_SUBJECTS_SQL = `SELECT subject_id FROM ${OWED_ERASURES
 export const OWED_ERASURE_ALERT_MS = 7 * 24 * 60 * 60_000;
 
 /** One try at an owed erasure, as the host records it. */
-export type OwedErasureAttempt =
+export type OwedErasureAttempt = (
   /** Every copy answered: the row settles. */
   | { outcome: 'done' }
   /** A real no, or nothing left to erase: the row settles, with the reason. */
   | { outcome: 'refused'; reason: string }
   /** Refused for a reason that passes: the row is kept, with its next try. */
-  | { outcome: 'owed'; reason: string; actors: readonly string[] | null };
+  | { outcome: 'owed'; reason: string; actors: readonly string[] | null }
+) & {
+  /** The try was claimed first (`claimOwedErasureIn`), which counted it already: the record does not count it again. */
+  claimed?: boolean;
+};
 
 /** An owed erasure as the scheduled pass retries it: the row, with the actors the request named. */
 export interface DueOwedErasure {
@@ -177,12 +181,14 @@ export function recordOwedErasureIn(
 ): { owed: DueOwedErasure | null; audit: Record<string, unknown> | null } {
   const k = [key.tenantId, key.scopeId, key.subjectId] as const;
   const before = sql.one(OWED_ERASURE_SQL.row, ...k);
-  const attempts = Number(before?.attempts ?? 0) + 1;
+  // The tries before this one: a claim counted this one already.
+  const prior = Math.max(0, Number(before?.attempts ?? 0) - (attempt.claimed && before ? 1 : 0));
+  const attempts = prior + 1;
   if (attempt.outcome !== 'owed') {
     sql.run(OWED_ERASURE_SQL.settle, ...k);
     // A landing on the first try is the erasure's own admin row alone. A settle without erasing (the scope
     // gone) always leaves one, so the status read never answers an earlier erasure's receipt for it.
-    if (!before || (attempt.outcome === 'done' && Number(before.attempts) === 0)) return { owed: null, audit: null };
+    if (!before || (attempt.outcome === 'done' && prior === 0)) return { owed: null, audit: null };
     return {
       owed: null,
       audit: { subjectId: key.subjectId, outcome: attempt.outcome, attempts, ...(attempt.outcome === 'refused' ? { reason: attempt.reason } : {}) },
@@ -193,4 +199,22 @@ export function recordOwedErasureIn(
   sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
   const owed = dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
   return { owed, audit: { subjectId: key.subjectId, outcome: 'owed', attempts, nextAt, reason } };
+}
+
+/**
+ * Claim a due row for one try, so two starters at once (the scheduled pass and the tenant's alarm)
+ * try it once between them: the try is counted and `next_at` moves to the rung it would leave the row
+ * on, only while the row still holds the `next_at` the starter read. True when this starter has it.
+ * A starter that stops after the claim leaves the row as a failed try would: one attempt on, due at
+ * that rung, so neither the count nor the time of its last try (`next_at` less the rung, which the
+ * one-week alert reads) is lost. The try records itself with `claimed` (`recordOwedErasureIn`), which
+ * settles the row or sets the same rung again without counting it twice.
+ */
+export function claimOwedErasureIn(sql: OwedErasureSql, key: OwedErasureKey, readNextAt: string, until: string): boolean {
+  return sql.one(OWED_ERASURE_SQL.claim, until, key.tenantId, key.scopeId, key.subjectId, readNextAt) !== undefined;
+}
+
+/** Where a claim leaves a row read with `attempts` tries: the rung its next try would. */
+export function owedErasureClaimUntil(now: string, attempts: number): string {
+  return nextOwedErasureAt(now, attempts + 1);
 }

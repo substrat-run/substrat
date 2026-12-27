@@ -73,3 +73,15 @@ export function payerSql(tenantIdExpr: string): string {
   const nearestLast = [...ancestors].reverse().map((n) => `payer_a${n}.tenant_id`);
   return `(SELECT COALESCE(${[...nearestLast, 'payer_a0.tenant_id'].join(', ')}) FROM tenants payer_a0 ${joins} WHERE payer_a0.tenant_id = ${tenantIdExpr})`;
 }
+
+/**
+ * D-88: `HostAdmin.servingPayersDueOf` as one statement over `tenants`, which both directories run: for each
+ * asked tenant (one JSON array parameter, since a Durable Object binds 100 at most), its payer, when a check
+ * is due for that payer (none since the second parameter). In the payers' walk order, the longest unchecked
+ * first: SQLite sorts a NULL, a payer never checked, before any date. Reads only.
+ */
+export const SERVING_PAYERS_DUE_OF_SQL = `SELECT asked.tenant_id AS tenantId, payer.tenant_id AS payer
+  FROM (SELECT DISTINCT value AS tenant_id FROM json_each(?)) AS asked
+  JOIN tenants payer ON payer.tenant_id = ${payerSql('asked.tenant_id')}
+  WHERE payer.serving_checked_at IS NULL OR payer.serving_checked_at <= ?
+  ORDER BY payer.serving_checked_at, payer.tenant_id, asked.tenant_id`;

@@ -175,6 +175,8 @@ export type CreateConnectionInput = z.input<typeof createConnectionInput>;
 
 export const connectionFilter = z.object({
   tenantId: tenantId.optional(),
+  /** Narrow to one connection by its id (#4806): the read a webhook makes, which needs one row and not the tenant's roster. */
+  connectionId: connectionId.optional(),
   vertical: z.string().min(1).optional(),
   provider: connectionProvider.optional(),
   /** Narrow to one external account — the multi-namespace provider's selector. */

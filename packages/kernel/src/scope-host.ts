@@ -4235,6 +4235,13 @@ export interface HostAdmin {
    */
   servingPayersDue?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<TenantId[]>;
   /**
+   * `servingPayersDue` with who pays for each: one pair per tenant of `tenantIds` whose payer a check is due
+   * for, in the payer order `servingPayersDue` answers (the longest unchecked first, one never checked before
+   * any other), so a caller can weigh each payer by its tenants' cost. Reads only, the same rows. An id no
+   * tenant has is left out. Optional: a caller without it walks `servingPayersDue`'s order.
+   */
+  servingPayersDueOf?(actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string): Promise<{ tenantId: TenantId; payer: TenantId }[]>;
+  /**
    * D-88's serving ceiling: record the notice a payer's owners are sent (`'YYYY-MM:warn'`,
    * `'YYYY-MM:stop'`), answering whether it changed. The caller sends only on true, so each notice
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.
@@ -4314,6 +4321,14 @@ export interface HostAdmin {
 
   /** The scope inventory. Ordered by scope_id (ULID = chronological); cursor = scope id. */
   listScopes(actor: PlatformActorId, filter?: ScopeFilter): Promise<Scope[]>;
+  /**
+   * K-68 step 3f: a mark of one app's installs as the host's install index holds them, which changes whenever
+   * an install lands there or starts being added. A walk over the app's installs in pages that must not miss
+   * one reads it before its first page and after its last, and refuses if the two differ: an install that
+   * started and landed between two pages, before the cursor, is in no page. Null where no index answers the
+   * app's installs (the copy, or a host that reads every row in one place), so the walk needs no mark.
+   */
+  appInstallsMark?(actor: PlatformActorId, vertical: string): Promise<string | null>;
   /**
    * K-68 step 3f, part B3: every tenant's scopes, read from the apps' install indexes rather than from
    * the directory's copy, one page in `listScopes`' order and cursor. A host with no install indexes has
@@ -5366,8 +5381,17 @@ export interface HostAdmin {
     subjectId: string,
     attempt: OwedErasureAttempt,
   ): Promise<DueOwedErasure | null>;
-  /** The owed subject erasures due at `now`, the whole fleet's, oldest due first, at most `limit`. */
-  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number): Promise<DueOwedErasure[]>;
+  /**
+   * The owed subject erasures due at `now`, oldest due first, at most `limit`: the whole fleet's, or
+   * one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueOwedErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<DueOwedErasure[]>;
+  /**
+   * Claim a due owed erasure for one try (`claimOwedErasureIn`): its next try moves to `until`, only
+   * while it still holds the `readNextAt` the starter read. True when this starter has it; false when
+   * another starter, or a request's own try, moved or settled it first. Not audited: the try is.
+   */
+  claimOwedErasure?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   /** Everything a tenant is owed in erasures, at its scopes and at its masters' dependents, oldest first. */
   owedErasures?(actor: PlatformActorId, tenantId: TenantId): Promise<OwedErasureList>;
   /** Finish an orchestrated erasure only after every script holding a copy has redacted it.
@@ -6882,6 +6906,16 @@ export interface ScopeFilter extends ListPage {
   vertical?: string;
   /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
   parentScopeId?: ScopeId;
+  /**
+   * K-68 step 3f: with `vertical` and no tenant, a list of one app's installs is by default one that must not
+   * lack an install, since its caller may act on an empty or a complete answer (delete a script, pass a gate,
+   * refuse a push). A host that answers one app's installs from an index whose newest installs are registered
+   * before their row lands there refuses such a read, as `unavailable`, while one is being added. A read that
+   * only shows its answer, or tolerates one install missing until its next pass, names itself here
+   * (`unsettled: 'reconcile progress'`) and is answered as it stands. A host that reads every scope row in one
+   * place ignores it. A read that decides never sets it.
+   */
+  unsettled?: string;
 }
 
 /** `listFleetScopes`' filter: a whole fleet's, so no tenant and no app, and always a page. */

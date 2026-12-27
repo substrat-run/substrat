@@ -117,6 +117,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   suspendScope: [(c) => c.suspendScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/suspend`],
   unsuspendScope: [(c) => c.unsuspendScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/unsuspend`],
   reprovisionScope: [(c) => c.reprovisionScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/provision`],
+  retirePlan: [(c) => c.retirePlan(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/retire-plan`],
   archiveScope: [(c) => c.archiveScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/archive`],
   unarchiveScope: [(c) => c.unarchiveScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/unarchive`],
   // `backup: true` rides ALWAYS on a default reap (#493) — the safety the console relies on.
@@ -132,6 +133,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],
   assignRole: [(c) => c.assignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'POST', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
   unassignRole: [(c) => c.unassignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'DELETE', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
+  queryScope: [(c) => c.queryScope(T as never, S as never, { sql: 'SELECT 1' }), 'POST', `/tenants/${T}/scopes/${S}/query`, { sql: 'SELECT 1' }],
   revokeEntityGrant: [(c) => c.revokeEntityGrant(T as never, S as never, { principalId: 'p-1' as never, permission: 'crate:read' as never, entity: { entityType: 'crate', entityId: 'c1' } }), 'DELETE', `/tenants/${T}/scopes/${S}/entity-grants`, { principalId: 'p-1', permission: 'crate:read', entity: { entityType: 'crate', entityId: 'c1' } }],
   listHostnames: [(c) => c.listHostnames({ scopeId: S as never }), 'GET', `/hostnames?scopeId=${S}`],
   bindHostname: [(c) => c.bindHostname({ hostname: 'a.example', tenantId: T as never, scopeId: S as never, surface: 'app' }), 'POST', '/hostnames', { hostname: 'a.example', tenantId: T, scopeId: S, surface: 'app' }],

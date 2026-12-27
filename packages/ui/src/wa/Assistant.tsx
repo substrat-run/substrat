@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { AssistantCitation, AssistantLabels, AssistantModel, SubAssistant } from '@substrat-run/elements';
+import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
 
 export interface AssistantProps {
   /** The conversation. Keep it above whatever opens and closes; a new one starts over. */
@@ -23,15 +24,8 @@ export interface AssistantProps {
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
-    interface IntrinsicElements {
-      'sub-assistant': React.DetailedHTMLProps<React.HTMLAttributes<SubAssistant>, SubAssistant> & {
-        label?: string | undefined;
-        placeholder?: string | undefined;
-        'max-length'?: number | undefined;
-        'heading-level'?: number | undefined;
-        'hide-composer'?: boolean | undefined;
-      };
-    }
+    // The elements' own types, from `@substrat-run/elements/jsx`; the host attributes are React's.
+    interface IntrinsicElements extends SubstratElementsJsx<React.HTMLAttributes<HTMLElement> & { ref?: React.Ref<HTMLElement> }> {}
   }
 }
 
