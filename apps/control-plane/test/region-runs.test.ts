@@ -7,7 +7,7 @@ import { fleetRegionRoutes, insertRegion } from '../src/fleet-regions.js';
 import { masterBinding, regionCredential, regionNodeCredentials } from '../src/region-credentials.js';
 import { diskName, provisionForm, resourceName } from '../src/region-provision/plan.js';
 import { RUN_LABEL, type ProviderClient, type ResourceSpec } from '../src/region-provision/provider.js';
-import { ACCOUNT_SEES_NONE, NODES_NOT_BUILT, REVOKE_ATTEMPTS, UNCERTAIN_CAP } from '../src/region-provision/run.js';
+import { ACCOUNT_SEES_NONE, NODES_NOT_BUILT, REVOKE_ATTEMPTS, stopRun, UNCERTAIN_CAP } from '../src/region-provision/run.js';
 import { regionRunRoutes } from '../src/region-provision/routes.js';
 import {
   alarm, cancel, confirm, CONFIRM_WITHIN_MS, INDEX, removeKeptRun, removeRegion, RUN_RECORD_VERSION, runsOf, submit, UNDO_HOLD_MS, undoRun, viewOf,
@@ -1234,5 +1234,119 @@ describe('the routes', () => {
     const missing = await kept(true);
     expect(missing.status).toBe(404);
     expect(await missing.text()).toMatch(/no run 01JZRVN000000000000000000A/);
+  });
+});
+
+describe('a stop that lands while a secret is being made', () => {
+  /** A stop as the object writes one: the run no longer running, its record stopped. */
+  const stopStored = (kvOrStorage: { get<T>(k: string): T | undefined | Promise<T | undefined>; put(k: string, v: unknown): unknown }, runId: string, run: StoredRun) =>
+    kvOrStorage.put(`run:${runId}`, { ...run, status: 'stopped', record: stopRun(run.record, 'stopped by the test') });
+  const heldKeys = async (storage: Storage, runId: string) =>
+    Object.entries(await entries(storage)).filter(([k, v]) => k.startsWith(`key:${runId}:`) && (v as { sealed?: string }).sealed).length;
+
+  it('during the access key create: the vault keeps nothing and the key just made is removed', async () => {
+    const w = world();
+    const regionId = 'run-stop-in-create';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      let stopped = false;
+      w.hooks.beforeCreate = async (spec) => {
+        if (spec.kind !== 'access-key' || stopped) return;
+        stopped = true;
+        await stopStored(storage, runId, (await storage.get<StoredRun>(`run:${runId}`))!);
+      };
+      await drive(storage, w, runId);
+      expect(stopped).toBe(true);
+      expect(await heldKeys(storage, runId)).toBe(0);
+      expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
+    });
+  });
+
+  it('between the seal and the write: the vault keeps nothing and the key just made is removed', async () => {
+    const w = world();
+    const regionId = 'run-stop-in-seal';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      let stopped = false;
+      // The stop lands at the last moment there is: right before the guarded write's transaction reads the run.
+      const stopping = new Proxy(storage, {
+        get(target, prop) {
+          if (prop === 'transactionSync') {
+            return <T>(fn: () => T): T => {
+              if (!stopped) stopped = true, stopStored(target.kv, runId, target.kv.get<StoredRun>(`run:${runId}`)!);
+              return target.transactionSync(fn);
+            };
+          }
+          const value = Reflect.get(target, prop) as unknown;
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      await drive(stopping, w, runId);
+      expect(stopped).toBe(true);
+      expect(await heldKeys(storage, runId)).toBe(0);
+      expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
+    });
+  });
+});
+
+describe('a removal reads the run again before it writes it', () => {
+  const MEANWHILE = '2026-12-26T10:00:00.123Z';
+  const bound = <T extends object>(o: T, key: PropertyKey) => { const v = Reflect.get(o, key) as unknown; return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(o) : v; };
+  /** The registry, with `write` run once just before the first call `at` picks: a read of the placements, or the rows' delete batch. */
+  const registryWith = (at: 'placements' | 'batch', write: () => Promise<void>) => {
+    let done = false;
+    const once = async () => { if (!done) done = true, await write(); };
+    return new Proxy(env.AUTH_DB, {
+      get: (t, p) => {
+        // The delete batch, three statements; the placements read is a batch of two.
+        if (p === 'batch' && at === 'batch') return async (...a: Parameters<D1Database['batch']>) => (a[0].length === 3 && (await once()), t.batch(...a));
+        if (p !== 'prepare' || at !== 'placements') return bound(t, p);
+        return (sql: string) => {
+          const st = t.prepare(sql);
+          if (!sql.includes('fleet_tenant_regions')) return st;
+          return new Proxy(st, { get: (s, q) => q !== 'bind' ? bound(s, q) : (...a: unknown[]) => new Proxy(s.bind(...a), {
+            get: (b, r) => r !== 'first' ? bound(b, r) : async (...x: []) => (await once(), b.first(...x)),
+          }) });
+        };
+      },
+    });
+  };
+  let fired = 0;
+  const writeMeanwhile = (storage: Storage, runId: string) => async () => {
+    fired++;
+    const run = (await storage.get<StoredRun>(`run:${runId}`))!;
+    await storage.put(`run:${runId}`, { ...run, confirmedAt: MEANWHILE });
+  };
+
+  it('a running run that registered: the stop keeps what was written while the checks waited', async () => {
+    const w = world();
+    const regionId = 'run-remove-reread-stop';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'register')?.status === 'done');
+      w.deps = { ...w.deps, db: registryWith('placements', writeMeanwhile(storage, runId)) };
+      fired = 0;
+      await removeRegion(storage, w.deps, runId, { confirmRegion: regionId, token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });
+      expect(fired).toBe(1);
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.confirmedAt).toBe(MEANWHILE);
+    });
+  });
+
+  it('a done run: the removing record keeps what was written while the registry rows went', async () => {
+    const w = world();
+    const regionId = 'run-remove-reread';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      expect((await drive(storage, w, runId)).status).toBe('done');
+      w.deps = { ...w.deps, db: registryWith('batch', writeMeanwhile(storage, runId)) };
+      fired = 0;
+      await removeRegion(storage, w.deps, runId, { confirmRegion: regionId, token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });
+      expect(fired).toBe(1);
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.confirmedAt).toBe(MEANWHILE);
+    });
   });
 });
