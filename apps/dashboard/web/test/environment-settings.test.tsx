@@ -82,14 +82,14 @@ it('saves an environment’s own value, and follows production again', async () 
   expect(row('EMAIL_FROM').textContent).toContain('own value');
   expect(kept).toHaveBeenLastCalledWith('EMAIL_FROM', 'staging@acme.com');
 
-  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true });
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true, removedFromApp: true });
   await act(async () => button('Follow production', row('PUBLIC_ORIGIN'))!.click());
   expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
   expect(kept).toHaveBeenLastCalledWith('PUBLIC_ORIGIN', null);
-  // Removal stops the delivery; the running app keeps the value until another delivery replaces it,
-  // which a serve does only for a key carried from production (#4209, #4215 review).
-  expect(container.textContent).toContain('The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries PUBLIC_ORIGIN from production.');
+  // Removal stops the delivery and removes it from the running app; a key carried from production gets
+  // production's value at the next serve.
+  expect(container.textContent).toContain('own PUBLIC_ORIGIN here and from the running app. If the app carries PUBLIC_ORIGIN from production, production’s value arrives at the next serve.');
 
   client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));
@@ -114,10 +114,10 @@ it('holds a secret of the environment’s own by name: typed into a password fie
   expect(input().value).toBe('');
   expect(container.innerHTML).not.toContain('hunter2');
 
-  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'SMTP_PASSWORD', changed: true, note: 'revoke it at its provider' });
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'SMTP_PASSWORD', changed: true, removedFromApp: false, note: "removed here, but the running app still holds the 'SMTP_PASSWORD' it was last given: set a new value to replace it now, or revoke it at its provider" });
   await act(async () => button('Remove', row('SMTP_PASSWORD'))!.click());
   expect(row('SMTP_PASSWORD').textContent).toContain('not set');
-  expect(container.textContent).toContain('revoke it at its provider');
+  expect(container.textContent).toContain('still holds');
 });
 
 const pageApp = { app_scope_id: 'prod-scope', name: 'HR', vertical_slug: 'acme/hr', status: 'active', hostname: null } as AppRow;

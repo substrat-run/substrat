@@ -266,15 +266,17 @@ class AppDeployments {
       ],
       restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
       deleteScope: async () => {},
-      configureInstance: async (input: { scopeId: string; entries: Array<{ key: string; value: string }> }) => {
+      configureInstance: async (input: { scopeId: string; entries: Array<{ key: string; value: string }>; remove?: string[] }) => {
         if (this.failDelivery.delete(version)) throw new Error('vertical refused configure: 400');
         const store = this.stores.get(version) ?? new Map<string, Record<string, string>>();
         this.stores.set(version, store);
         const cfg = store.get(input.scopeId) ?? {};
         for (const e of input.entries) cfg[e.key] = e.value;
+        for (const key of input.remove ?? []) delete cfg[key];
         store.set(input.scopeId, cfg);
         this.deliveries.push({ version, scopeId: input.scopeId, keys: input.entries.map((e) => e.key) });
         if (this.duringDelivery) await this.duringDelivery(version);
+        return { enforces: [], removed: input.remove ?? [] };
       },
       seedWorld: async (input: { scopeId: string; build: boolean; keepWorld?: true }) => {
         this.seeds.push({ version, scopeId: input.scopeId, build: input.build, ...(input.keepWorld ? { keepWorld: input.keepWorld } : {}) });
@@ -566,9 +568,11 @@ it("delivers a named environment's own settings at once and on every serve, over
   expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('API_KEY');
   expect(deployments.stores.get(sourceVersion)?.get(prod)).toEqual({ THEME: 'dark', REGION: 'north' });
 
-  // Taken away, the carried key takes production's value again at the next serve.
+  // Taken away, it is removed from the running environment at once, and the carried key takes
+  // production's value again at the next serve.
   expect(await (await app.request(`${base}/staging/settings/THEME`, { method: 'DELETE', headers: asStaff })).json())
-    .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true });
+    .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true, removedFromApp: true });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('THEME');
   await created({ tag: 'staging', versionId: v3, ttlHours: null });
   expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark', REGION: 'south' }));
 });
@@ -625,8 +629,18 @@ it("seals a named environment's own secret, delivers it at once and on every ser
   await reopen(box(7));
 
   const removed = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
-  expect(removed).toMatchObject({ set: false, changed: true, secret: true, note: expect.stringMatching(/revoke it at its provider/) });
-  expect(JSON.stringify([await listed(), removed, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
+  expect(removed).toEqual({ name: 'staging', key: 'API_KEY', set: false, changed: true, secret: true, removedFromApp: true });
+  // The serve refused above left the environment on v2, which is where the removal is delivered.
+  expect(held(v2)).not.toHaveProperty('API_KEY');
+  // A deployment that does not confirm the removal: the answer says the running app still holds it.
+  const plain = deployments.client(v2) as unknown as { configureInstance: (i: unknown) => Promise<unknown> };
+  const confirming = plain.configureInstance;
+  plain.configureInstance = async (i) => { await confirming(i); return { enforces: [] }; };
+  expect((await put('API_KEY', { value: 'SECRET-two' })).status).toBe(200);
+  const kept = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
+  expect(kept).toMatchObject({ removedFromApp: false, note: expect.stringMatching(/still holds the 'API_KEY'/) });
+  plain.configureInstance = confirming;
+  expect(JSON.stringify([await listed(), removed, kept, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
 });
 
 describe("the app's service accounts on a preview (#4322)", () => {

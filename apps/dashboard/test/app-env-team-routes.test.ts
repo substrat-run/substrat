@@ -203,3 +203,68 @@ it('validates issuer credentials before install and limits later setup to the cr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('removes a deleted env value from the running app and says when the app did not confirm it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-app-env-remove-'));
+  const host = new SqliteScopeHost({ dir });
+  shared.host = host;
+  try {
+    for (const module of MODULES) host.registerModule(module);
+    await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
+    await host.admin.registerVertical(staff, { slug: vertical, name: 'Widgets', source: 'cli', envSpec: [] });
+    const team = tenantId.parse(ulid());
+    const scope = scopeId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    const appScope = scopeId.parse(ulid());
+    const node = await provisionDashboard(host, { tenantId: team, scopeId: scope, owner, slug: 'fixture', name: 'Fixture' });
+    await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: owner, tenantId: team, scopeId: scope });
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    await dash.invoke('dashboard/provision-app', { appScopeId: appScope, verticalSlug: vertical, name: 'App' });
+    const set = (key: string) => dash.invoke('dashboard/set-app-env', { appScopeId: appScope, modelKeys: [], entries: [{ key, value: 'value-of-' + key, secret: true }] });
+
+    let answer: () => Response = () => Response.json({ applied: 0, enforces: [], removed: ['COLOR'] });
+    const sent: unknown[] = [];
+    const env = {
+      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
+      CONTROL_PLANE_SVC: { fetch: async (url: string, init: RequestInit) => {
+        if (url.endsWith('/tenant-tokens')) return Response.json({ token: 'test' });
+        if (url.endsWith(`/scopes/${appScope}/configure`)) {
+          sent.push(JSON.parse(String(init.body)));
+          return answer();
+        }
+        return Response.json({ detail: 'unavailable' }, { status: 501 });
+      } },
+    };
+    const remove = async (key: string) => {
+      const res = await send(key);
+      const text = await res.text();
+      expect(text).not.toContain('value-of-');
+      return { status: res.status, body: JSON.parse(text) as Record<string, unknown> };
+    };
+    const send = (key: string) => app.request(`/api/teams/${team}/apps/${appScope}/env/${key}`, {
+      method: 'DELETE', headers: { cookie: `sb_session=${sub}; sb_team=${team}` },
+    }, env);
+
+    await set('COLOR');
+    expect(await remove('COLOR')).toEqual({ status: 200, body: { deleted: 'COLOR', removedFromApp: true } });
+    expect(sent).toEqual([{ entries: [], remove: ['COLOR'] }]);
+    expect(await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appScope })).toEqual([]);
+
+    // An app that does not confirm the removal (one built before it) still holds the value.
+    await set('COLOR');
+    answer = () => Response.json({ applied: 0, enforces: [] });
+    const unconfirmed = await remove('COLOR');
+    expect(unconfirmed.body).toMatchObject({ deleted: 'COLOR', removedFromApp: false, note: expect.stringContaining('still holds') });
+    expect(await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appScope })).toEqual([]);
+
+    // A failed delivery is said, not swallowed.
+    await set('COLOR');
+    answer = () => Response.json({ detail: 'no deployment' }, { status: 503 });
+    const failed = await remove('COLOR');
+    expect(failed.status).toBe(200);
+    expect(failed.body).toMatchObject({ deleted: 'COLOR', removedFromApp: false, note: expect.stringContaining('no deployment') });
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

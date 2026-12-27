@@ -679,6 +679,7 @@ type DoorHooks<E> = Required<
     PlatformSurfaceDeps<E>,
     | 'onProvision'
     | 'onConfigure'
+    | 'onUnconfigure'
     | 'onReadPreviewConfig'
     | 'serviceAccounts'
     | 'onDeleteScope'
@@ -1962,6 +1963,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         return seat;
       },
       onConfigure: (env, b) => deps.directory(env, b).setScopeConfig(b.scopeId, b.entries),
+      // Only what the platform delivered: the service accounts' record is the app's own, under a key it
+      // chose, so a removal naming it leaves it where it is.
+      onUnconfigure: async (env, b) => {
+        const keys = b.keys.filter((key) => key !== deps.services?.record);
+        await deps.directory(env, b).removeScopeConfig(b.scopeId, keys);
+        return keys;
+      },
       onReadPreviewConfig: (env, b) => deps.directory(env, b).getScopeConfig(b.scopeId),
       serviceAccounts: {
         read: async (env, node) => (await servicesOf(env, node)) ?? {},

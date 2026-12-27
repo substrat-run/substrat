@@ -456,23 +456,23 @@ substrat environment unset test SUPPORT_EMAIL                # no longer deliver
 It is never production's value, and production never sees it. On every serve the environment gets
 it after anything your app carries from production (`previewCarry`), so its own value wins. A key
 the version being served does not declare is kept but not delivered, and `substrat environment ls`
-lists the keys an environment holds. Unsetting stops the delivery. The running app keeps the value
-it was last given until a serve replaces it: with production's value for a key your app carries,
-otherwise with nothing.
+lists the keys an environment holds. Unsetting stops the delivery and removes the value from the
+running app at once; for a key your app carries from production, production's value arrives at the
+next serve. If the running version cannot confirm the removal, the answer says the app still holds
+the value, and setting a new one replaces it there at once.
 
 A setting your app declares **secret** is given without `=value`, so it stays out of your shell's
 history; written as `API_TOKEN=…` it is refused and nothing is stored. It is stored encrypted and no
 command or page shows it again: `substrat environment ls` lists its name. Give an environment a
 credential made for testing. Production's secrets are never carried to an environment. Unsetting one
-stops the delivery, but the running app keeps the value it has, so revoke it at its provider if it
-must stop working now.
+removes it from the running app as well; if the app cannot confirm that, set a new value or revoke the
+old one at its provider.
 
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
-and **Follow production** stops delivering it: as with unsetting, the running app keeps the value
-until another delivery replaces it, which a serve does only for a key your app carries from production.
-A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
-delivering it.
+and **Follow production** stops delivering it and removes it from the running app, as unsetting does.
+A secret is shown as set or not set, with a field that replaces it and **Remove**, which removes it
+here and from the running app. The page says when the app did not confirm a removal.
 
 **Who may change them.** `substrat environment set`, `unset`, `pair`, `record` and
 `connector-recording` take a sign-in as a person (`substrat login`), and each change is recorded under

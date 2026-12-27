@@ -375,7 +375,7 @@ import { PersonInstallRefused, personInstallFor, personUpdateFor } from './perso
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
-import { enforcesOf } from './configure-answer.js';
+import { enforcesOf, removedOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
@@ -2480,7 +2480,11 @@ const configureInstanceBody = z.object({
   // Empty asks the instance what it enforces and delivers nothing (#4395): the dashboard asks a team
   // auth-server before it hands it an app's API resource. Never with an installer's proof.
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })),
-}).refine((b) => b.entries.length > 0 || b.installer === undefined, { message: 'an installer setup carries settings', path: ['entries'] });
+  // Settings to remove from the instance (the Env tab removing a value). Only an app setting's own
+  // name: a `substrat:` entry has its own delivery and is never removed through this door.
+  remove: z.array(z.string().max(128).regex(/^[A-Z][A-Z0-9_]*$/, 'an app setting name')).max(100).optional(),
+}).refine((b) => b.entries.length > 0 || b.installer === undefined, { message: 'an installer setup carries settings', path: ['entries'] })
+  .refine((b) => !b.remove?.some((key) => b.entries.some((e) => e.key === key)), { message: 'a setting is stored or removed, not both', path: ['remove'] });
 
 const bindHostnameBody = z.object({
   hostname: hostnameSchema,
@@ -11838,12 +11842,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // What the instance says it enforces (#4395), passed back so the dashboard can decide what is safe
     // to deliver next. A regional deliverer that answers nothing passes on nothing.
     let enforces: string[] = [];
+    // A removal is answered with only the keys the instance confirms it removed: an instance that
+    // predates removals, or a deliverer that cannot say, confirms none.
+    let removed: string[] = [];
+    const remove = input.remove?.length ? input.remove : undefined;
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
         async (deadlineMs) => {
-          const answer = await vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
+          const answer = await vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...(remove ? { remove } : {}), ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
           enforces = enforcesOf(answer?.enforces);
+          if (remove) removed = removedOf(answer?.removed, remove);
         });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
@@ -11851,7 +11860,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       throw e;
     }
-    return c.json({ applied: input.entries.length, enforces });
+    return c.json({ applied: input.entries.length, enforces, ...(input.remove ? { removed } : {}) });
   });
 
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
@@ -24342,22 +24351,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     return c.json({ name, key, set: true, changed: out.changed, ...(secret ? { secret: true } : {}), delivered, ...(note ? { note } : {}) });
   });
-  // Stops delivering the environment's own value. The configure door only writes, so the running app keeps
-  // the value it was last given until something replaces it: for a key the app carries from production,
-  // production's value at the environment's next serve. Nothing is ever carried for a secret, so the answer
-  // says where to end one.
+  // Stops delivering the environment's own value, and removes it from the running app at once, as a save
+  // delivers one. For a key the app carries from production, production's value arrives at the next serve.
+  // A removal the app does not confirm (a version built before removals, or none reachable) is said, with
+  // what to do: saving a new value replaces the old one in the app at once.
   app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await builderEnvironmentGate(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
+    const { tenantId, slug } = gate;
     const name = c.req.param('name');
     const key = c.req.param('key');
-    const out = await c.var.admin.setEnvironmentSetting(c.get('actor'), { tenantId: gate.tenantId, vertical: gate.slug, name }, key, null);
-    return c.json({
-      name, key, set: false, changed: out.changed,
-      ...(out.hadSecret
-        ? { secret: true, note: `the running app keeps the '${key}' it was last given: revoke it at its provider if it must stop working now` }
-        : {}),
-    });
+    const actor = c.get('actor');
+    const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, null);
+    const secret = out.hadSecret ? { secret: true as const } : {};
+    if (!out.changed) return c.json({ name, key, set: false, changed: false, ...secret });
+    let removedFromApp = false;
+    let cause: string | undefined;
+    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
+    const vertical = scope && /^[A-Z][A-Z0-9_]*$/.test(key) ? await verticalForScope(c, scope) : undefined;
+    if (scope && vertical) {
+      try {
+        const answer = await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [], remove: [key] });
+        removedFromApp = removedOf(answer?.removed, [key]).length === 1;
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        cause = e.message;
+      }
+    }
+    const note = removedFromApp ? undefined
+      : `removed here, but the running app still holds the '${key}' it was last given${cause ? ` (${cause})` : ''}: ` +
+        (out.hadSecret ? 'set a new value to replace it now, or revoke it at its provider' : 'set a new value to replace it now');
+    return c.json({ name, key, set: false, changed: true, ...secret, removedFromApp, ...(note ? { note } : {}) });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

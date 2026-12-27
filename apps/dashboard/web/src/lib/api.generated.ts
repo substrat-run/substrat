@@ -829,18 +829,18 @@ export interface DashboardClient {
   createPreview(input: { slug: string; tag: string; versionId: string; ttlHours?: number | null; empty?: boolean; sourceScopeId?: string; surface?: string; refresh?: boolean }): Promise<PreviewCreated>;
 
   /**
-   * Remove one stored environment value from this app
+   * Remove one stored environment value from this app and from the running app
    *
    * `DELETE /apps/{scopeId}/env/{key}` — `dashboard/delete-app-env`
    */
-  deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string }>;
+  deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string; removedFromApp: boolean; note?: string }>;
 
   /**
-   * Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production
+   * Stop delivering a named environment's own value for one setting, and remove it from the running app. For a key the app carries from production, production's value arrives at the next serve
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */
-  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; note?: string }>;
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; removedFromApp?: boolean; note?: string }>;
 
   /**
    * Delete one archive fork belonging to this app

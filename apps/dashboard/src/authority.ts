@@ -2211,14 +2211,15 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * Give a named environment its own value for a declared setting, or stop delivering it with `null`
    * (D-83, #3530): the plane's `PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`. The plane
    * judges the key against the version the environment serves and answers the vertical's owner alone. A key
-   * that version declares secret is sealed there, and the answer says `secret`, never the value.
+   * that version declares secret is sealed there, and the answer says `secret`, never the value. A `DELETE`
+   * also removes the value from the running app, and says `removedFromApp` when the app confirmed it.
    */
   setEnvironmentSetting(
     verticalSlug: string,
     name: string,
     key: string,
     value: string | null,
-  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; note?: string }> {
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; removedFromApp?: boolean; note?: string }> {
     const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
     return value === null
       ? this.call(path, { method: 'DELETE' })

@@ -30,6 +30,18 @@ it('requires explicit issuer confirmation for an installer save', async () => {
   await expect(deliver({ administratorReady: true, enforces: ['outside-api', 'Not A Name', 7] })).resolves.toEqual({ enforces: ['outside-api'] });
 });
 
+it('sends a removal and believes only the keys the instance names removed, of those it was asked to remove', async () => {
+  const sent: unknown[] = [];
+  const remove = (ack: object) => new VerticalClient({
+    fetch: async (_url, init) => (sent.push(JSON.parse(String(init?.body))), Response.json(ack)),
+    platformSecret: 'secret',
+  }).configureInstance({ tenantId: t, scopeId: s, entries: [], remove: ['SMTP_PASSWORD', 'API_TOKEN'] });
+  // An instance built before removals answers as it always did: nothing is believed removed.
+  await expect(remove({ scopeId: s, entries: 0 })).resolves.toEqual({ enforces: [], removed: [] });
+  await expect(remove({ removed: ['SMTP_PASSWORD', 'OTHER', 7] })).resolves.toEqual({ enforces: [], removed: ['SMTP_PASSWORD'] });
+  expect(sent[0]).toMatchObject({ entries: [], remove: ['SMTP_PASSWORD', 'API_TOKEN'] });
+});
+
 /**
  * #2010: the answers a deployment that HAS a route can give and then lose part of — a 200
  * whose body is truncated JSON, or whose stream fails mid-read. And two HTML pages no client

@@ -1518,6 +1518,31 @@ const configureBody = z.object({
 /** The parsed configure body handed to `onConfigure`. */
 export type ConfigureBody = z.infer<typeof configureBody>;
 
+/**
+ * A setting the platform removes is one it delivers: an app setting's own name, never a `substrat:`
+ * entry, which has its own delivery and is replaced rather than removed.
+ */
+const removableSettingKey = z.string().max(128).regex(/^[A-Z][A-Z0-9_]*$/);
+
+/**
+ * What `/internal/configure` accepts: settings to store, settings to remove, or both, never one key in
+ * both. A platform that predates removal sends no `remove`, so its body is `configureBody` as before.
+ */
+const configureRequest = z.object({
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).default([]),
+  remove: z.array(removableSettingKey).max(100).optional(),
+}).refine((b) => b.entries.length > 0 || (b.remove?.length ?? 0) > 0, { message: 'configure names a setting to store or to remove', path: ['entries'] })
+  .refine((b) => !b.remove?.some((key) => b.entries.some((e) => e.key === key)), { message: 'a setting is stored or removed, not both', path: ['remove'] });
+
+/** The settings `onUnconfigure` removes from one scope's config. */
+export interface UnconfigureBody {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  keys: string[];
+}
+
 const readPreviewConfigBody = z.object({
   tenantId: tenantIdOf,
   scopeId: scopeIdOf,
@@ -1960,6 +1985,13 @@ export interface PlatformSurfaceDeps<Env> {
    * answers 501 — the vertical stores no per-scope config.
    */
   onConfigure?: (env: Env, body: ConfigureBody) => Promise<void>;
+  /**
+   * Remove settings the platform delivered (the dashboard's Env tab removing a value), so the scope
+   * reads each as unset. Omit ⇒ a removal is not applied and the answer names nothing removed, which
+   * the platform reports as the app still holding the value. Only app setting names reach it, never a
+   * `substrat:` entry. Answers the keys it removed when that is fewer than it was handed.
+   */
+  onUnconfigure?: (env: Env, body: UnconfigureBody) => Promise<void | string[]>;
   /** Read requested per-scope settings for a preview fork; the platform asks only for declared, non-secret opt-ins. */
   onReadPreviewConfig?: (env: Env, body: ReadPreviewConfigBody) => Promise<Record<string, string>>;
   /**
@@ -4474,9 +4506,16 @@ export function mountPlatformSurface<Env extends object>(
     if (!deps.onConfigure) {
       throw new HTTPException(501, { message: 'this app stores no per-instance config' });
     }
-    const body = configureBody.parse(await c.req.json());
-    await deps.onConfigure(c.env, body);
-    return c.json({ scopeId: body.scopeId, entries: body.entries.length });
+    const { remove, ...body } = configureRequest.parse(await c.req.json());
+    if (body.entries.length > 0) await deps.onConfigure(c.env, body);
+    // A removal is named in the answer only once it is applied: the platform reports nothing removed
+    // that the app has not confirmed, and an app without the hook confirms nothing.
+    let removed: string[] | undefined;
+    if (remove?.length && deps.onUnconfigure) {
+      const said = await deps.onUnconfigure(c.env, { tenantId: body.tenantId, scopeId: body.scopeId, keys: remove });
+      removed = Array.isArray(said) ? remove.filter((key) => said.includes(key)) : remove;
+    }
+    return c.json({ scopeId: body.scopeId, entries: body.entries.length, ...(removed ? { removed } : {}) });
   });
 
   app.post('/internal/preview-config', async (c) => {
