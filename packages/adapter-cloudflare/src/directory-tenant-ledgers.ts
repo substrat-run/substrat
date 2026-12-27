@@ -273,13 +273,18 @@ type Binding = string | number;
 function pageSql(
   table: string, where: string[], params: Binding[],
   query: { since?: string; until?: string; cursor?: string; order?: 'asc' | 'desc'; limit?: number },
+  options: { windowByAt?: boolean } = {},
 ): { sql: string; params: Binding[] } {
   if (query.since) { where.push('at >= ?'); params.push(query.since); }
   if (query.until) { where.push('at < ?'); params.push(query.until); }
   // Default DESC: "last run", the recent-runs strip and the digest all read newest-first.
   const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
   if (query.cursor) { where.push(order === 'DESC' ? 'id < ?' : 'id > ?'); params.push(query.cursor); }
-  let sql = `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id ${order}`;
+  // `windowByAt`: a window is read through the table's index on `at`, and only its rows are sorted. Ordered
+  // by `id` as written, the planner walks the key in order to spare the sort and reads every row of the
+  // table to find the window's; the unary `+` takes the key out of that choice, and changes no order.
+  const by = options.windowByAt && (query.since || query.until) ? '+id' : 'id';
+  let sql = `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${by} ${order}`;
   if (query.limit !== undefined) { sql += ' LIMIT ?'; params.push(query.limit); }
   return { sql, params };
 }
@@ -331,7 +336,10 @@ export function listOpsFailuresIn(sql: SqlStorage, query: OpsFailureQuery, resol
     where.push(byReference.sql);
     params.push(...byReference.params);
   }
-  const page = pageSql(OPS_FAILURES, where, params, query);
+  // A tenant, a scope, an app or a fingerprint has an index that ends at `id`, so its page stops at the limit
+  // with no sort. Without one, a window is read through the index on `at`.
+  const keyed = Boolean(query.tenantId || query.scopeId || query.vertical || query.fingerprint);
+  const page = pageSql(OPS_FAILURES, where, params, query, { windowByAt: !keyed });
   return (sql.exec(page.sql, ...page.params).toArray() as unknown as OpsFailureRow[]).map((r) => ({
     id: r.id,
     actor: r.actor,
