@@ -176,7 +176,8 @@ Three things worth knowing before you design a screen around it:
 
 - **It is capped, not paged.** A relevance order has no stable sort key, so it has no
   honest cursor either — paging a ranked result set reorders rows, and rows go missing or
-  double. Ask for the top N and tell the user to narrow the term. Deep, ordered paging is
+  double. Ask for the top N (20 when you ask for none, and never more than 100, whatever is asked)
+  and tell the user to narrow the term. Deep, ordered paging is
   what a declared sort on a list read is for.
 - **`ctx.search` does not check permission.** Your `assertAllowed` comes
   first, and if your entity uses narrowed grants, filter the hits you hydrate — a ranked

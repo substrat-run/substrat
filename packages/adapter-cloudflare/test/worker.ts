@@ -1532,6 +1532,8 @@ export interface SweepNetTestState {
   /** Every attempt to put a pulse report in a queue, the carrier first. */
   attempts?: string[];
   pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
+  /** Whether each report a scope's own entries went in said its sweeper pulses idle-only passes (`idlePulse`). */
+  idlePulseWords?: boolean[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
@@ -1574,6 +1576,7 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
           state.refuse = (state.refuse ?? 0) - 1;
           return null;
         }
+        if (!payload.pulses) (state.idlePulseWords ??= []).push(payload.idlePulse === true);
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
         if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
@@ -2117,7 +2120,7 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
  * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
  * twice shows. No index: only the rows and their settle are under test.
  */
-const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number; held?: string }) => void>();
 const runCounts = new Map<string, number>();
 export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   owned: () => true,
@@ -2132,7 +2135,7 @@ export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   async isRunning(tenant: string, unit: string): Promise<boolean> {
     return heldRuns.has(`${tenant}:${unit}`);
   }
-  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number; held?: string }): Promise<void> {
     const key = `${tenant}:${unit}`;
     heldRuns.get(key)?.(answer);
     heldRuns.delete(key);
