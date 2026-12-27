@@ -108,7 +108,7 @@ export const TSCONFIG = `${JSON.stringify(
     // against workers-types under their own config (tsconfig.worker.json) — the node
     // config must not see them. `src/routes.ts` is deliberately NOT excluded: the
     // shared routes must typecheck under both, which is what keeps them host-agnostic.
-    exclude: ['src/worker.generated.ts', 'src/entry-routes.ts'],
+    exclude: ['src/worker.generated.ts', 'src/entry-routes.ts', 'src/door.ts'],
   },
   null,
   2,
@@ -175,6 +175,8 @@ export function packageJson(name, template = 'sample') {
           world: 'src/world.ts',
           ...(blank ? {} : { attachments: true }),
           routes: 'src/entry-routes.ts',
+          // `/api/me` tells signed out from signed in without access (src/door.ts).
+          door: 'src/door.ts',
         },
         runtimeNeeds: {
           entry: 'src/worker.generated.ts',

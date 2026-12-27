@@ -39,11 +39,12 @@ import {
   refuseStatus,
   RouterAssertionError,
 } from '@substrat-run/vertical-host';
-import { IdentityDO, workerDoor } from '@substrat-run/vertical-host/worker-door';
+import { IdentityDO, workerDoor, type WorkerDoorDeps } from '@substrat-run/vertical-host/worker-door';
 import { MODULES, ROLES, permissions } from './provision.js';
 import { blankAppOperations } from './operations.js';
 import { WORLD } from './world.js';
 import { mountRoutes } from './entry-routes.js';
+import { DOOR } from './door.js';
 
 /** The scope class: the kernel, the published modules and this app, on one database per scope. */
 export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
@@ -58,7 +59,7 @@ export const SweeperDO = defineScopeSweeperDO<Env>({
   host: hostFor,
 });
 
-/** The bindings this entry runs with. Exported for the routes module, which is written against it. */
+/** The bindings this entry runs with. Exported for the routes and door modules, which are written against it. */
 export interface Env {
   /** Injected at deploy (#1242); absent locally. */
   SUBSTRAT_VERSION_ID?: string;
@@ -87,6 +88,9 @@ export interface EntryRoutes {
   /** Give a person the bootstrap shapes the provision module declares on a record, now rather than never. */
   readonly grantDeclaredShape: typeof grantDeclaredShape;
 }
+
+/** What this app's door module adds (#3524): the door's options this entry does not write itself. */
+export type EntryDoor = Omit<WorkerDoorDeps<Env>, 'directory' | 'nodeFor' | 'hostFor' | 'envSpec' | 'join' | 'world' | 'attachments' | 'services' | 'people' | 'delegations' | 'offers' | 'refreshTokens' | 'signUp'>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {
@@ -122,6 +126,7 @@ function sweeper(env: Env): DurableObjectStub & ScopeSweeperDo {
 }
 
 const door = workerDoor<Env>({
+  ...(DOOR satisfies EntryDoor),
   directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),
   nodeFor,
   hostFor,

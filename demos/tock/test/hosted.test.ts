@@ -216,8 +216,12 @@ async function provisioned(t = tenantId.parse(ulid()), on: Miniflare = mf) {
   return at;
 }
 
-/** A person signed in through the real round trip: the script to the issuer and back. Returns the session cookie. */
-async function signedIn(at: { t: string; s: string }, sub: string): Promise<string> {
+/**
+ * A person signed in through the real round trip: the script to the issuer and back. Returns the session cookie.
+ * `seated: false` is a person the sign-in seats nobody for: the callback ends on the host's no-access page, a 403
+ * that still carries their session, instead of going back to the app.
+ */
+async function signedIn(at: { t: string; s: string }, sub: string, seated = true): Promise<string> {
   const cookies = (r: Response) => r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
   const login = await mf.dispatchFetch(`${APP}/api/auth/login`, { headers: routed(at.t, at.s), redirect: 'manual' });
   expect(login.status, await login.clone().text()).toBe(302);
@@ -231,7 +235,10 @@ async function signedIn(at: { t: string; s: string }, sub: string): Promise<stri
     headers: { ...routed(at.t, at.s), cookie: cookies(login) },
     redirect: 'manual',
   });
-  expect(callback.status, await callback.clone().text()).toBe(302);
+  expect(callback.status, await callback.clone().text()).toBe(seated ? 302 : 403);
+  if (!seated) expect(await callback.clone().text()).toContain('No access with this account');
+  // The page carries the same session the redirect did, so what follows is asked as this person.
+  expect(cookies(callback)).toMatch(/(^|; )sb_session=./);
   return cookies(callback);
 }
 
@@ -280,7 +287,7 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     // The platform's own refusal says so, in its words and its code: a 403 here is told from the app's own refusal,
     // which is `permission_denied` from the operation (a person without `report:read`), and from a person who is no one here (401).
     expect(await refused.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/^the platform refused to list own connections \(403\): not this caller/) });
-    const petra = await signedIn(at, 'dev|petra');
+    const petra = await signedIn(at, 'dev|petra', false);
     platformAnswers = () => Response.json({ bindings: [], connections: [] });
     platformAsked.length = 0;
     const unseated = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie: petra } });
