@@ -382,10 +382,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
    * scope's pulse, 3 rows of `_substrat_platform_requests` and 1 of `_substrat_meta`; a visit outside it
    * nothing; a pass the net leaves it in nothing. The net's sweeper writes what it writes for the object
    * form: its own alarm at every pass, and one key at each visit that proves the scope under `on`. The
-   * supervisor adds two alarm writes to every call it forwards (its pre-arm and the settle after it):
-   * fourteen calls on a visit in the window, thirteen outside it, none when the net leaves the scope. That
-   * is a known cost, not this suite's to fix: it must be bounded before any scope moves into a facet in
-   * production (scope-facets.md, "Moving an existing scope"), and these figures change with that fix.
+   * supervisor writes no row, and at most two alarm writes for the whole visit (they were two per
+   * forwarded call, thirteen or fourteen calls a visit, before `#preArm` covered the calls behind it).
    * A failure names the table that moved.
    */
   const PULSE = { _substrat_platform_requests: 3, _substrat_meta: 1 };
