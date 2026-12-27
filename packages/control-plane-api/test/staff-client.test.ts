@@ -142,6 +142,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   provisionInstance: [(c) => c.provisionInstance('my vertical', { tenantId: T as never, scopeId: S as never, owner: 'o', slug: 's', name: 'n' }), 'POST', '/verticals/my%20vertical/instances', { tenantId: T, scopeId: S, owner: 'o', slug: 's', name: 'n' }],
   adminLog: [(c) => c.adminLog({ action: ['tenant.create', 'scope.reap'] as never, actor: 'x' }), 'GET', '/admin-log?action=tenant.create&action=scope.reap&actor=x'],
   listOpsFailures: [(c) => c.listOpsFailures({ reference: 'r1' }), 'GET', '/ops-failures?reference=r1'],
+  listStrandedCopies: [(c) => c.listStrandedCopies(), 'GET', '/scope-copies/stranded'],
   listSweepRuns: [(c) => c.listSweepRuns({ kind: 'connection' as never, outcome: 'failed' }), 'GET', '/sweep-runs?kind=connection&outcome=failed'],
   listFailingSyncs: [(c) => c.listFailingSyncs({ tenantId: T as never }), 'GET', `/failing-syncs?tenantId=${T}`],
   listBuilderTurns: [(c) => c.listBuilderTurns({ troubled: true, redGate: 'model-emit' }), 'GET', '/builder-turns?troubled=true&redGate=model-emit'],
