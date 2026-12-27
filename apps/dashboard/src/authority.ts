@@ -172,7 +172,16 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
+
+/** The plane could not copy the app inside one request: the delete goes on with the copy made in the background. */
+export const isTooLargeToCopy = (e: unknown): boolean => e instanceof ControlPlaneError && problemReasonOf(e.body) === 'backup_too_large';
+
+/** The sentence a delete ends with while the copy of a large app is still being made: nothing is deleted yet. */
+export const COPYING_TEXT =
+  'The app is offline, and its data is being copied before it is deleted. Nothing has been deleted yet, and until it is the app still counts toward your storage. ' +
+  'Press Delete again when the copy is whole. If the copy fails, nothing is deleted: the app stays offline with its data kept, and Substrat support can bring it back.';
 
 /** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
 export const wipeRefusal = (e: ControlPlaneError, scopeId: string): string => {
@@ -850,6 +859,19 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
+   * The tenant's plugin installs short of reaped, bound to a host or not, archived ones included: what a
+   * delete's export prompt judges by, since their data goes with them (D-84). A plane that predates the
+   * list answers the bound plugins alone, and one without the read (404) answers none.
+   */
+  async pluginInstalls(): Promise<Set<string>> {
+    const body = await this.call<{ plugins: { scopeId: string }[]; installs?: string[] }>(`/tenants/${this.tenantId}/plugin-hosts`).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { plugins: [], installs: [] };
+      throw e;
+    });
+    return new Set(body.installs ?? body.plugins.map((p) => p.scopeId));
+  }
+
+  /**
    * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
    * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
    * (the directory judges the caller's status; an archived one is refused) does not stop the rest. A scope read that
@@ -887,6 +909,17 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
       await reap(false);
     }
+  }
+
+  /**
+   * `reapScope` for an app whose copy takes more than one request: the plane makes it in its copy job
+   * (`copyAs: 'job'`) and answers `copying` until it is whole and checked, wiping nothing. Asked again, it
+   * wipes on that copy, or refuses with `names_bound` (copy whole) while a name still resolves to the app.
+   * The copy is always the plane's own and always from after the archive, so no earlier copy is named here.
+   */
+  async reapScopeAsJob(scopeId: ScopeId): Promise<{ copying: boolean }> {
+    const answer = await this.post<{ status?: string } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { copyAs: 'job' });
+    return { copying: answer?.status === 'copying' };
   }
 
   /**

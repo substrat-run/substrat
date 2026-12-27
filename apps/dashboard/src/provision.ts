@@ -26,7 +26,7 @@ import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@s
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, keptServingRefusal, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { COPYING_TEXT, ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, isTooLargeToCopy, keptServingRefusal, problemReasonOf, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import {
   INSTALL_STEPS,
@@ -54,7 +54,9 @@ import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type Tea
 import { removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { appByScopeId } from './walk-all.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 
 /** This vertical's slug and the DO/entitlement key it registers under. */
 export const VERTICAL = 'dashboard';
@@ -627,6 +629,11 @@ export async function deprovisionApp(
      * sign-in as they were.
      */
     backupFirst?: boolean;
+    /**
+     * Leave the team's record of the app for the caller to remove (`removeAppRecord`) once its data and its
+     * snapshot copies are gone: a record that outlives a failed step is what lets the next Delete finish it.
+     */
+    keepRecord?: boolean;
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
@@ -664,7 +671,7 @@ export async function deprovisionApp(
       );
     }
   }
-  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+  if (!input.keepRecord) await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
   // 1.5. Un-register the app's MCP endpoint at its issuer, BEFORE its hostnames are
   //      released: from the next authorize on, the issuer refuses to mint for it, and a
@@ -812,30 +819,162 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * (or never in the directory) is not reaped again.
  */
 export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
-  await deprovisionApp(host, { ...input, backupFirst: true });
   const { tenantId } = input.node;
-  if (input.controlPlane) {
-    try {
-      for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
-        await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
-      }
-      // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
-      // scope left unarchived (its status could not be read above) is refused by the reap itself.
-      const cur = await input.controlPlane.scopeStatus(input.appScopeId, { strict: true });
-      if (cur && cur.status !== 'reaped') await input.controlPlane.reapScope(input.appScopeId);
+  const cp = input.controlPlane;
+  if (cp) {
+    // An app already offline, and one that is too large to copy in one request, are deleted the other way
+    // round: the copy is made by the plane's copy job while the record and the names stay, the wipe waits for
+    // it, and the record goes only after the wipe. A repeated Delete finds the copy made and goes on.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
+    if (cur?.status === 'reaped') {
+      // Wiped by an earlier press whose last steps did not finish: the snapshot copies go, then the record.
+      await markDeleteUnfinished(host, input);
+      await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+      const left = await wipeApp(input, cp, async () => undefined, { copying: () => false });
+      if (left !== null) return left;
+      await finishDeletion(host, input);
       return null;
-    } catch (e) {
-      if (!(e instanceof ControlPlaneError)) throw e;
-      console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
-      return wipeRefusal(e, input.appScopeId);
     }
+    try {
+      await deprovisionApp(host, { ...input, backupFirst: true });
+    } catch (e) {
+      // Nothing was changed: the app is still running, with its record, names and sign-in.
+      if (!isTooLargeToCopy(e)) throw e;
+      // Offline at once, plainly: the copy is made after this, so nothing can be written between it and the wipe.
+      await cp.archiveScope(input.appScopeId);
+      return deleteArchivedApp(host, input, cp);
+    }
+    return wipeApp(input, cp);
   }
+  await deprovisionApp(host, { ...input, backupFirst: true });
   const staff = platformActorId.parse(ulid());
   for (const fork of await host.admin.listScopes(staff, { tenantId })) {
     if (fork.forkedFrom === input.appScopeId) await host.deleteSnapshot(staff, tenantId, scopeIdSchema.parse(fork.id));
   }
   const cur = await host.admin.getScopeRecord(staff, tenantId, input.appScopeId);
   if (cur?.status === 'archived') await host.admin.reapScope(staff, tenantId, input.appScopeId);
+  return null;
+}
+
+/**
+ * Deletion has truly begun: the app's names and sign-in are about to go. The record is marked first, so
+ * nothing that acts on active rows touches it from here and the list says so; a mark that fails stops the
+ * delete with nothing released. It is set again by every press, which changes nothing.
+ */
+async function markDeleteUnfinished(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, deleting: true, reason: 'deletion not finished' });
+}
+
+/**
+ * The last steps of a delete that kept its record: the registrations are cleared once more (a list load
+ * that raced the mark may have made them again), then the record goes.
+ */
+async function finishDeletion(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+  await removeAppRecord(host, input);
+}
+
+/** The team's record of the app goes: the last step of a delete that kept it (`keepRecord`). */
+async function removeAppRecord(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+}
+
+/** What a delete says when the app's data is wiped but a snapshot copy of it could not be deleted. */
+const FORK_KEPT_TEXT =
+  'The app and its data are deleted. One snapshot copy of it could not be deleted yet and remains. Press Delete again to remove it.';
+
+/** Delete the forks of an app, and wipe it when it is archived. A refusal is answered as why the data is kept. */
+async function wipeApp(
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+  wipe: () => Promise<void> = async () => {
+    // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
+    // scope left unarchived (its status could not be read above) is refused by the reap itself.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
+  },
+  /** The copy job's path: the forks are the app's own recovery copies, so they go only once the wipe has happened. */
+  forksAfter?: { copying: () => boolean; wiped?: () => Promise<void> },
+): Promise<string | null> {
+  const deleteForks = async (wiped?: () => Promise<void>) => {
+    const left = await cp.listSnapshots(input.appScopeId);
+    // The data is gone: whatever happens to the copies, the app must not read as running. Marked before the
+    // first copy is deleted, on every branch that gets here.
+    if (left.length > 0) await wiped?.();
+    for (const fork of left) {
+      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
+        console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
+        throw e;
+      });
+    }
+  };
+  try {
+    if (!forksAfter) await deleteForks();
+    await wipe();
+    if (forksAfter && !forksAfter.copying()) {
+      // The wipe happened: a fork that will not go is not "data kept", and the words must not say so.
+      try {
+        await deleteForks(forksAfter.wiped);
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        console.error('dashboard: a deleted app keeps a snapshot fork', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+        return FORK_KEPT_TEXT;
+      }
+    }
+    return null;
+  } catch (e) {
+    if (!(e instanceof ControlPlaneError)) throw e;
+    console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+    return wipeRefusal(e, input.appScopeId);
+  }
+}
+
+/**
+ * Delete an app that is offline already, with its copy made by the plane's copy job. The plane copies after
+ * the archive and wipes only on a whole, checked copy, however it was taken, so each call here asks it:
+ * `copying` → the delete stops with a message, nothing deleted, and a repeat asks again; names still bound
+ * with the copy whole → the record, the sign-in and the names go now, and the wipe is asked once more; the
+ * copy refused or failed → the app stays offline and whole, with its record, names and data. No row state is
+ * kept: the plane's copy job is where "being copied" is held, so a closed page loses nothing, and nothing
+ * wipes by itself.
+ */
+async function deleteArchivedApp(
+  host: ScopeHost,
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+): Promise<string | null> {
+  let copying = false;
+  let namesBound = false;
+  const ask = async () => {
+    copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
+  };
+  const mark = () => markDeleteUnfinished(host, input);
+  const after = { copying: () => copying || namesBound, wiped: mark };
+  let asked = await wipeApp(input, cp, async () => {
+    try {
+      await ask();
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError) || problemReasonOf(e.body) !== 'names_bound') throw e;
+      namesBound = true;
+    }
+  }, after);
+  let deprovisioned = false;
+  if (namesBound && asked === null) {
+    // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
+    // the wipe's), then wipe on that copy.
+    await markDeleteUnfinished(host, input);
+    await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+    deprovisioned = true;
+    asked = await wipeApp(input, cp, ask, { copying: () => copying, wiped: mark });
+  }
+  if (copying) return COPYING_TEXT;
+  if (asked !== null) return asked;
+  // Wiped and its snapshot copies gone: the record and the rest of the delete go last, once.
+  if (deprovisioned) await finishDeletion(host, input);
+  else await deprovisionApp(host, { ...input, backupFirst: true });
   return null;
 }
 
@@ -925,6 +1064,15 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  // Read again right before the teardown: a scope that began running since the caller looked, or whose
+  // state cannot be read now, is not replaced.
+  if (input.controlPlane) {
+    const ground = await retryGroundOf(input.controlPlane, input.failedScopeId);
+    if (ground.kind === 'refuse') throw new RetryRefused(ground.message);
+    if (ground.kind === 'in-place') {
+      throw new RetryRefused('The app started running while this was being decided, so it was not replaced. Press Retry again.');
+    }
+  }
   const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
@@ -1030,6 +1178,84 @@ export async function resumeApp(
   // The contract bindings too: the route keeps a row the first attempt wrote, and never replaces one.
   if (input.controlPlane) await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
 
+  return scope.invoke('dashboard/mark-app-active', {
+    appScopeId: input.appScopeId,
+    ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
+    ...(provisioned.provisionResult ? { provisionResult: provisioned.provisionResult } : {}),
+  });
+}
+
+/**
+ * The identity a person has now set from the app's Settings, delivered to the running app: the install's
+ * `identity` step, which the install left undone, is done. Records nothing for an app with no such step
+ * or one already done, so a save on a healthy app changes no install record. Answers whether that leaves
+ * every install step done.
+ */
+export async function settleIdentityStep(
+  scope: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: ScopeId,
+): Promise<boolean> {
+  // An app whose deletion has begun is left as it is: no install record is written for it.
+  if ((await appByScopeId(scope as Parameters<typeof appByScopeId>[0], appScopeId))?.provision_result === DELETE_UNFINISHED) return false;
+  const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
+  if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
+    await installStepRecorder(scope, appScopeId)('identity', async () => undefined);
+    return steps.every((s) => s.step === 'identity' || s.status === 'done');
+  }
+  return false;
+}
+
+/**
+ * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
+ * and this attempt could not do them. Nothing was replaced.
+ */
+export class InstallStepsLeft extends Error {
+  constructor(readonly steps: readonly string[]) {
+    super(`the app is running, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
+    this.name = 'InstallStepsLeft';
+  }
+}
+
+/** The steps this attempt can run again from what the platform holds; every other step needs a choice that was not recorded. */
+const RERUNNABLE_STEPS: readonly string[] = ['directory', 'provision', 'activate', 'hostname', 'people', 'contracts'];
+
+/**
+ * Finish a FAILED app whose scope is really running (active, or ever activated), on the SAME scope. The
+ * platform tail is run again only where one of its steps is not done (each is idempotent, as in
+ * {@link resumeApp}), and the people and contract bindings are re-derived. A step that cannot be run again
+ * from what is recorded, such as the identity the person chose, is not guessed: it is named in
+ * {@link InstallStepsLeft} and the row stays `failed`, so an app is never marked whole while a step is undone.
+ * Nothing is archived or created.
+ */
+export async function finishFailedApp(
+  host: ScopeHost,
+  input: Parameters<typeof resumeApp>[1] & { controlPlane: TenantNarrowedControlPlane },
+): Promise<DashboardAppRow> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const recorded = await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId });
+  const status = new Map(recorded.map((s) => [s.step, s.status]));
+  const tailDone = ['directory', 'provision', 'activate', 'hostname'].every((name) => status.get(name) === 'done' || (name === 'provision' && !status.has(name)));
+  const step = installStepRecorder(scope, input.appScopeId);
+  let provisioned: ProvisionOutcome = { hostname: null };
+  if (!tailDone) {
+    try {
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...await pendingSettings(host, input, input.appScopeId),
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+    } catch (e) {
+      if (e instanceof UnsupportedIssuerVersion) throw e;
+      const reason = e instanceof Error ? e.message : String(e);
+      await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
+      throw e;
+    }
+  }
+  await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
+  const left = recorded.filter((s) => s.status !== 'done' && !RERUNNABLE_STEPS.includes(s.step)).map((s) => s.step);
+  if (left.length) throw new InstallStepsLeft(left);
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,
     ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),

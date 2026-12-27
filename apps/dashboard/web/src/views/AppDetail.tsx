@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { deleteUnfinished } from '../lib/fleet-rows';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { downloadAppExport } from '../lib/export-download';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -216,8 +218,9 @@ export function AppDetail({
   const meta = verticalMeta(app.vertical_slug);
   const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
   const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
+  const deleting = deleteUnfinished(app);
   const statusKind = app.status === 'provisioning' ? 'info' : app.status === 'failed' ? 'danger' : 'success';
-  const statusLabel = app.status === 'provisioning' ? 'Provisioning' : app.status === 'failed' ? 'Failed' : 'Active';
+  const statusLabel = app.status === 'provisioning' ? 'Provisioning' : deleting ? 'Deletion not finished' : app.status === 'failed' ? 'Failed' : 'Active';
   const [main, sub] = resolveTab(tab).split('/');
 
   // The app's surface hostnames (K-26): the header's Visit control and the Overview
@@ -306,14 +309,15 @@ export function AppDetail({
         app={app}
         statusKind={statusKind}
         statusLabel={statusLabel}
-        actions={shown.kind === 'production' ? <VisitControl surfaces={surfaceUrls} teamId={teamId} scopeId={app.app_scope_id} canClaim={canRestore} /> : undefined}
+        actions={shown.kind === 'production' && !deleting ? <VisitControl surfaces={surfaceUrls} teamId={teamId} scopeId={app.app_scope_id} canClaim={canRestore} /> : undefined}
         environments={environments}
         shownEnvironment={shown.kind === 'production' ? PRODUCTION_ENVIRONMENT : shown.name}
         onEnvironment={(name) => onEnvironment?.(name)}
       />
 
       {attention && <div role="alert">Installation needs attention. {attention}</div>}
-      {app.status === 'failed' && (
+      {deleting && <div role="alert">The app is offline and its deletion did not finish. Press Delete in Settings to finish it.</div>}
+      {app.status === 'failed' && !deleting && (
         <div role="alert">Installation needs attention. Check the provision step in Activity before retrying.</div>
       )}
 
@@ -2765,18 +2769,6 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
  * the Previews tab). Import is a team owner's or admin's (#2573): a restore replaces
  * the app's permission state with the file's too.
  */
-/** Fetch the app export and hand it to the browser as a `.dump.json`; the dump says whether it is masked. */
-async function downloadAppExport(teamId: string, app: AppRow) {
-  const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
-  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  return dump;
-}
-
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -2792,7 +2784,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Export is not available in the preview.');
         return;
       }
-      const dump = await downloadAppExport(teamId, app);
+      const dump = await downloadAppExport(teamId, app.app_scope_id);
       const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
       setNote(
         dump.masked
@@ -4336,7 +4328,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
     try {
       if (DEV_MOCK) setExported('Export is not available in the preview.');
       else {
-        const dump = await downloadAppExport(teamId, app);
+        const dump = await downloadAppExport(teamId, app.app_scope_id);
         setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
       }
     } catch (e) {
@@ -4387,6 +4379,9 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
             <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
             <div style={{ marginTop: 8 }}>
               A backup is taken first, while the app is still running. If it cannot be taken, nothing changes and the app keeps running. Once it is offline nothing can be written to it, and a last backup is taken just before its data is deleted, so nothing written in between is lost.
+            </div>
+            <div style={{ marginTop: 8 }}>
+              If the app is too large to copy while it runs, it goes offline at once and the copy is made after that. Nothing is deleted until the copy is whole: press Delete once more when it is. Until then the app still counts toward your storage. If the copy fails, nothing is deleted. The app stays offline with its data, and Substrat support can bring it back.
             </div>
             <div style={{ marginTop: 8 }}>
               What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.

@@ -97,7 +97,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'readAdminArchiveKey', 'readAdminArchiveKeys', 'insertAdminArchiveKey', 'shredAdminArchiveKey', 'writeImpersonation', 'readImpersonation', 'endImpersonation', 'listImpersonations',
   'recordAdmin', 'auditLog', 'lifecycleTargets', 'raiseLifecycleEpoch', 'recordTenantAsks',
   'recordLifecycleReceipt', 'recordLifecycleFailure', 'recordOpsFailure', 'settleUnrecordedOutcome',
-  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'listSweepRuns',
+  'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'recordSweepPulses', 'listSweepRuns',
   'pruneTelemetry', 'pruneFindings', 'listFindings', 'setFindingStatus', 'createFindingRule',
   'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
