@@ -7,7 +7,7 @@ their facet (`substrat.entry.routesFacet`), and the script's main module is the 
 so a person can push it to TEST under an owned slug and see the app's own route answer from its facet on a
 deployed script, with no external account and no customer.
 
-One entity (a note), two declared operations and one route of its own. It installs from npm and is **not**
+One entity (a note), two declared operations and two routes of its own. It installs from npm and is **not**
 a workspace member, so no workspace gate reads it. The worker entry `src/worker.generated.ts` is rendered
 by `substrat entry`; on a push the host takes its place, and the entry's declarations travel as data.
 
@@ -32,7 +32,11 @@ them. Never push to production.
    host from the app's data, run in the scope's facet.
 2. `GET /api/fixture/where`: the app's own route, run in the routes facet. It answers the caller and the
    tenant and scope the platform routed the call to; nobody signed in gets 401.
-3. Provision a second install and list its notes: it has none of the first one's.
+3. `GET /api/fixture/mail-in`: the app's own route reads the scope's mail-in address through the door handle
+   (`door.platform.mailInAddress`). The platform's relay answers that read only for a proven caller, so a 200
+   (`{"address":null}` for a scope with no mail-in) shows a call from the door handle reached it as one on the
+   deployed dispatch; a 403 saying a mail-in address needs a proven caller shows it did not. It writes nothing.
+4. Provision a second install and list its notes: it has none of the first one's.
 
 Its startup is measured when the push builds it (the host beside the app's data), and the push prints the
 host build's digest and what this CLI's table says of it.
