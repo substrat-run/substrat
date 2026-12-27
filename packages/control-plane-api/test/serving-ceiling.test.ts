@@ -380,6 +380,19 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     expect(days).toEqual([[fleet[0]], [fleet[1]], [fleet[2]]]);
   });
 
+  it("ranks no payer by a cost the day bills nobody, however large", async () => {
+    const [oldest, padded, bigger] = [await create(), await create(), await create()];
+    const line = (tenantId: TenantId, attribution: string, quantity: string) => ({ tenantId, attribution, dimension: 'do_rows_written', quantity });
+    // `padded` bills 0.1 USD at list and has a billion rows under attributions that bill no one; `bigger` bills 1 USD.
+    const sumCostDays = (async () => ({
+      totals: [
+        line(oldest, 'scope', '0'), line(padded, 'scope', '100000'), line(bigger, 'scope', '1000000'),
+        line(padded, 'object', '1000000000'), line(padded, 'installation', '1000000000'),
+      ],
+    })) as unknown as HostAdmin['sumCostDays'];
+    expect(await walk([], 0, { payers: 2 }, 0, undefined, [], {}, { sumCostDays })).toEqual([oldest, bigger]);
+  });
+
   it('walks the day in the old order, not skipping it, when the directory cannot answer who pays', async () => {
     const fleet = [await create(), await create(), await create()];
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
