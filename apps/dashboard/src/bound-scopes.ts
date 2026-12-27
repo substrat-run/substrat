@@ -233,7 +233,7 @@ export interface RetireOutcome {
   retired: string[];
   failure: { scopeId: string; message: string } | null;
   /**
-   * The retired installs some of whose stored data could not be deleted yet: the plane answered
+   * The retired installs some of whose stored data could not be deleted: the plane answered
    * `storageStranded` and recorded it (#5537). Each is also in `retired`. Absent when there are none.
    */
   dataLeft?: string[];

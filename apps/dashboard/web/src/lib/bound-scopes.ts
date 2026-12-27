@@ -146,11 +146,11 @@ export function reviewMoved(reason: string | undefined): boolean {
 }
 
 /**
- * What a retire says of the installs some of whose stored data could not be deleted yet (#5537), after
- * its count. Only what holds: the plane recorded it. Empty when there are none.
+ * What a retire says of the installs some of whose stored data could not be deleted (#5537), after
+ * its count. Only what holds: the plane recorded it. No next step is offered: nothing follows it up today. Empty when none.
  */
 export function dataLeftWords(dataLeft: readonly string[] | undefined, scopes: readonly { id: string; slug: string }[]): string {
   if (!dataLeft || dataLeft.length === 0) return '';
   const names = dataLeft.map((id) => scopes.find((s) => s.id === id)?.slug ?? id).join(', ');
-  return ` Some stored data of ${names} could not be deleted yet; we have recorded it.`;
+  return ` Some stored data of ${names} could not be deleted; we have recorded it.`;
 }

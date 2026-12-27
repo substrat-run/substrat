@@ -868,7 +868,7 @@ describe('the browser helpers agree with the worker’s guard', () => {
     const scopes = [{ id: 'S1', slug: 'hr' }, { id: 'S2', slug: 'sales' }];
     expect(web.dataLeftWords(undefined, scopes)).toBe('');
     expect(web.dataLeftWords([], scopes)).toBe('');
-    expect(web.dataLeftWords(['S1', 'S9'], scopes)).toBe(' Some stored data of hr, S9 could not be deleted yet; we have recorded it.');
+    expect(web.dataLeftWords(['S1', 'S9'], scopes)).toBe(' Some stored data of hr, S9 could not be deleted; we have recorded it.');
   });
 
   it('isRetireArmed is the same rule on both sides of the wire', () => {
