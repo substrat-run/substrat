@@ -353,15 +353,24 @@ export interface ScopeSweeperDoConfig<Env> {
    * K-69: under the net's `on`, a pass after which every scope on the roster holds a mark it would skip
    * leaves the next pass for the earliest of those marks instead of `intervalMs` on: never sooner than
    * `intervalMs`, never later than the net's interval. A pass in between would skip every scope, so it is
-   * left out, not moved. A scope noted meanwhile (`noteScope`) brings the loop back to `intervalMs`, and so
-   * does the first call after the version changed (`SWEEP_SLEEP_VERSION_KEY`). Off unless said: the
+   * left out, not moved. A scope noted meanwhile (`noteScope`), during a pass too, brings the loop back to
+   * `intervalMs`, and so does the first call into an instance whose version, net switches or net mode differ
+   * from the ones it slept under (`SWEEP_SLEEP_KEY`). A changed binding needs that call: a sleeping loop
+   * learns of it no sooner than its next call or its alarm, at most the net's interval on. Off unless said: the
    * platform's own sweeper says it, and a sweeper a vertical wires itself keeps its interval.
    */
   sleepToNet?: boolean;
 }
 
-/** K-69: the version a sweeper last slept under (`sleepToNet`), written only when it changes. */
-export const SWEEP_SLEEP_VERSION_KEY = 'netsleep:version';
+/**
+ * K-69: what a sweeper last slept under (`sleepToNet`), written only when it changes: its version, the net
+ * switches its marks were proven under (`netSwitchesOf`) and the net's mode (`sweepNetOf`). A change in any
+ * of them means the marks it slept to may not hold.
+ */
+export const SWEEP_SLEEP_KEY = 'netsleep:under';
+/** K-69: the value `SWEEP_SLEEP_KEY` holds for this script. */
+export const sweepSleepUnderOf = (versionId: string | null, env: unknown): string =>
+  `${String(versionId)}|${netSwitchesOf(env)}|${String(sweepNetOf(env))}`;
 
 /** The RPC surface a `defineScopeSweeperDO` class exposes over its stub. */
 export interface ScopeSweeperDo {
@@ -478,8 +487,14 @@ export function defineScopeSweeperDO<Env>(
     #pass: Promise<ScopeSweepOutcome> | null = null;
     /** K-69 (`sleepToNet`): the earliest net mark the last pass left, when every scope holds one. */
     #netSleepAt: number | null = null;
-    /** K-69 (`sleepToNet`): this instance has compared the version it slept under. */
-    #sleepVersionSeen = false;
+    /** K-69 (`sleepToNet`): this instance has compared what it slept under. */
+    #sleepUnderSeen = false;
+    /**
+     * K-69 (`sleepToNet`): how many times something brought the loop back (`#wakeWithinInterval`). A pass
+     * sleeps only if it is unchanged since the pass began: a scope noted while it ran would otherwise be
+     * undone by the sleep the pass decided before it.
+     */
+    #woken = 0;
 
     async noteScope(tenantId: TenantId, scopeId: ScopeId): Promise<{ scopes: number }> {
       // Parse, don't trust: RPC delivers plain strings; a malformed id must fail
@@ -588,20 +603,22 @@ export function defineScopeSweeperDO<Env>(
     /** K-69 (`sleepToNet`): an alarm further off than one interval is brought back to it. Writes only then. */
     async #wakeWithinInterval(): Promise<void> {
       if (!config.sleepToNet) return;
+      this.#woken += 1;
       const existing = await this.ctx.storage.getAlarm();
       const within = Date.now() + config.intervalMs;
       if (existing !== null && existing > within) await this.ctx.storage.setAlarm(within);
     }
 
     /**
-     * K-69 (`sleepToNet`): once per instance, on its first call, a loop that slept under another version wakes
-     * within one interval, since every mark it slept to was proven under the old one. One read per instance.
+     * K-69 (`sleepToNet`): once per instance, on its first call, a loop that slept under another version, other
+     * net switches or another net mode wakes within one interval, since the marks it slept to were proven under
+     * the old ones. One read per instance.
      */
     async #wakeIfVersionChanged(): Promise<void> {
-      if (!config.sleepToNet || this.#sleepVersionSeen) return;
-      this.#sleepVersionSeen = true;
-      const slept = await this.ctx.storage.get<string>(SWEEP_SLEEP_VERSION_KEY);
-      if (slept !== undefined && slept !== String(config.versionId?.(this.env) ?? null)) await this.#wakeWithinInterval();
+      if (!config.sleepToNet || this.#sleepUnderSeen) return;
+      this.#sleepUnderSeen = true;
+      const slept = await this.ctx.storage.get<string>(SWEEP_SLEEP_KEY);
+      if (slept !== undefined && slept !== sweepSleepUnderOf(config.versionId?.(this.env) ?? null, this.env)) await this.#wakeWithinInterval();
     }
 
     async #rosterSize(): Promise<number> {
@@ -610,6 +627,7 @@ export function defineScopeSweeperDO<Env>(
 
     async #run(): Promise<ScopeSweepOutcome> {
       if (this.#pass) return this.#pass;
+      const woken = this.#woken;
       this.#pass = (async (): Promise<ScopeSweepOutcome> => {
         try {
           const report = await this.#sweep();
@@ -627,7 +645,8 @@ export function defineScopeSweeperDO<Env>(
         this.#pass = null;
         // Gap, not rate — and only while there is anything to sweep: the alarm
         // lapses on an empty roster, and `noteScope` restarts the loop.
-        const sleep = this.#netSleepAt;
+        // A wake while the pass ran (a scope noted) cancels the sleep the pass decided before it.
+        const sleep = this.#woken === woken ? this.#netSleepAt : null;
         this.#netSleepAt = null;
         if ((await this.#rosterSize()) > 0) {
           const now = Date.now();
@@ -636,8 +655,8 @@ export function defineScopeSweeperDO<Env>(
           const at = sleep === null ? gap : Math.min(Math.max(gap, sleep), now + (config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS));
           await this.ctx.storage.setAlarm(at);
           if (at > gap) {
-            const version = String(config.versionId?.(this.env) ?? null);
-            if ((await this.ctx.storage.get<string>(SWEEP_SLEEP_VERSION_KEY)) !== version) await this.ctx.storage.put(SWEEP_SLEEP_VERSION_KEY, version);
+            const under = sweepSleepUnderOf(config.versionId?.(this.env) ?? null, this.env);
+            if ((await this.ctx.storage.get<string>(SWEEP_SLEEP_KEY)) !== under) await this.ctx.storage.put(SWEEP_SLEEP_KEY, under);
           }
         }
       }

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid, type ScheduleRunReport } from '@substrat-run/kernel';
 import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
-import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_VERSION_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, sweepNetOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, netSwitchesOf, schedulePulseDue, sweepNetOf, sweepSleepUnderOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { sweepReportCarriesPulses } from '../src/host.js';
 import { SLEEP_NET_TEST_GAP_MS, SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
@@ -499,7 +499,10 @@ describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet
     // A visit's mark is at the start of the pulse window ten to twenty minutes on, past the gap: the loop sleeps to it.
     expect(mark).toBeGreaterThan(before + SLEEP_NET_TEST_GAP_MS);
     expect(await alarmOf(sweeper)).toBe(mark);
-    expect(await runInDurableObject(sweeper, (_i, state) => state.storage.get(SWEEP_SLEEP_VERSION_KEY))).toBe('null');
+    // What it slept under: the version, the net switches and the net's mode.
+    const under = 'null|' + netSwitchesOf({ SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm', SUBSTRAT_CADENCE_DUE: 'alarm', SUBSTRAT_PURGE_DUE: 'event' }) + '|on';
+    expect(sweepSleepUnderOf(null, { SUBSTRAT_SWEEP_NET: 'on', SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm', SUBSTRAT_CADENCE_DUE: 'alarm', SUBSTRAT_PURGE_DUE: 'event' })).toBe(under);
+    expect(await runInDurableObject(sweeper, (_i, state) => state.storage.get(SWEEP_SLEEP_KEY))).toBe(under);
     // The budget: a pass that skips every scope writes the alarm, per table, and nothing more (the version is
     // written once, not on every sleep).
     await tallied(sweeper);
@@ -521,17 +524,62 @@ describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet
     expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
   });
 
-  it('after the version changed, the first call into a new instance brings the loop back within the gap', async () => {
+  it.each([
+    ['the version', (): void => { sweepNetTest().version = 'v2'; }],
+    ['a net switch', (): void => { sweepNetTest().switches.cadence = undefined; }],
+    ['the net mode', (): void => { sweepNetTest().mode = 'compare'; }],
+  ] as const)('after %s changed, the first call into a new instance brings the loop back within the gap', async (_what, change) => {
     const sweeper = sleeperOf();
     await noted(sweeper);
     await reportOf(sweeper);
     expect(await alarmOf(sweeper)).toBeGreaterThan(Date.now() + SLEEP_NET_TEST_GAP_MS);
-    // A deploy: new code, so a new instance, under another version.
-    sweepNetTest().version = 'v2';
-    await expect(() => runInDurableObject(sweeper, (_i, state) => state.abort('a new version'))).rejects.toThrow();
+    // A deploy or a changed binding: a new instance, under other values. The wake waits for that first call.
+    change();
+    await expect(() => runInDurableObject(sweeper, (_i, state) => state.abort('new bindings'))).rejects.toThrow();
     const again = env.SLEEP_NET_SWEEPER.get(sweeper.id) as unknown as DurableObjectStub & { ensureArmed(): Promise<unknown> };
+    expect(await alarmOf(again)).toBeGreaterThan(Date.now() + SLEEP_NET_TEST_GAP_MS);
     await again.ensureArmed();
     expect(await alarmOf(again)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  /** A pass whose visit to `s` waits until `release` is called: the fake host awaits the drain answer. */
+  const holdVisit = (s: ScopeId) => {
+    let release!: () => void;
+    sweepNetTest().answers[s] = { drain: new Promise((r) => (release = () => r({ ...drained, alarmOwned: true }))) } as unknown as SweepNetAnswer;
+    return () => release();
+  };
+  const visited = async (s: ScopeId, n: number) => {
+    for (let i = 0; i < 400 && visits(s) < n; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(visits(s)).toBe(n);
+  };
+
+  it('a new scope noted while a pass runs keeps the loop within the gap after that pass', async () => {
+    const sweeper = sleeperOf();
+    const a = await noted(sweeper);
+    const release = holdVisit(a);
+    const pass = sweeper.sweepNow();
+    await visited(a, 1);
+    // Noted after the pass read the roster: the pass marks every scope it saw and would sleep past it.
+    const b = await noted(sweeper);
+    release();
+    await pass;
+    expect(visits(b)).toBe(0);
+    expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  it('a reconcile of a marked scope during a pass keeps the loop within the gap after that pass', async () => {
+    const sweeper = sleeperOf();
+    const a = await noted(sweeper);
+    const b = await noted(sweeper);
+    await reportOf(sweeper);
+    await netDue(sweeper, a);
+    const release = holdVisit(a);
+    const pass = sweeper.sweepNow();
+    await visited(a, 2);
+    await sweeper.noteScope(tenant, b);
+    release();
+    await pass;
+    expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
   });
 
   it('a sweeper not told to sleep keeps its interval, every scope marked or not', async () => {
