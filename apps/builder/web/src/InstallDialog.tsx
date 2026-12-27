@@ -10,10 +10,10 @@
 import '@substrat-run/ui/wa/register';
 import '@substrat-run/ui/wa.css';
 import { Button, Dialog, Input, InstallReview } from '@substrat-run/ui/wa';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { browserStore } from './followed-build.js';
-import { installedText, missingText, rememberBuilt, rememberedBuilt, type BuiltVersion, type InstallAnswer } from './install.js';
+import { browserStore, followedBuild, type FollowedAt } from './followed-build.js';
+import { buildForPlace, installedText, missingText, rememberBuilt, rememberedBuilt, resumeBuild, type BuiltVersion, type InstallAnswer } from './install.js';
 
 export function InstallDialog(props: { project: string; name: string; app: string; base: string; onClose: () => void }) {
 	const [version, setVersion] = useState('1.0.0');
@@ -22,6 +22,16 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 	const [changed, setChanged] = useState(false);
 	const [working, setWorking] = useState<'building' | 'reading' | 'installing' | null>(null);
 	const [error, setError] = useState('');
+	const [progress, setProgress] = useState('');
+	const at = (): FollowedAt => ({ store: browserStore(), project: props.project, kind: 'release' });
+	// Closing the dialog stops following; the build goes on, and a reopened dialog picks it up again.
+	const leaving = useRef(new AbortController());
+	useEffect(() => {
+		leaving.current = new AbortController();
+		return () => leaving.current.abort();
+	}, []);
+	const tools = { get signal() { return leaving.current.signal; }, onState: (state: string) => setProgress(state === 'publishing' ? 'Built; publishing the version…' : 'Accepted; building on the platform…') };
+	const keep = (next: BuiltVersion) => { rememberBuilt(browserStore(), props.project, next); setBuilt(next); };
 
 	async function act(doing: NonNullable<typeof working>, run: () => Promise<void>): Promise<void> {
 		if (working) return;
@@ -37,12 +47,8 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 	}
 	const read = (of: BuiltVersion) => act('reading', async () => { setChanged(false); setAnswer(await api.installPlugin(of.id)); });
 	const build = () => act('building', async () => {
-		const started = await api.buildRelease(version.trim());
-		// A build for one place is waited for (scope-studio.ts), so there is never one to follow.
-		if (!('release' in started)) throw new Error('the build was accepted but not finished; build it again in a moment');
-		const next = { id: started.release.id, version: version.trim() };
-		rememberBuilt(browserStore(), props.project, next);
-		setBuilt(next);
+		// The plane accepts the build and answers at once; it is followed here until it has a version.
+		keep(await buildForPlace(api, at(), version.trim(), tools));
 	});
 	const confirm = () => act('installing', async () => {
 		if (!built || answer?.outcome !== 'review') return;
@@ -51,6 +57,15 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 		setAnswer(next);
 		if (next.outcome === 'installed') rememberBuilt(browserStore(), props.project, null);
 	});
+	// A build this project was following when the page went away is followed on to its version.
+	useEffect(() => {
+		if (built || !followedBuild(at())) return;
+		void act('building', async () => {
+			const next = await resumeBuild(api, at(), tools);
+			if (next) keep(next);
+		});
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
 	useEffect(() => {
 		if (built && !answer) void read(built);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,6 +100,7 @@ export function InstallDialog(props: { project: string; name: string; app: strin
 				onConfirm={() => void build()}
 			>
 				<Input label="Version" value={version} disabled={working !== null} onChange={(e) => setVersion(e.target.value)} />
+				{working === 'building' && progress && <p role="status">{progress}</p>}
 				{failed}
 			</Dialog>
 		);

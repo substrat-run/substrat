@@ -11,7 +11,7 @@ import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelea
 import { builderSenderErasureInput, type BuilderTurnsService } from './builder-turns.js';
 import { backfillStudioRecords, keepStudioRemovedProject, STUDIO_RECORD_BACKFILL_PAGE_MAX, type StudioRecordBackfillService } from './studio-record-backfill.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
-import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
+import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, PLATFORM_BUILD_TENANT, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
@@ -417,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, subjectShredReceipt, type DependentErasure, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, subjectShredReceipt, type DependentErasure, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -659,7 +659,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -2145,7 +2145,7 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  * known before it is taken, so the bound counts installs, not bytes. At 20 installs, each at that
  * per-copy limit, the request still answers inside the ten minutes a CLI waits for a promote, and
  * the subrequests (a mark read, the pages, the stored entries and a manifest per install) stay
- * well under a Worker's thousand. Past it no copy is tried and a person acknowledges, in counts, that none is taken.
+ * well under a Worker's 10,000 (the paid plan's default per invocation, R2 counted). Past it no copy is tried and a person acknowledges, in counts, that none is taken.
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
 /**
@@ -2700,7 +2700,7 @@ const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: str
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
 class ReapBackupRefused extends ControlPlaneError {
   constructor(
-    readonly reason: 'backup_empty' | 'kept_copy',
+    readonly reason: 'backup_empty' | 'kept_copy' | 'copy_unverified' | 'copy_too_large_to_check',
     message: string,
   ) {
     super(409, message);
@@ -8590,7 +8590,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
@@ -12754,7 +12754,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // `erasureEpoch`: only the callers that stand a copy in as the reap's own backup pass it, so a copy taken before an
     // erasure does not count there (take a fresh one, or reap with backup=false). The one that merely lists what an earlier
     // try took (`refuseBackupOfFenced`) passes none: it names facts, and `backup=false` stays the caller's choice.
-    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch) : null;
+    // #4698: a copy that stands in for the reap's own is read back first, like the one a reap takes. One that cannot be read (a damaged
+    // manifest), does not read back, or was stored before copies had digests does not stand in: the caller takes a fresh one, which
+    // fails on its own if the store is what is down.
+    const standsIn = erasureEpoch !== undefined;
+    const whole = store ? await wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch).catch((e: unknown) => {
+      if (standsIn) {
+        console.error(JSON.stringify({ substrat: 'copy-read-back', scopeId: scope.id, reason: 'earlier-copy-unreadable' }));
+        return null;
+      }
+      throw e;
+    }) : null;
+    if (whole && standsIn) {
+      if (!store?.verify) return null;
+      const ok = await store.verify({ tenantId, scopeId: scope.id, capturedAt: whole.capturedAt }).then(() => true, (e: unknown) => {
+        if (e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget) return false;
+        throw e;
+      });
+      if (!ok) console.error(JSON.stringify({ substrat: 'copy-read-back', scopeId: scope.id, reason: 'earlier-copy-not-reused' }));
+      if (!ok) return null;
+    }
+    return whole;
   };
 
   /**
@@ -12771,7 +12791,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12809,6 +12829,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       header: { ...header, stores: reach ? [] : header.stores },
       ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
       erasureEpoch,
+      readBack: opts.readBack !== false,
     });
     const backup = backupStage(writer, sealerFor(c, tenantId, scope.id));
     // #2839: from a vertical, the data moves into the store a page at a time, as a paged copy
@@ -12863,7 +12884,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               kind: 'store-backup',
               place: reach.place,
               actor: c.get('actor'),
-              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage(), erasureEpoch },
+              backup: { vertical: scope.vertical, header: { ...header, stores: [] }, scopeStage: backup.scopeStage(), erasureEpoch, ...(opts.readBack === false ? { readBack: false as const } : {}) },
             }, step.plan, { written: writer.written() });
             const started = await jobs.start(record).catch(async (e: unknown) => {
               await discardMoves(ends, movesOf(step.plan));
@@ -12897,6 +12918,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     } catch (e) {
       await backup.discard();
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);
+      // #4698: a copy that did not read back is no copy. Nothing is kept of it, and the caller is told so before anything is wiped.
+      if (e instanceof CopyUnverified) throw new ReapBackupRefused('copy_unverified', `${e.message}. The copy was not kept, and nothing was deleted.`);
+      if (e instanceof CopyReadBackOverBudget) throw new ReapBackupRefused('copy_too_large_to_check', `${e.message}. The copy was not kept, and nothing was deleted.`);
       throw e;
     }
   };
@@ -13046,7 +13070,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       // A job finished that nobody asked about: its backup is listed, and its record goes.
       if (job) await jobs!.forget(jobId).catch(() => undefined);
-      const taken = await takeBackup(c, tenantId, scope, jobs);
+      const taken = await takeBackup(c, tenantId, scope, jobs, { readBack: false });
       // K-84: a delete that ended this scope's copies while this one was being read did not see it.
       const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
       if (!after || after.status === 'reaped') await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);
@@ -13619,10 +13643,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it.
       const stillOwed = await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents);
+      // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
+      const note = shredStatusNoteOf(receipt);
       if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0) {
-        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);
+      return c.json({ state: 'done', at: done.at, receipt, note } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost.
@@ -20459,7 +20485,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // the server's to ignore (RFC 7240), so a builder that cannot accept, or a push acting for no
         // workspace (an accepted build is kept by its tenant's builder), builds while its caller waits.
         // So does a snapshot over `ACCEPTED_SOURCE_BYTES_MAX` in a request that was read whole.
-        const acceptor = sourceTenant;
+        // A push with no owning tenant is the platform's own app: kept under the platform name. Staff alone get here
+        // with none (a builder's `sourceTenant` is always its tenant), and one that names a tenant is that tenant's.
+        const acceptor = sourceTenant ?? (staffCaller(c) ? PLATFORM_BUILD_TENANT : undefined);
         // D-94: a scope builder's source is kept in the scope's own studio workspace, so a build of theirs
         // replaces no project of the tenant's, a never-released one included. An accepted build keeps the
         // scope, and its release is judged within that scope's bounds when the builder hands it over.
@@ -20473,12 +20501,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               // Parsed again whole, since it is sent on whole: one at most `acceptedSourceBytesMax`.
               ? sourceBuilds.accept(acceptor, sourceSlug, sourceBuildRequest.parse(JSON.parse(received)), pushedBy)
               : undefined;
-        if (accepting && sourceTenant) {
+        if (accepting && acceptor) {
           received = undefined;
           logDeployBuild('accepted', sourceSlug, sourceTenant);
-          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId });
+          const { buildId } = await interruptedFiled(c, accepting, { operation: 'deploy.build', stage: 'accept-interrupted', vertical: sourceSlug, tenantId: sourceTenant as TenantId | null });
           const status = `/verticals/${encodeURIComponent(sourceSlug)}/deploy/${encodeURIComponent(buildId)}` +
-            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(sourceTenant)}`);
+            (p.kind === 'builder' ? '' : `?tenantId=${encodeURIComponent(acceptor)}`);
           c.header('Preference-Applied', RESPOND_ASYNC);
           return c.json({ buildId, slug: sourceSlug, status } satisfies SourceDeployAccepted, 202);
         }
@@ -24923,7 +24951,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // platform build; a person's (staff's) hand-over of a release is an upload and waits for approval.
     const fromBuilder = options.serviceActor !== undefined && c.get('actor') === options.serviceActor;
     if (pushedBy !== undefined && c.get('actor') === options.serviceActor) c.set('actor', platformActorIdSchema.parse(pushedBy));
-    if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
+    // D-66: a build kept under the platform name is the platform's own app, accepted from a staff push and with
+    // no tenant row behind it. Only the builder's own hand-over, on the service token and naming the staff push it
+    // was accepted for, may release one; never a person's, a tenant's, or one built for a scope. And only for an
+    // app no tenant owns, as at the accept: a slug a tenant has claimed since is theirs to push.
+    const platformBuild = tenantId === PLATFORM_BUILD_TENANT;
+    if (platformBuild) {
+      if (!fromBuilder || pushedBy === undefined || builtForScope !== undefined) return refuse(c, 'forbidden', 'a build of the platform\'s own app is handed over by the build service alone');
+      if (typeof await ownerOf(c.var.admin, c.get('actor'), slug) === 'string') return refuse(c, 'forbidden', 'forbidden');
+    } else if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
     let decoded: unknown = null;
     try { decoded = typeof resultPart === 'string' ? JSON.parse(resultPart) : null; } catch { /* refused below */ }
@@ -24949,7 +24985,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (builtBy !== buildId || (result.data.usage && result.data.usage.buildId !== buildId)) {
       return refuse(c, 'validation_failed', `the release was not built by build ${buildId}`);
     }
-    if (result.data.usage) {
+    // Nothing is metered for the platform's own app, as on the waited-for path (no tenant to bill).
+    if (result.data.usage && !platformBuild) {
       // A metering failure never refuses the release, as on the deploy route.
       try {
         await c.var.admin.recordBuildUsage({ ...result.data.usage, tenantId: tenantId as TenantId, vertical: slug, at: new Date().toISOString() });
@@ -24957,6 +24994,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         console.error('source-build.usage-unrecorded', { buildId }, e);
       }
     }
+    // The release is a push with no workspace named, as the waited-for build of such an app is.
+    if (platformBuild) form.delete('tenant');
     const built: BuiltSource = { form, ...result.data };
     const taken = typeof label === 'string' ? await versionLabelled(c, slug, label, buildId) : undefined;
     // Refused before anything is uploaded: the registry takes a label once, and no repeat changes that.
