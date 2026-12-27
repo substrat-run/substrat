@@ -21,6 +21,14 @@ describe('withholdLinks', () => {
     ['open app.example.test#token=abc', `open ${LINK_WITHHELD}`],
     ['tap myapp://login?t=1 to continue', `tap ${LINK_WITHHELD} to continue`],
     ['tap My-App+2.x://login?t=1', `tap ${LINK_WITHHELD}`],
+    ['open intent://login?token=abc#Intent;end', `open ${LINK_WITHHELD}`],
+    ['get ftp://files.example.test/x', `get ${LINK_WITHHELD}`],
+    ['write to mailto:a@example.test?subject=x now', `write to ${LINK_WITHHELD} now`],
+    ['MAILTO:a@example.test', LINK_WITHHELD],
+    // An IPv4 host, and a single-label host with a port.
+    ['go to 192.0.2.10/login?t=abc', `go to ${LINK_WITHHELD}`],
+    ['go to localhost:3000/login?t=abc', `go to ${LINK_WITHHELD}`],
+    ['app.example.test:8443/magic?token=abc', LINK_WITHHELD],
     // A quote or a backtick inside an address does not end it; one closing it at its very end is given back.
     ["https://x.test/a?n='abc&t=SECRET", LINK_WITHHELD],
     ['https://x.test/a?n=`abc&t=SECRET`', `${LINK_WITHHELD}\``],
@@ -36,6 +44,8 @@ describe('withholdLinks', () => {
     'Order 1234, total 12.50 / month',
     'mail eve@example.test',
     'at 10:30 on a.b:1',
+    'see 10:30/11:00 or localhost now',
+    'the mailto: field',
   ])('leaves %j as it is', (input) => {
     expect(withholdLinks(input)).toBe(input);
   });
@@ -49,7 +59,7 @@ describe('withholdLinks', () => {
       withholdLinks(text);
       return performance.now() - started;
     };
-    for (const unit of ['a.', 'http:/', 'www.x', 'a-', 'http://)', 'a://', 'a.b:1', '1/', 'a.bc? ', "x.test/'"]) {
+    for (const unit of ['a.', 'http:/', 'www.x', 'a-', 'http://)', 'a://', 'a.b:1', '1/', 'a.bc? ', "x.test/'", 'mailto:', 'x:1/', '1.1.1.1:']) {
       const n = 100_000;
       time(unit.repeat(n)); // warm
       const once = Math.max(time(unit.repeat(n)), 1);

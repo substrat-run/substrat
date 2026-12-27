@@ -61,11 +61,30 @@ const endsUrl = (c: number): boolean => c <= 32 || c === 34 /* " */ || c === 60 
 /** Punctuation and closing quotes a sentence puts after an address, given back to the text from its very end. */
 const TRAILING = ".,;:!?)]}'`";
 
-/** A host name: dot-separated non-empty labels, the last one letters, at least two. */
-function looksLikeHost(token: string): boolean {
+/**
+ * A host: dot-separated non-empty labels, the last one letters, at least two; or four numbers of at most
+ * three digits (an IPv4 address); or, when a port follows it, a single label (`localhost:3000`).
+ */
+function looksLikeHost(token: string, withPort: boolean): boolean {
   const labels = token.split('.');
-  if (labels.length < 2 || labels.some((l) => l.length === 0)) return false;
+  if (labels.some((l) => l.length === 0)) return false;
+  if (labels.length === 1) return withPort && /^[A-Za-z][A-Za-z0-9-]*$/.test(token);
+  if (labels.length === 4 && labels.every((l) => /^[0-9]{1,3}$/.test(l))) return true;
   return /^[A-Za-z]{2,}$/.test(labels[labels.length - 1]!);
+}
+
+/** A scheme written with no `//` after its colon (`mailto:a@example.test?subject=x`), in any letter case. */
+const BARE_SCHEMES = ['mailto'];
+
+/** Whether `name` ends at `at` in `s`, in any letter case, with no scheme character before it. */
+function bareSchemeBefore(s: string, at: number, name: string, from: number): boolean {
+  const start = at - name.length;
+  if (start < from) return false;
+  for (let k = 0; k < name.length; k++) {
+    const c = s.charCodeAt(start + k);
+    if ((c >= 65 && c <= 90 ? c + 32 : c) !== name.charCodeAt(k)) return false;
+  }
+  return start === from || !isSchemeChar(s.charCodeAt(start - 1));
 }
 
 /** The end of an address begun at `from`, its trailing sentence punctuation left out. */
@@ -84,8 +103,10 @@ const pathAt = (s: string, at: number): boolean => s[at] === '/' || s[at] === '?
  *
  * - one with a scheme, any scheme (`https://`, `HTTP://`, an app's own `myapp://login?t=1`): wherever
  *   `://` stands, the scheme letters before it (at most `SCHEME_MAX`) and everything after it;
+ * - `mailto:` and all that follows it (`mailto:a@example.test?subject=x`);
  * - one written without a scheme when a path, a query or a fragment follows its host, with or without a
- *   port (`www.example.test/x?t=1`, `app.example.test:8443/x`, `app.example.test#token=abc`).
+ *   port (`www.example.test/x?t=1`, `app.example.test:8443/x`, `app.example.test#token=abc`), the host
+ *   also an IPv4 address (`192.0.2.10/login`) or, with a port, a single label (`localhost:3000/login`).
  *
  * An address ends at whitespace, `"`, `<` or `>`, and gives back only the punctuation and closing quotes
  * at its very end. One pass over the text: each character is looked at a bounded number of times (a
@@ -109,6 +130,15 @@ export function withholdLinks(text: string): string {
   let i = 0;
   const n = text.length;
   while (i < n) {
+    if (text[i] === ':' && !text.startsWith('://', i)) {
+      const bare = BARE_SCHEMES.find((name) => bareSchemeBefore(text, i, name, plain));
+      const end = bare === undefined ? i + 1 : urlEnd(text, i + 1);
+      if (bare !== undefined && end > i + 1) {
+        withhold(i - bare.length, end);
+        i = end;
+        continue;
+      }
+    }
     if (text.startsWith('://', i)) {
       // The scheme's letters, at most SCHEME_MAX, in the stretch not yet withheld; it starts with a letter.
       let k = i;
@@ -128,9 +158,10 @@ export function withholdLinks(text: string): string {
         while (d < n && d - j - 1 < PORT_MAX && isDigit(text.charCodeAt(d))) d++;
         if (d > j + 1) after = d;
       }
+      const withPort = after > j;
       // The host is judged first, so the scan to the address's end runs only when it is consumed, bar the
       // case where all it found was a sentence's punctuation ("example.test? Yes"), which is not an address.
-      const end = pathAt(text, after) && looksLikeHost(text.slice(i, j)) ? urlEnd(text, after) : after;
+      const end = pathAt(text, after) && looksLikeHost(text.slice(i, j), withPort) ? urlEnd(text, after) : after;
       if (end > after) {
         withhold(i, end);
         i = end;
