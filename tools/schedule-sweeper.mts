@@ -262,7 +262,8 @@ export function deployables(): Deployable[] {
   for (const t of templates()) {
     const substrat = TEMPLATE_SUBSTRAT(t.kind);
     const entry = deployedEntryOf(t.rel, substrat);
-    if (!existsSync(join(t.rel, entry))) continue;
+    // Not skipped when missing: a template with no deployed entry is a template nothing here has read.
+    if (!existsSync(join(t.rel, entry))) cannot(`${t.rel} has no deployed entry at ${entry}`);
     found.push({ dir: t.dir, permissionsEntry: substrat.permissions, entry, stores: substrat.runtimeNeeds.stores });
   }
   return found;

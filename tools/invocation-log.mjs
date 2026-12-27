@@ -109,7 +109,9 @@ function verticals() {
   // The template's package.json is written by create-substrat, so its deployed entry is read there.
   for (const { rel, kind } of TEMPLATE_LIST) {
     const template = join(rel, deployedEntryOf(rel, JSON.parse(packageJson('template', kind)).substrat));
-    if (existsSync(template)) found.push({ dir: rel, entry: template });
+    // Not skipped when missing: a template with no deployed entry is a template nothing here has read.
+    if (!existsSync(template)) throw new Error(`invocation-log: ${rel} has no deployed entry at ${template}`);
+    found.push({ dir: rel, entry: template });
   }
   // The builder studio's project entry (#3524), the generic worker every build is laid down with.
   return found;

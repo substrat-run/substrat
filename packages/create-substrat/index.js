@@ -12,8 +12,8 @@
  * break at install time and damage the name it exists to protect.
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BLANK_REPLACES, BLANK_SHARED, TEMPLATES, TSCONFIG, VITEST_CONFIG, packageJson, permissionsMdFor } from './project-files.js';
@@ -39,7 +39,7 @@ function usage() {
       '    npm create substrat <dir>',
       '    npm create substrat .        # scaffold into the current directory',
       '    npm create substrat <dir> --template blank',
-      '                                 # no sample app: one module, one permission, one role, no entities',
+      '                                 # no sample app: one module, one permission, one role, one entity',
       '',
       `  Docs: ${DOCS}`,
       '',
@@ -106,7 +106,7 @@ function blankReadme(name) {
   return `# ${name}
 
 A multi-tenant business app built on [Substrat](${DOCS}), from the blank template: one module, one
-permission (\`app:use\`), one role (\`owner\`), one operation (\`app/hello\`) and no entities yet.
+permission (\`app:use\`), one role (\`owner\`), one entity (\`note\`) with its table and two operations.
 \`npm test\` is green and \`pnpm dev\` runs it.
 
 The instruction layer (\`AGENTS.md\`, \`.substrat/playbook.md\`, the editor commands) is the same as the
@@ -132,12 +132,17 @@ pnpm typecheck
 function parseArgs(argv) {
   let target;
   let template = 'sample';
+  let seenTemplate = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') return { help: true };
+    // `npm create substrat -- <dir>` may hand a bare `--` on: it ends options, and means nothing here.
+    if (arg === '--') continue;
     const named = arg === '--template' ? argv[++i] : arg.startsWith('--template=') ? arg.slice('--template='.length) : undefined;
     if (arg === '--template' || arg.startsWith('--template=')) {
       if (!Object.hasOwn(TEMPLATES, named ?? '')) fail(`--template takes ${Object.keys(TEMPLATES).join(' or ')}, not ${JSON.stringify(named ?? '')}`);
+      if (template !== 'sample' || seenTemplate) fail('--template was given twice');
+      seenTemplate = true;
       template = named;
     } else if (arg.startsWith('-')) {
       fail(`unknown option ${arg}`);
@@ -172,17 +177,21 @@ async function main() {
   mkdirSync(dest, { recursive: true });
 
   // The static instruction layer: AGENTS.md, CLAUDE.md, .substrat/, and the per-tool stubs.
-  cpSync(TEMPLATE, dest, { recursive: true });
   const blank = template === 'blank';
-  if (blank) {
-    // The blank template is the sample's files less the sample: what it replaces goes, then its own
-    // come in; everything else (the instruction layer, the editor configs, the pattern-limit wiring
-    // in test/) stays the one copy the sample has.
-    const shared = new Map(BLANK_SHARED.map((file) => [file, readFileSync(join(dest, file))]));
-    for (const path of BLANK_REPLACES) rmSync(join(dest, path), { recursive: true, force: true });
-    cpSync(TEMPLATE_BLANK, dest, { recursive: true });
-    for (const [file, bytes] of shared) writeFileSync(join(dest, file), bytes);
-  }
+  // The blank template is the sample's files less the sample: what it replaces is never copied, and its
+  // own come in after; everything else (the instruction layer, the editor configs, the pattern-limit
+  // wiring in test/) is the one copy the sample has. Nothing already in the directory is removed: a
+  // file of the project's own that the template does not write is left, as the default template leaves it.
+  const left = (rel) => rel.split(sep).join('/');
+  cpSync(TEMPLATE, dest, {
+    recursive: true,
+    filter: (source) => {
+      const rel = left(relative(TEMPLATE, source));
+      if (!blank || rel === '' || !BLANK_REPLACES.includes(rel.split('/')[0])) return true;
+      return BLANK_SHARED.some((file) => file === rel || file.startsWith(`${rel}/`));
+    },
+  });
+  if (blank) cpSync(TEMPLATE_BLANK, dest, { recursive: true });
 
   // Generated configs — these need the project name, so they aren't in the template.
   const name = toPackageName(target);

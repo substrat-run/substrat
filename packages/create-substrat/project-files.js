@@ -215,10 +215,12 @@ export function packageJson(name, template = 'sample') {
         '@substrat-run/adapter-sqlite': SUBSTRAT,
         '@substrat-run/adapter-cloudflare': SUBSTRAT,
         '@substrat-run/vertical-host': SUBSTRAT,
+        // The generated entry imports the extractors whatever the app declares (model-emit writes it
+        // unconditionally), so the blank depends on them too; it composes no engine.
+        '@substrat-run/attachment-extractors': ATTACHMENT_EXTRACTORS,
         ...(blank
           ? {}
           : {
-              '@substrat-run/attachment-extractors': ATTACHMENT_EXTRACTORS,
               '@substrat-run/engine-workorder': ENGINE_WORKORDER,
               '@substrat-run/engine-invoicing': ENGINE_INVOICING,
             }),

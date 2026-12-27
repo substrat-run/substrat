@@ -175,7 +175,9 @@ for (const group of ['demos', 'apps']) {
 for (const t of templates()) {
   const pkg = JSON.parse(packageJson(t.name, t.kind)) as Pkg;
   const decl = pkg.substrat?.entry;
-  if (decl) opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
+  // A template that declares no entry is not skipped: its generated entry is the file this tool exists to hold.
+  if (!decl) cannot(`${t.rel}: the package.json create-substrat writes for it declares no \`substrat.entry\``);
+  opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
 }
 
 if (opted.length === 0) {

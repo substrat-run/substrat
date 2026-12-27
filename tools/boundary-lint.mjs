@@ -98,5 +98,5 @@ function enginesNamedIn(dir) {
 
 if (failed) process.exit(1);
 console.log(
-  `boundary-lint: all layer rules hold (workspace + the create-substrat template, ${engines.length} engines)`,
+  `boundary-lint: all layer rules hold (workspace + ${checked.length} create-substrat template(s), ${engines.length} engines)`,
 );

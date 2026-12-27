@@ -96,10 +96,13 @@ export function templates() {
  * `engines` is whether the template composes a published engine: the layer rules hold each to what
  * it says (a template that says it has none and imports one is refused, and the reverse).
  */
-export const TEMPLATE_LIST = [
-  { id: 'sample', kind: 'sample', engines: true, dir: CHECK_DIR, outDir: TEMPLATE, rel: 'packages/create-substrat/template', name: TEMPLATES.sample.name },
-  { id: 'blank', kind: 'blank', engines: false, dir: BLANK_DIR, outDir: TEMPLATE_BLANK, rel: 'packages/create-substrat/template-blank', name: TEMPLATES.blank.name },
-];
+export const TEMPLATE_LIST = Object.entries(TEMPLATES).map(([id, { dir, name }]) => {
+  // What a template adds to its `TEMPLATES` entry here: where it is materialized and whether it composes
+  // engines. A template added to `TEMPLATES` with no row here fails at load, so it is never silently unchecked.
+  const here = { sample: { dir: CHECK_DIR, engines: true }, blank: { dir: BLANK_DIR, engines: false } }[id];
+  if (!here) throw new Error(`template-sync: the template '${id}' is in TEMPLATES (create-substrat/project-files.js) but is not materialized here`);
+  return { id, kind: id, engines: here.engines, dir: here.dir, outDir: join(ROOT, 'packages', 'create-substrat', dir), rel: `packages/create-substrat/${dir}`, name };
+});
 /**
  * The builder studio's project shape: the template's sources with the node dev server a build
  * keeps where a scaffold runs `substrat serve` (`apps/builder/project/README.md`). Compiled here
