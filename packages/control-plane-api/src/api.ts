@@ -399,6 +399,7 @@ import {
   namedAppsOf,
   offeringInstallsIn,
   pluginHostsOf,
+  pluginInstallsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -11617,7 +11618,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
   app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+    // `installs`: every plugin install short of reaped, bound or not, which is what a delete's export prompt reads.
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    return c.json({ plugins: await pluginHostsOf(deps, tenantId), installs: await pluginInstallsOf(deps, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {
@@ -13033,14 +13036,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           : 'whole';
     const note = {
       whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
-      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on it: leave the switch off and report the copy.',
+      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
     }[verdict];
+    // The newest copy's own count of each table (its manifest, one small read), and how each was read.
+    const newest = copies[0];
+    const sizes = newest && options.directoryBackups.tableSizes ? await options.directoryBackups.tableSizes({ capturedAt: newest.capturedAt }) : null;
+    const byReference = new Set((newest?.reference?.tables ?? []).map((t) => t.table));
+    const newestSizes = newest && sizes
+      ? {
+          capturedAt: newest.capturedAt,
+          tables: sizes
+            .map((t) => ({ ...t, read: byReference.has(t.table) ? ('reference' as const) : ('snapshot' as const) }))
+            .sort((a, b) => b.bytes - a.bytes || a.table.localeCompare(b.table)),
+        }
+      : null;
     const body: DirectoryCopyReferenceReadout = {
       mode,
       verdict,
       newestCapturedAt: copies[0]?.capturedAt ?? null,
+      newestSizes,
       lastByReference: last
         ? { capturedAt: last.capturedAt, whole: last.reference!.whole, problems: last.reference!.problems, tables: last.reference!.tables, bookmark: Boolean(last.bookmark) }
         : null,

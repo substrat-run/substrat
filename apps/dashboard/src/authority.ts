@@ -850,6 +850,19 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
+   * The tenant's plugin installs short of reaped, bound to a host or not, archived ones included: what a
+   * delete's export prompt judges by, since their data goes with them (D-84). A plane that predates the
+   * list answers the bound plugins alone, and one without the read (404) answers none.
+   */
+  async pluginInstalls(): Promise<Set<string>> {
+    const body = await this.call<{ plugins: { scopeId: string }[]; installs?: string[] }>(`/tenants/${this.tenantId}/plugin-hosts`).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { plugins: [], installs: [] };
+      throw e;
+    });
+    return new Set(body.installs ?? body.plugins.map((p) => p.scopeId));
+  }
+
+  /**
    * Clear the contract bindings other installs hold on this one, so it can be archived. Only for a
    * caller taking all of them down: a live app loses what it is bound to. One that cannot be cleared
    * (the directory judges the caller's status; an archived one is refused) does not stop the rest. A scope read that
