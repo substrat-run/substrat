@@ -762,6 +762,34 @@ form never wiped; a lapsed rollback's seal refused after a wipe; a lapsed run's 
 after an erasure, either way (into the facet too), with no stage left; and a copy a transient error stopped,
 continued by the next run in its first attempt.
 
+**A time limit on a copy left.** A copy marked by either key that no run will continue (the platform's
+rollback kept it after an error that says nothing about it, or a wipe could not run: the claim was held or the
+facet changed under it) is wiped once it has been left for a window (`facetMoveWake.keptCopyMs`, by default
+`KEPT_COPY_MS`, 15 minutes). The object form keeps a timer for it (`KEPT_COPY_KEY`), started by the call that
+kept the copy and by a wipe that could not run, and arms its alarm for the window's end. Its wake wipes the copy
+through `wipeFacetCopy` or `wipeObjectCopy`, so the decision is the one above, made under the scope's transition
+claim from what serves the scope then: never the side that serves, never a copy the facet is sealed toward (the
+route moves back to it instead), and never while a move, a rollback (one by wakes included: the timer takes no
+claim over), an erasure or a deletion holds the scope. A copy a move registered on the scope, or a rollback by
+wakes, will continue is left to it, and a run that starts again marks its copy afresh and starts the timer over;
+a registered move that cannot run here (its switch off, or no tenant) arms no wake of its own, so its copy is
+timed too, and its paused copy's capture and stage end first, under the claim, as an erasure's do.
+A wipe that cannot run is tried again after the move's growing backoff, each try a line in the log
+(`kept-copy-wipe-later`), and after `KEPT_COPY_MAX_TRIES` it stops and says so (`kept-copy-wipe-stopped`), and the
+copy waits for a move, a rollback, an erasure or a deletion. A mark the wipe answers is not a copy it may wipe keeps
+its timer, said once (`kept-copy-not-wiped`), and counts no try: with no facet class bound the timer arms nothing and
+is asked again at each wake, which takes no claim, so the copy has its limit once the class is bound; with a facet
+sealed toward a load here that is not whole it is stopped, since each ask would take a claim and ask the facet. A
+route moved back clears the mark and the timer. A run that leaves its copy again (the platform's rollback keeping it,
+or a run's own wipe that could not run) starts a stopped timer over; a wake that only finds the mark never does. A copy marked with no timer gets one at the scope's
+own next wake; a scope that sleeps waits until it wakes, and no pass over scopes looks for one. A scope with no
+copy marked pays no alarm and no write for any of this: both marks, and a rollback request (deleted only when
+there), are read in the one read its wake makes for a registered move while this object serves, and the rollback copy's mark in the read the sealed rollback's route
+already made while the facet serves. A rollback copy's mark found while this object serves (the route back clears
+it) is said once in the log (`kept-copy-mark-on-serving-side`) and only the mark goes: this object's rows are the
+scope's. Shown in
+local workerd (`kept-copy.test.ts`).
+
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge
 index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in

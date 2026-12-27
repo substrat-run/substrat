@@ -20,6 +20,8 @@ import {
   facetMoveSizeRefusal,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  FACET_COPY_KEY,
+  KEPT_COPY_KEY,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { ScopeDO, type FixtureEnv } from './fixture/worker.js';
@@ -196,7 +198,19 @@ it('stops a move at once, in its first try, when its last steps outlast the 50 m
   const stub = e.OBJECT_SCOPE_SHORT_HOLD.get(e.OBJECT_SCOPE_SHORT_HOLD.idFromName(s));
   await runDurableObjectAlarm(stub);
   expect(await held.facetMoveStateLocal(s)).toEqual(state);
-  expect(await runInDurableObject(stub, (_i, st) => st.storage.getAlarm())).toBeNull();
+  // Whether the try's own wipe after the stop got through depends on timing: it runs once the try's claim is released,
+  // beside the hold's end, and was seen to come out either way. When it does not, the copy stays marked and its timer is
+  // armed (kept-copy.test.ts holds that case). Settled here by a wipe of the test's own, so the run is the same either way:
+  // no copy is left, then the stopped move's wake arms nothing.
+  expect((await (stub as unknown as { wipeFacetCopy(): Promise<{ wiped: boolean; reason?: string }> }).wipeFacetCopy()).reason ?? 'wiped').toMatch(/^(wiped|none)$/);
+  await runInDurableObject(stub, (_i, st) => st.storage.setAlarm(Date.now()));
+  await runDurableObjectAlarm(stub);
+  const after = await runInDurableObject(stub, async (_i, st) => ({
+    alarm: await st.storage.getAlarm(),
+    marked: st.storage.kv.get(FACET_COPY_KEY) !== undefined,
+    timer: st.storage.kv.get(KEPT_COPY_KEY) ?? null,
+  }));
+  expect(after).toEqual({ alarm: null, marked: false, timer: null });
   expect(await facetRows(s)).toBe(0);
   expect(await notes(held, t, s)).toBe(21 + writes.length);
 });
