@@ -5256,14 +5256,17 @@ export interface HostAdmin {
     receipt: SubjectAccessReceipt,
   ): Promise<void>;
   /**
-   * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order.
-   * A page is at most 100. `cursor` is the last id the caller already has.
+   * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order. With `owed`, also
+   * those an erasure is still owed for at the scope (`_substrat_owed_erasures`: one may have redacted
+   * the scope before shredding the key, so it has no tombstone yet): what a load erases again
+   * (`shreddedSubjectsOf`). A page is at most 100. `cursor` is the last id the caller already has.
    */
   listShreddedSubjects(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     cursor?: string,
+    options?: { owed?: boolean },
   ): Promise<{ subjects: string[]; nextCursor: string | null }>;
   /**
    * #3464: whether this host's SecretBox holds the directory's key, read without writing: the

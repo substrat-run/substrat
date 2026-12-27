@@ -131,6 +131,8 @@ import {
   moduleErasurePlan,
   type ModuleErasurePlan,
   redactSubjectScopeText,
+  subjectRedactionRows,
+  type ErasureReapply,
   assertRowLimit,
   assertRowOffset,
   JOB_RUN_PATCH_SQL,
@@ -476,6 +478,7 @@ import {
   assertNotSupervised,
   HOLDS_DATA_TABLES,
   SCOPE_RPC,
+  SUPERVISOR_OWNED,
   SUPERVISOR_OWNED_METHODS,
   type SCOPE_CALL_TENANT_ARG,
   type SCOPE_TENANT_QUESTIONS,
@@ -497,6 +500,7 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
   noForwardedMethod,
+  SCOPE_RPC_METHODS,
 } from './scope-facets.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import {
@@ -838,7 +842,9 @@ import type {
 } from '@substrat-run/contracts';
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
-import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
+import {
+  erasureFailureClass, loadDropsRowsOf, OWED_ERASURE_REFUSAL, OWED_ERASURE_RETRY_GAP_MS, OWED_ERASURE_STAGE_MAX, owedErasureBackoffMs, SCOPE_COPY_LEASE_MS, ulidTime,
+} from '@substrat-run/kernel';
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
 import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
@@ -1941,7 +1947,37 @@ type ImportDumpOptions = {
    * restore, a fork) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
    */
   carriesAttachmentText?: boolean;
+  /**
+   * The subjects erased in this scope or in the dump's source, which the load may bring rows of back
+   * from before their erasure. Written as owed before the load (`OWED_ERASURE_PREFIX`), so no call is
+   * served until this scope has erased each again (`ensureMigrations`). Absent or empty: none owed.
+   */
+  owedErasures?: readonly string[];
+  /** A stage of more owed subjects than one call carries (`stageOwedErasures`), owed with the ones above. */
+  owedStage?: string;
+  /** Told what erasing them again after the load did, so the answer can say. Never sent over the wire. */
+  onErasures?: (reapply: ErasureReapply) => void;
 };
+
+/**
+ * The erasures this scope owes since a load (one key each, the subject after the prefix, the time it
+ * was owed as the value). In the object's key-value storage, which no SQL load drops or carries.
+ */
+const OWED_ERASURE_PREFIX = 'owed-erasure:';
+/** Set while any `OWED_ERASURE_PREFIX` key is: the one key a wake reads to know (`owedErasures`). */
+const OWED_ERASURES_KEY = 'owed-erasures';
+/** A page of owed subjects staged ahead of the load that owes them (`stageOwedErasures`): `<prefix><stage ulid>:<subject>`. */
+const OWED_ERASURE_STAGED_PREFIX = 'owed-erasure-staged:';
+/**
+ * The retry after a failed pass (`owedRetryLater`): how many failed in a row, under which code. The
+ * wait doubles per failure up to the cap (`owedErasureBackoffMs`), and starts over at the first when
+ * the object runs other code, which is what a fix arrives as.
+ */
+const OWED_ERASURE_RETRY_KEY = 'owed-erasure-retry';
+/** How many owed keys a pass reads at a time. */
+const OWED_ERASURE_PAGE = 128;
+/** How long a stage no load named is kept before the next staging drops it. */
+const OWED_ERASURE_STAGE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** What a load in pieces takes (`loadStagedStep`): a move's own, and the size of a piece. */
 type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap' | 'carriesAttachmentText'> & {
@@ -1963,7 +1999,7 @@ const PERMISSION_FLAG_KEYS = ['permission_source', 'entitlements_enforced'] as c
 type CheckedLoad =
   | { refused: 'changed' | 'kept' | 'lapsed' }
   | { refused: 'tenant' | 'roles'; message: string }
-  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord };
+  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string };
 
 /** #2450: a commit or a page naming a stage this store no longer holds. */
 const STAGE_GONE = 'the staged load is not here any more (another carry replaced it, or it was already loaded); nothing was loaded';
@@ -7073,6 +7109,22 @@ function scopeClass(
      * made due. Each re-arms for what it has next, earliest wins.
      */
     async alarm(): Promise<void> {
+      // Erasures a load left owing come first: until they are done no wake's work runs, and nothing
+      // restored leaves (a drain, a delivery, a move's page). A failure tries again on a later wake.
+      if (this.owedErasures) {
+        try {
+          // Not held to the gap: the alarm is the retry, on its own back-off. A chain past the hold of
+          // its own, as an entry's wait is.
+          const pass = async () => {
+            await this.migrateOnce();
+            this.finishOwedErasures({ throttled: false });
+          };
+          await (this.#owedChain ? this.#owedChain.run(true, pass) : pass());
+        } catch {
+          await this.owedRetryLater();
+          return;
+        }
+      }
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
@@ -12076,7 +12128,239 @@ function scopeClass(
 
     // -- migrations (port of applyPendingMigrations) --------------------------
 
+    /**
+     * The scope's migration pass (once per object), then any erasure a load left this scope owing,
+     * before whatever the caller does next. A scope that owes an erasure answers nothing until it is
+     * done (`holdWhileOwed` holds every other entry the same way): a pass that throws refuses the
+     * caller, and the next call tries again.
+     */
     private ensureMigrations(): Promise<boolean> {
+      const migrated = this.migrateOnce();
+      if (!this.owedErasures) return migrated;
+      return migrated.then((applied) => {
+        this.finishOwedErasures();
+        return applied;
+      });
+    }
+
+    /**
+     * Whether this scope owes erasures a load brought back: one key (`OWED_ERASURES_KEY`), read once
+     * per wake and then kept, so a scope that never owes pays that one read and nothing more. A load
+     * that owes some sets it; the pass that finishes clears it.
+     */
+    #owed: boolean | undefined;
+    private get owedErasures(): boolean {
+      return (this.#owed ??= this.ctx.storage.kv.get(OWED_ERASURES_KEY) !== undefined);
+    }
+
+    /**
+     * Which call chain runs past the hold (`OWED_ERASURE_PASSES`, an entry after its wait, the wait and
+     * the pass themselves): what such a chain calls of this class is its own and is not held again,
+     * which is what keeps a pass from waiting on itself. Kept per chain in an `AsyncLocalStorage`, so
+     * an entry that arrives while another chain awaits something outside the object (a load's
+     * migration pass reaching a broker, a deletion reaching its facets) is still held. Without one (a
+     * script loaded with no node flag: every pushed app and the control plane have it), one count for
+     * the object, and a load's own span after its commit blocks every other entry instead
+     * (`blockConcurrencyWhile`), so nothing enters between a load and its erasures.
+     */
+    readonly #owedChain = (() => {
+      const Als = asyncLocalStorageClass();
+      return Als ? new Als<true>() : null;
+    })();
+    #passingOwed = 0;
+
+    /** Whether the running call chain is past the hold (`#owedChain`). */
+    private insideOwedPass(): boolean {
+      return this.#owedChain ? this.#owedChain.getStore() === true : this.#passingOwed > 0;
+    }
+
+    /**
+     * The hold in front of an entry from outside (`holdOwedErasureEntries`): null when there is nothing
+     * to wait for, so a scope that owes nothing runs the entry as it was. Owed, the migration pass and
+     * the erasures run first, and a failure refuses the entry. An entry arriving while another chain's
+     * pass is under way waits on that same pass (`migrateOnce` keeps one), then finishes the erasures.
+     */
+    private owedHold(): Promise<void> | null {
+      if (this.insideOwedPass() || !this.owedErasures) return null;
+      // The wait is a chain of its own past the hold: what the migration calls of this class is not
+      // held again. Without per-chain storage it runs as before, so it opens the hold for no one else.
+      const wait = () => this.ensureMigrations();
+      return (this.#owedChain ? this.#owedChain.run(true, wait) : wait()).then(() => undefined);
+    }
+
+    /** When this instance's last pass failed (`owedHold`'s gap). Not stored: a new instance tries at once. */
+    private owedFailedAt: number | undefined;
+
+    /**
+     * Arms the retry of a failed pass: 60 s after the first failure, doubling to the cap, counted per
+     * code (`OWED_ERASURE_RETRY_KEY`). Any call in the meantime still tries at once, past the gap.
+     */
+    private async owedRetryLater(): Promise<void> {
+      const kv = this.ctx.storage.kv;
+      const code = this.env.SUBSTRAT_VERSION_ID ?? '';
+      const last = kv.get<{ code?: string; failures?: number }>(OWED_ERASURE_RETRY_KEY);
+      const failures = last?.code === code && typeof last.failures === 'number' ? last.failures : 0;
+      kv.put(OWED_ERASURE_RETRY_KEY, { code, failures: failures + 1 });
+      const backoffMs = owedErasureBackoffMs(failures);
+      // One line per failed try, ids and counts only: the cause is logged by the pass itself.
+      console.error("substrat: a restore's owed erasures are retried on the alarm", { failures: failures + 1, backoffMs });
+      await this.armAlarmBy(Date.now() + backoffMs);
+    }
+
+    /** Runs `body` as an entry past the hold, for as long as it runs: its own chain only, where it can be. */
+    private passingOwed<T>(body: () => T): T {
+      if (this.#owedChain) return this.#owedChain.run(true, body);
+      this.#passingOwed++;
+      let out: T;
+      try {
+        out = body();
+      } catch (err) {
+        this.#passingOwed--;
+        throw err;
+      }
+      if (out instanceof Promise) return out.finally(() => this.#passingOwed--) as T;
+      this.#passingOwed--;
+      return out;
+    }
+
+    /**
+     * Writes the subjects a load is about to bring rows of back as owed, before it runs: those it was
+     * handed, and those staged for it (`stageOwedErasures`), whose keys move to owed here. The flag
+     * first, so a reset part-way leaves the flag over what was written, never keys with no flag.
+     */
+    private oweErasures(subjects: readonly string[] | undefined, stageId: string | undefined): void {
+      const kv = this.ctx.storage.kv;
+      const at = new Date().toISOString();
+      const staged = stageId === undefined ? '' : `${OWED_ERASURE_STAGED_PREFIX}${stageId}:`;
+      const any = (subjects?.length ?? 0) > 0 || (staged !== '' && [...kv.list({ prefix: staged, limit: 1 })].length > 0);
+      if (!any) return;
+      kv.put(OWED_ERASURES_KEY, at);
+      this.#owed = true;
+      for (const subject of subjects ?? []) kv.put(`${OWED_ERASURE_PREFIX}${subject}`, at);
+      if (staged === '') return;
+      for (;;) {
+        const page = [...kv.list<string>({ prefix: staged, limit: OWED_ERASURE_PAGE })].map(([k]) => k);
+        if (page.length === 0) break;
+        for (const key of page) {
+          kv.put(`${OWED_ERASURE_PREFIX}${key.slice(staged.length)}`, at);
+          kv.delete(key);
+        }
+      }
+    }
+
+    /**
+     * Stages a page of the subjects a coming load owes (`ImportDumpOptions.owedStage`), for a list
+     * longer than one call carries. Staged, a subject is owed only once the load naming the stage
+     * starts, so no call between the pages and the load erases it early and forgets it. A stage no
+     * load named is dropped by the next staging after `OWED_ERASURE_STAGE_TTL_MS`, and with the store.
+     */
+    async stageOwedErasures(stageId: string, subjects: readonly string[]): Promise<{ staged: number }> {
+      if (typeof stageId !== 'string' || stageId.length !== 26 || !(() => { try { return ulidTime(stageId) > 0; } catch { return false; } })()) {
+        throw substratError('validation_failed', 'a stage of owed erasures is named by a ulid');
+      }
+      if (!Array.isArray(subjects) || subjects.length > OWED_ERASURE_STAGE_MAX) {
+        throw substratError('validation_failed', `a stage page holds at most ${OWED_ERASURE_STAGE_MAX} subjects`);
+      }
+      for (const subject of subjects) {
+        if (typeof subject !== 'string' || subject.length === 0 || subject.length > 64) throw substratError('validation_failed', 'a staged subject is 1 to 64 characters');
+      }
+      const kv = this.ctx.storage.kv;
+      // Stages no load named, older than the TTL by the time their ulid carries.
+      const oldest = Date.now() - OWED_ERASURE_STAGE_TTL_MS;
+      let after: string | undefined;
+      for (;;) {
+        const page = [...kv.list<string>({ prefix: OWED_ERASURE_STAGED_PREFIX, limit: OWED_ERASURE_PAGE, ...(after ? { startAfter: after } : {}) })].map(([k]) => k);
+        if (page.length === 0) break;
+        for (const key of page) {
+          const id = key.slice(OWED_ERASURE_STAGED_PREFIX.length, OWED_ERASURE_STAGED_PREFIX.length + 26);
+          if (id !== stageId && ulidTime(id) < oldest) kv.delete(key);
+        }
+        after = page.at(-1);
+      }
+      const at = new Date().toISOString();
+      for (const subject of subjects) kv.put(`${OWED_ERASURE_STAGED_PREFIX}${stageId}:${subject}`, at);
+      return { staged: subjects.length };
+    }
+
+    /**
+     * Erases again every subject this scope owes, one transaction each, its key deleted in the same
+     * transaction, so a pass stopped part-way resumes where it stopped. The list is read a page at a
+     * time. Answers how many of them the load had brought anything back of. The tables must be
+     * migrated first (`migrateOnce`). A failure leaves that subject and every later one owed and the
+     * scope refusing, as `unavailable` (retryable) whatever the cause, since the call refused is not
+     * the one that failed. Synchronous: nothing else runs on this object while it does.
+     */
+    private finishOwedErasures({ throttled = true }: { throttled?: boolean } = {}): number {
+      if (!this.owedErasures) return 0;
+      // Inside the gap after a failed pass, refused without trying again, whichever entry asked: a hook
+      // that always throws costs one pass per gap, not one per incoming call. A load's own pass and the
+      // alarm's retry are not held to it.
+      if (throttled && this.owedFailedAt !== undefined && Date.now() - this.owedFailedAt < OWED_ERASURE_RETRY_GAP_MS) {
+        throw substratError('unavailable', OWED_ERASURE_REFUSAL);
+      }
+      return this.passingOwed(() => this.runOwedPass());
+    }
+
+    /** The pass itself (`finishOwedErasures`), run past the hold. */
+    private runOwedPass(): number {
+      const kv = this.ctx.storage.kv;
+      const at = new Date().toISOString();
+      let brought = 0;
+      {
+        for (;;) {
+          const page = [...kv.list<string>({ prefix: OWED_ERASURE_PREFIX, limit: OWED_ERASURE_PAGE })].map(([k]) => k);
+          if (page.length === 0) break;
+          for (const key of page) {
+            try {
+              this.revision.transactionSync(() => {
+                const counts = this.redactSubjectInTransaction(key.slice(OWED_ERASURE_PREFIX.length), at);
+                // As a subject erasure does (#2450): the copies in flight end with it, so each restarts
+                // from the scope as erased rather than carrying rows from before.
+                this.endEveryCapture();
+                kv.delete(key);
+                if (subjectRedactionRows(counts) > 0) brought += 1;
+              });
+            } catch (err) {
+              // One fixed sentence for every caller; the cause, as its class or code, only to the log and
+              // the load's result: an app's own message may name the person.
+              const cause = erasureFailureClass(err);
+              this.readCaptureClock();
+              this.owedFailedAt = Date.now();
+              console.error("substrat: a restore's owed erasures did not finish; the scope refuses calls until they do", { cause });
+              throw Object.assign(substratError('unavailable', OWED_ERASURE_REFUSAL), { erasureFailure: cause });
+            }
+          }
+        }
+        this.readCaptureClock();
+        this.dropIdleCaptureLater();
+        kv.delete(OWED_ERASURES_KEY);
+        kv.delete(OWED_ERASURE_RETRY_KEY);
+        this.#owed = false;
+        this.owedFailedAt = undefined;
+        return brought;
+      }
+    }
+
+    /**
+     * After a load: the migration pass and the erasures the load left this scope owing, reported
+     * rather than thrown. Nothing owed, nothing migrated: the next call's own pass migrates, as after
+     * any load. Absent when nothing was brought back and nothing failed.
+     */
+    private async reapplyErasuresAfterLoad(): Promise<ErasureReapply | undefined> {
+      if (!this.owedErasures) return undefined;
+      try {
+        await this.migrateOnce();
+        const erasuresReapplied = this.finishOwedErasures({ throttled: false });
+        return erasuresReapplied > 0 ? { erasuresReapplied, erasureIncomplete: false } : undefined;
+      } catch (err) {
+        // Retried by the alarm too, so fixed code finishes it with no call.
+        await this.owedRetryLater().catch(() => undefined);
+        const failure = (err as { erasureFailure?: unknown }).erasureFailure;
+        return { erasuresReapplied: 0, erasureIncomplete: true, erasureFailure: typeof failure === 'string' ? failure : erasureFailureClass(err) };
+      }
+    }
+
+    private migrateOnce(): Promise<boolean> {
       // Track B: a store holding part of a load serves nothing, and runs no migration over it.
       if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
       // Nor does one whose foreign keys did not read back on after a load piece: no module code or erasure runs without them.
@@ -14440,9 +14724,15 @@ function scopeClass(
         onObjects,
         movedPeerCap,
         carriesAttachmentText,
+        owedErasures,
+        owedStage,
+        onErasures,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
+      // Owed before the load, so no call is served between the load and the erasures it undid. A
+      // refused load leaves them owed over rows already erased, and the pass finds nothing left.
+      this.oweErasures(owedErasures, owedStage);
       // The WHOLE drop-then-replay runs under deferred foreign keys, in one transaction.
       //
       // Two distinct FK hazards, and both need the deferral — the second is why it cannot
@@ -14510,7 +14800,23 @@ function scopeClass(
           this.revisionSuspended = false;
         }
       });
-      await this.afterLoad();
+      // The erasures the load left owing, before anything else serves this scope. Reported, not
+      // thrown: the load has committed, and the scope refuses calls until they are done. Without
+      // per-chain storage (`#owedChain`) the span blocks every other entry, since one that arrived
+      // while its migration awaits a broker would find the hold open.
+      const settle = async () => {
+        await this.afterLoad();
+        return this.reapplyErasuresAfterLoad();
+      };
+      let reapplied: ErasureReapply | undefined;
+      if (this.#owedChain || !this.owedErasures) reapplied = await settle();
+      else {
+        // A throw inside `blockConcurrencyWhile` resets the object; carried out and thrown here instead.
+        const out = await this.ctx.blockConcurrencyWhile(() => settle().then((r) => ({ r }), (e: unknown) => ({ e })));
+        if ('e' in out) throw out.e;
+        reapplied = out.r;
+      }
+      if (reapplied) onErasures?.(reapplied);
       return switched;
     }
 
@@ -14919,7 +15225,7 @@ function scopeClass(
       destScopeId: ScopeId,
       opts: ImportDumpOptions,
     ): Promise<CheckedLoad> {
-      return this.checkedLoad((onObjects) => this.importDump(tables, destScopeId, { ...opts, onObjects }));
+      return this.checkedLoad((onObjects, onErasures) => this.importDump(tables, destScopeId, { ...opts, onObjects, onErasures }));
     }
 
     /**
@@ -14936,7 +15242,7 @@ function scopeClass(
       roleRepair: LoadRoleRepair,
     ): Promise<CheckedLoad> {
       return this.judgedLoad((onRolesProjected) =>
-        this.checkedLoad((onObjects) => this.importDump(tables, destScopeId, { ...opts, roleRepair, onRolesProjected, onObjects })),
+        this.checkedLoad((onObjects, onErasures) => this.importDump(tables, destScopeId, { ...opts, roleRepair, onRolesProjected, onObjects, onErasures })),
       );
     }
 
@@ -14952,21 +15258,25 @@ function scopeClass(
     importDumpProjected(
       tables: ScopeDumpTable[],
       destScopeId: ScopeId,
-      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact'>,
+      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage'>,
       projection: LoadProjection | null,
-    ): Promise<DoReply<{ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } | { refusedRoles: string }>> {
+    ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
       return replyOf(async () => {
         try {
           let plan: DumpObjectsPlan | undefined;
+          let erasures: ErasureReapply | undefined;
           const switchedOff = await this.importDump(tables, destScopeId, {
             switchOff: opts.switchOff,
             sourceScopeId: opts.sourceScopeId,
             exact: opts.exact,
             keepPermissionFlags: true,
             ...(projection ? { projection } : {}),
+            ...(opts.owedErasures ? { owedErasures: opts.owedErasures } : {}),
+            ...(opts.owedStage ? { owedStage: opts.owedStage } : {}),
             onObjects: (judged) => (plan = judged),
+            onErasures: (reapply) => (erasures = reapply),
           });
-          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}) };
+          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}), ...(erasures ?? {}) };
         } catch (e) {
           if (e instanceof Error && roleRefusals.has(e)) return { refusedRoles: e.message };
           throw e;
@@ -15331,12 +15641,12 @@ function scopeClass(
       opts: ImportDumpOptions,
     ): Promise<CheckedLoad & { tables?: number }> {
       let count = 0;
-      const out = await this.checkedLoad((onObjects) => {
+      const out = await this.checkedLoad((onObjects, onErasures) => {
         const head = this.stageHead();
         if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
         const tables = this.stagedTableDefs().map((d) => d.table);
         count = tables.length;
-        return this.loadTables(tables, destScopeId, { ...opts, onObjects }, stageId);
+        return this.loadTables(tables, destScopeId, { ...opts, onObjects, onErasures }, stageId);
       });
       return out.refused === false ? { ...out, tables: count } : out;
     }
@@ -15704,11 +16014,19 @@ function scopeClass(
     }
 
     /** A load's refusals answered as values (#1722): across the RPC a throw carries only its message. */
-    private async checkedLoad(run: (onObjects: (plan: DumpObjectsPlan) => void) => Promise<SwitchedOff[]>): Promise<CheckedLoad> {
+    private async checkedLoad(
+      run: (onObjects: (plan: DumpObjectsPlan) => void, onErasures: (reapply: ErasureReapply) => void) => Promise<SwitchedOff[]>,
+    ): Promise<CheckedLoad> {
       try {
         let plan: DumpObjectsPlan | undefined;
-        const switchedOff = await run((judged) => (plan = judged));
-        return { refused: false, switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}) };
+        let erasures: ErasureReapply | undefined;
+        const switchedOff = await run((judged) => (plan = judged), (reapply) => (erasures = reapply));
+        return {
+          refused: false,
+          switchedOff,
+          ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}),
+          ...(erasures ? { erasuresReapplied: erasures.erasuresReapplied, ...(erasures.erasureIncomplete ? { erasureIncomplete: true as const, ...(erasures.erasureFailure ? { erasureFailure: erasures.erasureFailure } : {}) } : {}) } : {}),
+        };
       } catch (e) {
         if (e instanceof Error && fenceRefusals.has(e)) return { refused: 'lapsed' };
         if (e instanceof Error && roleRefusals.has(e)) return { refused: 'roles', message: e.message };
@@ -19358,6 +19676,7 @@ function scopeClass(
     },
     (self) => (self as unknown as { scopeWorkTrigger(): ScopeWorkTrigger | null }).scopeWorkTrigger(),
   );
+  holdOwedErasureEntries(ScopeDO.prototype);
   // #3466: the supervisor's written RPC surface (`SCOPE_RPC_METHODS`) is exactly this class's public
   // methods, both ways. `keyof` never names a private member, so none can be listed; a public method
   // added here and not listed (or owned) fails this line, naming it.
@@ -19373,6 +19692,72 @@ function scopeClass(
     UntabledTenantArg<InstanceType<typeof ScopeDO>>
   >);
   return ScopeDO;
+}
+
+/**
+ * The entries that run past the owed-erasure hold (`holdOwedErasureEntries`): the loads and their
+ * stages, which are what fix a scope that owes, and the wipes and the kept copy's, which replace what
+ * the scope holds; deletion; the route's own transition claims; the migration pass's status. None
+ * of them carries a restored row out of the scope.
+ */
+const OWED_ERASURE_PASSES: ReadonlySet<string> = new Set([
+  'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected',
+  'stageDumpPage', 'stageDumpChanges', 'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump',
+  'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
+  'stageOwedErasures', 'wipeCarried', 'wipeCarriedPlatform', 'keptCopy', 'keptCopyPlatform', 'releaseKeptCopy', 'releaseKeptCopyPlatform',
+  'destroyStorage', 'scopeClassHere', 'claimScopeTransition', 'releaseScopeTransition', 'loadMarker', 'loadMarkerPlatform', 'moveCheck',
+  'migrate', 'retryMigrations', 'migrationFailure', 'migrationAttemptsOnInstance', 'reservationHere',
+]);
+
+/**
+ * The supervisor-owned methods the owed-erasure hold does not wrap, each with its reason: the
+ * constructor is no entry; the alarm holds itself (it runs the pass, then retries on its back-off);
+ * a socket's close and error carry nothing out; `supervisedCall` forwards to an RPC method, which is
+ * held where it is called by name. Every other supervisor-owned method is held, so one added to
+ * `SUPERVISOR_OWNED` is held unless it is named here; a name here that is not one fails the typecheck.
+ */
+const OWED_HOLD_EXEMPT = ['constructor', 'alarm', 'webSocketClose', 'webSocketError', 'supervisedCall'] as const satisfies readonly SupervisorOwnedMethod[];
+const OWED_HOLD_EXEMPT_METHODS: ReadonlySet<string> = new Set(OWED_HOLD_EXEMPT);
+
+/**
+ * Holds every entry into a scope that owes erasures since a load until they are done (`owedHold`):
+ * each RPC method the class lists (`SCOPE_RPC_METHODS`) and every supervisor-owned method but those
+ * `OWED_HOLD_EXEMPT` names: the request and socket handlers, and the live and signal reads. So nothing restored leaves the scope first, by
+ * whatever path: an operation, a drain, a delivery or hand-off, a job, a search, an export, a backup,
+ * a snapshot, a fork or a move's page. Owing nothing, an entry runs exactly as it was. What an entry
+ * calls of the class while it runs is not held again, nor is an entry `OWED_ERASURE_PASSES` names.
+ */
+function holdOwedErasureEntries(proto: object): void {
+  type Held = { owedHold(): Promise<void> | null; passingOwed<T>(body: () => T): T };
+  const target = proto as Record<string, unknown>;
+  const entries = [...SCOPE_RPC_METHODS, ...SUPERVISOR_OWNED.filter((name) => !OWED_HOLD_EXEMPT_METHODS.has(name))];
+  for (const entry of entries) {
+    const original = target[entry];
+    if (typeof original !== 'function') throw new Error(`scope: the owed-erasure hold names '${entry}', which the scope DO does not define`);
+    const run = original as (...args: unknown[]) => unknown;
+    target[entry] = OWED_ERASURE_PASSES.has(entry)
+      ? function passingEntry(this: Held, ...args: unknown[]): unknown {
+          return this.passingOwed(() => run.apply(this, args));
+        }
+      : function heldEntry(this: Held, ...args: unknown[]): unknown {
+          const hold = this.owedHold();
+          if (hold === null) return run.apply(this, args);
+          const held = hold.then(() => this.passingOwed(() => run.apply(this, args)));
+          return entry === 'fetch' ? held.catch(() => owedRefusalResponse()) : held;
+        };
+  }
+}
+
+/**
+ * A request refused while the scope owes erasures, as a problem document carrying the one fixed
+ * sentence (`OWED_ERASURE_REFUSAL`) whatever the failure was: an app's own error message may name the
+ * person, so none reaches the caller. The cause is in the scope's log (`runOwedPass`).
+ */
+function owedRefusalResponse(): Response {
+  return new Response(JSON.stringify({ type: 'about:blank', title: 'Service unavailable', status: 503, code: 'unavailable', detail: OWED_ERASURE_REFUSAL }), {
+    status: 503,
+    headers: { 'content-type': 'application/problem+json', 'retry-after': '60' },
+  });
 }
 
 /**

@@ -374,10 +374,20 @@ export const INDEX_VALUE_EXPORTS = [
   'OWED_ERASURES_DDL',
   // #37: how long an erasure may be owed before staff are told.
   'OWED_ERASURE_ALERT_MS',
+  // A restore's owed erasures: one fixed refusal, a gap between tries and a capped back-off, the cause as a class only (both adapters).
+  'OWED_ERASURE_BACKOFF_FIRST_MS',
+  'OWED_ERASURE_BACKOFF_MAX_MS',
   // #37: what a tenant is owed, read by both adapters.
   'OWED_ERASURE_LIST_SQL',
+  // A restore's owed erasures again: the one sentence a refused caller is told, and the gap between tries.
+  'OWED_ERASURE_REFUSAL',
+  'OWED_ERASURE_RETRY_GAP_MS',
   // #37: the ledger's statements, the dependents' with the ledger as a parameter.
   'OWED_ERASURE_SQL',
+  // A restore owes the subjects erased before it in pages of this size; both adapters and the control plane page by it.
+  'OWED_ERASURE_STAGE_MAX',
+  // A load owes erasures for an owed subject as for a tombstone: the page `listShreddedSubjects` adds with `owed` (both adapters).
+  'OWED_ERASURE_SUBJECTS_SQL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -1076,6 +1086,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
+  // A restore's owed erasures: why a re-run failed, as a code or class and never a message (both adapters).
+  'erasureFailureClass',
   // A6 (#3472): one event's lake stamp, the read both adapters' scopes answer the lake receiver with.
   'eventLakeStateOf',
   'eventLakeStateQuery',
@@ -1413,6 +1425,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideConnectorStartsPendingIn',
   'outsideGate',
   'outsideReleaseHoldersIn',
+  // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
+  'owedErasureBackoffMs',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
@@ -1896,6 +1910,8 @@ export const INDEX_VALUE_EXPORTS = [
   'shapeTopUpBatch',
   // #4361 row 7: the reads a host may run once for everyone their declared check admits.
   'sharedReadChecksOf',
+  // The subjects a load owes, read off the directory; the Cloudflare host reads them once per restore.
+  'shreddedSubjectsOf',
   'snapshotReapDueAt',
   'socketStateOf',
   'sourceReadRefused',
@@ -1936,6 +1952,8 @@ export const INDEX_VALUE_EXPORTS = [
   'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
+  // What an erasure changed, summed; both adapters count a re-run by it.
+  'subjectRedactionRows',
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
@@ -2029,6 +2047,8 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
   'withCallRoles',
+  // A restore's receipt with the scope's own re-run beside its stores'; both adapters answer it.
+  'withErasureReapply',
   // D-89 (row 14 step 3-3): which bound contracts a caller's running use takes personal data for.
   'withPersonalUses',
   'withPersonalUsesOfTargets',

@@ -217,6 +217,7 @@ import {
   OWED_ERASURES_DDL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
+  OWED_ERASURE_SUBJECTS_SQL,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -11401,9 +11402,21 @@ export class ControlPlaneDO extends DurableObject {
     return readSubjectKeysIn(this.sql, scopeId, subjectIds);
   }
 
-  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null): string[] | Promise<string[]> {
-    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor });
-    return listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor);
+  /**
+   * The scope's tombstoned subjects, a page (and one more) after `cursor` in subject order; with `owed`,
+   * merged with those owed an erasure there (`_substrat_owed_erasures`). An owed erasure may have
+   * redacted the scope before its key was shredded, so it has no tombstone, and a load must erase it
+   * again all the same. The ledger stays here after the keys' cut-over (it moves with the admin log),
+   * so the two pages are read apart and merged.
+   */
+  listShreddedSubjects(scopeId: string, tenantId: string, cursor: string | null, owed = false): string[] | Promise<string[]> {
+    const owing = owed
+      ? (this.sql.exec(OWED_ERASURE_SUBJECTS_SQL, scopeId, tenantId, cursor ?? '').toArray() as unknown as { subject_id: string }[]).map((row) => row.subject_id)
+      : [];
+    const merge = (shredded: readonly string[]): string[] =>
+      owing.length === 0 ? [...shredded] : [...new Set([...shredded, ...owing])].sort().slice(0, 101);
+    if (this.recordsCutOver(tenantId, SUBJECT_KEYS)) return this.recordRead<string[]>(tenantId, { kind: 'shredded', scopeId, cursor }).then(merge);
+    return merge(listShreddedSubjectsIn(this.sql, scopeId, tenantId, cursor));
   }
 
   /** Mint a subject's key, once (`insertSubjectKeyIn`). */

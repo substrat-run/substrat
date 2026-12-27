@@ -167,6 +167,12 @@ export {
   type ScopeStoreStubOptions,
   type StoreCallReport,
   type StoreErasureReplay,
+  type ErasureReapply,
+  withErasureReapply, OWED_ERASURE_STAGE_MAX,
+  OWED_ERASURE_REFUSAL, OWED_ERASURE_RETRY_GAP_MS, OWED_ERASURE_BACKOFF_FIRST_MS, OWED_ERASURE_BACKOFF_MAX_MS,
+  owedErasureBackoffMs, erasureFailureClass,
+  shreddedSubjectsOf,
+  type ShreddedSubjects,
   type StoreStub,
 } from './scope-store.js';
 export type { GrantedEntitiesPage, GrantedEntityIdsMayRepeatPage } from './grant-scoped-read.js';
@@ -843,6 +849,7 @@ export {
   issueExemplarOwner,
   redactSubjectDirectoryText,
   platformIntentFailureMessage,
+  subjectRedactionRows,
 } from './subject-redaction.js';
 export type {
   LegacySubjectRedactionCounts,
@@ -1598,6 +1605,7 @@ export {
   OWED_ERASURE_ALERT_MS,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
+  OWED_ERASURE_SUBJECTS_SQL,
   dueOwedErasureOf,
   holdOwedErasureIn,
   nextOwedErasureAt,

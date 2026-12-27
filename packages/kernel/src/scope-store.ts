@@ -571,6 +571,133 @@ export interface StoreErasureReplay {
   storeErasuresReplayed: number;
   storeErasureIncomplete: boolean;
   storeErasureSourceUnknown?: true;
+  /**
+   * How many subjects a load brought back rows of from before their erasure, which the scope erased
+   * again before it served (its own tables and its spine copies). Present when there were any.
+   */
+  erasuresReapplied?: number;
+  /**
+   * Erasing them again failed. The scope answers no call until it is done, and each call tries again,
+   * as does a second restore.
+   */
+  erasureIncomplete?: true;
+  /**
+   * The deployment predates taking the owed subjects with its load, so the platform erased them again
+   * after it, through its erasure door: the scope served in between. Absent everywhere else.
+   */
+  erasuresAfterServing?: true;
+  /**
+   * Why the scope's own re-run did not finish, as the error's code or class and never its message: an
+   * app's message may name the person. Staff read it on the ops row; no caller is told it.
+   */
+  erasureFailure?: string;
+}
+
+/**
+ * How many owed subjects one call carries to a scope's store at most. A longer list is staged in pages
+ * of this size ahead of the load that owes them, both to a scope object and over a deployment's own
+ * restore door, so no list has to fit one call.
+ */
+export const OWED_ERASURE_STAGE_MAX = 1000;
+
+/**
+ * What every caller of a scope that owes erasures is told, on both hosts, whatever failed: one fixed
+ * sentence. The cause stays where staff read it (`erasureFailureClass`), since an app's own error
+ * message may name the person being erased.
+ */
+export const OWED_ERASURE_REFUSAL =
+  'this scope is finishing erasures a restore left owing and answers no call until they are done; try again later';
+
+/**
+ * After a pass that failed, how long calls are refused at once before one tries the pass again: a hook
+ * that always throws costs one try per gap, never one per call.
+ */
+export const OWED_ERASURE_RETRY_GAP_MS = 5_000;
+
+/** The retry a scope arms after a failed pass: its first wait, doubling per failure up to the cap. */
+export const OWED_ERASURE_BACKOFF_FIRST_MS = 60_000;
+export const OWED_ERASURE_BACKOFF_MAX_MS = 60 * 60 * 1000;
+
+/** The wait before the next retry after `failures` failed ones in a row (0 for the first). */
+export function owedErasureBackoffMs(failures: number): number {
+  return Math.min(OWED_ERASURE_BACKOFF_FIRST_MS * 2 ** Math.max(0, Math.min(failures, 16)), OWED_ERASURE_BACKOFF_MAX_MS);
+}
+
+/**
+ * An error as the ops row and the log name it: its platform code when it carries one, else its class.
+ * Never its message.
+ */
+export function erasureFailureClass(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code)) return code;
+  const name = err instanceof Error ? err.name : typeof err;
+  return /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name) ? name : 'Error';
+}
+
+/** What a load's erasures re-run did, for the restore's result (`StoreErasureReplay`). */
+export interface ErasureReapply {
+  erasuresReapplied: number;
+  erasureIncomplete: boolean;
+  /** Why it did not finish (`erasureFailureClass`); only with `erasureIncomplete`. */
+  erasureFailure?: string;
+}
+
+/** One restore result from the stores' replay and the scope's own re-run; absent when neither did anything. */
+export function withErasureReapply(
+  stores: StoreErasureReplay | undefined,
+  scope: ErasureReapply | undefined,
+): StoreErasureReplay | undefined {
+  if (!scope) return stores;
+  return {
+    ...(stores ?? { storeErasuresReplayed: 0, storeErasureIncomplete: false }),
+    erasuresReapplied: scope.erasuresReapplied,
+    ...(scope.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
+    ...(scope.erasureIncomplete && scope.erasureFailure ? { erasureFailure: scope.erasureFailure } : {}),
+  };
+}
+
+/** The subjects tombstoned in a load's target and in its source (`shreddedSubjectsOf`). */
+export interface ShreddedSubjects {
+  subjects: ReadonlySet<string>;
+  /** The source is not a scope of this tenant on this host, so its marks could not be read. */
+  sourceUnknown: boolean;
+}
+
+/**
+ * Every subject tombstoned in the target, and in the dump's source when it differs and this host
+ * knows it, with those an erasure is still owed for there (one may have redacted the scope before
+ * shredding the key, so it has no tombstone yet), read a page at a time. What a load owes erasures for: its stores' and its own tables'.
+ * One read of the target with nothing in it, one more for a source that differs.
+ */
+export async function shreddedSubjectsOf(input: {
+  admin: Pick<HostAdmin, 'listShreddedSubjects'>;
+  actor: PlatformActorId;
+  tenantId: TenantId;
+  target: ScopeId;
+  source: ScopeId;
+}): Promise<ShreddedSubjects> {
+  const { admin, actor, tenantId } = input;
+  const subjects = new Set<string>();
+  const collect = async (scope: ScopeId): Promise<void> => {
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await admin.listShreddedSubjects(actor, tenantId, scope, cursor, { owed: true });
+      for (const subject of page.subjects) subjects.add(subject);
+      if (!page.nextCursor) return;
+      cursor = page.nextCursor;
+    }
+  };
+  await collect(input.target);
+  let sourceUnknown = false;
+  if (input.source !== input.target) {
+    try {
+      await collect(input.source);
+    } catch (e) {
+      if (errorCodeOf(e) !== 'not_found') throw e;
+      sourceUnknown = true;
+    }
+  }
+  return { subjects, sourceUnknown };
 }
 
 /**
@@ -587,28 +714,10 @@ export async function replayStoreErasures(input: {
   target: ScopeId;
   source: ScopeId;
   erase: (subjectId: string) => Promise<number>;
+  /** The marks already read for this restore (`shreddedSubjectsOf`), so they are read once. */
+  shredded?: ShreddedSubjects;
 }): Promise<StoreErasureReplay | undefined> {
-  const { admin, actor, tenantId } = input;
-  const subjects = new Set<string>();
-  const collect = async (scope: ScopeId): Promise<void> => {
-    let cursor: string | undefined;
-    for (;;) {
-      const page = await admin.listShreddedSubjects(actor, tenantId, scope, cursor);
-      for (const subject of page.subjects) subjects.add(subject);
-      if (!page.nextCursor) return;
-      cursor = page.nextCursor;
-    }
-  };
-  await collect(input.target);
-  let sourceUnknown = false;
-  if (input.source !== input.target) {
-    try {
-      await collect(input.source);
-    } catch (e) {
-      if (errorCodeOf(e) !== 'not_found') throw e;
-      sourceUnknown = true;
-    }
-  }
+  const { subjects, sourceUnknown } = input.shredded ?? (await shreddedSubjectsOf(input));
   let replayed = 0;
   let failed = false;
   for (const subject of subjects) {

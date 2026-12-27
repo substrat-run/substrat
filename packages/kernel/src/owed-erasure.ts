@@ -60,6 +60,14 @@ export const OWED_ERASURE_LIST_SQL = `SELECT tenant_id, scope_id, subject_id, at
   FROM ${OWED_ERASURES_TABLE} WHERE tenant_id = ? ORDER BY first_at, scope_id, subject_id`;
 
 /**
+ * The subjects owed an erasure at a scope, a page (and one more) after `cursor`: scope, tenant,
+ * cursor. A load owes erasures for them as for a tombstone (`listShreddedSubjects` with `owed` answers both):
+ * an owed erasure may have redacted the scope and not yet shredded the key, so it has no tombstone.
+ */
+export const OWED_ERASURE_SUBJECTS_SQL = `SELECT subject_id FROM ${OWED_ERASURES_TABLE}
+  WHERE scope_id = ? AND tenant_id = ? AND subject_id > ? ORDER BY subject_id LIMIT 101`;
+
+/**
  * How long an erasure may stay owed before staff are told: well inside the month an answer to a
  * data subject is due in. The scheduled pass files one ops failure when an owed erasure crosses it.
  */

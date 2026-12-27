@@ -287,7 +287,7 @@ import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOpti
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
-import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
 import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
@@ -4087,8 +4087,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ? {}
       : {
           storeErasuresReplayed: replays.reduce((n, r) => n + r.storeErasuresReplayed, 0),
-          ...(replays.some((r) => r.storeErasureIncomplete) ? { incomplete: true } : {}),
+          ...(replays.some((r) => r.erasuresReapplied !== undefined)
+            ? { erasuresReapplied: replays.reduce((n, r) => n + (r.erasuresReapplied ?? 0), 0) }
+            : {}),
+          ...(replays.some((r) => r.storeErasureIncomplete || r.erasureIncomplete) ? { incomplete: true } : {}),
           ...(replays.some((r) => r.storeErasureSourceUnknown) ? { sourceUnknown: true } : {}),
+          ...(replays.some((r) => r.erasuresAfterServing) ? { erasuresAfterServing: true } : {}),
         };
 
   /**
@@ -7963,6 +7967,87 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * Throws `ControlPlaneError` so callers surface an actionable status, never a bare 500.
    */
   /**
+   * The subjects a load into a deployment owes erasures for: those the directory has erased in the
+   * destination or in the dump's source. A deployment holds no tombstones of its own, so they go
+   * with the load. One read of the destination's, one more of a source that differs.
+   */
+  const owedErasuresFor = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, target: ScopeId, source: ScopeId): Promise<string[]> =>
+    [...(await shreddedSubjectsOf({ admin, actor, tenantId, target, source })).subjects];
+
+  /**
+   * One ops-failure entry when a load's erasures did not finish: the scope then refuses every call until
+   * a later try finishes them, which an operator must know without reading the receipt. Ids and a status
+   * only, never a subject.
+   */
+  const noteIncompleteErasure = async (admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, replays: readonly StoreErasureReplay[]): Promise<void> => {
+    if (!replays.some((r) => r.erasureIncomplete)) return;
+    // The cause as the scope named it: a code or a class, never a message, which may name the person.
+    const causes = [...new Set(replays.map((r) => r.erasureFailure).filter((f): f is string => typeof f === 'string'))];
+    await admin.recordOpsFailure({
+      actor,
+      operation: 'restore.erasure',
+      stage: 'reapply',
+      tenantId,
+      scopeId,
+      status: 503,
+      code: 'unavailable',
+      message: 'the erasures a load left owing did not finish: the scope answers no call until a later call or restore finishes them' +
+        (causes.length > 0 ? ` (cause: ${causes.join(', ')})` : ''),
+    });
+  };
+
+  /**
+   * A deployment built before it took `owedErasures` answers no `erasuresOwed`: the platform then
+   * erases each subject again itself, through the erasure door that deployment already has. The scope
+   * serves between its load and this; a deployment that took them serves nothing until they are done.
+   * Every load into a deployment ends here, so here is where one that did not finish is recorded
+   * (`noteIncompleteErasure`), whichever route loaded it.
+   */
+  const finishOwedOnOlderDeployment = async <R extends Awaited<ReturnType<VerticalClient['restoreScope']>>>(
+    at: { admin: HostAdmin; actor: PlatformActorId; tenantId: TenantId },
+    dest: Pick<VerticalClient, 'redactSubject'>,
+    scopeId: ScopeId,
+    owed: readonly string[],
+    loaded: R,
+  ): Promise<R & { erasuresAfterServing?: true }> => {
+    const restored = await reapplyOnOlderDeployment(dest, scopeId, owed, loaded);
+    if (restored.erasureIncomplete) {
+      await noteIncompleteErasure(at.admin, at.actor, at.tenantId, scopeId, [{
+        storeErasuresReplayed: 0, storeErasureIncomplete: false, erasureIncomplete: true,
+        ...(restored.erasureFailure ? { erasureFailure: restored.erasureFailure } : {}),
+      }]);
+    }
+    return restored;
+  };
+
+  const reapplyOnOlderDeployment = async <R extends Awaited<ReturnType<VerticalClient['restoreScope']>>>(
+    dest: Pick<VerticalClient, 'redactSubject'>,
+    scopeId: ScopeId,
+    owed: readonly string[],
+    restored: R,
+  ): Promise<R & { erasuresAfterServing?: true }> => {
+    if (owed.length === 0 || restored.erasuresOwed !== undefined) return restored;
+    let reapplied = 0;
+    let failure: string | undefined;
+    for (const subjectId of owed) {
+      try {
+        if (subjectRedactionRows(await retryTransient(() => dest.redactSubject(scopeId, subjectId))) > 0) reapplied += 1;
+      } catch (err) {
+        failure ??= erasureFailureClass(err);
+      }
+    }
+    const incomplete = failure !== undefined;
+    // Said on the receipt: this deployment loads into the live scope, so there is no moment before the
+    // copy serves in which the platform could run these, and it served until they were done.
+    return {
+      ...restored,
+      erasuresAfterServing: true as const,
+      ...(reapplied > 0 ? { erasuresReapplied: reapplied } : {}),
+      ...(incomplete ? { erasureIncomplete: true as const, erasureFailure: failure } : {}),
+    };
+  };
+
+  /**
    * #1742: restore a dump into a deployment carrying the scope's recorded-off modules, so the
    * deployment switches them off in the replay's own event. The record is read on EVERY
    * attempt, inside the retry, so a retried restore carries the record as it stands then, not
@@ -7971,7 +8056,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    */
   const restoreCarryingSwitches = async (
     admin: HostAdmin, actor: PlatformActorId,
-    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker'>,
+    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker' | 'redactSubject'>,
     tenantId: TenantId,
     scopeId: ScopeId,
     tables: Parameters<VerticalClient['restoreScope']>[2],
@@ -7996,7 +8081,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const textFirst = source.textFrom && source.scopeId === scopeId
       ? await beginTextCarry(source.textFrom, scopeId, retryTransient)
       : null;
-    const restored = await retryTransient(async () =>
+    // The erasures the load may undo, owed at the deployment before it loads.
+    const owed = await owedErasuresFor(admin, actor, tenantId, scopeId, source.scopeId);
+    const loaded = await retryTransient(async () =>
       dest.restoreScope(tenantId, scopeId, tables, {
         ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
         sourceScopeId: source.scopeId,
@@ -8006,8 +8093,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(source.fence ? { fence: source.fence } : {}),
         ...(markCopy ? { markCopy } : {}),
         ...(textFirst ? { carriesAttachmentText: true } : {}),
+        ...(owed.length > 0 ? { owedErasures: owed } : {}),
       }),
     );
+    const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId }, dest, scopeId, owed, loaded);
     if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
     return restored;
   };
@@ -14633,7 +14722,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? await replayPlatformStoreErasures(c, scope, sourceHint ?? origin)
         : undefined;
       if (landFailure) throw landFailure;
-      const replays = [hostReplay, platformReplay].filter((r): r is StoreErasureReplay => !!r);
+      // What the deployment serving the scope erased again (it holds the rows a hosted scope serves).
+      const deploymentReplay: StoreErasureReplay | undefined =
+        restored && (restored.erasuresReapplied !== undefined || restored.erasureIncomplete || 'erasuresAfterServing' in restored)
+          ? {
+              storeErasuresReplayed: 0,
+              storeErasureIncomplete: false,
+              erasuresReapplied: restored.erasuresReapplied ?? 0,
+              ...(restored.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
+              ...(restored.erasureFailure ? { erasureFailure: restored.erasureFailure } : {}),
+              ...('erasuresAfterServing' in restored && restored.erasuresAfterServing ? { erasuresAfterServing: true as const } : {}),
+            }
+          : undefined;
+      const replays = [hostReplay, platformReplay, deploymentReplay].filter((r): r is StoreErasureReplay => !!r);
+      // The deployment's own is recorded where its load ended (`finishOwedOnOlderDeployment`).
+      await noteIncompleteErasure(c.var.admin, actor, tenantId, scopeId, [hostReplay, platformReplay].filter((r): r is StoreErasureReplay => !!r));
       // #1674: a backup from before a module was switched off brings it back on; the
       // directory's record puts it back off now, not at the next reconcile. Where the
       // deployment already did (#1742), this finds it done and audits what it reported.
@@ -22050,10 +22153,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             parent = (await c.var.admin.getScopeRecord(actor, tenantId, forkedFrom)) ?? null;
             const lineage = copyLineageOf({ kind: preview.kind ?? '', forkedFrom });
             const fence = copyRestoreFence(spec.moveId, lease.renewedAt, copyLeaseMs, spec.erasureEpoch);
-            load = () => loadInto.restoreScope(tenantId, preview.id, done.dump, {
-              sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
-              loadStamp: spec.restoredStamp, fence,
-            });
+            const owed = await owedErasuresFor(c.var.admin, actor, tenantId, preview.id, forkedFrom);
+            load = async () =>
+              finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId }, loadInto, preview.id, owed, await loadInto.restoreScope(tenantId, preview.id, done.dump, {
+                sourceScopeId: forkedFrom, exact: true, ...(lineage ? { markCopy: lineage } : {}),
+                loadStamp: spec.restoredStamp, fence, ...(owed.length > 0 ? { owedErasures: owed } : {}),
+              }));
           } catch (e) {
             // Nothing was loaded: the row goes as a failed load leaves it (`landFork`).
             await abandonFork(preview.id, fork, spec.destRef);
@@ -22427,8 +22532,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // pushes a fresh version per try) — #559 (2).
       // #2009: a load classifies nothing by itself, so the restore carries the directory's
       // classification of the row below, as every restore onto a non-primary scope does.
-      restore = (fenced, dump) =>
-        target.restoreScope(tenantId, previewId, dump ?? [], { sourceScopeId: source.id, exact: true, ...markCopyOfRow(), ...fenced });
+      // The source's erasures are owed at the fork: read when it loads, after its row exists.
+      restore = async (fenced, dump) => {
+        const owed = await owedErasuresFor(c.var.admin, actor, tenantId, previewId, source.id);
+        return finishOwedOnOlderDeployment({ admin: c.var.admin, actor, tenantId }, target, previewId, owed, await target.restoreScope(tenantId, previewId, dump ?? [], {
+          sourceScopeId: source.id, exact: true, ...markCopyOfRow(), ...fenced, ...(owed.length > 0 ? { owedErasures: owed } : {}),
+        }));
+      };
     } else {
       // A clean-room preview (#509 (b)): an EMPTY scope, no source to export. No `forkedFrom`
       // — the reap sweep and `deleteSnapshot` reap it by `kind === 'preview'` instead. The
