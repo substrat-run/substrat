@@ -102,7 +102,7 @@ describe('what a retirement left', () => {
     ];
     for (const [answer, expect_, outcome] of cases) expect(retireOutcomeOf(answer, 'S', expect_), JSON.stringify(answer)).toBe(outcome);
     expect(retireOutcomeWords('done', 's')).toBeNull();
-    expect(retireOutcomeWords('stranded', 's')).toMatchObject({ title: 'Retired, storage stranded', detail: expect.stringContaining('second look') });
+    expect(retireOutcomeWords('stranded', 's')).toMatchObject({ title: 'Retired, storage stranded', detail: expect.stringContaining('Failures, scope.reap · storage-stranded') });
     expect(retireOutcomeWords('unconfirmed', 's')).toMatchObject({ title: 'Retirement not confirmed' });
   });
 
@@ -119,7 +119,7 @@ describe('what a retirement left', () => {
     expect(await retireScope(p, { ...primary, forkedFrom: 'P' } as unknown as Scope, { archived: false, plan: planOf('p1') })).toBe('done');
     expect(bulkRetireApart({ failed: 0, stranded: 0, unconfirmed: 0 })).toBeNull();
     expect(bulkRetireApart({ failed: 1, stranded: 2, unconfirmed: 1 })).toBe(
-      '1 failed · 2 retired with storage stranded (needs a second look) · 1 not confirmed (reload and check)',
+      '1 failed · 2 retired with storage stranded (see Failures, scope.reap · storage-stranded) · 1 not confirmed (reload and check)',
     );
   });
 });

@@ -40,7 +40,8 @@ export async function retireScope(
  * success when it is not one:
  * - `done`: the plane says the scope is reaped (or the fork deleted), and nothing stranded.
  * - `stranded`: the directory changed, but some of the scope's storage could not be reached or wiped. The plane
- *   records it as stranded storage; staff give it a second look.
+ *   records it in Failures as operation `scope.reap`, stage `storage-stranded`, for that scope; its bytes go
+ *   only when the script that holds them is removed (#1722).
  * - `unconfirmed`: the plane answered without saying the scope is reaped or deleted, so the outcome is not known.
  */
 export type RetireOutcome = 'done' | 'stranded' | 'unconfirmed';
@@ -56,7 +57,7 @@ export function retireOutcomeWords(outcome: RetireOutcome, handle: string): { ti
   if (outcome === 'stranded') {
     return {
       title: 'Retired, storage stranded',
-      detail: `${handle} · the directory changed, but some of its storage could not be reached or wiped; it is recorded as stranded storage and needs a second look`,
+      detail: `${handle} · the directory changed, but some of its storage could not be reached or wiped; see Failures, scope.reap · storage-stranded for this scope, for where it was left; its bytes go only when that script is removed`,
     };
   }
   if (outcome === 'unconfirmed') {
@@ -72,7 +73,7 @@ export function retireOutcomeWords(outcome: RetireOutcome, handle: string): { ti
 export function bulkRetireApart(n: { failed: number; stranded: number; unconfirmed: number }): string | null {
   const parts = [
     n.failed > 0 ? `${n.failed} failed` : null,
-    n.stranded > 0 ? `${n.stranded} retired with storage stranded (needs a second look)` : null,
+    n.stranded > 0 ? `${n.stranded} retired with storage stranded (see Failures, scope.reap · storage-stranded)` : null,
     n.unconfirmed > 0 ? `${n.unconfirmed} not confirmed (reload and check)` : null,
   ].filter((p): p is string => p !== null);
   return parts.length > 0 ? parts.join(' · ') : null;
