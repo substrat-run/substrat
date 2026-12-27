@@ -175,7 +175,8 @@ For a fork, `preview create` includes this settings line:
 ### Connections, and what a preview may cause outside
 
 A fork never carries production's **connections** (a Stripe key, a Microsoft 365 tenant, a Fortnox
-company), and it never uses them. A preview causes no outside effects: no mail sent, no payment
+company, the customer's own storage), and it never uses them: a preview or a fork is never signed a
+link to the customer's storage, to read or to upload. A preview causes no outside effects: no mail sent, no payment
 opened, no write-back to a provider, no message handed to another app.
 
 A **named environment** (a pinned preview your app keeps as, say, `test`) can be given connections
