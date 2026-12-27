@@ -310,7 +310,7 @@
 			{ "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" },
 			// #4646: a region's provisioning runs, one object per region id, stepped by alarm, plus one index
 			// of the regions. Holds a run's cloud token and key secrets, sealed, only while the run needs them.
-			// Bound and EMPTY unless REGION_PROVISIONING is on, which no environment sets.
+			// Bound and EMPTY unless REGION_PROVISIONING is on, which is off by default.
 			{ "name": "REGION_RUNS", "class_name": "RegionRunsDO" }
 		]
 	},

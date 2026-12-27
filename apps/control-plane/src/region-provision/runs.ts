@@ -42,7 +42,17 @@ import {
  */
 
 /** A stored run's shape. A record of another version stops the run: a person looks, then undoes it. */
-export const RUN_RECORD_VERSION = 1;
+export const RUN_RECORD_VERSION = 2;
+/**
+ * The versions this worker reads as its own: 1, a record of the worker before the removal status, the node-start
+ * steps and the form's bundle (every field those added is optional), and 2. A readable run is written back as 2,
+ * so an earlier worker never takes a record holding them for its own; any other version is left as it is.
+ */
+const READS = new Set([1, RUN_RECORD_VERSION]);
+const readable = (run: StoredRun): boolean => READS.has(run.version);
+/** Store a run: a readable one as the current version, any other with its own. */
+const putRun = (storage: DurableObjectStorage, run: StoredRun): Promise<void> =>
+  storage.put(runKey(run.runId), readable(run) ? { ...run, version: RUN_RECORD_VERSION } : run);
 /** A plan not confirmed within this is cancelled and its token wiped. */
 export const CONFIRM_WITHIN_MS = 15 * 60_000;
 /** A run's deadline: the token's stated expiry, and never later than this after the submit. */
@@ -122,7 +132,7 @@ export interface RegionRunsDeps {
   /** The worker's bindings: the region credential ring is read from them. */
   readonly bindings: object;
   readonly db: D1Database | undefined;
-  /** The provider's client, made with a token. Throws `NoProviderClient` while none is built. */
+  /** The provider's client, made with a token. Throws `NoProviderClient` while none is wired in. */
   provider(token: string): ProviderClient;
   now(): Date;
   log(line: Record<string, unknown>): void;
@@ -152,7 +162,7 @@ export const UNDO_HOLD_MS = 10 * 60_000;
 /** An undo's hold on its run: when it began, and whose it is. */
 interface UndoHold { readonly since: string; readonly holder: string }
 const otherVersion = (run: StoredRun, runId: string): Refusal | undefined =>
-  run.version === RUN_RECORD_VERSION ? undefined : no(409, `run ${runId} is stored as version ${run.version}, which this worker does not read: a person looks`);
+  readable(run) ? undefined : no(409, `run ${runId} is stored as version ${run.version}, which this worker does not read: a person looks`);
 
 interface HeldKey { readonly keyId: string; readonly sealed?: string }
 
@@ -178,7 +188,7 @@ const unreadView = (run: StoredRun): UnreadRunView => ({
 });
 
 /** A run in the staff list: one of another version as `UnreadRunView`. */
-const listedView = (run: StoredRun): ListedRun => (run.version === RUN_RECORD_VERSION ? viewOf(run) : unreadView(run));
+const listedView = (run: StoredRun): ListedRun => (readable(run) ? viewOf(run) : unreadView(run));
 
 /**
  * A run of this version as staff see it: everything but the form's own figures repeated, and never a sealed
@@ -228,10 +238,15 @@ const earlierOf = (runs: readonly StoredRun[], deps: RegionRunsDeps): EarlierRun
     return { runId: r.runId, form: r.record.form, ...(open.length > 0 ? { open } : {}) };
   });
 
-/** What a run made and still holds a month, from its plan: the steps done or uncertain. */
-function holdingMonthly(run: StoredRun): string {
-  const made = new Set(run.record.steps.filter((s) => s.status === 'done' || s.status === 'creating' || s.status === 'uncertain').map((s) => s.key));
-  return run.plan.lines.filter((l) => made.has(l.step)).reduce((sum, l) => addDecimal(sum, l.monthly), '0');
+/**
+ * What a run may hold a month until undone, from its plan: each step done or holding an id the provider gave,
+ * and each step still open, whose create began and was not seen to succeed (one refused at the cap included):
+ * it may have made something, so its cost is counted and the step named. The sum is what it costs at most.
+ */
+function holdingMonthly(run: StoredRun, now: Date, settle: NonNullable<RegionRunsDeps['settle']>): { monthly: string; unsure: readonly string[] } {
+  const unsure = run.record.steps.filter((s) => s.status !== 'done' && !s.id && stepOpen(s, now, settle)).map((s) => s.key);
+  const made = new Set(run.record.steps.filter((s) => s.status === 'done' || s.id !== undefined || unsure.includes(s.key)).map((s) => s.key));
+  return { monthly: run.plan.lines.filter((l) => made.has(l.step)).reduce((sum, l) => addDecimal(sum, l.monthly), '0'), unsure };
 }
 
 /** Wipe the token and every key secret of a run; the key ids stay, an undo needs no secret. */
@@ -243,7 +258,7 @@ async function wipe(storage: DurableObjectStorage, runId: string): Promise<void>
 async function end(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, status: RunStatus, reason?: string): Promise<StoredRun> {
   await wipe(storage, run.runId);
   const ended: StoredRun = { ...run, status, endedAt: deps.now().toISOString(), ...(reason ? { reason } : {}) };
-  await storage.put(runKey(run.runId), ended);
+  await putRun(storage, ended);
   if ((await storage.get<string>(CURRENT)) === run.runId) await storage.delete(CURRENT);
   deps.log({ operation: 'regionRun', runId: run.runId, regionId: run.regionId, status, ...(reason ? { reason } : {}) });
   return ended;
@@ -252,8 +267,11 @@ async function end(storage: DurableObjectStorage, deps: RegionRunsDeps, run: Sto
 /** Stop a run where it is, saying where and what it costs until an undo. */
 function stop(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, why: string): Promise<StoredRun> {
   const at = run.record.steps.find((s) => s.status !== 'done')?.key ?? 'the end';
-  const monthly = holdingMonthly(run);
-  return end(storage, deps, { ...run, record: stopRun(run.record, why) }, 'stopped', `stopped at ${at}: ${why}; costs ${monthly} ${run.plan.currency} a month until undone`);
+  const { monthly, unsure } = holdingMonthly(run, deps.now(), deps.settle ?? UNCERTAIN_SETTLE);
+  const cost = unsure.length === 0
+    ? `costs ${monthly} ${run.plan.currency} a month until undone`
+    : `costs up to ${monthly} ${run.plan.currency} a month until undone, counting ${unsure.join(', ')}, whose create began and was not seen to succeed`;
+  return end(storage, deps, { ...run, record: stopRun(run.record, why) }, 'stopped', `stopped at ${at}: ${why}; ${cost}`);
 }
 
 export interface SubmitInput {
@@ -281,7 +299,7 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
 
   const runs = await allRuns(storage);
   // What a run of another version holds and costs is in a record this worker does not read: it cannot be priced in.
-  const unread = runs.filter((r) => r.version !== RUN_RECORD_VERSION && !(r.status === 'cancelled' || (r.status === 'undone' && !r.kept)));
+  const unread = runs.filter((r) => !readable(r) && !(r.status === 'cancelled' || (r.status === 'undone' && !r.kept)));
   if (unread.length > 0) {
     return no(409, `run ${unread.map((r) => r.runId).join(', ')} of region ${form.regionId} was made by another version of this worker, so what it still costs cannot be read here: finish it with a worker that reads it`);
   }
@@ -317,7 +335,7 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
     submittedAt: new Date(now).toISOString(), confirmBy: new Date(now + CONFIRM_WITHIN_MS).toISOString(), deadline: new Date(deadline).toISOString(),
   };
   await storage.put(tokenKey(runId), sealed);
-  await storage.put(runKey(runId), run);
+  await putRun(storage, run);
   await storage.put(CURRENT, runId);
   await deps.setAlarm(now + CONFIRM_WITHIN_MS);
   deps.log({ operation: 'regionRun', runId, regionId: form.regionId, status: 'planned', actor, totalMonthly: priced.totalMonthly });
@@ -343,7 +361,7 @@ export async function confirm(storage: DurableObjectStorage, deps: RegionRunsDep
     return no(409, `run ${runId} is ${ended.status}: ${ended.reason}`);
   }
   const running: StoredRun = { ...run, status: 'running', confirmedAt: now.toISOString() };
-  await storage.put(runKey(runId), running);
+  await putRun(storage, running);
   await deps.setAlarm(now.getTime());
   deps.log({ operation: 'regionRun', runId, regionId: run.regionId, status: 'running', actor });
   return { ok: true, run: viewOf(running) };
@@ -404,7 +422,7 @@ async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudPro
   const deploy = await vault.secret(resourceName(run.runId, 'key-deploy'));
   if (!deploy.secret) return "the deploy key's secret is not held";
   const submission = fleetRegionSubmission.safeParse({
-    id: input.regionId, provider: provider.id, zone: input.zone, bucket: input.bucket, bucketRegion: input.zone,
+    id: input.regionId, provider: provider.id, zone: input.zone, bucket: input.bucket, bucketRegion: input.bucketRegion,
     endpoint: input.endpoint, baseDomain: input.baseDomain, nodes: input.nodes,
     credentials: {
       keyId: deploy.keyId, secret: deploy.secret, publicKey: run.record.form.deployPublicKey, fleetPrefix: REGION_FLEET_PREFIX,
@@ -439,7 +457,7 @@ export async function alarm(storage: DurableObjectStorage, deps: RegionRunsDeps)
   if (!runId) return;
   const run = await storage.get<StoredRun>(runKey(runId));
   if (!run) return void (await storage.delete(CURRENT));
-  if (run.version !== RUN_RECORD_VERSION) {
+  if (!readable(run)) {
     await stopUnread(storage, deps, run, runId, `its record is version ${run.version}, which this worker does not read: undo it with a worker that does`);
     return;
   }
@@ -463,7 +481,7 @@ async function stopUnread(storage: DurableObjectStorage, deps: RegionRunsDeps, r
   try {
     await stop(storage, deps, latest, why);
   } catch {
-    await storage.put(runKey(runId), { ...latest, status: 'stopped', endedAt: deps.now().toISOString(), reason: why });
+    await putRun(storage, { ...latest, status: 'stopped', endedAt: deps.now().toISOString(), reason: why });
     await storage.delete(CURRENT);
   }
 }
@@ -511,7 +529,7 @@ async function stepCurrent(storage: DurableObjectStorage, deps: RegionRunsDeps, 
         if (latest?.status !== 'running' || latest.record.stopped || latest.record.rev !== record.rev - 1) {
           throw new RecordChanged(`run ${runId} moved on`);
         }
-        await storage.put(runKey(runId), { ...latest, record });
+        await putRun(storage, { ...latest, record });
       },
     });
   } catch (error) {
@@ -660,7 +678,7 @@ async function undoStored(
   const reason = result.unaccounted.length === 0
     ? done
     : `${done}, ${result.token === 'revoked' ? 'the token revoked' : `the token not revocable and expiring at ${result.tokenExpiresAt}`} though steps ${result.unaccounted.join(', ')} may have made something no list showed`;
-  const saved = over ? await end(storage, deps, latest, 'undone', reason) : (await storage.put(runKey(run.runId), latest), latest);
+  const saved = over ? await end(storage, deps, latest, 'undone', reason) : (await putRun(storage, latest), latest);
   return { ok: true, run: viewOf(saved), outcome };
 }
 
@@ -716,7 +734,7 @@ export async function removeKeptRun(storage: DurableObjectStorage, deps: RegionR
       ...(result.leftMonthly === undefined ? {} : { leftMonthly: result.leftMonthly, currency: result.currency }),
     };
     const saved: StoredRun = { ...latest, kept: result.keptItems.length, lastUndo };
-    await storage.put(runKey(runId), saved);
+    await putRun(storage, saved);
     deps.log({ operation: 'regionKeptPass', runId, regionId: run.regionId, actor: input.actor, removed: outcome.removed, kept: result.keptItems.length, failed: outcome.failed.length, token: outcome.token });
     return { ok: true, run: viewOf(saved), outcome };
   } finally {
@@ -821,7 +839,7 @@ async function removeHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, r
   // Read again after the registry's answers, so what was written to the run meanwhile is kept.
   const latest = (await storage.get<StoredRun>(runKey(runId)))!;
   const removing: StoredRun = latest.status === 'removing' ? latest : { ...latest, status: 'removing', record: stopRun(latest.record, `region removal asked by ${input.actor}`) };
-  if (removing !== latest) await storage.put(runKey(runId), removing);
+  if (removing !== latest) await putRun(storage, removing);
   return undoStored(storage, deps, removing, input, 'removing');
 }
 
@@ -842,9 +860,9 @@ export interface RegionRunsEnv {
   readonly REGION_RUNS?: DurableObjectNamespace<RegionRunsDO>;
 }
 
-/** No provider client is built yet: every call that would reach one answers 501 until one is. */
+/** No provider client is wired in: every call that would reach one answers 501 until one is. */
 const noProviderClient = (): ProviderClient => {
-  throw new NoProviderClient('no provider client is built yet');
+  throw new NoProviderClient('no provider client is wired in');
 };
 
 export class RegionRunsDO extends DurableObject<RegionRunsEnv> {

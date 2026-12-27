@@ -130,6 +130,8 @@ export interface RegisterInput {
   /** Object storage's endpoint, as its step found it. */
   readonly endpoint: string;
   readonly bucket: string;
+  /** The region the bucket's requests are signed for: the storage's own, read from it, never the zone. */
+  readonly bucketRegion: string;
   /** The servers, by the names the run gave them: the region's node ids. */
   readonly nodes: readonly string[];
   readonly servers: readonly string[];
@@ -420,8 +422,15 @@ async function stepOnce(c: StepContext): Promise<StepRecord> {
         const prices = await provider.prices(record.form.zone).catch(() => undefined);
         return refused(current, `the run's server list shows a server with a name the run gave that no step records: ${leftInWords(unrecorded, prices, record.form).words} Undo the run, which removes it, or remove it at the provider`);
       }
-      const endpoint = record.steps.find((s) => s.key === 'storage')?.outcome;
-      if (!endpoint) return refused(current, 'the object storage answered no endpoint');
+      const storageStep = record.steps.find((s) => s.key === 'storage');
+      const endpoint = storageStep?.outcome;
+      if (!endpoint || !storageStep?.id) return refused(current, 'the object storage answered no endpoint');
+      // The region a deploy signs for is the storage's own, read now as the nodes' boot data reads it: a zone is
+      // where servers run. It is part of the sealed record's context, so a wrong one cannot be put right later.
+      const storage = await provider.readById('storage', storageStep.id);
+      if (!storage) return refused(current, 'a read of the run\'s object storage finds it gone: the region is not registered');
+      if (!storage.region) return refused(current, 'a read of the run\'s object storage names no region: a deploy could not sign its requests to the bucket, so the region is not registered');
+      const bucketRegion = storage.region;
       const { regionId, zone, baseDomain } = record.form;
       // Written down before the registry is: a stop stored first refuses it, and nothing is registered.
       const registering: StepRecord = { key: current.key, status: 'registering', attempts: current.attempts, since: deps.now().toISOString() };
@@ -430,7 +439,7 @@ async function stepOnce(c: StepContext): Promise<StepRecord> {
       c.box.persisted = registering;
       const refusal = await deps.register({
         regionId, zone, baseDomain, runId: record.runId, endpoint,
-        bucket: resourceName(record.runId, 'bucket'),
+        bucket: resourceName(record.runId, 'bucket'), bucketRegion,
         nodes: serverSteps.map((s) => resourceName(record.runId, s.key)),
         servers: serverSteps.map((s) => s.id!),
       });
@@ -460,9 +469,13 @@ async function serversListed(record: RunRecord, deps: RunDeps): Promise<{ mine: 
 const done = (s: StepRecord, id?: string, outcome?: string): StepRecord => ({
   key: s.key, status: 'done', attempts: s.attempts, ...(id ? { id } : {}), ...(outcome ? { outcome } : {}),
 });
-/** A refusal keeps what the step knew about its creates: a capped step is still one an undo must wait out and look for. */
-const refused = (s: StepRecord, error: string): StepRecord => ({
+/**
+ * A refusal keeps what the step knew about its creates: a capped step is still one an undo must wait out and look
+ * for. With `id`, the provider has given the thing it made: kept, so an undo reads it by that id or names it.
+ */
+const refused = (s: StepRecord, error: string, id?: string): StepRecord => ({
   key: s.key, status: 'refused', attempts: s.attempts,
+  ...(id ? { id } : {}),
   ...(s.failedCreates ? { failedCreates: s.failedCreates } : {}),
   ...(s.since ? { since: s.since } : {}),
   ...(s.absentLists !== undefined ? { absentLists: s.absentLists } : {}),
@@ -648,7 +661,7 @@ async function ensure(c: StepContext, kind: ResourceSpec['kind']): Promise<StepR
   const spec = boot ? { ...base, config: { ...base.config, privateAddress: address! }, userData: boot.userData } : base;
   const found = await findMine(record, spec, deps);
   if (found && kind === 'user') return reaching(c, found.id, planned);
-  if (found && kind === 'storage' && !isHttps(found.endpoint)) return refused(current, notHttps);
+  if (found && kind === 'storage' && !isHttps(found.endpoint)) return refused(current, notHttps, found.id);
   if (found) return done(current, found.id, kind === 'server' ? await disksFound(record, found, deps) : found.endpoint);
   // A look-alike under the step's name is not read as absent: the run neither takes it nor makes a second beside it.
   const alike = isLabelled(kind) ? (await deps.provider.lookAlikes(kind as LabelledKind, record.runId)).filter((r) => r.name === spec.name) : [];
@@ -658,7 +671,7 @@ async function ensure(c: StepContext, kind: ResourceSpec['kind']): Promise<StepR
   const made = await create(c, spec);
   if ('step' in made) return made.step;
   if (kind === 'user') return reaching(c, made.made.id, planned);
-  if (kind === 'storage' && !isHttps(made.made.endpoint)) return refused(current, notHttps);
+  if (kind === 'storage' && !isHttps(made.made.endpoint)) return refused(current, notHttps, made.made.id);
   return done(current, made.made.id, kind === 'server' ? (made.made.disks ?? []).join(' ') : made.made.endpoint);
 }
 
@@ -675,17 +688,17 @@ async function reaching(c: StepContext, userId: string, planned: PlannedStep): P
   const before = await deps.provider.reachOf(userId);
   if (exactly(before)) return done(current, userId);
   // Reaching something else already is never accepted, nor widened: a person looks.
-  if (before.length > 0) return refused(current, `the user already reaches ${before.join(', ')}, not only the run's reach ${bucket}: it is kept as it is, and a person looks`);
+  if (before.length > 0) return refused(current, `the user already reaches ${before.join(', ')}, not only the run's reach ${bucket}: it is kept as it is, and a person looks`, userId);
   try {
     await deps.provider.grantReach(userId, wanted);
   } catch (error) {
     if (error instanceof ProviderError && error.code === 'policy-differs') {
-      return refused(current, `a policy under the user's name says something other than the run's reach ${bucket} alone: it is kept as it is, and a person looks`);
+      return refused(current, `a policy under the user's name says something other than the run's reach ${bucket} alone: it is kept as it is, and a person looks`, userId);
     }
     throw error;
   }
   const after = await deps.provider.reachOf(userId);
-  if (!exactly(after)) return refused(current, `the user reaches ${after.length > 0 ? after.join(', ') : 'nothing'} after its policy was attached, not the run's reach ${bucket} alone`);
+  if (!exactly(after)) return refused(current, `the user reaches ${after.length > 0 ? after.join(', ') : 'nothing'} after its policy was attached, not the run's reach ${bucket} alone`, userId);
   return done(current, userId);
 }
 
@@ -1523,7 +1536,18 @@ async function undoOrCheck(record: RunRecord, deps: UndoDeps, options: UndoOptio
   const leftOver = [...kept, ...leftBilled, ...remaining].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i);
   let prices: PriceList | undefined;
   if (leftOver.length > 0) prices = await deps.provider.prices(record.form.zone).catch(() => undefined);
-  const said = leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason])));
+  const found = leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason])));
+  // A create that was sent and whose result is not known may have made something no read shows: never "nothing
+  // billed", and no sum that could read low. Each is named with what to look for at the provider.
+  const unknownCreates = unaccounted.map((key) => {
+    const kind = kindOf(key);
+    const p = planned.find((x) => x.key === key);
+    const what = kind === 'access-key' && p?.parentKey ? `an access key of the user ${resourceName(runId, p.parentKey)}` : `a ${kind ?? key} named ${resourceName(runId, key)}`;
+    return `${what} with the label ${RUN_LABEL}=${runId}, or that name alone`;
+  });
+  const said: { words: string; monthly?: string; currency?: string } = unknownCreates.length === 0 ? found : {
+    words: `${found.words === 'Nothing billed is left.' ? '' : `${found.words} `}A create was sent and what it made is not known, so more may be billed than is said: look at the provider for ${unknownCreates.join('; ')}.`,
+  };
   const keptPriced = keptItems.map((k): KeptItem => {
     const r = kept.find((x) => x.id === k.id);
     const monthly = r ? monthlyOf(r, prices, record.form) : undefined;
