@@ -5147,7 +5147,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
   private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
-    const claim = await orAbsentOnOlderCallee(async () => stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs), undefined);
+    const claim = await orAbsentOnOlderCallee('claimExecutorAttempt', async () => stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs), undefined);
     return claim === undefined ? 'unclaimed' : claim;
   }
 
@@ -6401,7 +6401,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await orAbsentOnOlderCallee(async () => stub.readSubject?.(subjectId, page ?? {}), undefined);
+    const answer = await orAbsentOnOlderCallee('readSubject', async () => stub.readSubject?.(subjectId, page ?? {}), undefined);
     if (answer === undefined) {
       throw substratError('unavailable', `scope ${scopeId} runs a ScopeDO from before subject access (D-74) — redeploy and retry`);
     }
@@ -9601,7 +9601,7 @@ export class CloudflareScopeHost implements ScopeHost {
     stub: ScopeStubRpc,
     operation: string,
   ): Promise<{ token: string; lastRunAt: string | null } | null | 'unclaimed'> {
-    const claim = await orAbsentOnOlderCallee(async () => stub.claimScheduleRun?.(operation, this.scheduleClaimMs), undefined);
+    const claim = await orAbsentOnOlderCallee('claimScheduleRun', async () => stub.claimScheduleRun?.(operation, this.scheduleClaimMs), undefined);
     return claim === undefined ? 'unclaimed' : claim;
   }
 
@@ -13547,7 +13547,7 @@ export class CloudflareScopeHost implements ScopeHost {
         const tables = await stub.exportDump();
         // A text index the dump left out, unreadable, is named beside the tables it did carry.
         // An object of an app built before this question answers none named, as it did before it was asked.
-        const unreadable = await orAbsentOnOlderCallee(() => stub.unreadableIndexesHere(), []);
+        const unreadable = await orAbsentOnOlderCallee('unreadableIndexesHere', () => stub.unreadableIndexesHere(), []);
         await this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
         return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(unreadable.length ? { unreadableIndexes: unreadable } : {}) };

@@ -28,6 +28,6 @@ it('an older supervisor lacking the subject read is refused as "from before subj
   await expect(h.readSubjectLocal('s', 'x')).rejects.toThrow(/before subject access/);
 });
 
-it('any other failure of those calls is still thrown', async () => {
-  await expect(host().claimScheduleRun({ claimScheduleRun: () => Promise.reject(new Error('boom')) }, 'op')).rejects.toThrow('boom');
+it('a failure from inside a method the supervisor does have is still thrown', async () => {
+  await expect(host().claimScheduleRun({ claimScheduleRun: () => Promise.reject(new Error('x.y is not a function')) }, 'op')).rejects.toThrow('x.y is not a function');
 });
