@@ -41,7 +41,21 @@ describe('a fault in the by-reference directory copy', () => {
     expect(rows[0]).toMatchObject({ operation: DIRECTORY_COPY_REFERENCE_OPERATION, stage: 'read-failed' });
     expect(rows[0]!.message).toContain('directory copy of 2026-12-27 (by reference)');
     expect(rows[0]!.message).toContain('ran out of memory');
-    expect(rows[0]!.message).toContain('set DIRECTORY_BACKUP_BY_REFERENCE back to off');
+    expect(rows[0]!.message).toContain('Leave DIRECTORY_BACKUP_BY_REFERENCE as it is and report it');
+  });
+
+  it('no cause tells a person to turn the switch off, and a long detail is shortened, never the advice', async () => {
+    const { rows, admin } = ledger();
+    const long = 'x'.repeat(5000);
+    for (const cause of ['differs', 'refused', 'read-failed'] as const) {
+      await fileDirectoryCopyFault({ admin, actor: ACTOR, mode: 'on', day: '2026-12-27', cause, detail: long });
+    }
+    expect(rows).toHaveLength(3);
+    for (const { stage, message } of rows) {
+      expect(message, stage!).not.toMatch(/back to off|Leave DIRECTORY_BACKUP_BY_REFERENCE off|leave the switch on/i);
+      expect(message.length, stage!).toBeLessThanOrEqual(1500);
+      expect(message, stage!).toMatch(/Turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory\.$/);
+    }
   });
 
   it('a missing referred part is a refused copy of its own cause, and a verify mismatch lists its tables in ONE row', async () => {

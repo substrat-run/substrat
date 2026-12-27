@@ -238,6 +238,8 @@ const sweeper = await bundle(
     `import { registeredScopeSweepHost } from './${SWEEP_HOST_SOURCE}';`,
     `export const ${SWEEPER_CLASS} = defineScopeSweeperDO({`,
     `  intervalMs: ${SWEEPER_INTERVAL_MS},`,
+    // This sweeper ships inside the platform, whose drain reads the pulse list: the deploy order holds by construction.
+    `  scriptPulse: () => true,`,
     `  versionId: (env) => env.SUBSTRAT_VERSION_ID ?? null,`,
     `  host(env) {`,
     `    const hostFor = registeredScopeSweepHost();`,
