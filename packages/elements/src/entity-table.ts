@@ -506,7 +506,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   /** A menu of the row's actions at a right-click, a long press or the context-menu key. */
   declare contextMenu: boolean;
   /** The row menu that is open. */
-  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[]; index: number; selection: string | null; asking?: boolean } | null;
+  protected declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[]; index: number; selection: string | null; asking?: boolean } | null;
   declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
@@ -524,7 +524,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   declare paging: 'pages' | 'more' | 'scroll';
   declare pageSize: number;
   declare pageSizes: number[];
-  declare view: TableState<T, S> | undefined;
+  protected declare view: TableState<T, S> | undefined;
 
   #model: EntityTableModel<T, S> | undefined;
   #resize = new ResizeObserver(() => this.#fit());

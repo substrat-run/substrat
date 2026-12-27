@@ -1023,10 +1023,10 @@ component.
 ## JSX types
 
 `import type {} from '@substrat-run/elements/jsx'` types every `wa-*` element for a React or
-Preact app, as soon as it is imported.
+Preact app, as soon as it is imported. Web Awesome's own JSX types need `skipLibCheck` to compile today.
 
-The `sub-*` elements are a type you opt into, so nothing applies until your app writes one line, and an
-entry of your own for a tag cannot clash with it. In React 18 (the version this was compiled against):
+The `sub-*` elements are a type you opt into, so nothing applies until your app writes one line. In
+React 18 (the version this was compiled against):
 
 ```ts
 import type { SubstratElementsJsx } from '@substrat-run/elements/jsx';
@@ -1040,8 +1040,19 @@ declare module 'react' {
 
 The argument is what your framework gives every element (`className`, `id`, `ref`, `children`, event
 handlers); the type adds each `sub-*` element's own properties and, for those holding a string, number or
-boolean, their attributes, written in kebab-case (`page-size` for `pageSize`). Objects and functions
-(`columns`, `source`) are properties only; React 18 sets an unknown property as an attribute, so hand
-those over through a ref. The tags are read off the `HTMLElementTagNameMap` each element declares, so a
-new element is in the type with nothing added here. An app that declares its own entry for a tag keeps it
-and does not opt in for that tag, or deletes it and uses this one.
+boolean, their attributes, written in kebab-case (`page-size` for `pageSize`). An element's internal state
+is in neither. Objects and functions (`columns`, `source`) are properties only; React 18 sets an unknown
+property as an attribute, so hand those over through a ref.
+
+Your own entry for a tag replaces this one for that tag, and has to agree with it wherever both name a
+member (TypeScript reports a conflict as "incorrectly extends"). To keep your own entry for a tag, leave
+that tag out of the type you extend:
+
+```ts
+interface IntrinsicElements extends Omit<SubstratElementsJsx<Host>, 'sub-entity-table'> {
+  'sub-entity-table': MyEntityTableAttributes;
+}
+```
+
+The tags are read off the `HTMLElementTagNameMap` each element declares. A new element in this package adds
+one line to `SubstratElementModules` in `jsx.ts`, and a test fails without it.

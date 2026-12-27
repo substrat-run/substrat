@@ -117,7 +117,7 @@ export class SubActivity extends SubstratElement {
   declare types: Readonly<Record<string, string>> | undefined;
   declare labels: Partial<ActivityLabels> | undefined;
   declare heading: string | undefined;
-  declare view: ActivityState | undefined;
+  protected declare view: ActivityState | undefined;
 
   readonly #translations = new LabelsController<ActivityLabels>(this, PREFIX, ACTIVITY_LABELS);
   #model: ActivityModel | undefined;

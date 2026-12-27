@@ -83,7 +83,7 @@ export class SubStatTile extends SubstratElement {
   declare format: NumberFormat;
   declare currency: string | undefined;
   declare good: 'up' | 'down' | undefined;
-  declare view: ReadState<TileData> | undefined;
+  protected declare view: ReadState<TileData> | undefined;
 
   readonly #translations = new LabelsController<StatTileLabels>(this, PREFIX, STAT_TILE_LABELS);
   #model: ReadModel<TileData> | undefined;
