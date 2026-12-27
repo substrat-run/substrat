@@ -222,9 +222,9 @@ export class SubAssistant extends SubstratElement {
   declare maxLength: number | undefined;
   declare headingLevel: number;
   declare hideComposer: boolean;
-  declare announcement: string;
-  declare showJump: boolean;
-  declare draftEmpty: boolean;
+  protected declare announcement: string;
+  protected declare showJump: boolean;
+  protected declare draftEmpty: boolean;
 
   #snapshot: AssistantSnapshot | null = null;
   #subscribedTo: AssistantModel | undefined;

@@ -122,9 +122,9 @@ export class SubUserMenu extends SubstratElement {
   /** `undefined`: read it. `null`: nobody. */
   declare session: Session | null | undefined;
   declare labels: Partial<UserMenuLabels> | undefined;
-  declare customTrigger: boolean;
+  protected declare customTrigger: boolean;
   /** Which of the slots between the two dividers the host filled. */
-  declare slotted: Readonly<Record<MiddleSlot, boolean>>;
+  protected declare slotted: Readonly<Record<MiddleSlot, boolean>>;
 
   readonly #session = new SessionController(this);
   readonly #translations = new LabelsController<UserMenuLabels>(this, PREFIX, USER_MENU_LABELS);

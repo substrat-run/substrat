@@ -71,8 +71,8 @@ export class SubRowMenu extends SubstratElement {
   declare x: number;
   declare y: number;
   /** The danger entry waiting for its second step. */
-  declare confirming: RowMenuEntry | null;
-  declare at: { x: number; y: number } | null;
+  protected declare confirming: RowMenuEntry | null;
+  protected declare at: { x: number; y: number } | null;
 
   readonly #translations = new LabelsController<RowMenuLabels>(this, PREFIX, ROW_MENU_LABELS);
 

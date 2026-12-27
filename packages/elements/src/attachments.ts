@@ -198,9 +198,9 @@ export class SubAttachments extends SubstratElement {
   declare maxBytes: number | undefined;
   declare canWrite: boolean;
   declare canRemove: boolean;
-  declare view: AttachmentsState | undefined;
+  protected declare view: AttachmentsState | undefined;
   /** The file whose remove is waiting for a second press. */
-  declare confirming: string | null;
+  protected declare confirming: string | null;
 
   readonly #translations = new LabelsController<AttachmentsLabels>(this, PREFIX, ATTACHMENTS_LABELS);
   #model: AttachmentsModel | undefined;

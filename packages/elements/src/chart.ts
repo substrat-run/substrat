@@ -143,9 +143,9 @@ export class SubChart extends SubstratElement {
   declare currency: string | undefined;
   declare maxSeries: number;
   declare maxPoints: number;
-  declare view: ReadState<ChartData> | undefined;
-  declare table: boolean;
-  declare width: number;
+  protected declare view: ReadState<ChartData> | undefined;
+  protected declare table: boolean;
+  protected declare width: number;
 
   readonly #translations = new LabelsController<ChartLabels>(this, PREFIX, CHART_LABELS);
   readonly #id = `sub-chart-${++instances}`;

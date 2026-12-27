@@ -216,7 +216,7 @@ export class SubAuthGate extends SubstratElement {
   declare session: Session | null | undefined;
   declare labels: Partial<AuthGateLabels> | undefined;
   declare phase: AuthGatePhase;
-  declare hasHero: boolean;
+  protected declare hasHero: boolean;
 
   readonly #session = new SessionController(this);
   readonly #translations = new LabelsController<AuthGateLabels>(this, PREFIX, AUTH_GATE_LABELS);

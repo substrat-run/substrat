@@ -5,12 +5,16 @@
  * this only re-points the import so an app depends on this package alone. They apply as soon as this is imported.
  *
  * **`sub-*`**: `SubstratElementsJsx` is a type, and nothing applies until the app writes its own line (the
- * recipe is in the reference). It is read off the `HTMLElementTagNameMap` each element file declares, so a new
- * element is in it with no entry here: the tags are the `sub-*` keys of that map, and each tag's properties are
- * the element's own public, writable, non-method members. A property holding a string, number or boolean is
- * also an attribute, named by the property in kebab-case (`pageSize` is `page-size`): every element names its
- * attribute that way, and a test holds it. An app that declares its own entry for a tag keeps it, and leaves
- * that tag out of the type it extends.
+ * recipe is in the reference). The tags are the `sub-*` keys of the `HTMLElementTagNameMap` each element file
+ * declares, and each tag's properties are the element's own public, writable, non-method members: an element
+ * keeps its internal state `private` or `protected`, which is what leaves it out. A property holding a string,
+ * number or boolean is also an attribute, named by the property in kebab-case (`pageSize` is `page-size`):
+ * every element names its attribute that way, and a test holds it.
+ *
+ * A new element adds ONE line, in `SubstratElementModules` below, naming its module: a declaration file drops an
+ * empty import, so that list is what brings the element's map entry into an app's program. The jsx test fails
+ * without the line. An app's own entry for a tag replaces this one for that tag, and has to agree with it
+ * where both name a member; to keep its own, extend `Omit<SubstratElementsJsx<…>, 'sub-x'>`.
  */
 export type {} from '@awesome.me/webawesome/dist/custom-elements-jsx.d.ts';
 import type { LitElement } from 'lit';
