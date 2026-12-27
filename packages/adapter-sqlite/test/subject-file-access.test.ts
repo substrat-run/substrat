@@ -1,7 +1,7 @@
 /**
  * The bounded walks of the subject access read (kernel `subject-access.ts`, sources (a) and (b)) where a
- * node SQLite can plant the outbox: the rows a page reads at most (the host's `subjectScanRows`, 500 by
- * default), a page that read rows and found none, an older unclassified file event, and the plans the
+ * node SQLite can plant the outbox: the rows a page reads at most (the host's `subjectScanRows`,
+ * `SUBJECT_SCAN_ROWS_DEFAULT` by default), a page that read rows and found none, an older unclassified file event, and the plans the
  * walks take. What each source lists is held on both adapters by `subjectFileAccessContractSuite`.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -91,6 +91,7 @@ describe("the subject access read's bounded walks over file events", () => {
 
   it(`reads ${SUBJECT_SCAN_ROWS_DEFAULT} rows a page by default`, async () => {
     const w = await world();
+    // Every event at one time, as one invocation writes them: the second page resumes inside that group.
     for (let i = 0; i < SUBJECT_SCAN_ROWS_DEFAULT + 20; i++) w.plant(['unote', `n${i}`], someone);
     const pages = await w.walk(alice);
     expect(pages.flatMap((p) => p.scans ?? []).filter((x) => x.source === 'named-files').map((x) => [x.rowsRead, x.done])).toEqual([
@@ -107,14 +108,18 @@ describe("the subject access read's bounded walks over file events", () => {
     expect(fileEvents).toEqual([
       expect.objectContaining({ via: 'record', type: 'attachment.added', piiClass: 'none', subjectId: null, entity: { entityType: 'udoc', entityId: 'carols' }, erased: false }),
     ]);
+    // No classification reached it: not marked for review.
+    expect(fileEvents[0]).not.toHaveProperty('review');
   });
 
   it("walks the scope's file events on the type index and a record's events on the entity index", async () => {
     const w = await world();
     const plan = (q: string, ...p: unknown[]) => w.db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...p).map((r) => String(r['detail'])).join(' | ');
-    expect(plan(`SELECT id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
-        WHERE type = ? AND occurred_at >= ? AND (occurred_at > ? OR id > ?) ORDER BY occurred_at, id LIMIT ?`, 'attachment.added', 'a', 'a', 'x', 500))
-      .toContain('INDEX _substrat_outbox_type_at (type=? AND occurred_at>?)');
+    const named = plan(`SELECT rowid AS rid, id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
+        WHERE type = ? AND (occurred_at, rowid) > (?, ?) ORDER BY occurred_at, rowid LIMIT ?`, 'attachment.added', 'a', 1, 500);
+    expect(named).toContain('INDEX _substrat_outbox_type_at (type=? AND occurred_at>?)');
+    // One seek and no sort, however many events share one time.
+    expect(named).not.toContain('TEMP B-TREE');
     expect(plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? ORDER BY id LIMIT ?`, 'udoc', 'x', '0', 500))
       .toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
   });

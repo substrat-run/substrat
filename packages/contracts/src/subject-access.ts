@@ -50,7 +50,15 @@ export type SubjectRecords = z.infer<typeof subjectRecords>;
  * events were classified (`piiClass: 'none'`), or one classified to another person a record names
  * first. Read whole, as an event keyed to the subject is: the record is theirs.
  */
-export const subjectRecordFileEvent = subjectEvent.extend({ via: z.literal('record') });
+export const subjectRecordFileEvent = subjectEvent.extend({
+  via: z.literal('record'),
+  /**
+   * `file-name`: the event is classified to another person the record names, so the record is about
+   * both, and its file name can be that person's data. The controller judges it before the package
+   * reaches the subject (Art. 15(4)). Absent on an event no classification reached.
+   */
+  review: z.literal('file-name').optional(),
+});
 
 /**
  * A file event that names the subject (as the file's uploader, or a link's minter or revoker) on a
@@ -90,12 +98,19 @@ export const subjectFileEvent = z.discriminatedUnion('via', [subjectRecordFileEv
 export type SubjectFileEvent = z.infer<typeof subjectFileEvent>;
 
 /**
- * How far one of the read's bounded walks got on this page. A walk reads at most a host's number of
+ * How far one of the read's bounded walks got on this page. Each walk reads at most a host's number of
  * rows a page (`SUBJECT_SCAN_ROWS_DEFAULT`), whatever they hold, so a page with few or no entries is
- * not the end: only `done` is.
+ * not the end: only `done` is. The limit is per walk: a page on which one walk ends and the next
+ * starts can read up to twice it, less one.
+ *
+ * `rowsRead` counts the outbox rows read, and each of the subject's records found as one row. It
+ * does not count the rows passed over to find the subject's next record: where the subject column has
+ * no index, that seek reads every row between two of theirs, as the records source does.
  *
  * - `record-files`: the subject's records, each asked for its file events. `reached` is the record
- *   type the walk was in when the page ended.
+ *   type the walk was in when the page ended. `unkeyed` names the record types of which the subject
+ *   has rows and whose file events the walk did not read: they have no single-column key to match an
+ *   event's record id by. The records source lists their rows all the same.
  * - `named-files`: every file event in the scope, oldest first per type, matched against the subject.
  *   `reached` is the event type, and `reachedAt` the time of the last event read.
  */
@@ -105,6 +120,7 @@ export const subjectScan = z.object({
   done: z.boolean(),
   reached: z.string().min(1).optional(),
   reachedAt: z.string().min(1).optional(),
+  unkeyed: z.array(z.string().min(1)).optional(),
 });
 export type SubjectScan = z.infer<typeof subjectScan>;
 
@@ -149,10 +165,14 @@ export function subjectReadPageCount(page: SubjectReadPage): number {
 }
 
 /**
- * Where a bounded walk stopped when a request's limit on walk pages was reached: the walk, and the
- * record type or the event type and time it had reached. What lies past it was not searched.
+ * What the file walks did not search: where a bounded walk stopped when a request's limit on walk pages
+ * was reached (the walk, and the record type or the event type and time it had reached; what lies past
+ * it), or, with `unkeyed`, a record type of the subject's whose file events were not read because it
+ * has no single-column key.
  */
-export const subjectNotSearched = subjectScan.pick({ source: true, reached: true, reachedAt: true });
+export const subjectNotSearched = subjectScan
+  .pick({ source: true, reached: true, reachedAt: true })
+  .extend({ unkeyed: z.literal(true).optional() });
 export type SubjectNotSearched = z.infer<typeof subjectNotSearched>;
 
 /** What a caller may ask of one page: where to resume, and how many items at most. */

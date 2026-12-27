@@ -56,12 +56,14 @@ describe("the subject access read's file event walks on a Durable Object", () =>
       const plan = (q: string, ...p: (string | number)[]) =>
         state.storage.sql.exec(`EXPLAIN QUERY PLAN ${q}`, ...p).toArray().map((r) => String(r['detail'])).join(' | ');
       return [
-        plan(`SELECT id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
-            WHERE type = ? AND occurred_at >= ? AND (occurred_at > ? OR id > ?) ORDER BY occurred_at, id LIMIT ?`, 'attachment.added', 'a', 'a', 'x', 500),
+        plan(`SELECT rowid AS rid, id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
+            WHERE type = ? AND (occurred_at, rowid) > (?, ?) ORDER BY occurred_at, rowid LIMIT ?`, 'attachment.added', 'a', 1, 500),
         plan(`SELECT * FROM _substrat_outbox WHERE entity_type = ? AND entity_id = ? AND id > ? ORDER BY id LIMIT ?`, 'udoc', 'x', '0', 500),
       ];
     });
     expect(plans[0]).toContain('INDEX _substrat_outbox_type_at (type=? AND occurred_at>?)');
+    // One seek and no sort, however many events share one time.
+    expect(plans[0]).not.toContain('TEMP B-TREE');
     expect(plans[1]).toContain('INDEX _substrat_outbox_entity (entity_type=? AND entity_id=? AND id>?)');
   });
 });

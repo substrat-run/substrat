@@ -88,7 +88,7 @@ export interface PackageEvent {
  * masked as an event is), or naming them on another's (`named`, as the read gives it).
  */
 export type PackageFileEvent =
-  | (PackageEvent & { via: 'record' })
+  | (PackageEvent & { via: 'record'; review?: 'file-name' })
   | Extract<SubjectFileEvent, { via: 'named' }>;
 
 export interface PackageRecords {
@@ -123,7 +123,10 @@ export interface SubjectAccessPackage {
   storage: typeof SUBJECT_ACCESS_STORAGE;
   recipients: { status: 'not-available'; reason: string };
   unreached: { entities: UnreachedEntity[]; limits: typeof SUBJECT_ACCESS_LIMITS };
-  /** Where the file walks stopped when the request's limit on walk pages was reached, in words. Absent: they ran to the end. */
+  /**
+   * What the file walks did not search, in words: the person's record types with no single-column key,
+   * and where the walks stopped when the request's limit on walk pages was reached. Absent: nothing.
+   */
   notSearched?: (SubjectNotSearched & { text: string })[];
 }
 
@@ -192,14 +195,29 @@ const FILE_TYPES = new Set<string>(FILE_EVENT_TYPES);
  * over the file events that name them. Empty when the page's walks ran to the end.
  */
 export function notSearchedOf(page: SubjectReadPage): SubjectNotSearched[] {
-  const open = (page.scans ?? []).find((s) => !s.done);
-  if (!open) return [];
-  const at = { source: open.source, ...(open.reached ? { reached: open.reached } : {}), ...(open.reachedAt ? { reachedAt: open.reachedAt } : {}) };
-  return open.source === 'record-files' ? [at, { source: 'named-files', reached: FILE_EVENT_TYPES[0]! }] : [at];
+  const scans = page.scans ?? [];
+  const named: SubjectNotSearched = { source: 'named-files', reached: FILE_EVENT_TYPES[0]! };
+  const open = scans.find((s) => !s.done);
+  if (open) {
+    const at = { source: open.source, ...(open.reached ? { reached: open.reached } : {}), ...(open.reachedAt ? { reachedAt: open.reachedAt } : {}) };
+    return open.source === 'record-files' ? [at, named] : [at];
+  }
+  if (!page.nextCursor) return [];
+  // Every walk on the page ran to its end and the read goes on: what is left is the walks not begun.
+  return scans.some((s) => s.source === 'record-files') ? [named] : [{ source: 'record-files' }, named];
+}
+
+/** The subject's record types whose file events no walk read, from every page's scans: no single-column key. */
+function unkeyedOf(pages: readonly SubjectReadPage[]): SubjectNotSearched[] {
+  const types = new Set(pages.flatMap((p) => (p.scans ?? []).flatMap((s) => s.unkeyed ?? [])));
+  return [...types].map((reached) => ({ source: 'record-files', reached, unkeyed: true }));
 }
 
 /** One stop as the package says it to the person and the controller. */
 function notSearchedText(n: SubjectNotSearched): string {
+  if (n.unkeyed) {
+    return `File events on your records of type ${n.reached} were not read: that type has no single-column key to match them by.`;
+  }
   if (n.source === 'record-files') {
     return n.reached
       ? `File events on your records were not searched from the records of type ${n.reached} on.`
@@ -304,7 +322,7 @@ export async function assembleSubjectAccess(
   });
   const events: PackageEvent[] = folded.events.map(packageEvent);
   const fileEvents: PackageFileEvent[] = folded.fileEvents.map((e) =>
-    e.via === 'record' ? { ...packageEvent(e), via: 'record' as const } : e,
+    e.via === 'record' ? { ...packageEvent(e), via: 'record' as const, ...(e.review ? { review: e.review } : {}) } : e,
   );
 
   // Derived, never written: the erasable fields of each entity that returned rows, and the classes
@@ -316,6 +334,7 @@ export async function assembleSubjectAccess(
     events: [...new Set(folded.events.map((e) => e.piiClass))].sort(),
   };
 
+  const notSearched = [...unkeyedOf(input.pages), ...(input.notSearched ?? [])];
   const residencyExempt = input.jurisdiction !== 'global';
   const pkg: SubjectAccessPackage = {
     kind: SUBJECT_ACCESS_KIND,
@@ -335,7 +354,7 @@ export async function assembleSubjectAccess(
     storage: SUBJECT_ACCESS_STORAGE,
     recipients: { status: 'not-available', reason: 'the disclosure register is not built' },
     unreached: { entities: [...folded.unreachedEntities, ...folded.hookEntities], limits: SUBJECT_ACCESS_LIMITS },
-    ...(input.notSearched?.length ? { notSearched: input.notSearched.map((n) => ({ ...n, text: notSearchedText(n) })) } : {}),
+    ...(notSearched.length ? { notSearched: notSearched.map((n) => ({ ...n, text: notSearchedText(n) })) } : {}),
   };
   const receipt: SubjectAccessReceipt = {
     subjectId,
@@ -351,7 +370,7 @@ export async function assembleSubjectAccess(
     stores: [],
     unreachedEntities: folded.unreachedEntities,
     hookEntities: folded.hookEntities,
-    ...(input.notSearched?.length ? { notSearched: [...input.notSearched] } : {}),
+    ...(notSearched.length ? { notSearched } : {}),
     recipients: 'not-available',
   };
   return { package: pkg, receipt };

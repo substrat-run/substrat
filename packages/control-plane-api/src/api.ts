@@ -478,10 +478,10 @@ import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type G
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
- * The most `readSubject` pages carrying data one access request assembles (D-74): past it the package
- * would not fit one response, and the request is refused rather than truncated. A later phase writes
- * such a package to an object and returns a link. A page that only walked, carrying nothing, does not
- * count.
+ * How many full `readSubject` pages of data one access request assembles (D-74): past that many
+ * items (events, rows and file events) the package would not fit one response, and the request is
+ * refused rather than truncated. A later phase writes such a package to an object and returns a link.
+ * Items are counted, not pages: a walk page carrying one entry counts as one.
  */
 export const SUBJECT_ACCESS_MAX_PAGES = 50;
 
@@ -903,7 +903,7 @@ export interface DirectoryRegistryReads {
 
 export interface ControlPlaneApiOptions {
   /**
-   * The subject access request's limits: the pages carrying data it assembles
+   * The subject access request's limits: how many full pages of items it assembles
    * (`SUBJECT_ACCESS_MAX_PAGES`) and the pages of the file walks it reads (`SUBJECT_ACCESS_WALK_PAGES`).
    * A test makes them small.
    */
@@ -13760,20 +13760,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const maxPages = options.subjectAccess?.maxPages ?? SUBJECT_ACCESS_MAX_PAGES;
       const walkPages = options.subjectAccess?.walkPages ?? SUBJECT_ACCESS_WALK_PAGES;
       const pages: SubjectReadPage[] = [];
+      // What the package carries, counted in items: a walk page may carry one entry, and fifty such
+      // pages are a small package, not a full one.
+      const maxItems = maxPages * SUBJECT_READ_PAGE_MAX;
       let carried = 0;
       let walked = 0;
       let notSearched: SubjectNotSearched[] = [];
       let cursor: string | undefined;
       do {
-        if (carried >= maxPages) {
+        if (carried >= maxItems) {
           throw new ControlPlaneError(
             413,
-            `subject ${subjectId} has more than ${maxPages * SUBJECT_READ_PAGE_MAX} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
+            `subject ${subjectId} has more than ${maxItems} events, rows and file events in scope ${scopeId}, more than one response carries; no package was returned and no receipt was recorded`,
           );
         }
         const page = await readPage(cursor);
         pages.push(page);
-        if (subjectReadPageCount(page) > 0) carried++;
+        carried += subjectReadPageCount(page);
         if (page.scans?.length) walked++;
         cursor = page.nextCursor ?? undefined;
         // The walks' own limit: the package is returned, and says where they stopped.

@@ -18,7 +18,7 @@ import {
   z,
 } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
-import { assembleSubjectAccess, renderSubjectAccessHtml, type SubjectAccessPackage } from '../src/subject-access.js';
+import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml, type SubjectAccessPackage } from '../src/subject-access.js';
 
 /**
  * Subject access end to end (D-74): the route assembles one person's package from the read, masks
@@ -239,13 +239,13 @@ describe('the subject access package carries file events (D-74)', () => {
       pages: [
         // On the subject's record, uploaded by a colleague: keyed to the subject, and an older one keyed to nobody.
         page({ events: [fileAdded('mine', colleague, who)] as never, nextCursor: 'e:x' }),
-        page({ fileEvents: [{ ...fileAdded('mine', colleague, null), via: 'record' }, named] as never }),
+        page({ fileEvents: [{ ...fileAdded('mine', colleague, null), via: 'record', review: 'file-name' }, named] as never }),
       ],
     });
     const token = pkg.events[0]!.actor.ref;
     expect(pkg.events[0]!.payload).toEqual({ attachment: expect.objectContaining({ createdBy: token }) });
     expect(pkg.fileEvents).toEqual([
-      expect.objectContaining({ via: 'record', actor: { kind: 'person', ref: token }, payload: { attachment: expect.objectContaining({ createdBy: token }) } }),
+      expect.objectContaining({ via: 'record', review: 'file-name', actor: { kind: 'person', ref: token }, payload: { attachment: expect.objectContaining({ createdBy: token }) } }),
       named,
     ]);
     expect(JSON.stringify(pkg)).not.toContain(colleague);
@@ -257,9 +257,13 @@ describe('the subject access package carries file events (D-74)', () => {
 });
 
 describe('the subject access package when the walks reach their limit (D-74)', () => {
-  it("returns the package with the person's own data and says in words what the walks did not search", async () => {
+  /**
+   * A scope on a host reading two rows a walk page, with a request whose limits the test sets: the
+   * person has one event of their own, and the test plants file events in the outbox. `pair` is an
+   * entity with a key of two columns, of which the person holds a row.
+   */
+  const accessWorld = async (limits: { maxPages?: number; walkPages?: number }) => {
     const dir = mkdtempSync(join(tmpdir(), 'cp-access-walks-'));
-    // Two rows a walk page, two walk pages a request, two carried pages: all small.
     const host = new SqliteScopeHost({ dir, subjectScanRows: 2 });
     const staff = platformActorId.parse(ulid());
     const colleague = principalId.parse(ulid());
@@ -272,9 +276,17 @@ describe('the subject access package when the walks reach their limit (D-74)', (
         id: '@test/notes', version: '1.0.0', kernelContract: '^0.0.1', permissions: [],
         events: { emits: [{ type: 'notes.said', schemaVersion: 1 }], consumes: [] },
         migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' }, entitlementKey: 'notes',
-        ...manifestEntities(defineEntities({}), {}),
+        ...manifestEntities(defineEntities({
+          pair: {
+            table: 'nt_pairs',
+            fields: z.object({ a: z.string(), b: z.string(), owner: z.string().nullable(), memo: z.string().nullable() }),
+            primaryKey: ['a', 'b'],
+            erasable: ['memo'],
+            erasure: { subjects: ['owner'], mode: 'delete' as const },
+          },
+        }), {}),
       }),
-      migrations: [],
+      migrations: [{ version: '0001-init', sql: 'CREATE TABLE nt_pairs (a TEXT NOT NULL, b TEXT NOT NULL, owner TEXT, memo TEXT, PRIMARY KEY (a, b));' }],
       ...undeclaredOperations('a test fixture, built to drive the host rather than declared', {
         'notes/say': ((ctx, input: { subject: string }) => {
           ctx.emit({ type: 'notes.said', schemaVersion: 1, entity: { entityType: 'note', entityId: input.subject }, piiClass: 'direct',
@@ -282,26 +294,39 @@ describe('the subject access package when the walks reach their limit (D-74)', (
         }) as OperationHandler<never, unknown>,
       }),
     });
-    try {
-      await host.admin.createTenant(staff, { id: t, slug: `walks-${t.toLowerCase()}`, name: 'Walks' });
-      await host.admin.grantEntitlement(staff, t, 'notes');
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'notes' });
-      await host.admin.activateScope(staff, t, s);
-      await (await host.getScope(colleague, t, s)).invoke('notes/say', { subject: who });
-      // Ten files someone else uploaded: more than two walk pages of two rows each.
-      const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown } } } }).runtime(t, s).db;
-      const plant = db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
-        VALUES (?, 'attachment.added', 1, ?, ?, ?, '{"system":"kernel"}', 'file', ?, 'direct', ?, ?)`);
-      for (let i = 0; i < 10; i++) {
-        plant.run(ulid(), `2026-12-01T00:00:0${i}.000Z`, t, s, `f${i}`, other, JSON.stringify({ attachment: { id: ulid(), filename: 'x.pdf', createdBy: other } }));
-      }
-      const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), subjectAccess: { maxPages: 2, walkPages: 2 } });
-      const res = await app.request(`/tenants/${t}/scopes/${s}/subjects/${who}/access`, {
+    await host.admin.createTenant(staff, { id: t, slug: `walks-${t.toLowerCase()}`, name: 'Walks' });
+    await host.admin.grantEntitlement(staff, t, 'notes');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'notes' });
+    await host.admin.activateScope(staff, t, s);
+    await (await host.getScope(colleague, t, s)).invoke('notes/say', { subject: who });
+    const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown } } } }).runtime(t, s).db;
+    const insert = db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
+      VALUES (?, 'attachment.added', 1, ?, ?, ?, '{"system":"kernel"}', 'file', ?, 'direct', ?, ?)`);
+    /** A file `by` uploaded at second `i`, keyed to `keyedTo` (the uploader unless named). */
+    const plant = (i: number, by: string, keyedTo = by) =>
+      insert.run(ulid(), `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`, t, s, `f${i}`, keyedTo, JSON.stringify({ attachment: { id: ulid(), filename: 'x.pdf', createdBy: by } }));
+    const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), subjectAccess: limits });
+    const request = async (subject: string) => {
+      const res = await app.request(`/tenants/${t}/scopes/${s}/subjects/${subject}/access`, {
         method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
         body: JSON.stringify({ reference: 'DSAR-9', requesterVerified: true }),
       });
-      expect(res.status).toBe(200);
-      const answer = (await res.json()) as { package: SubjectAccessPackage; receipt: SubjectAccessReceipt; html: string };
+      return { status: res.status, answer: (await res.json()) as { package: SubjectAccessPackage; receipt: SubjectAccessReceipt; html: string } };
+    };
+    const close = async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    return { db, plant, request, close, who, other };
+  };
+
+  it("returns the package with the person's own data and says in words what the walks did not search", async () => {
+    const w = await accessWorld({ maxPages: 2, walkPages: 2 });
+    try {
+      // Ten files someone else uploaded: more than two walk pages of two rows each.
+      for (let i = 0; i < 10; i++) w.plant(i, w.other);
+      const { status, answer } = await w.request(w.who);
+      expect(status).toBe(200);
       expect(answer.package.events.map((e) => e.payload)).toEqual([{ said: 'their words' }]);
       expect(answer.package.notSearched).toEqual([
         {
@@ -310,10 +335,55 @@ describe('the subject access package when the walks reach their limit (D-74)', (
         },
       ]);
       expect(answer.receipt.notSearched).toEqual([{ source: 'named-files', reached: 'attachment.added', reachedAt: '2026-12-01T00:00:03.000Z' }]);
-      expect(answer.html).toContain(answer.package.notSearched[0]!.text);
+      expect(answer.html).toContain(answer.package.notSearched![0]!.text);
     } finally {
-      await host.close();
-      rmSync(dir, { recursive: true, force: true });
+      await w.close();
     }
+  });
+
+  it('counts what the package carries in items, so many walk pages of one entry each are not a full package', async () => {
+    // Two pages' worth of items at most, and six walk pages of two rows that each carry one file the
+    // person uploaded to a record keyed to someone else.
+    const w = await accessWorld({ maxPages: 2 });
+    try {
+      for (let i = 0; i < 6; i++) {
+        w.plant(2 * i, w.other);
+        w.plant(2 * i + 1, w.who, w.other);
+      }
+      const { status, answer } = await w.request(w.who);
+      expect(status).toBe(200);
+      expect(answer.package.fileEvents).toHaveLength(6);
+      expect(answer.package.notSearched).toBeUndefined();
+    } finally {
+      await w.close();
+    }
+  });
+
+  it("says the file events on the person's records of a type with no single-column key were not read", async () => {
+    const w = await accessWorld({});
+    try {
+      w.db.prepare("INSERT INTO nt_pairs (a, b, owner, memo) VALUES ('x', 'y', ?, 'kept')").run(w.who);
+      const { status, answer } = await w.request(w.who);
+      expect(status).toBe(200);
+      expect(answer.package.records.find((r) => r.entityType === 'pair')?.rows).toHaveLength(1);
+      expect(answer.receipt.notSearched).toEqual([{ source: 'record-files', reached: 'pair', unkeyed: true }]);
+      expect(answer.package.notSearched).toEqual([
+        expect.objectContaining({ reached: 'pair', text: expect.stringContaining('File events on your records of type pair were not read') }),
+      ]);
+      expect(answer.html).toContain('File events on your records of type pair were not read');
+      // Not said for a type the person holds no row of.
+      expect((await w.request(w.other)).answer.receipt.notSearched).toBeUndefined();
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('says the next walk was not searched when the limit is reached as a walk ends exactly', async () => {
+    // The record walk ended with the page's budget, and the cursor stands at the start of the named walk.
+    const page = {
+      events: [], records: [], unreachedEntities: [], hookEntities: [], fileEvents: [],
+      scans: [{ source: 'record-files', rowsRead: 3, done: true }], nextCursor: 'b:0',
+    } as unknown as SubjectReadPage;
+    expect(notSearchedOf(page)).toEqual([{ source: 'named-files', reached: 'attachment.added' }]);
   });
 });

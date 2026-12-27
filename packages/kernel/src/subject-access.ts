@@ -55,13 +55,13 @@ type KeyValue = string | number;
  * Where a page resumes: in the events after an id; in the `entity`th declared entity at `at` (its start
  * when absent); in the file events of the `entity`th entity's records, after record `key` or, with
  * `after`, inside that record after the outbox id `after` (`RECORD_START` before its first); or in the
- * scope's file events of the `type`th type after the event at `at` (occurred_at, id).
+ * scope's file events of the `type`th type after the event at `at` (occurred_at, rowid; for one package only).
  */
 type SubjectCursor =
   | { source: 'events'; after?: string }
   | { source: 'records'; entity: number; at?: RowPosition }
   | { source: 'record-files'; entity: number; key?: KeyValue[]; after?: string }
-  | { source: 'named-files'; type: number; at?: [string, string] };
+  | { source: 'named-files'; type: number; at?: [string, number] };
 
 /** The `after` of a record whose file events are not read yet: below every outbox id. */
 const RECORD_START = '0';
@@ -120,8 +120,8 @@ function parseCursor(cursor: string | undefined): SubjectCursor {
     if (type > FILE_EVENT_TYPES.length) throw notACursor();
     if (!named[2]) return { source: 'named-files', type };
     const at = parseKey(named[2]);
-    if (at.length !== 2 || !at.every((v) => typeof v === 'string')) throw notACursor();
-    return { source: 'named-files', type, at: at as [string, string] };
+    if (at.length !== 2 || typeof at[0] !== 'string' || !Number.isSafeInteger(at[1])) throw notACursor();
+    return { source: 'named-files', type, at: at as [string, number] };
   }
   throw notACursor();
 }
@@ -131,7 +131,7 @@ const encodeKey = (key: readonly KeyValue[]): string => bytesToBase64Url(new Tex
 const recordFilesCursor = (entity: number, key?: readonly KeyValue[], after?: string): string =>
   key === undefined ? `a:${entity}` : `a:${entity}:k:${encodeKey(key)}${after === undefined ? '' : `:e:${after}`}`;
 
-const namedFilesCursor = (type: number, at?: readonly [string, string]): string =>
+const namedFilesCursor = (type: number, at?: readonly [string, number]): string =>
   at === undefined ? `b:${type}` : `b:${type}:${encodeKey(at)}`;
 
 const recordsCursor = (entity: number, at: RowPosition): string =>
@@ -184,7 +184,8 @@ function keyedEntityOf(entities: ReturnType<typeof readableEntities>, entityType
  * walked in key order, one at a time, and each record's events in id order on the outbox's entity index;
  * the type and the subject are matched outside each read, so the records and events read, whatever they
  * hold, are what the walk counts against `scanRows`. An entity with no single-column key is not walked:
- * its rows cannot be matched to an event's entity id.
+ * its rows cannot be matched to an event's entity id. Where the subject has a row of one, the scan names
+ * its type (`unkeyed`), so the package says its file events were not read.
  */
 function readRecordFiles(
   sql: Pick<ScopedSql, 'query'>,
@@ -198,9 +199,12 @@ function readRecordFiles(
   let rowsRead = 0;
   let { entity: index, key, after } = from;
   let reached: string | undefined;
+  // The subject's record types passed over on this page: no single-column key, so not walked.
+  const unkeyed: string[] = [];
+  const passed = () => (unkeyed.length ? { unkeyed } : {});
   const stop = () => ({
     entries,
-    scan: { source: 'record-files' as const, rowsRead, done: false, ...(reached ? { reached } : {}) },
+    scan: { source: 'record-files' as const, rowsRead, done: false, ...(reached ? { reached } : {}), ...passed() },
     next: recordFilesCursor(index, key, after),
   });
   if (after !== undefined && key === undefined) throw notACursor();
@@ -209,6 +213,11 @@ function readRecordFiles(
     const primaryKey = entity.primaryKey;
     if (primaryKey?.length !== 1) {
       if (key !== undefined) throw notACursor();
+      // Said, never silent: the subject's records of this type have file events nobody read.
+      const { where, params } = subjectMatchOf(entity, subjectId);
+      if (sql.query(`SELECT 1 FROM main.${erasureTableOf(entity)} WHERE ${where} LIMIT 1`, params).length > 0) {
+        unkeyed.push(entity.entityType);
+      }
       index += 1;
       continue;
     }
@@ -229,7 +238,15 @@ function readRecordFiles(
         for (const row of rows) {
           after = row.id;
           if (!FILE_EVENT_TYPES.includes(row.type) || row.subject_id === subjectId) continue;
-          entries.push({ ...subjectEventOfRow(row), via: 'record' });
+          // Classified to another person the record names: the record is about both, and the file
+          // name can be theirs, so it is marked for the controller as a named entry's is.
+          const event = subjectEventOfRow(row);
+          const named =
+            row.subject_id !== null &&
+            event.payload !== null &&
+            typeof event.payload === 'object' &&
+            fileFactsOf(row.type, event.payload as Record<string, unknown>).filename !== undefined;
+          entries.push({ ...event, via: 'record', ...(named ? { review: 'file-name' as const } : {}) });
           budget -= 1;
           if (budget === 0 && row !== rows[rows.length - 1]) return stop();
         }
@@ -253,7 +270,7 @@ function readRecordFiles(
     key = keyOf(entity.entityType, { k: row['k'] }, ['k']);
     after = RECORD_START;
   }
-  return { entries, scan: { source: 'record-files', rowsRead, done: true }, next: null };
+  return { entries, scan: { source: 'record-files', rowsRead, done: true, ...passed() }, next: null };
 }
 
 /** The subject's part in a file event, read off its payload: uploader, minter or revoker. */
@@ -292,11 +309,16 @@ function fileFactsOf(type: string, payload: Record<string, unknown>) {
  * (b) The file events that name the subject as uploader, minter or revoker and are not keyed to them,
  * on a record not matched to them (one that is, (a) lists): a record whose row is gone, or whose entity
  * has no single-column key, cannot be matched, so it is listed here. An event whose payload an erasure
- * emptied no longer names anybody and is not found, also when it was keyed to another person. No index finds them: the id is in the
- * payload. So the scope's file events are walked type by type on `_substrat_outbox_type_at (type,
- * occurred_at)`, oldest first, at most `scanRows` rows a page whatever they hold, and matched outside
- * the read. That index is what keeps this walk a seek: dropping it turns every page into a scan of the
- * outbox.
+ * emptied no longer names anybody and is not found, also when it was
+ * keyed to another person. No index finds them: the id is in the payload. So the scope's file events
+ * are walked type by type on `_substrat_outbox_type_at (type, occurred_at)`, oldest first, at most
+ * `scanRows` rows a page whatever they hold, and matched outside the read. That index is what keeps
+ * this walk a seek: dropping it turns every page into a scan of the outbox.
+ *
+ * The walk resumes after `(occurred_at, rowid)`, which the index carries, so a page is one seek and
+ * no sort, however many events share one time (one invocation writes them all at its `ctx.now()`).
+ * A rowid is renumbered by a restore, so the cursor is for one package only: it is not kept, and a
+ * scope replaced while a package is read gives a mixed package whatever key the walk resumes by.
  */
 function readNamedFiles(
   sql: Pick<ScopedSql, 'query'>,
@@ -331,15 +353,15 @@ function readNamedFiles(
     if (budget === 0 || rowsRead >= scanRows) return { entries, scan: scanned(false), next: namedFilesCursor(index, at) };
     const type = FILE_EVENT_TYPES[index]!;
     const room = scanRows - rowsRead;
-    const rows = sql.query<{ id: string; occurred_at: string; entity_type: string; entity_id: string; pii_class: string; subject_id: string | null; payload: string | null }>(
-      `SELECT id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
-        WHERE type = ?${at ? ' AND occurred_at >= ? AND (occurred_at > ? OR id > ?)' : ''}
-        ORDER BY occurred_at, id LIMIT ?`,
-      at ? [type, at[0], at[0], at[1], room] : [type, room],
+    const rows = sql.query<{ rid: number; id: string; occurred_at: string; entity_type: string; entity_id: string; pii_class: string; subject_id: string | null; payload: string | null }>(
+      `SELECT rowid AS rid, id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
+        WHERE type = ?${at ? ' AND (occurred_at, rowid) > (?, ?)' : ''}
+        ORDER BY occurred_at, rowid LIMIT ?`,
+      at ? [type, at[0], at[1], room] : [type, room],
     );
     rowsRead += rows.length;
     for (const row of rows) {
-      at = [row.occurred_at, row.id];
+      at = [row.occurred_at, row.rid];
       if (row.subject_id === subjectId || row.payload === null) continue;
       let payload: unknown;
       try {

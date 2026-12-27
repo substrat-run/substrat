@@ -107,6 +107,8 @@ export function subjectFileAccessContractSuite(adapterName: string, makeFixture:
           entity: doc('shared'),
           subjectId: dave,
           payload: expect.objectContaining({ attachment: expect.objectContaining({ filename: 'minutes.txt' }) }),
+          // Classified to dave, whom the record names too: its file name is for the controller to judge.
+          review: 'file-name',
         }),
       ]);
       expect(read.scans.map((x) => [x.source, x.done])).toEqual([['record-files', true], ['named-files', true]]);
@@ -166,7 +168,8 @@ export function subjectFileAccessContractSuite(adapterName: string, makeFixture:
       ]);
       // Carol's record still holds the event, emptied with dave: listed, and marked erased.
       expect((await walk(carol)).fileEvents).toEqual([expect.objectContaining({ via: 'record', erased: true, payload: null })]);
-      // Alice's acts on dave's records were emptied with him: nothing of them is held to list.
+      // Alice's acts on dave's records were emptied with him, so no payload names her any more. The
+      // envelope's actor still holds her id, which no source of this read lists.
       expect((await walk(alice)).fileEvents).toEqual([]);
     });
   });
