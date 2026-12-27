@@ -361,10 +361,26 @@ export async function cancel(storage: DurableObjectStorage, deps: RegionRunsDeps
 }
 
 /** The access keys' secrets, sealed in the object under the run, until the register step or a stop. */
+/**
+ * A write that holds only while the run is still going: one synchronous transaction re-reads the run (running, not
+ * stopped, still the current one) and runs `body` over the object's storage only then, with nothing else in between.
+ * Undefined when the run is not going, and nothing is written. Every write that follows an await on anything but the
+ * object's own storage (a seal, a hash, the provider) goes through it, so a stop that lands during that await wins.
+ */
+export function whileRunning<T>(storage: DurableObjectStorage, runId: string, body: (kv: SyncKvStorage) => T): T | undefined {
+  return storage.transactionSync(() => {
+    const run = storage.kv.get<StoredRun>(runKey(runId));
+    if (run?.status !== 'running' || run.record.stopped || storage.kv.get<string>(CURRENT) !== runId) return undefined;
+    return { value: body(storage.kv) };
+  })?.value;
+}
+
 function vaultOf(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string): KeyVault & { secret(name: string): Promise<HeldKey & { secret?: string }> } {
   return {
     async put(name, keyId, secret) {
-      await storage.put(keyPrefix(runId) + name, { keyId, sealed: await sealRunSecret(deps.bindings, runId, `key:${name}`, secret) } satisfies HeldKey);
+      const sealed = await sealRunSecret(deps.bindings, runId, `key:${name}`, secret);
+      const wrote = whileRunning(storage, runId, (kv) => (kv.put(keyPrefix(runId) + name, { keyId, sealed } satisfies HeldKey), true));
+      if (!wrote) throw new RecordChanged(`run ${runId} is no longer running: the key's secret is not kept`);
     },
     async held(name) {
       const held = await storage.get<HeldKey>(keyPrefix(runId) + name);
@@ -776,7 +792,9 @@ async function removeHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, r
   } catch (error) {
     return no(error instanceof UndoRefused ? 409 : error instanceof NoProviderClient ? 501 : 502, messageOf(error));
   }
-  // Stopped before the registry rows go, so the run cannot register again after them.
+  // Stopped before the registry rows go, so the run cannot register again after them. Read again first: the alarm may
+  // have stepped the run while the checks waited on the registry and the provider, and a stop writes the record it is given.
+  run = (await storage.get<StoredRun>(runKey(runId)))!;
   if (run.status === 'running') run = await stop(storage, deps, run, `region removal asked by ${input.actor}`);
   // Every call takes the rows out again: a registry write that was still in flight may have put them back.
   const row = await db.prepare('SELECT bucket FROM fleet_regions WHERE id = ?').bind(regionId).first<{ bucket: string }>();
@@ -796,8 +814,10 @@ async function removeHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, r
     }
   }
   deps.log({ operation: 'removeRegion', runId, regionId, actor: input.actor, registry: !row ? 'absent' : anothers ? 'another region, left' : 'removed' });
-  const removing: StoredRun = run.status === 'removing' ? run : { ...run, status: 'removing', record: stopRun(run.record, `region removal asked by ${input.actor}`) };
-  if (removing !== run) await storage.put(runKey(runId), removing);
+  // Read again after the registry's answers, so what was written to the run meanwhile is kept.
+  const latest = (await storage.get<StoredRun>(runKey(runId)))!;
+  const removing: StoredRun = latest.status === 'removing' ? latest : { ...latest, status: 'removing', record: stopRun(latest.record, `region removal asked by ${input.actor}`) };
+  if (removing !== latest) await storage.put(runKey(runId), removing);
   return undoStored(storage, deps, removing, input, 'removing');
 }
 
