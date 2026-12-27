@@ -122,7 +122,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       }
       return steps;
     };
-    return { app, driver, deployment, loads, bucket, objects, jobs, settle };
+    return { app, driver, deployment, loads, bucket, objects, jobs, settle, backups };
   };
 
   const install = async (tenant = t): Promise<ScopeId> => {
@@ -664,6 +664,75 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       expect(failed.status).toBeGreaterThanOrEqual(400);
       expect(wiped).not.toHaveBeenCalled();
       expect(await statusOf(s)).toBe('archived');
+    });
+
+    it('an earlier copy stands in for the reap only if it reads back: a damaged one is not reused and a fresh one is taken (#4698)', async () => {
+      const w = world(tight(), { jobs: true });
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await takeBackup(w, s)).status).toBe(202);
+      await w.settle();
+      const [earlier] = await w.backups.list({ tenantId: t, scopeId: s });
+      const manifest = [...w.objects.keys()].find((k) => k.split('/').length === 4)!;
+      w.objects.get(manifest)!.body = '{"damaged":';
+      const wiped = wipes(w);
+      // The finished job's copy is not stood in: the answer is the one for a copy that cannot be used, and nothing is wiped.
+      const refused = await reapAsJob(w, s);
+      expect(refused.status).toBe(502);
+      expect(wiped).not.toHaveBeenCalled();
+      const again = await reapAsJob(w, s);
+      expect(again.status, await again.clone().text()).toBe(202);
+      await w.settle();
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      const fresh = ((await done.json()) as { backup: ScopeBackup }).backup;
+      expect(fresh.capturedAt).not.toBe(earlier!.capturedAt);
+      expect(wiped).toHaveBeenCalledTimes(1);
+    });
+
+    it('a transient fault in the middle of the read-back goes on from where it was, and a job from before the deploy (no digests) ends refused with nothing wiped', async () => {
+      const w = world(tight(), { jobs: true, readBackStep: 1 });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await reapAsJob(w, s)).status).toBe(202);
+      // Pump until the read-back has begun, then one read fails once: the next step goes on from `verified`.
+      let position: number | undefined;
+      for (let i = 0; i < 200 && position === undefined; i++) {
+        await w.jobs.pump();
+        position = [...w.jobs.jobs.values()].find((j) => j.verified)?.verified;
+      }
+      expect(position).toBeGreaterThan(0);
+      let failed = false;
+      const realGet = w.bucket.get;
+      w.bucket.get = async (key: string) => {
+        if (!failed && key.split('/').length > 4) {
+          failed = true;
+          throw new Error('the bucket did not answer');
+        }
+        return realGet(key);
+      };
+      await w.settle();
+      expect(failed).toBe(true);
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      expect(wiped).toHaveBeenCalledTimes(1);
+
+      // A job begun before the deploy wrote its entries with no digest: the read-back refuses it, and nothing is wiped.
+      const old = world(tight(), { jobs: true });
+      const wipedOld = wipes(old);
+      const o = await install();
+      old.driver.put(store(o, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, o);
+      expect((await reapAsJob(old, o)).status).toBe(202);
+      for (const obj of old.objects.values()) delete obj.customMetadata?.sha256;
+      await old.settle();
+      const refused = await reapAsJob(old, o);
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(wipedOld).not.toHaveBeenCalled();
+      expect(await statusOf(o)).toBe('archived');
     });
 
     it('a job that failed wipes nothing and reports the failure; a scope not archived or a tenant reap refuses the option', async () => {

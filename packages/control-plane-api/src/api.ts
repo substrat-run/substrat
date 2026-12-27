@@ -2144,7 +2144,7 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  * known before it is taken, so the bound counts installs, not bytes. At 20 installs, each at that
  * per-copy limit, the request still answers inside the ten minutes a CLI waits for a promote, and
  * the subrequests (a mark read, the pages, the stored entries and a manifest per install) stay
- * well under a Worker's thousand. Past it no copy is tried and a person acknowledges, in counts, that none is taken.
+ * well under a Worker's 10,000 (the paid plan's default per invocation, R2 counted). Past it no copy is tried and a person acknowledges, in counts, that none is taken.
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
 /**
@@ -12753,10 +12753,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // `erasureEpoch`: only the callers that stand a copy in as the reap's own backup pass it, so a copy taken before an
     // erasure does not count there (take a fresh one, or reap with backup=false). The one that merely lists what an earlier
     // try took (`refuseBackupOfFenced`) passes none: it names facts, and `backup=false` stays the caller's choice.
-    const whole = store ? await wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch) : null;
-    // #4698: a copy that stands in for the reap's own is read back first, like the one a reap takes. One that does not read back,
-    // or was stored before copies had digests, does not stand in: the caller takes a fresh one.
-    if (whole && erasureEpoch !== undefined) {
+    // #4698: a copy that stands in for the reap's own is read back first, like the one a reap takes. One that cannot be read (a damaged
+    // manifest), does not read back, or was stored before copies had digests does not stand in: the caller takes a fresh one, which
+    // fails on its own if the store is what is down.
+    const standsIn = erasureEpoch !== undefined;
+    const whole = store ? await wholeCopySinceArchive(store, tenantId, scope, until, marked, undefined, erasureEpoch).catch((e: unknown) => {
+      if (standsIn) return null;
+      throw e;
+    }) : null;
+    if (whole && standsIn) {
       if (!store?.verify) return null;
       const ok = await store.verify({ tenantId, scopeId: scope.id, capturedAt: whole.capturedAt }).then(() => true, (e: unknown) => {
         if (e instanceof CopyUnverified || e instanceof CopyReadBackOverBudget) return false;

@@ -46,8 +46,15 @@ async function digestOf(body: string): Promise<string> {
 
 /** How many entries a read-back fetches at once: one page each, so this is the most it holds in memory. */
 const READ_BACK_PARALLEL = 4;
-/** The most entries one request's commit reads back (a step of a copy job reads `READ_BACK_STEP_ENTRIES` at a time); a copy of more is refused as unchecked (#4698). */
-export const READ_BACK_MAX_ENTRIES = 200;
+/**
+ * The most entries one request's commit reads back (a step of a copy job reads `READ_BACK_STEP_ENTRIES` at a time); a copy
+ * of more is refused as unchecked (#4698). Derived, not guessed: Cloudflare allows 10,000 subrequests per invocation on the
+ * paid plan, R2 calls counted (developers.cloudflare.com/workers/platform/limits, read 2026-12-27). An entry costs 3 in
+ * one request, whatever its kind: the read of its page, its put, and its read-back. 1,000 are kept for everything else the
+ * request does (the mark and header reads, the manifest, the end marker, the store moves' own calls).
+ */
+export const WORKER_SUBREQUESTS = 10_000;
+export const READ_BACK_MAX_ENTRIES = Math.floor((WORKER_SUBREQUESTS - 1_000) / 3);
 
 /** The minimal slice of a worker `R2Bucket` binding this store relies on. */
 interface R2BucketLike {
@@ -182,11 +189,6 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
         // No digest means it was written before digests were: never accepted on its parse alone.
         if (stored === undefined) throw new CopyUnverified(`entry ${seq} of ${at} has no digest to be read back against`);
         if (stored !== (await digestOf(text))) throw new CopyUnverified(`entry ${seq} of ${at} differs from what was written`);
-        try {
-          backupEntry.parse(JSON.parse(text));
-        } catch {
-          throw new CopyUnverified(`entry ${seq} of ${at} cannot be read`);
-        }
       }));
     }
     return { next: (window?.from ?? 0) + all.length, total: every.length };
@@ -195,9 +197,14 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
     async verify({ tenantId, scopeId, capturedAt }) {
       const obj = await r2.get(backupKey(tenantId, scopeId, capturedAt));
       if (!obj) throw new CopyUnverified('it has no manifest');
-      const raw: unknown = JSON.parse(await obj.text());
-      if ((raw as { format?: unknown } | null)?.format !== 'paged') throw new CopyUnverified('it was stored whole, before entries had digests');
-      const m = backupManifest.parse(raw);
+      let m: z.infer<typeof backupManifest>;
+      try {
+        const raw: unknown = JSON.parse(await obj.text());
+        if ((raw as { format?: unknown } | null)?.format !== 'paged') throw new CopyUnverified('it was stored whole, before entries had digests');
+        m = backupManifest.parse(raw);
+      } catch (e) {
+        throw e instanceof CopyUnverified ? e : new CopyUnverified('its manifest cannot be read');
+      }
       await readBackEntries(tenantId, scopeId, capturedAt, [{ stageId: m.stageId, entries: m.entries }, ...m.storeEntries]);
     },
 

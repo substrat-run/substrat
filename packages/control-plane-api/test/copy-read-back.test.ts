@@ -6,9 +6,8 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
-import { READ_BACK_MAX_ENTRIES } from '../src/r2-backups.js';
+import { READ_BACK_MAX_ENTRIES, WORKER_SUBREQUESTS } from '../src/r2-backups.js';
 import { READ_BACK_STEP_ENTRIES } from '../src/store-move-job.js';
-import { STORE_REQUEST_BUDGET } from '../src/store-move.js';
 import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
@@ -126,15 +125,28 @@ describe('a copy is read back before a retirement relies on it (#4698)', () => {
     await expect(store.verify!(at)).rejects.toThrow('has no digest');
   });
 
-  it('the reads fit a Worker invocation: the largest copy a request writes, plus its read-back, and a job step\'s reads', () => {
-    // A Worker invocation holds 1000 subrequests (api.ts, K-79). A request's copy of N entries spends about 2 per entry (a read from
-    // the source and a put) and the read-back one more. 2 * 300 pages + 200 + a handful of fixed calls = 840 at most; past 200 the
-    // request refuses as unchecked and the copy job reads in steps of its own.
-    const FIXED = 40;
-    expect(2 * STORE_REQUEST_BUDGET.pages + READ_BACK_MAX_ENTRIES + FIXED).toBe(840);
-    expect(2 * STORE_REQUEST_BUDGET.pages + READ_BACK_MAX_ENTRIES + FIXED).toBeLessThan(1000);
-    // A job step reads at most as many, with none of the writes beside them.
-    expect(READ_BACK_STEP_ENTRIES + FIXED).toBeLessThan(1000);
+  it('the request cap fits a Worker invocation: 3 subrequests an entry (read, put, read-back) and 1,000 kept for the rest', () => {
+    // 10,000 subrequests per invocation on the paid plan, R2 counted (developers.cloudflare.com/workers/platform/limits, 2026-12-22).
+    expect(WORKER_SUBREQUESTS).toBe(10_000);
+    expect(READ_BACK_MAX_ENTRIES).toBe(3_000);
+    expect(3 * READ_BACK_MAX_ENTRIES + 1_000).toBeLessThanOrEqual(WORKER_SUBREQUESTS);
+    // A job step reads a few hundred, with none of the writes beside them.
+    expect(READ_BACK_STEP_ENTRIES + 1_000).toBeLessThan(WORKER_SUBREQUESTS);
+  });
+
+  it('a damaged manifest is a copy that does not read back, not an error of its own', async () => {
+    const { bucket, objects } = fakeBucket(100);
+    const store = createR2BackupStore(bucket);
+    const header = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: '2026-12-27T10:00:00.000Z', stores: [] };
+    const writer = store.begin({ vertical: null, header });
+    await writer.put('stage', 0, { kind: 'page', tables: [{ name: 't', ddl: 'CREATE TABLE t (id TEXT)', columns: ['id'], rows: [['a']] }] });
+    await writer.commit({ stageId: 'stage', entries: 1, tables: 1, storeEntries: [] });
+    const manifest = [...objects.keys()].find((k) => k.split('/').length === 4)!;
+    const at = { tenantId: 'ten1', scopeId: 'sc1', capturedAt: header.capturedAt };
+    for (const damaged of ['{"damaged":', '{"format":"paged"}']) {
+      objects.get(manifest)!.body = damaged;
+      await expect(store.verify!(at)).rejects.toThrow('its manifest cannot be read');
+    }
   });
 
   it('an ordinary backup is not read back: it makes no read of the bucket', async () => {
