@@ -28,6 +28,8 @@ export interface World {
   password: string;
   signingJwk: JsonWebKey;
   keyId: string;
+  /** Delivers entries to the trial app, as the Env tab does; answers the status. */
+  configure: (entries: { key: string; value: string }[]) => Promise<number>;
   logs: () => Record<string, unknown>[];
   stop: () => Promise<void>;
 }
@@ -106,18 +108,23 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
       IMAP_BRIDGE_KEYS: bridgeKeys,
       IMAP_ACCOUNT: user,
       IMAP_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
-      // The router signs what it forwards; a local backend has none, and the app's request log accepts that only when told.
-      ALLOW_DEV_NODE: 'true',
       ...opts.imapTrial,
     };
     return Object.fromEntries(Object.entries(all).filter((e): e is [string, string] => e[1] !== undefined));
   };
+  // The trial app is told its settings the way the platform tells every app: `/internal/configure`, after `/internal/provision`.
+  const IDS = { tenantId: '01J0000000000000000000000T', scopeId: '01J0000000000000000000000S' };
+  const PLATFORM = randomBytes(16).toString('hex');
+  const ROUTER = randomBytes(16).toString('hex');
+  const platformCall = (path: string, body: unknown) =>
+    fetch(`http://127.0.0.1:${backendPort}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': PLATFORM }, body: JSON.stringify(body) });
   const backend = run(
     writeBackend(join(dir, 'backend'), {
       http: `127.0.0.1:${backendPort}`,
       storageDir: join(dir, 'do'),
       app: opts.imapTrial ? 'imap-trial' : 'trial-backend',
-      bindings: opts.imapTrial ? trialSettings() : {
+      ...(opts.imapTrial ? { front: { ...IDS, routerSecret: ROUTER } } : {}),
+      bindings: opts.imapTrial ? { ROUTER_SECRET: ROUTER, PLATFORM_SECRET: PLATFORM } : {
         BRIDGE_PUBLIC_KEYS: JSON.stringify([{ keyId, jwk: publicJwk }]),
         TARGET_URL: target,
         TEST_USER: user,
@@ -167,7 +174,17 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
     throw e;
   }
 
+  if (opts.imapTrial) {
+    const provisioned = await platformCall('/internal/provision', { ...IDS, owner: 'trial-owner' });
+    const delivered = await platformCall('/internal/configure', { ...IDS, entries: Object.entries(trialSettings()).map(([key, value]) => ({ key, value })) });
+    if (provisioned.status !== 201 || delivered.status !== 200) {
+      await kill();
+      throw new Error(`the trial app was not installed: provision ${provisioned.status}, configure ${delivered.status}`);
+    }
+  }
+
   return {
+    configure: async (entries) => (await platformCall('/internal/configure', { ...IDS, entries })).status,
     bridgePort,
     directPort,
     adminPort,

@@ -3,6 +3,7 @@
  * two real workerd processes, a real IMAP library over TLS. Off, wrong route, no upgrade and a refused
  * signature are the statuses the app answers; then what a client can do, and the limits.
  */
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { ImapFlow } from 'imapflow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,10 +11,11 @@ import { boot, type World } from './harness.js';
 
 let on: World;
 let off: World;
+let changing: World;
 beforeAll(async () => {
-  [on, off] = await Promise.all([boot({}, { imapTrial: {} }), boot({}, { imapTrial: { IMAP_PASSWORD_SHA256: undefined } })]);
+  [on, off, changing] = await Promise.all([boot({}, { imapTrial: {} }), boot({}, { imapTrial: { IMAP_PASSWORD_SHA256: undefined } }), boot({}, { imapTrial: {} })]);
 });
-afterAll(() => Promise.all([on?.stop(), off?.stop()]));
+afterAll(() => Promise.all([on?.stop(), off?.stop(), changing?.stop()]));
 
 const client = (w: World, pass = w.password) =>
   new ImapFlow({ host: '127.0.0.1', port: w.bridgePort, secure: true, tls: { ca: w.ca, servername: 'localhost' }, auth: { user: w.user, pass }, logger: false, disableCompression: true });
@@ -38,10 +40,37 @@ describe('the route', () => {
   it('is one GET at one exact URL: 404 elsewhere, 426 without an upgrade, 403 for a signature it refuses', async () => {
     expect(await get(on, '/elsewhere', { upgrade: 'websocket' })).toBe(404);
     expect(await get(on, `${new URL(on.target).pathname}?x=1`, { upgrade: 'websocket' })).toBe(404);
-    expect(await get(on, undefined, { upgrade: 'websocket' }, 'POST')).toBe(404);
+    expect(await get(on, undefined, {}, 'POST')).toBe(404); // workerd reads a request with an upgrade header as an upgrade whatever its method, so the method is judged without one
     expect(await get(on)).toBe(426);
     expect(await get(on, undefined, { upgrade: 'websocket', connection: 'Upgrade' })).toBe(403);
   });
+});
+
+describe('the install', () => {
+  it('answers the platform\'s two routes to the platform alone: a call with no secret is refused 403 and keeps nothing', async () => {
+    expect(await get(off, '/internal/configure', {}, 'POST')).toBe(403);
+    expect(await get(off, '/internal/provision', {}, 'POST')).toBe(403);
+    await expect(client(off).connect()).rejects.toThrow(); // still off: the refused call delivered nothing
+  });
+
+  it('is off until the missing setting is delivered, and on from the next call', async () => {
+    await expect(client(off).connect()).rejects.toThrow();
+    expect(await off.configure([{ key: 'IMAP_PASSWORD_SHA256', value: createHash('sha256').update(off.password).digest('hex') }])).toBe(200);
+    const c = client(off);
+    await c.connect();
+    await c.logout();
+  });
+
+  // Over the README's check interval (4 s) and the bridge's close: a real wait, said here, so the timeout is set to match.
+  it('ends an open session within a check when the hash is taken away, and refuses the next client', async () => {
+    const c = client(changing);
+    await c.connect();
+    await c.mailboxOpen('INBOX');
+    const closed = new Promise<void>((resolve) => c.once('close', () => resolve()));
+    expect(await changing.configure([{ key: 'IMAP_PASSWORD_SHA256', value: '' }])).toBe(200);
+    await closed;
+    await expect(client(changing).connect()).rejects.toThrow();
+  }, 20_000);
 });
 
 describe('a mail client through the bridge', () => {

@@ -14,11 +14,19 @@ goes to a Durable Object per connection (`ImapSession`), which runs `@substrat-r
 under the bridge's `WebSocketHost`. One more object (`TrialState`) counts wrong passwords and the
 sessions open: five at most.
 
-## Settings
+## Installing it, and its settings
 
-Off unless all five are present and well formed. The URL is `https`, or `http` to this machine for the tests.
+An ordinary app: `substrat push`, promote it to prod, install it from the team's dashboard. The platform then calls the
+app's two standard routes, `/internal/provision` (once, at install) and `/internal/configure` (the Env tab's save), each
+answered only to a call carrying the platform's secret. Nothing is kept at provision. The five settings are delivered
+to the install and kept per scope in `TrialState`, not read from the script's environment: one script serves every
+install, so a setting belongs to the install it was given to. An empty value takes a setting away.
 
-No log line carries a client address, a password or a message.
+Off unless all five are present and well formed: until then, and again once one is taken away, every route answers 404.
+The URL is `https`, or `http` to this machine for the tests. Which install a request is for comes from the router's
+signed assertion (`readRoutedNode`), never from the request.
+
+No log line carries a client address, a password or a message, and no answer of the two routes carries a value.
 
 | Setting | Holds |
 |---|---|
@@ -29,9 +37,10 @@ No log line carries a client address, a password or a message.
 | `IMAP_PASSWORD_SHA256` | the SHA-256 of the app password, in hex |
 
 **There is no password table.** The password is made by its owner, from at least 256 random bits (the hash is unsalted and fast, which is sound only for that), and only its hash is ever set
-here. Changing or clearing the hash is the revoke: each session asks, before each command and every
-few seconds while it waits, whether its account (the user name and the start of the hash) is still
-the current one, and a session that is not is closed with a goodbye.
+here. Changing or clearing the hash is the revoke: each session reads the install's delivered settings from `TrialState`
+before each command and every few seconds while it waits, and asks whether its account (the user name and the start of
+the hash) is still the current one; a session that is not is closed with a goodbye. A change reaches an open session at
+its next check, with no push and no restart.
 
 ## Limits worth knowing
 
@@ -52,7 +61,7 @@ The app is for one trial. When the trial ends, in this order:
 
 1. **Empty its data first.** Clear `IMAP_TRIAL` (or change `IMAP_PASSWORD_SHA256`): every open session sees that its
    account is no longer current within one check and is closed, and a closed connection gives its place back. What
-   `TrialState` still holds is then only rows with an expiry (a session's claim lasts `CLAIM_MS`, two minutes in
+   `TrialState` still holds is then the delivered settings (see step 2) and rows with an expiry (a session's claim lasts `CLAIM_MS`, two minutes in
    `src/deps.ts`; an attempt count decays), and the object's alarm sweeps them every five minutes while it holds
    anything, then stops. Wait a quarter of an hour before the next step.
 2. **Delete the app's script** from the test environment, through the platform's own script delete. That call is
@@ -60,15 +69,16 @@ The app is for one trial. When the trial ends, in this order:
    what makes Cloudflare delete the script's Durable Object classes **and their storage** with it, and without it
    Cloudflare refuses to delete a script that defines a class. So the objects' storage goes with the script, and nothing of
    the app's is left in the namespace.
-   What that storage holds, so a reader knows what step 1 emptied and step 2 removes: in `TrialState`, the `sessions`
+   What that storage holds, so a reader knows what step 1 emptied and step 2 removes: in `TrialState`, the `delivered`
+   table (each install's five settings, so the password's hash and never the password), the `sessions`
    table (the account as user name plus the start of the password hash, and the connection id) and the `attempts` table
    (a count per name tried); in each `ImapSession`, a `used` and an `ended` marker and an alarm, from the bridge's
-   `WebSocketHost` (`apps/tcp-bridge/src/host-websocket.ts`). No message and no password is stored.
-   If the script is removed some other way and the storage stays, the content is the two tables above and a few
+   `WebSocketHost` (`apps/tcp-bridge/src/host-websocket.ts`). No message and no password is stored. Uninstalling the app from a team's dashboard is the team's own step and removes none of this.
+   If the script is removed some other way and the storage stays, the content is the three tables above and a few
    markers: delete the script again with `force=true`, which is the one step that removes a class's storage.
 3. **Delete the code**, in one change: `apps/imap-trial`; the `@substrat-run/imap-trial` devDependency in
    `apps/tcp-bridge/package.json` and the line of `apps/tcp-bridge/build.mjs` that bundles `../imap-trial/src`, with
-   `apps/tcp-bridge/test/imap-trial.test.ts`; the `'imap-trial'` branch of `app` in `apps/tcp-bridge/scripts/config.ts`
+   `apps/tcp-bridge/test/imap-trial.test.ts`; the `'imap-trial'` branch of `app` and the `front` option in `apps/tcp-bridge/scripts/config.ts`
    and the `imapTrial` option in `apps/tcp-bridge/test/harness.ts`; this app's `PERMISSIONS.md` (it goes with the
    directory); its entry in the private list of `packages/contracts/test/store-driver-repository.repo.test.ts`; its
    entry in `ALLOWED` in `tools/problem-refusals.mjs`; and its row in the layout table in `CLAUDE.md`. Then

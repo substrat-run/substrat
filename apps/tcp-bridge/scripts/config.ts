@@ -186,6 +186,11 @@ export interface BackendFiles {
   direct?: { address: string; certPath: string; keyPath: string };
   /** Which app runs: the throwaway trial backend (default), or the IMAP trial app, whose bindings are its two stores. */
   app?: 'trial-backend' | 'imap-trial';
+  /**
+   * The IMAP trial app is reached through the router, which says whose install a request is (`x-substrat-*`, signed with a
+   * secret the app holds). Tests have no router, so a small worker in front of the app says it, and strips what a client sent.
+   */
+  front?: { tenantId: string; scopeId: string; routerSecret: string };
 }
 
 /** The trial backend, or the IMAP trial app, under plain workerd: the only way either runs in a test. */
@@ -213,16 +218,30 @@ export function writeBackend(dir: string, f: BackendFiles): string {
       `,\n    (name = "direct", address = ${quote(f.direct.address)}, service = "backend",\n` +
       `      tcp = (tlsOptions = (keypair = (privateKey = embed "key.pem", certificateChain = embed "cert.pem"))))`;
   }
+  const front = f.front;
+  if (front) {
+    writeFileSync(join(dir, 'front.js'), `export default { fetch(req, env) {
+  const h = new Headers(req.headers);
+  for (const k of [...h.keys()]) if (k.startsWith('x-substrat-') && k !== 'x-substrat-platform') h.delete(k); // the platform's own calls reach the app directly, not through a router
+  h.set('x-substrat-tenant', ${quote(front.tenantId)}); h.set('x-substrat-scope', ${quote(front.scopeId)});
+  h.set('x-substrat-surface', 'app'); h.set('x-substrat-vertical', 'imap-trial'); h.set('x-substrat-router', ${quote(front.routerSecret)});
+  return env.APP.fetch(new Request(req.url, { method: req.method, headers: h, body: req.body, redirect: 'manual' }));
+} };\n`);
+  }
   const capnp = `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
-    (name = "backend", worker = .backend),
+    (name = "backend", worker = .backend),${front ? '\n    (name = "front", worker = .front),' : ''}
     (name = "do-storage", disk = (path = ${quote(f.storageDir)}, writable = true)),
   ],
   sockets = [
-    (name = "http", address = ${quote(f.http)}, http = (), service = "backend")${direct}
+    (name = "http", address = ${quote(f.http)}, http = (), service = ${front ? '"front"' : '"backend"'})${direct}
   ],
-);
+);${front ? `
+const front :Workerd.Worker = (
+  modules = [ (name = "front.js", esModule = embed "front.js") ], compatibilityDate = "2026-12-01",
+  bindings = [ (name = "APP", service = "backend") ],
+);` : ''}
 const backend :Workerd.Worker = (
   modules = [ (name = "${app}.js", esModule = embed "${app}.js") ],
   compatibilityDate = "2026-12-01",

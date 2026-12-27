@@ -13,7 +13,7 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { Hono } from 'hono';
-import { invocationLog } from '@substrat-run/vertical-host';
+import { invocationLog, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
 import { ImapHandler, type AttemptChange, type AttemptRow, type ImapState } from '@substrat-run/imap-server';
 import { WebSocketHost } from '../../tcp-bridge/src/host-websocket.js';
 import type { InboundInfo } from '../../tcp-bridge/src/inbound.js';
@@ -21,6 +21,8 @@ import { importVerifyKey, verifyClaim } from '../../tcp-bridge/src/wire.js';
 import { trialDeps } from './deps.js';
 import { SqlSessions, migrateSessions } from './sessions.js';
 import { SqlAttemptStore, migrateAttempts } from './sql-attempts.js';
+import { SqlDelivered, migrateDelivered } from './delivered.js';
+import { mountInternal } from './internal.js';
 import { readSettings, type Settings } from './settings.js';
 
 interface Env {
@@ -45,7 +47,16 @@ const refuse = (status: number, reason: string): Response => {
 };
 
 async function route(req: Request, env: Env): Promise<Response> {
-  const s = readSettings(env);
+  // Which install this is comes from the router's signed assertion, never from the request's own words.
+  let node;
+  try {
+    node = readRoutedNode(req.headers, { expectedSecret: env.ROUTER_SECRET as string | undefined, allowUnsigned: env.ALLOW_DEV_NODE === 'true' });
+  } catch (e) {
+    if (e instanceof RouterAssertionError) return refuse(403, 'router assertion');
+    throw e;
+  }
+  if (!node) return new Response('not found', { status: 404 });
+  const s = readSettings(await trialOf(env).settingsOf(node.scopeId));
   if (!s) return new Response('not found', { status: 404 });
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.pathname !== s.path || url.search !== '') return new Response('not found', { status: 404 });
@@ -57,6 +68,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     new Request('https://session/accept', {
       headers: {
         upgrade: 'websocket',
+        'x-scope': node.scopeId,
         'x-connection': v.claim.connection,
         'x-client': v.claim.client,
         'x-listener': v.claim.listener,
@@ -77,6 +89,11 @@ app.use(
   }),
 );
 
+mountInternal(app, {
+  platformSecret: (env) => env.PLATFORM_SECRET as string | undefined,
+  configure: (env, scope, entries) => trialOf(env).configure(scope, entries),
+});
+
 // Whatever the settings say, the one route is decided in `route`, so a change of setting needs no new route table.
 app.all('*', (c) => route(c.req.raw, c.env));
 
@@ -87,7 +104,11 @@ function trialOf(env: Env): DurableObjectStub<TrialState> {
 }
 
 /** What an IMAP handler is given, read afresh from the settings, so a changed setting is seen at the next event. */
-const depsOf = (env: Env) => trialDeps(() => readSettings(env), trialOf(env), { log: (e) => console.log(JSON.stringify(e)) });
+const depsOf = (env: Env, scopeOf: () => string | undefined) =>
+  trialDeps(async () => {
+    const scope = scopeOf();
+    return scope ? readSettings(await trialOf(env).settingsOf(scope)) : null;
+  }, trialOf(env), { log: (e) => console.log(JSON.stringify(e)) });
 
 /** One per bridged connection: the hibernatable WebSocket, the IMAP handler under `WebSocketHost`. */
 export class ImapSession extends DurableObject<Env> {
@@ -97,7 +118,7 @@ export class ImapSession extends DurableObject<Env> {
     super(ctx, env);
     this.host = new WebSocketHost<ImapState>({
       ctx,
-      factory: () => new ImapHandler(depsOf(env)),
+      factory: () => new ImapHandler(depsOf(env, () => ctx.storage.kv.get<string>('scope'))),
       topics: {
         // The session's claim is given back when the connection's topic is removed, as the handler asks of its app.
         add: async () => {},
@@ -109,6 +130,9 @@ export class ImapSession extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    // The install this connection belongs to, kept for the handler that is rebuilt after every sleep.
+    const scope = req.headers.get('x-scope');
+    if (scope) this.ctx.storage.kv.put('scope', scope);
     const m = /^\[?(.*?)\]?:(\d+)$/.exec(req.headers.get('x-client') ?? '');
     const info: InboundInfo = {
       id: req.headers.get('x-connection') ?? '',
@@ -141,13 +165,26 @@ export class ImapSession extends DurableObject<Env> {
 export class TrialState extends DurableObject<Env> {
   private readonly attemptStore: SqlAttemptStore;
   private readonly sessions: SqlSessions;
+  private readonly delivered: SqlDelivered;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrateAttempts(ctx.storage.sql);
     migrateSessions(ctx.storage.sql);
+    migrateDelivered(ctx.storage.sql);
     this.attemptStore = new SqlAttemptStore(ctx.storage.sql);
     this.sessions = new SqlSessions(ctx.storage.sql);
+    this.delivered = new SqlDelivered(ctx.storage.sql);
+  }
+
+  /** What the platform delivered for one install (the Env tab); an empty value takes a setting away. */
+  async configure(scope: string, entries: { key: string; value: string }[]): Promise<number> {
+    return this.delivered.apply(scope, entries);
+  }
+
+  /** The five settings of one install, as delivered. Read by the route and by each session's checks. */
+  async settingsOf(scope: string): Promise<Record<string, string>> {
+    return this.delivered.of(scope);
   }
 
   /** The login limits' counts, applied in one step. */

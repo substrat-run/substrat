@@ -32,11 +32,11 @@ function sameText(a: string, b: string): boolean {
   return d === 0;
 }
 
-export function trialDeps(settings: () => Settings | null, trial: TrialApi, o: { watchMs?: number; log?: (e: Record<string, unknown>) => void } = {}): ImapDeps {
+export function trialDeps(settings: () => Settings | null | Promise<Settings | null>, trial: TrialApi, o: { watchMs?: number; log?: (e: Record<string, unknown>) => void } = {}): ImapDeps {
   const limited = limitLogins(
     passwordAuthenticator({
       async find(user) {
-        const s = settings();
+        const s = await settings();
         return s && user === s.user ? { account: accountOf(s), stored: s.hash } : null;
       },
       async verify(password, stored) {
@@ -50,7 +50,7 @@ export function trialDeps(settings: () => Settings | null, trial: TrialApi, o: {
     auth: {
       // Off is no reason to look at a password, or to count one.
       async login(user, password, from) {
-        return settings() ? limited.login(user, password, from) : { ok: false, reason: 'unavailable' };
+        return (await settings()) ? limited.login(user, password, from) : { ok: false, reason: 'unavailable' };
       },
     },
     store: () => trialMailbox(),
@@ -62,7 +62,7 @@ export function trialDeps(settings: () => Settings | null, trial: TrialApi, o: {
     watch: {
       everyMs: o.watchMs ?? WATCH_MS,
       async allowed(account, connection) {
-        const s = settings();
+        const s = await settings();
         // The settings say which account is current; the place says this session is one of the open ones, and the check renews it.
         return s !== null && account === accountOf(s) && (await trial.touch(connection, Date.now(), CLAIM_MS));
       },
