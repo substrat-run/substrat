@@ -55,9 +55,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (e instanceof RouterAssertionError) return refuse(403, 'router assertion');
     throw e;
   }
-  if (!node) return new Response('not found', { status: 404 });
-  const s = readSettings(await trialOf(env).settingsOf(node.scopeId));
-  if (!s) return new Response('not found', { status: 404 });
+  // No install named, or none with all five settings: the same answer as the switch being off.
+  const s = node ? readSettings(await trialOf(env).settingsOf(node.scopeId)) : null;
+  if (!s || !node) return new Response('not found', { status: 404 });
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.pathname !== s.path || url.search !== '') return new Response('not found', { status: 404 });
   if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return refuse(426, 'no upgrade');
