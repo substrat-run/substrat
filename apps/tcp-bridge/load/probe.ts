@@ -85,7 +85,7 @@ export function timeWaitCount(): number {
   return retried(() => {
     let v6 = 0;
     try {
-      v6 = countTimeWaitProc(readFileSync('/proc/net/tcp6', 'utf8'));
+      v6 = countTimeWaitProc(readFileSync('/proc/net/tcp6', 'utf8'), '/proc/net/tcp6');
     } catch (e) {
       // A kernel without IPv6 has no such file: that is no sockets, not an unreadable count.
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;

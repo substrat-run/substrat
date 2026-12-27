@@ -63,6 +63,22 @@ describe('/health', () => {
   });
 });
 
+describe('/proc/net/tcp6', () => {
+  // The header and rows as a 6.8 kernel writes them: `remote_address` where /proc/net/tcp says `rem_address`, 32-digit addresses.
+  const tcp6 = [
+    '  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
+    '   0: 00000000000000000000000001000000:1F90 00000000000000000000000001000000:C350 06 00000000:00000000 03:0000012A 00000000     0        0 0 3 0000000000000000',
+    '   1: 00000000000000000000000001000000:1F90 00000000000000000000000001000000:C351 01 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0',
+  ].join('\n');
+
+  it('is counted, and a refusal names the file it came from', () => {
+    expect(countTimeWaitProc(tcp6, '/proc/net/tcp6')).toBe(1);
+    expect(() => countTimeWaitProc('', '/proc/net/tcp6')).toThrow('unreadable /proc/net/tcp6: no header');
+    expect(() => countTimeWaitProc(tcp6.replace('remote_address', 'peer_address'), '/proc/net/tcp6')).toThrow(GuardError);
+    expect(() => countTimeWaitProc('')).toThrow('unreadable /proc/net/tcp: no header');
+  });
+});
+
 describe('an empty read of /proc/net/tcp', () => {
   const good = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 0100007F:C350 06 00000000:00000000 00:00000000 00000000     0        0 1 1 0000000000000000 100 0 0 10 0';
 
