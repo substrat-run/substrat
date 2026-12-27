@@ -467,7 +467,7 @@ import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePr
 import { ControlPlaneError, NO_SCOPE_BINDINGS_REASON } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
-import { PLAN_CHANGED, planStillHolds, retirePlanOf } from './retire-plan.js';
+import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
@@ -2786,20 +2786,22 @@ const reapScopeBody = z
   })
   .strict();
 
-/** #4696: the digest `GET …/retire-plan` answers, sent back as what the person confirmed. */
-const retirePlanDigest = z.string().regex(/^[0-9a-f]{64}$/);
-
 /**
  * One scope's reap (not a tenant's): the reap's body, and the confirmed plan (#4696). `plan` is checked
  * before anything and again after every copy is whole, before a name is released or a byte wiped.
  * `releaseNames` lets the reap release the plan's names itself, after that second check, so a name is
  * never released before the copy is whole; it needs `plan` and a copy.
  */
+/** A retirement refused because its plan moved: the sentence, what moved in words, and the plan as it is now. */
+function planChanged(c: Context, judged: { changes: string[]; current: RetirePlan }): Response {
+  return refuse(c, 'conflict', `${PLAN_CHANGED}: ${judged.changes.join('; ')}`, { reason: 'plan_changed', changes: judged.changes, plan: judged.current });
+}
+
 const scopeReapBody = z
   .object({
     backup: z.boolean().optional(),
     copyAs: z.literal('job').optional(),
-    plan: retirePlanDigest.optional(),
+    plan: retirePlanBody.optional(),
     releaseNames: z.literal(true).optional(),
   })
   .strict();
@@ -11954,7 +11956,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // #4696: `plan`, the digest of the retirement plan the person confirmed (`GET …/retire-plan`). Sent, the
       // family, its states and its names must still be that plan before the copy and again before the archive,
       // and the answer carries the plan as this archive leaves it, for the reap that follows.
-      let confirmedPlan: string | undefined;
+      let confirmedPlan: RetirePlan | undefined;
       if (action === 'archive') {
         const text = (await c.req.text()).trim();
         if (text !== '') {
@@ -11967,17 +11969,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
           const planned = z.object({ plan: z.unknown() }).safeParse(parsed);
           if (planned.success && planned.data.plan !== undefined) {
-            const plan = retirePlanDigest.safeParse(planned.data.plan);
-            if (!plan.success) return refuseStatus(c, 400, 'the archive body names a plan that is not one: nothing was archived');
+            const plan = retirePlanBody.safeParse(planned.data.plan);
+            if (!plan.success || !(await planIsWhole(plan.data))) return refuseStatus(c, 400, 'the archive body names a plan that is not one: nothing was archived');
             confirmedPlan = plan.data;
           }
         }
       }
       const planMoved = async (): Promise<Response | null> => {
         if (confirmedPlan === undefined) return null;
-        const holds = await planStillHolds(c.var.admin, c.get('actor'), tenantId, scopeId, confirmedPlan);
-        if (holds === null) return refuse(c, 'not_found', 'app not found');
-        return holds ? null : refuse(c, 'conflict', PLAN_CHANGED, { reason: 'plan_changed' });
+        const judged = await judgePlan(c.var.admin, c.get('actor'), tenantId, scopeId, confirmedPlan);
+        if (judged.kind === 'unknown') return refuse(c, 'not_found', 'app not found');
+        return judged.kind === 'holds' ? null : planChanged(c, judged);
       };
       const movedBeforeCopy = await planMoved();
       if (movedBeforeCopy) return movedBeforeCopy;
@@ -12054,7 +12056,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
-      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: (await retirePlanOf(c.var.admin, c.get('actor'), after)).plan });
+      if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), after) });
       return c.json(after);
     });
   }
@@ -14386,11 +14388,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     // #4696: the plan the person confirmed, before anything is asked of a workspace, copied, released or wiped.
+    if (confirmedPlan !== undefined && !(await planIsWhole(confirmedPlan))) {
+      return refuseStatus(c, 400, 'the reap body names a plan that is not one: its digest is not its contents — nothing was done');
+    }
+    // A plan that only shrank holds: members reaped and names released since leave less to remove, never
+    // more, and they are what a reap that released the names and then failed leaves, so the same request
+    // run again finishes it rather than being refused for the server's own release.
     const planMoved = async (): Promise<Response | null> => {
       if (confirmedPlan === undefined) return null;
-      const holds = await planStillHolds(c.var.admin, actor, tenantId, scopeId, confirmedPlan);
-      if (holds === null) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-      return holds ? null : refuse(c, 'conflict', PLAN_CHANGED, { reason: 'plan_changed' });
+      const judged = await judgePlan(c.var.admin, actor, tenantId, scopeId, confirmedPlan, { admitShrunk: true });
+      if (judged.kind === 'unknown') return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+      return judged.kind === 'holds' ? null : planChanged(c, judged);
     };
     const movedBefore = await planMoved();
     if (movedBefore) return movedBefore;

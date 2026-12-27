@@ -670,7 +670,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // #4696: the plan a retirement is confirmed against. Sent back as `plan` to the archive and the reap,
   // which refuse when the family, a state or a name moved since; an archive given one answers the plan it left.
   retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
-  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: string }): Promise<Scope & { plan?: string }> =>
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
     this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
   unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
@@ -685,7 +685,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     t: TenantId,
     s: ScopeId,
     // #4696: `plan` holds the reap to what was confirmed; `releaseNames` lets it release the plan's names after its copy.
-    opts: { backup?: boolean; plan?: string; releaseNames?: true } = { backup: true },
+    opts: { backup?: boolean; plan?: RetirePlan; releaseNames?: true } = { backup: true },
   ): Promise<Scope & { backup: ScopeBackup | null }> =>
     this.post(`/tenants/${t}/scopes/${s}/reap`, opts);
   // Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the

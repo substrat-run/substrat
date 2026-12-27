@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
 import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
@@ -94,7 +94,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
-  const [reapPlan, setReapPlan] = useState<{ plan: string; names: number } | null>(null);
+  const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
@@ -297,7 +297,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                   setReapPlan(null);
                   setConfirmReap(true);
                   api.retirePlan(scope.tenantId, scope.id).then(
-                    (p) => setReapPlan({ plan: p.plan, names: p.hostnames.length }),
+                    (p) => setReapPlan({ plan: p, names: p.hostnames.length }),
                     (e: unknown) => onToast('Could not read what the reap would change', e instanceof Error ? e.message : String(e), 'danger'),
                   );
                 }}

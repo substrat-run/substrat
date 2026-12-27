@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeBackup, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
+import { type RetirePlan, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createR2BackupStore, type ScopeBackupStore } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
 /**
@@ -33,7 +33,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
   const statusOf = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.status;
 
   /** One live scope with one name, a backup store whose commit runs `onCommit`, and a vertical recording its wipe. */
-  async function world(opts: { status?: 'active' | 'archived'; onCommit?: (s: ScopeId) => Promise<void>; failCopy?: boolean } = {}) {
+  async function world(opts: { status?: 'active' | 'archived'; onCommit?: (s: ScopeId) => Promise<void>; failCopy?: boolean; failWipes?: number } = {}) {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: `rp-${t.toLowerCase()}`, name: 'retire plan' });
     const s = scopeId.parse(ulid());
@@ -43,6 +43,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
     if (opts.status === 'archived') await host.admin.archiveScope(staff, t, s);
     const order: string[] = [];
+    let wipesLeftToFail = opts.failWipes ?? 0;
     const { bucket } = fakeBucket(100, opts.failCopy ? { failOn: () => true } : {});
     const r2 = createR2BackupStore(bucket);
     const store: ScopeBackupStore = {
@@ -65,11 +66,15 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
       exportScope: async () => [table],
       deleteScope: async () => {
         order.push(`wipe:${(await bound(t, s)).length} name(s) bound`);
+        if (wipesLeftToFail > 0) {
+          wipesLeftToFail -= 1;
+          throw new Error('the storage did not answer');
+        }
       },
     } as unknown as VerticalClient;
     const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': vertical }, scopeBackups: store });
     const post = (path: string, body: unknown) => api.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
-    const plan = async () => ((await (await api.request(`/tenants/${t}/scopes/${s}/retire-plan`, { headers: auth })).json()) as { plan: string; hostnames: unknown[] });
+    const plan = async () => (await (await api.request(`/tenants/${t}/scopes/${s}/retire-plan`, { headers: auth })).json()) as RetirePlan;
     return { t, s, hostname, order, post, plan };
   }
 
@@ -77,7 +82,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     const w = await world({ status: 'archived' });
     const confirmed = await w.plan();
     expect(confirmed.hostnames).toEqual([{ scopeId: w.s, hostname: w.hostname }]);
-    const res = await w.post('reap', { plan: confirmed.plan, releaseNames: true });
+    const res = await w.post('reap', { plan: confirmed, releaseNames: true });
     expect(res.status, await res.clone().text()).toBe(200);
     expect(w.order).toEqual(['copy:1 name(s) bound', 'wipe:0 name(s) bound']);
     expect(await statusOf(w.t, w.s)).toBe('reaped');
@@ -87,9 +92,10 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     const w = await world({ status: 'archived' });
     const confirmed = await w.plan();
     await host.admin.bindHostname(staff, { hostname: `late-${w.s.toLowerCase()}.example.com`, tenantId: w.t, scopeId: w.s, surface: 'app', region: null, canonical: false });
-    const res = await w.post('reap', { plan: confirmed.plan, releaseNames: true });
+    const res = await w.post('reap', { plan: confirmed, releaseNames: true });
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ reason: 'plan_changed' });
+    const late = `late-${w.s.toLowerCase()}.example.com was bound to ${w.s}`;
+    expect(await res.json()).toMatchObject({ reason: 'plan_changed', changes: [late], detail: expect.stringContaining(late) });
     expect(w.order).toEqual([]);
     expect(await bound(w.t, w.s)).toHaveLength(2);
     expect(await statusOf(w.t, w.s)).toBe('archived');
@@ -105,7 +111,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
       },
     });
     const confirmed = await w.plan();
-    const res = await w.post('reap', { plan: confirmed.plan, releaseNames: true });
+    const res = await w.post('reap', { plan: confirmed, releaseNames: true });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ reason: 'plan_changed' });
     expect(w.order).toEqual(['copy:1 name(s) bound']);
@@ -115,7 +121,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
 
   it('a copy that fails leaves every name bound', async () => {
     const w = await world({ status: 'archived', failCopy: true });
-    const res = await w.post('reap', { plan: (await w.plan()).plan, releaseNames: true });
+    const res = await w.post('reap', { plan: await w.plan(), releaseNames: true });
     expect(res.status).toBeGreaterThanOrEqual(500);
     expect(await bound(w.t, w.s)).toEqual([w.hostname]);
     expect(await statusOf(w.t, w.s)).toBe('archived');
@@ -126,7 +132,7 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     ['with backup:false', { releaseNames: true, backup: false }],
   ])('releaseNames %s is refused, with nothing done', async (_, body) => {
     const w = await world({ status: 'archived' });
-    const res = await w.post('reap', { ...body, ...('backup' in body ? { plan: (await w.plan()).plan } : {}) });
+    const res = await w.post('reap', { ...body, ...('backup' in body ? { plan: await w.plan() } : {}) });
     expect(res.status).toBe(400);
     expect(await bound(w.t, w.s)).toEqual([w.hostname]);
     expect(await statusOf(w.t, w.s)).toBe('archived');
@@ -136,18 +142,42 @@ describe('a retirement is held to its confirmed plan (#4696)', () => {
     const w = await world();
     const stale = await w.plan();
     await host.admin.suspendScope(staff, w.t, w.s);
-    const refused = await w.post('archive', { backup: true, plan: stale.plan });
+    const refused = await w.post('archive', { backup: true, plan: stale });
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toMatchObject({ reason: 'plan_changed' });
+    expect(await refused.json()).toMatchObject({ reason: 'plan_changed', changes: [`${w.s} is suspended, was active`] });
     expect(w.order).toEqual([]);
     expect(await statusOf(w.t, w.s)).toBe('suspended');
 
-    const archived = await w.post('archive', { backup: true, plan: (await w.plan()).plan });
+    const archived = await w.post('archive', { backup: true, plan: await w.plan() });
     expect(archived.status, await archived.clone().text()).toBe(200);
-    const { status, plan } = (await archived.json()) as { status: string; plan: string };
+    const { status, plan } = (await archived.json()) as { status: string; plan: RetirePlan };
     expect(status).toBe('archived');
     const reaped = await w.post('reap', { plan, releaseNames: true });
     expect(reaped.status, await reaped.clone().text()).toBe(200);
     expect(await bound(w.t, w.s)).toEqual([]);
+  });
+
+  it('names released and then a failed wipe leave the app archived, unnamed and copied; the same request run again finishes it', async () => {
+    const w = await world({ status: 'archived', failWipes: 1 });
+    const confirmed = await w.plan();
+    const failed = await w.post('reap', { plan: confirmed, releaseNames: true });
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(await bound(w.t, w.s)).toEqual([]);
+    expect(await statusOf(w.t, w.s)).toBe('archived');
+    // The plan now differs from the confirmed one only by the names this reap released: that is not a change to refuse.
+    expect((await w.plan()).plan).not.toBe(confirmed.plan);
+    const again = await w.post('reap', { plan: confirmed, releaseNames: true });
+    expect(again.status, await again.clone().text()).toBe(200);
+    expect(await statusOf(w.t, w.s)).toBe('reaped');
+    expect(w.order).toEqual(['copy:1 name(s) bound', 'wipe:0 name(s) bound', 'copy:0 name(s) bound', 'wipe:0 name(s) bound']);
+  });
+
+  it('a plan whose digest is not its contents is refused, with nothing done', async () => {
+    const w = await world({ status: 'archived' });
+    const shown = await w.plan();
+    const res = await w.post('reap', { plan: { ...shown, hostnames: [] }, releaseNames: true });
+    expect(res.status).toBe(400);
+    expect(w.order).toEqual([]);
+    expect(await bound(w.t, w.s)).toEqual([w.hostname]);
   });
 });

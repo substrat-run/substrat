@@ -384,15 +384,23 @@ Three decisions worth not re-litigating:
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
   scope's family (its unreaped children and itself), each member's status, archive time and archived-from
-  status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. Sent back as
-  `plan`, the archive checks it before its copy and again before the transition, and answers the plan it
-  left; the reap checks it before anything and again once every copy is whole. A different digest refuses
-  `409 plan_changed` with nothing done: the person reads the plan again and confirms it. With `plan` and
-  `releaseNames: true` the reap releases the plan's names itself, after that second check, so a copy that
-  fails leaves every name bound (`backup: false` with it is refused). The console's Reap and its retire,
-  single and bulk, send both; without them both routes are as before. Not covered: a change after the
-  second check (no lock spans the directory, the storage and the routing), and a status left and returned
-  to without an archive, which the record does not count. A fork's delete takes no copy, as before.
+  status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. The whole
+  answer is sent back as `plan` (a plan whose digest is not its contents is refused `400`). The archive
+  checks it before its copy and again before the transition, and answers the plan it left; the reap checks
+  it before anything and again once every copy is whole. A moved plan refuses `409 plan_changed` with
+  nothing done, naming in words what joined, went or changed state and which names were bound or released
+  (`changes`), and carrying the current plan. The reap admits a plan that only shrank — members reaped and
+  names released since, nothing added and nothing left in another state — because it then removes less
+  than was confirmed. With `plan` and `releaseNames: true` the reap releases the plan's names itself, after
+  that second check, so a copy that fails leaves every name bound (`backup: false` with it is refused). A
+  wipe that fails after the names went leaves the scope archived, its names released and its copy kept,
+  with members reaped before the failure gone from the family; the same request run again takes the copy
+  again and finishes it. The console sends the plan from every retirement it offers (Reap, and the single
+  and bulk retire); a fork's delete has no plan on the plane, so the console reads the plan again just
+  before it and refuses a moved one. A request without `plan` is as before; making it required is a
+  separate decision. Not covered: a change after the second check (no lock spans the directory, the storage
+  and the routing), a fork's change between the console's read and its delete, and a status left and
+  returned to without an archive, which the record does not count. A fork's delete takes no copy, as before.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
