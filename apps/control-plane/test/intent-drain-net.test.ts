@@ -57,6 +57,35 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     expect((lines(log)[0]!.gone as number) >= 1).toBe(true);
   });
 
+  // The race `on` waits on: the pass decides a clear from its read of the index and the directory, and a note
+  // written after that read (the scope made active again and drained, leaving an intent) must not go with it.
+  it('a clear decided from a read keeps a note written after it', async () => {
+    const ref = { tenantId: ulid(), scopeId: ulid(), script: 'serve-gone|v1' };
+    await index().noteScope(ref, Date.now() - 60_000, Date.now() - 3 * 60 * 60_000);
+    const newer = Date.now() - 2 * 60 * 60_000;
+    // The index the pass reads from: right after its overdue read, the scope's drain notes again, newer.
+    const real = indexes;
+    const racing = {
+      idFromName: (name: string) => real.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = real.get(id) as unknown as TenantDueIndexDo;
+        return new Proxy(stub, {
+          get(target, key) {
+            if (key !== 'overdueScopes') return (target as unknown as Record<string | symbol, unknown>)[key];
+            return async (query: Parameters<TenantDueIndexDo['overdueScopes']>[0]) => {
+              const page = await target.overdueScopes(query);
+              if (page.scopes.some((r) => r.scopeId === ref.scopeId)) await target.noteScope(ref, Date.now(), newer);
+              return page;
+            };
+          },
+        });
+      },
+    };
+    await worker.scheduled({} as ScheduledController, { ...compare, TENANT_DUE_INDEX: racing } as never);
+    const row = (await index().overdueScopes({ now: Date.now(), overdueAfterMs: 0, limit: 200 })).scopes.find((r) => r.scopeId === ref.scopeId);
+    expect(row?.oldestAt).toBe(newer);
+  });
+
   // The cost bounds: a pass clears at most `INTENT_DRAIN_NET_CLEARS` rows, and with the setting off reads no
   // more than that. Rows older than any other case's sort first, so the cap falls on this case's own rows.
   it('clears at most its cap of rows a pass, compared or off, and holds the rest for the next', async () => {

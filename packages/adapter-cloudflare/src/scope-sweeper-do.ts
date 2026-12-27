@@ -205,6 +205,13 @@ export type ScopePurgeAnswer =
       progressed?: boolean;
       /** K-69, K-74: the scope's executor drain ran through, so the deliveries it asked about are its host's. */
       drained?: true;
+      /**
+       * K-69, K-74: this run took the work its caller asked of it beyond the schedules (`ScopeAlarmWork`):
+       * the executor retries and first attempts, and the freshness checks. A sweeper older than the
+       * argument says neither, and the scope then leaves that work to the pass.
+       */
+      retriesTaken?: true;
+      freshnessTaken?: true;
     }
   | { held: string };
 
@@ -362,13 +369,14 @@ export interface ScopeSweeperDo {
    * #3540: run ONE scope's purge schedules now, for the scope's own alarm, which found one due by
    * event. Only a scope on the roster, under the same lifecycle gate a pass asks first.
    */
-  runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+  runScopePurges(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
   /**
    * #3540: run ONE scope's work due by event now, for its own alarm: its purge schedules, as
    * `runScopePurges`, and its `due: 'event'` schedules whose date has come. A scope asks this only
-   * once a pass of this sweeper said it can (`ScheduleTick.alarmRunsDue`).
+   * once a pass of this sweeper said it can (`ScheduleTick.alarmRunsDue`). `work` (K-69, K-74): a scope
+   * facet's alarm asking for its executor retries and freshness checks too, which the answer says it took.
    */
-  runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer>;
+  runScopeDue(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
   /**
    * K-69 (#3540): whether this sweeper's pass leaves a scope's due work to the scope's own alarm, as
    * every pass of this version does (`alarmRunsPurges`, `alarmRunsDue`, and `alarmRunsCadence` where
@@ -512,8 +520,8 @@ export function defineScopeSweeperDO<Env>(
      * Not joined to the pass's overlap guard: the pass leaves a purge due by event to this call
      * (`alarmRunsPurges`), so the two never run one purge, and the scope re-checks every cutoff.
      */
-    async runScopePurges(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
-      return this.#runScopeAlarm(tenantId, scopeId, false);
+    async runScopePurges(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
+      return this.#runScopeAlarm(tenantId, scopeId, false, work);
     }
 
     /**
@@ -521,15 +529,15 @@ export function defineScopeSweeperDO<Env>(
      * that alarm (`dueAlarm`), so each runs only when the date its work wrote has come. Same roster,
      * same lifecycle gate, same door.
      */
-    async runScopeDue(tenantId: TenantId, scopeId: ScopeId): Promise<ScopePurgeAnswer> {
-      return this.#runScopeAlarm(tenantId, scopeId, true);
+    async runScopeDue(tenantId: TenantId, scopeId: ScopeId, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
+      return this.#runScopeAlarm(tenantId, scopeId, true, work);
     }
 
     leavesDueWorkToScopes(): boolean {
       return true;
     }
 
-    async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
+    async #runScopeAlarm(tenantId: TenantId, scopeId: ScopeId, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
       const t = parseId<TenantId>(tenantId, 'tenantId');
       const s = parseId<ScopeId>(scopeId, 'scopeId');
       if ((await this.ctx.storage.get<string>(`${ROSTER_PREFIX}${s}`)) !== t) {
@@ -538,6 +546,9 @@ export function defineScopeSweeperDO<Env>(
       return runScopeDueWork(config.host(this.env), t, s, schedules, {
         versionId: config.versionId?.(this.env) ?? null,
         cadence: cadenceDueByAlarm(this.env),
+        // K-69, K-74: a scope facet's alarm, which has no host of its own, asks for its retries and checks here.
+        ...(work?.retries === true ? { retries: true } : {}),
+        ...(work?.freshness === true ? { freshness: true } : {}),
         kickPlatformDrain: () => this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, t, s)).catch(() => {})),
       });
     }
@@ -769,7 +780,14 @@ export function defineScopeSweeperDO<Env>(
             }
           }
           if (touched) report.schedules.scopes += 1;
-          if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
+          // A pass whose only schedule entries are runs that went ok and did nothing (`idle`): the scope holds
+          // them back (`holdIdleRuns`), so they say nothing of the scope's liveness for up to the hold, and the
+          // pulse says it, as for a scope with nothing due. A failed run, a run that did something and a skip
+          // with a reason are filed at once and need no pulse.
+          const schedules = passRuns.filter((x) => x.kind === 'schedule');
+          const onlyIdle = schedules.length > 0 && schedules.every((x) => x.outcome === 'ok' && x.idle === true);
+          if (pulseOp === null && onlyIdle) pulseOp = schedules[0]!.operation ?? null;
+          if (pulseOp !== null && (schedules.length === 0 || onlyIdle) && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
             if (config.scriptPulse?.(this.env) === true && host.carriesSweepPulses === true) idleScopes.push({ scopeId, tenantId, operation: pulseOp });
             else passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
           }
@@ -859,6 +877,7 @@ export function defineScopeSweeperDO<Env>(
                 // The payload caps its batch; a pathological schedule count truncates
                 // rather than refusing the whole report.
                 entries: passRuns.slice(0, 64),
+                idlePulse: true,
               });
             } catch {
               // Telemetry never sinks a pass — a failed report is the next pass's to retry.
@@ -1036,6 +1055,15 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
  * The runs are handed to the scope's intent journal, and a run that enqueued platform requests asks
  * for the platform drain (`kickPlatformDrain`), as a pass does.
  */
+/**
+ * K-69, K-74: what a scope facet's alarm asks the sweeper to take besides the schedules, since the facet
+ * has no host of its own to run it with: its executor retries and first attempts, and its freshness checks.
+ */
+export interface ScopeAlarmWork {
+  readonly retries?: boolean;
+  readonly freshness?: boolean;
+}
+
 export async function runScopeDueWork(
   host: ScopeSweepHost,
   t: TenantId,
@@ -1049,7 +1077,13 @@ export async function runScopeDueWork(
   options: { versionId: string | null; kickPlatformDrain: () => void; cadence?: boolean; retries?: boolean; freshness?: boolean },
 ): Promise<ScopePurgeAnswer> {
   if (host.lifecycleHeld && (await host.lifecycleHeld(s))) return { held: 'the scope\'s lifecycle holds its work' };
-  const answer: { ran: number; failed: number; skipped: number; drained?: true } = { ran: 0, failed: 0, skipped: 0 };
+  const answer: { ran: number; failed: number; skipped: number; drained?: true; retriesTaken?: true; freshnessTaken?: true } = {
+    ran: 0,
+    failed: 0,
+    skipped: 0,
+    ...(options.retries ? { retriesTaken: true as const } : {}),
+    ...(options.freshness ? { freshnessTaken: true as const } : {}),
+  };
   let heldBy: string | null = null;
   let purgeRequests = 0;
   let needsPlatformDrain = false;
@@ -1128,7 +1162,7 @@ export async function runScopeDueWork(
   }
   if (passRuns.length > 0 && host.enqueueSweepRuns) {
     try {
-      await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64) });
+      await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64), idlePulse: true });
     } catch {
       // Telemetry never sinks a run.
     }

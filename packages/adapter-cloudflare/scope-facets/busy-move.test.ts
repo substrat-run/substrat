@@ -25,6 +25,7 @@ import {
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 import { bound, crashPoints, evictedAfter } from './move-sides.js';
+import { unwrapReply } from '../src/do-reply.js';
 
 const e = env as unknown as FixtureEnv;
 const owner = principalId.parse(ulid());
@@ -208,26 +209,31 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     let seals = 0;
     let paged = false;
     const held: Promise<string>[] = [];
+    // Every touch the scope accepted, `a` and `b` from `existingScope` first. What the scope serves is judged
+    // against these, not against the touches the test meant to make: which of them run depends on where an
+    // attempt starts over, and on a slow runner one can start over before its seal and never write `late`.
+    const accepted = ['a', 'b'];
+    const write = (noteId: string) => touch(t, s, noteId).then((out) => (accepted.push(noteId), out));
     const busy: FacetMoveSide = {
       ...bound(from),
       // Writes while the held attempt's pages are read, before its hold: the drain needs more than one batch.
       async exportDumpPage(cursor, opts) {
         if (attempts >= 2 && cursor !== null && !paged) {
           paged = true;
-          for (const noteId of ['a', 'a', 'c', 'd']) await touch(t, s, noteId);
+          for (const noteId of ['a', 'a', 'c', 'd']) await write(noteId);
         }
         return from.exportDumpPage(cursor, opts);
       },
       async holdCalls(id, ms) {
         const out = await from.holdCalls!(id, ms);
         if (out.held) holdId = id;
-        held.push(touch(t, s, 'a').then(() => 'applied'));
+        held.push(write('a').then(() => 'applied'));
         return out;
       },
       async wipeCarried(scope, stamp, away, opts) {
         if (seals++ === 0) {
           await endHold();
-          await touch(t, s, 'late');
+          await write('late');
         }
         return from.wipeCarried(scope, stamp, away, opts);
       },
@@ -251,9 +257,9 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(run.state.reached).toBe(true);
     await endHold();
 
-    // a 3 (and once more while held, if the hold began), b 1, late 1, c 1, d 1.
+    // Every accepted touch is served once: one note per id, one count per touch.
     expect(await Promise.all(held)).toEqual(held.map(() => 'applied'));
-    const written = [5, 7 + held.length];
+    const written = [new Set(accepted).size, accepted.length];
     expect(await notes(routed, t, s)).toEqual(written);
 
     const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, ...(copy ? { copy } : {}) };
@@ -305,5 +311,52 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(await notes(facetOnly, t, s)).toEqual([written, written]);
     expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object' });
     expect(await notes(routed, t, s)).toEqual([written, written]);
+  });
+  it('runs an erasure that becomes owed under the hold, and the move starts again and carries the scope erased', async () => {
+    const { t, s } = await existingScope();
+    // Person-a's oldest event, with a payload an erasure clears.
+    await runInDurableObject(objectForm(s), (_i, state) =>
+      state.storage.sql.exec(`UPDATE _substrat_outbox SET subject_id = 'person-a', pii_class = 'personal' WHERE id = (SELECT MIN(id) FROM _substrat_outbox)`),
+    );
+    const from = side(e.OBJECT_SCOPE, s);
+    let holds = 0;
+    let firstPages = 0;
+    const busy: FacetMoveSide = {
+      ...bound(from),
+      async exportDumpPage(cursor, opts) {
+        if (cursor === null) firstPages++;
+        return from.exportDumpPage(cursor, opts);
+      },
+      async holdCalls(id, ms) {
+        const out = await from.holdCalls!(id, ms);
+        if (holds++ === 0) {
+          expect(out.held).toBe(true);
+          // What a load landing mid-move leaves (`oweErasures`), then the source's alarm, with its calls held.
+          await runInDurableObject(objectForm(s), async (instance) => {
+            (instance as unknown as { oweErasures(subjects: string[], stage: undefined): void }).oweErasures(['person-a'], undefined);
+            await (instance as unknown as { alarm(): Promise<void> }).alarm();
+          });
+          // The alarm ran the erasure itself, with the hold still standing: it is the erasure's only retry.
+          const left = await runInDurableObject(objectForm(s), (_i, state) => [
+            ...state.storage.sql.exec(`SELECT payload FROM _substrat_outbox WHERE subject_id = 'person-a'`),
+          ].map((r) => r.payload));
+          expect(left).toEqual([null]);
+        }
+        return out;
+      },
+    };
+    const sealed = await copyAndSeal({
+      scopeId: s, tenantId: t, from: busy, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: FACET_MOVE_CALL_HOLD_MAX_MS,
+    });
+    // It moved the revision and ended the capture, so the copy started again.
+    expect(firstPages).toBeGreaterThan(1);
+    expect(sealed.attempt).toBeGreaterThan(1);
+    expect(await setClass(s)).toEqual({ class: 'supervised' });
+    // What the facet serves holds person-a's event with its payload cleared, and every note.
+    const page = unwrapReply(await side(e.SCOPE, s).exportDumpPage(null, { maxBytes: 50_000_000 }));
+    const outbox = page.tables.find((x) => x.name === '_substrat_outbox')!;
+    const [subject, payload] = [outbox.columns.indexOf('subject_id'), outbox.columns.indexOf('payload')];
+    expect(outbox.rows.filter((r) => r[subject] === 'person-a').map((r) => r[payload])).toEqual([null]);
+    expect(await notes(facetOnly, t, s)).toEqual([2, 2]);
   });
 });

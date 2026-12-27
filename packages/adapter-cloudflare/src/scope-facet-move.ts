@@ -369,13 +369,13 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
   );
 }
 
-/** The stop after the last failed try that copied: what happened and what a person can do. */
 /** What a person reads of a move stopped by a window its hold did not cover twice (`FacetMoveWindowOverrun`). */
 export const facetMoveOverrunDetail = (lastError: string): string =>
   `${lastError}. No copy is left in the facet, and the scope is served by its own object, whole. Its last steps take ` +
   'longer than its calls may be held, so a write always lands before the seal: ask again in a quiet hour, which starts ' +
   'the count afresh, or withdraw the move';
 
+/** The stop after the last failed try that copied: what happened and what a person can do. */
 export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
   (stalledTwice
     ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
@@ -977,6 +977,12 @@ class SourceSealed extends Error {}
 class CopyBehind extends Error {}
 /** A try that cannot follow the source round by round: the next attempt takes it frozen, once (`frozen`). */
 class FallBackFrozen extends Error {}
+/**
+ * The source no longer holds the capture a try follows: an erasure ran on it (one a load left owing is never deferred
+ * by the held calls, and ends every capture), the capture idled out, or a load replaced the store. The next attempt
+ * copies again.
+ */
+class CaptureEnded extends Error {}
 
 /**
  * A capture a move asks of a sealed source (`refuseSealed`; a carry or a move tombstoned it): it
@@ -988,6 +994,9 @@ export const SEALED_SOURCE_CAPTURE_REFUSAL = 'this scope was sealed (carried or 
 const isSealedRefusal = (err: unknown): boolean => err instanceof Error && err.message.includes(SEALED_SOURCE_CAPTURE_REFUSAL);
 /** The source ended a capture whose log outgrew what a move following it may hold (`CAPTURE_REFUSALS.followBound`). */
 const isFollowBound = (err: unknown): boolean => err instanceof Error && err.message.includes(CAPTURE_REFUSALS.followBound);
+/** The source no longer holds the capture (`CAPTURE_REFUSALS.gone`). */
+const isCaptureGone = (err: unknown): boolean =>
+  errorCodeOf(err) === 'precondition_failed' && err instanceof Error && err.message.includes(CAPTURE_REFUSALS.gone);
 
 /** The `type` of a left-out object neither side could name: the refusal gives both kinds' reasons. */
 export const UNKNOWN_DROPPED_OBJECT = 'index or trigger';
@@ -1385,6 +1394,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         let kept = false;
         let behind = '';
         let fellBack = '';
+        let ended = '';
         resumeTaken = true;
         const progressNow = (): FacetMoveCopyProgress => ({
           copyId, stageId, seq, pages, cursor, loadStamp, target,
@@ -1414,6 +1424,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             changes = unwrapReply(await from.exportDumpChanges(copyId, batches, followOpts));
           } catch (err) {
             if (isFollowBound(err)) throw new FallBackFrozen('the source\'s capture logged more rows than a move follows');
+            if (isCaptureGone(err)) throw new CaptureEnded('the source ended the capture this try followed');
             throw err;
           }
           if (changes.followed !== true) throw new FallBackFrozen('the source does not follow a capture (it was deployed before rounds)');
@@ -1704,6 +1715,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           if (isSealedRefusal(err)) sourceSealed = true;
           else if (err instanceof CopyBehind) behind = err.message;
           else if (err instanceof FallBackFrozen) fellBack = err.message;
+          else if (err instanceof CaptureEnded) ended = err.message;
           // A continued copy whose capture idled out, whose stage is gone, or whose source changed its
           // schema while it was paused cannot go on: it copies again from the start.
           else if (resumed && !paused && errorCodeOf(err) === 'precondition_failed') behind = err instanceof Error ? err.message : String(err);
@@ -1729,6 +1741,10 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         }
         if (behind) {
           copyAgain(`the paused copy could not be continued (${behind})`);
+          continue;
+        }
+        if (ended) {
+          copyAgain(`${ended} (an erasure ran, it idled out, or a load replaced the store); the copy starts again`);
           continue;
         }
         if (fellBack) {

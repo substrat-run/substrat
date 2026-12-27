@@ -92,7 +92,7 @@ it('shows only public deployment fields to staff and keeps credentials out of re
   const input = { ...region('sealed'), credentials };
   const master = { version: 1, key: random() };
   const bindings = { [masterBinding]: JSON.stringify(master), PLATFORM_DRAIN_KICK: undefined };
-  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined });
+  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null });
   const register = () => app.request('/', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
@@ -165,4 +165,36 @@ it('shows only public deployment fields to staff and keeps credentials out of re
   } finally {
     logs.forEach(log => log.mockRestore());
   }
+});
+
+it('does not place an app whose release uses what regions do not support yet, and says which', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const { admin } = host;
+  const team = tenantId.parse(ulid());
+  await admin.createTenant(actor, { id: team, slug: 'region-held', name: 'Held' });
+  const install = async (vertical: string, manifestJson: string | null) => {
+    const versionId = ulid();
+    const ref = `${vertical}-serving`;
+    const scope = scopeId.parse(ulid());
+    await admin.registerVertical(actor, { slug: vertical, name: vertical, source: 'cli' });
+    await admin.publishVersion(actor, {
+      id: versionId, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref, manifestJson,
+    } as never);
+    await admin.setVerticalServing(actor, vertical, { versionId, ref, doClasses: [], migrationTag: 'v1' });
+    await host.provisionScope(actor, { tenantId: team, scopeId: scope, vertical });
+    await admin.activateScope(actor, team, scope);
+    const hostname = `${vertical}-${scope.toLowerCase()}.region.example.test`;
+    await admin.bindHostname(actor, { hostname, tenantId: team, scopeId: scope, surface: 'app', region: null, canonical: true });
+    await admin.setHostnameStatus(actor, hostname, 'active');
+    return { regionId: 'west', tenantId: team, scopeId: scope, vertical };
+  };
+  const scheduled = await install('region-scheduled', JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }));
+  const refused = await request('/placements', scheduled);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('Not supported in regions yet: it declares schedules') });
+  expect(await env.AUTH_DB.prepare('SELECT 1 FROM fleet_app_placements WHERE tenant_id = ?').bind(team).first()).toBeNull();
+  // No manifest is a refusal, never a pass.
+  expect((await request('/placements', await install('region-bare', null))).status).toBe(409);
+  const plain = await install('region-plain', '{"declaredEvents":[]}');
+  expect((await request('/placements', plain)).status).toBe(201);
 });
