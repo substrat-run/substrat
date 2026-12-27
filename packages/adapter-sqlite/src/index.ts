@@ -18334,6 +18334,40 @@ export class SqliteScopeHost implements ScopeHost {
               .get(entry.kind, entry.unit) as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
             if (SWEEP_REPEAT.held(repeat, newest)) return;
           }
+          // A scope's liveness pulse past its window is the row's own time moved on, not a new row, while the
+          // app, version and operation are the same and no later row of the scope's has come in (the same
+          // rule as the hosted directory, `recordSweepRunIn`): one row per scope and app keeps its latest pulse.
+          if (entry.kind === 'schedule' && entry.outcome === 'skipped' && error == null && entry.scopeId != null) {
+            const pulse = this.directory
+              .prepare(
+                `SELECT id, at, tenant_id, vertical, version, operation FROM _substrat_sweep_runs
+                  WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`,
+              )
+              .get(entry.unit) as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined;
+            if (
+              pulse &&
+              Date.parse(at) >= Date.parse(pulse.at) &&
+              pulse.tenant_id === (entry.tenantId ?? null) &&
+              pulse.vertical === (entry.vertical ?? null) &&
+              pulse.version === (entry.version ?? null) &&
+              pulse.operation === (entry.operation ?? null) &&
+              // The skip scan the hosted directory runs (one seek per operation of the scope), so the two hosts read alike.
+              !this.directory
+                .prepare(
+                  `WITH RECURSIVE u(unit) AS (
+                     SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ?
+                     UNION ALL
+                     SELECT (SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit > u.unit AND unit < ?) FROM u WHERE u.unit IS NOT NULL)
+                   SELECT 1 FROM u WHERE u.unit IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM _substrat_sweep_runs r WHERE r.kind = 'schedule' AND r.unit = u.unit AND r.id > ?)
+                   LIMIT 1`,
+                )
+                .get(`${entry.scopeId}:`, `${entry.scopeId};`, `${entry.scopeId};`, pulse.id)
+            ) {
+              this.directory.prepare('UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?').run(at, pulse.id);
+              return;
+            }
+          }
           const { changes } = this.directory
             .prepare(
               `INSERT OR IGNORE INTO _substrat_sweep_runs

@@ -1,5 +1,36 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.304.0
+
+### Patch Changes
+
+- 832af12: A subject erasure restarts the copies of the scope in flight: each one's next page or batch is refused as gone, and the copy starts again from the scope as erased.
+- 6b91fd3: A call the object form sends on to a scope's facet carries the last transition token the object form had issued, and a facet loaded since under a later token answers that the scope moved instead of serving it. An erasure and a deletion are held to the same token. Such a call is asked once more from the object form, and a call that still meets a moved scope is refused as `unavailable`, so its caller makes it again. An object form or supervisor without the field behaves as before.
+- 32cc430: A scope move whose paused copy gets no further for 15 minutes counts as a failed try. A second stall in a row stops the move. Each stop is logged once, and the next call arms a registered move that no alarm covers.
+- 1d4b896: A scope's freshness check finds the newest event of each type with one index seek, instead of reading every event the type has had.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- e621ae5: A piece of a load in pieces writes in a transaction of its own and turns foreign keys back on once it has committed, read back.
+- 43e99d1: A move into a scope facet pins the supervisor's tenant on its final load step, from the tenant it read from the source's receipt, so a scope that is idle when it moves runs its due work; a scope moved earlier is pinned by the sweeper's next pass. `moveScopeIntoFacetLocal` no longer takes a `tenantId` option: the move's tenant is always the source's own receipt.
+- 9f153da: A call that meets a scope's rollback between the facet's seal and the route back is served once the route is back: on the route's second ask the object form finishes the route back as the scope's wake does, or waits for the rollback to move it, and refuses the call in words that say so when it cannot.
+- e963f85: An archive retention window of `0` days reads as no window, in the sweep and in the directory that arms the reap alike (`scopeRetentionDays`), as the sweep takes no copy.
+
+  A retention window now reads only whole decimal digits within what a date holds (`retentionWindowDays`): `0x1e`, `1e1`, `+5`, `1.0` and a value past ten thousand years are no window, for the archive, tenant, backup and access-log windows alike. `0` keeps its meaning for the tenant, backup and access-log windows.
+
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+- ec31273: A scope that last passed its migration pass with nothing to apply and nothing to repair leaves a stamp, and a wake of the same script over the same journal, within the hour, reads neither the whole journal nor the whole schema catalogue. A changed migration or plan, a moved journal, a missing search index, another script having woken the scope since, or a stamp an hour old runs the whole pass as before; a script with no version id neither writes nor trusts one. The stamp is store-local, so a dump does not carry it. What a round trip through code that ignores the stamp can leave, such as older guard triggers, is repaired within the hour. The kernel exports `entityStateGuardVersion`.
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
 ## 0.303.0
 
 ### Minor Changes
