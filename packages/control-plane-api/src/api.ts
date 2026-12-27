@@ -1071,6 +1071,11 @@ export interface ControlPlaneApiOptions {
    */
   storeDrivers?: readonly StoreDriverRegistration[];
   /**
+   * #5537: how many directory reads one erasure or status read spends following removed copies back before it says
+   * the rest is not known (`strandedUnread`). `STRANDED_READS_MAX` unless a test sets a smaller one.
+   */
+  strandedReadsMax?: number;
+  /**
    * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
    * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
    * and hands it to every store's `substrat.erase`. Undefined, or answering none, when it holds none:
@@ -1922,6 +1927,8 @@ const SHRED_STATUS_ROWS = 200;
  * scope is in its own field, never in the words.
  */
 const STRANDED_COPY_REASON = 'a copy of this scope was removed and part of what it held could not be deleted; the person may still be in it';
+/** #5537: the same, for the erased scope itself, removed after the erasure with part of what it held left. */
+const STRANDED_SELF_REASON = 'this scope was removed and part of what it held could not be deleted; the person may still be in it';
 /** #5537: how many links up from a removed copy the erasure follows before it says the copy's origin is not known. */
 const STRANDED_CHAIN_MAX = 64;
 /** #5537: how many directory reads one erasure or status read spends following removed copies back, before it says the rest is not known. */
@@ -13885,7 +13892,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * this scope: any `forkedFrom` its admin rows or its directory row name (`forkedFromsOfRows`, the step `forksOfScope`
    * takes), followed up the same way. Named whenever it was made and whatever was erased in it: a copy's id or rows do
    * not say when its data was taken (a load from an older copy, a restore), so no rule leaves one out. The price is
-   * a false alarm for a person who was never in it, chosen over a hidden one.
+   * a false alarm for a person who was never in it, chosen over a hidden one. The scope's own stranded entries (it was
+   * removed after the erasure) are named too.
    *
    * Never silence for what is not known (`strandedUnread`): a read that fails, more entries than one page, a link whose
    * origin nothing records (no directory row and no provision row: a gap left by a directory restore), a chain longer
@@ -13911,7 +13919,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         let link = links.get(id);
         if (!link) {
           links.set(id, (link = (async () => {
-            if (reads + 2 > STRANDED_READS_MAX) return null;
+            if (reads + 2 > (options.strandedReadsMax ?? STRANDED_READS_MAX)) return null;
             reads += 2;
             const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
             const record = await admin.getScopeRecord(actor, tenantId, id as ScopeId);
@@ -13925,7 +13933,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const stranded: StrandedCopy[] = [];
       let unread = false;
       for (const copy of new Set(entries.map((e) => e.scopeId as string))) {
-        if (copy === scopeId) continue;
+        // The scope itself, removed after the erasure with a script that could not delete it (one a move left holds it
+        // as at the move, which the erasure did not touch): named, with no chain to read.
+        if (copy === scopeId) {
+          stranded.push({ scopeId: copy as ScopeId, reason: STRANDED_SELF_REASON });
+          continue;
+        }
         // Every way up from the copy, breadth first, each scope once: named on the first that reaches this scope.
         let reaches = false;
         let open = false;

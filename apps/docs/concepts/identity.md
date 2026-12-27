@@ -529,7 +529,8 @@ keeps part of what it held, and no erasure reaches it. The receipt names each su
 `stranded`, and the status read names them under `stillOwed.stranded`. A copy counts when any
 record of where it came from leads back to the erased scope, however many copies down, and it is
 named whenever it was made and whatever was erased in it: neither its id nor its records say when
-its data was taken. Where that cannot be told (a read fails, a copy's origin is not recorded, the
+its data was taken. The erased scope itself is named the same way when it was removed afterwards
+and part of what it held was left. Where that cannot be told (a read fails, a copy's origin is not recorded, the
 line back is longer than the walk follows), both say so under `strandedUnread`, never nothing. The
 status is never `done` while either is present.
 

@@ -27,6 +27,7 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
   /** Run inside a scope's redaction, before it answers: a fork made while the erasure is under way. */
   let duringRedaction: ((s: string) => Promise<void>) | undefined;
   let app: ReturnType<typeof createControlPlaneApi>;
+  let apiOptions: Parameters<typeof createControlPlaneApi>[0];
 
   const scope = async (forkedFrom?: ScopeId, tenant: typeof t = t) => {
     const id = scopeId.parse(ulid());
@@ -68,7 +69,7 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     });
     await host.admin.admitVersion(staff, id);
     await host.admin.setVerticalServing(staff, slug, { ref: `${slug}-serving`, versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, null);
-    app = createControlPlaneApi({
+    app = createControlPlaneApi(apiOptions = {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       resolveVerticalRef: async () => ({
@@ -215,6 +216,43 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(receipt).not.toHaveProperty('stranded');
     const status = (await (await app.request(`/tenants/${t2}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
     expect(status).toMatchObject({ state: 'done-here', stillOwed: { strandedUnread: expect.stringContaining('could not be read') } });
+  });
+
+  it("names the erased scope's own storage left when it was removed after the erasure, and is never done (#5537)", async () => {
+    // A preview, say, which a reap removes.
+    const erased = await scope(await scope());
+    const subject = dataSubjectId.parse(ulid());
+    expect((await app.request(`/tenants/${t}/scopes/${erased}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+    // Removed later, through a script a move left, which holds the scope as at the move.
+    await host.deleteSnapshot(staff, t, erased);
+    await strand(erased, { move: ulid() });
+    const status = (await (await app.request(`/tenants/${t}/scopes/${erased}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({
+      state: 'done-here',
+      stillOwed: { stranded: [{ scopeId: erased, reason: 'this scope was removed and part of what it held could not be deleted; the person may still be in it' }] },
+    });
+  });
+
+  it('says what it could not read within its read budget is not known, and names nothing past it (#5537)', async () => {
+    const t3 = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t3, slug: `forks-budget-${t3.toLowerCase()}`, name: 'Forks budget' });
+    const target = await scope(undefined, t3);
+    const middle = await scope(target, t3);
+    const below = await scope(middle, t3);
+    await host.deleteSnapshot(staff, t3, below);
+    await strand(below, { tenant: t3 });
+    const subject = dataSubjectId.parse(ulid());
+    // Two reads follow one link: the copy's, and the budget is spent before its parent.
+    const capped = createControlPlaneApi({ ...apiOptions, strandedReadsMax: 2 });
+    const res = await capped.request(`/tenants/${t3}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const receipt = (await res.json()) as SubjectShredReceipt;
+    expect(receipt).toMatchObject({ strandedUnread: expect.stringContaining('could not be read') });
+    expect(receipt).not.toHaveProperty('stranded');
+    // The default budget follows it to the scope.
+    const status = (await (await app.request(`/tenants/${t3}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: below }] } });
+    expect(status).not.toHaveProperty('stillOwed.strandedUnread');
   });
 
   it('holds the forks before the erased scope, so a hold that fails there leaves the forks owed and nothing erased', async () => {
