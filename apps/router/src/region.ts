@@ -4,8 +4,10 @@ import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetC
 import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
 import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
+import { registerNode } from './region-build.js';
 
 export { DirectoryPublisher } from './region-directory.js';
+export { RegionBuilds } from './region-build.js';
 export { RateLimitDO } from './celld.js';
 
 // Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
@@ -292,6 +294,8 @@ const noDirectory = {
 
 export default {
   async fetch(request: Request, env: RegionEnv, ctx: ExecutionContext) {
+    // A node says what it runs the first time it is asked anything, so the cluster knows it before a probe could be answered by another.
+    if (env.REGION_NODE_ID) ctx.waitUntil(registerNode(env).catch(() => undefined));
     // celld deploy has no secret binding. Provision the regional secret separately
     // in the fleet's local KV so no deployment artifact contains it.
     if (typeof __REGION_RELEASES__ !== 'undefined' && !env.REGION_PLATFORM_SECRET) {

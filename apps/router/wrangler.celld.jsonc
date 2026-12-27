@@ -7,6 +7,7 @@
     "bindings": [
       { "name": "RATE_LIMIT_DO", "class_name": "RateLimitDO" },
       { "name": "DIRECTORY", "class_name": "DirectoryPublisher" },
+      { "name": "BUILDS", "class_name": "RegionBuilds" },
       { "name": "APPS", "class_name": "AppSupervisor" }
     ]
   },

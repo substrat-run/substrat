@@ -128,6 +128,15 @@ request, bypasses the Cloudflare route cache and ignores manual entries.
 A missing or 45-minute-old snapshot serves no apps. The encrypted publication
 limit is 1 MiB per region. Larger fleets need a different publication strategy.
 
+The health answer also says what the region's build runs (`build`: a list of names, the
+version, the node count and, for a node that runs less than another, its name and version).
+Each node writes its own record into one cluster-wide object (`RegionBuilds`, bound as
+`BUILDS`) the first time it is asked anything, keyed by `REGION_NODE_ID`, and the answer is
+what every node runs. A node with no `REGION_NODE_ID`, or that cannot reach the object, says
+it runs nothing, as does a region that sends no `build`. The answering node keeps the result
+for a minute. A record left by a node that was removed restricts until it is forgotten
+(`RegionBuilds.forget`), and the console names the node that holds a region back.
+
 An entry combines the resolved hostname policy and the scope's running version
 ID. That ID is the immutable release key alongside the app slug in `RELEASES`.
 The tenant ID is the stable team key. Publication does not install code or

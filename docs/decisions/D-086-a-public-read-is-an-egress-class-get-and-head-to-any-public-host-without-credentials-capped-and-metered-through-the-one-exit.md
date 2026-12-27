@@ -16,7 +16,8 @@ tracking: ["#3752"]
 > Built in #3752 for a container pass: the per-job declaration, the rule (contracts' `public-read`),
 > the stripped credentials, the byte cap, the time limit and the metered `egress` line. Built since: the
 > declaration for an app's worker, the daily budget per (tenant, app), the five-hop redirect count, and
-> the tenant's view of its reads. [target-architecture.md](../target-architecture.md) §8 says which of
+> the tenant's view of its reads, and a container pass's bytes written to its record once per host rather
+> than once per chunk. A full-size read is held on workerd by an opt-in probe. [target-architecture.md](../target-architecture.md) §8 says which of
 > them are switched, and where. **As ratified** says why the container came first.
 >
 > **Owner decision 2026-12-08: the five-hop cap is the platform's.** The platform follows a public read's redirects itself: `redirect: 'manual'` is forced on every public read, whatever the client asked for, and the platform counts the hops, refusing a chain longer than five. A cap the client can opt out of is not a cap. Built for both exits: the pass box and the egress worker follow a public read's chain themselves, judge each next hop by the rule before anything is sent to it, and refuse a response that would send the read on a sixth redirect (contracts' `PUBLIC_READ_MAX_REDIRECTS`). The client gets the answer the chain ended at, under the address it asked for. **As ratified** below describes the box before this.

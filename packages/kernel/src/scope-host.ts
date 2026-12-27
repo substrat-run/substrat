@@ -3814,13 +3814,24 @@ export interface HostAdmin {
    * audits without touching this host's own namespace — the route sets it when the
    * rewind is delegated to a dispatch vertical's `/internal/rewind`, whose DO
    * actually holds the data. Hosts without PITR throw.
+   *
+   * #37: refused, local or delegated and whatever `force` says, when a subject erasure reached the
+   * scope at or after the bookmark's time (`rewindErasureRefusal`). `bookmarkTakenAt` is that time,
+   * as the caller read it from the scope's bookmarks (null: not known, so any erasure refuses);
+   * unset, a local rewind reads it here and a delegated one judges it not known. `promoteCopy`
+   * names the copy taken before the promote for the refusal's sentence (null: none is held).
    */
   rewindScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     bookmark: string,
-    opts?: { force?: boolean; localApply?: boolean },
+    opts?: {
+      force?: boolean;
+      localApply?: boolean;
+      bookmarkTakenAt?: string | null;
+      promoteCopy?: { capturedAt: string } | null;
+    },
   ): Promise<{ rewindingTo: string }>;
 
   // -- the hostname map (K-26; control-plane.md §4.7) -------------------------
