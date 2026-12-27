@@ -146,8 +146,9 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     // A copy live when the person is erased: erased there, removed and stranded after.
     const erasedFirst = await scope(target);
     const subject = dataSubjectId.parse(ulid());
-    const reason = `scope ${below} is a copy of this scope that was removed, but some of its storage could not be wiped and is ` +
-      'recorded as stranded; the person may still be in it, and no erasure can reach it';
+    // In words a person reads: the copy is in its own field, never in the words.
+    const reason = 'a copy of this scope was removed, but some of its storage could not be wiped and is recorded as stranded; ' +
+      'the person may still be in it, and no erasure can reach it';
 
     const res = await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth });
     expect(res.status, await res.clone().text()).toBe(200);
@@ -162,6 +163,7 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
 
     const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
     expect(status).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: below, reason }] } });
+    expect(status).not.toHaveProperty('stillOwed.strandedUnread');
   });
 
   it('holds the forks before the erased scope, so a hold that fails there leaves the forks owed and nothing erased', async () => {
@@ -290,4 +292,18 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     }
   });
 
+  // Last in the file: the tenant keeps the stranded copy below, which every later erasure in it would name as unread.
+  it('names a stranded copy whose line cannot be followed as unread, never as no copy of the scope (#5537)', async () => {
+    const target = await scope();
+    // A copy of a scope nothing records the making of (the record restored from a copy taken before it), removed
+    // with its storage left, before the person is erased: where its line leads cannot be read.
+    const ofUnknown = await scope(scopeId.parse(ulid()));
+    await host.deleteSnapshot(staff, t, ofUnknown);
+    expect(await host.admin.settleScopeScriptCopy(staff, t, ofUnknown, `${slug}-old`, STRANDED_MOVE_ID, 'stranded')).toBe(true);
+    const subject = dataSubjectId.parse(ulid());
+    expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+    const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({ state: 'done-here', stillOwed: { strandedUnread: expect.stringContaining('could not be read') } });
+    expect(status).not.toHaveProperty('stillOwed.stranded');
+  });
 });

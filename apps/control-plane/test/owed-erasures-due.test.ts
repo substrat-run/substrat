@@ -2,7 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type DueOwedErasure } from '@substrat-run/kernel';
+import { STRANDED_MOVE_ID, ulid, type DueOwedErasure } from '@substrat-run/kernel';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '@substrat-run/control-plane-api';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 
 /**
@@ -30,9 +31,9 @@ async function tenant() {
 }
 
 /** Fire the tenant's alarm with its `erasures` row due now, in one turn of its object. */
-async function fire(t: string) {
+async function fire(t: string, reached: object = reach) {
   await runInDurableObject(ownerOf(t), async (_instance, state) => {
-    const owner = new TenantDueWorkDO(state, { ...env, ...reach } as never);
+    const owner = new TenantDueWorkDO(state, { ...env, ...reached } as never);
     await owner.ensure(t, [{ kind: 'erasures', unit: t, dueAt: Date.now() - 1 }]);
     await state.storage.setAlarm(Date.now() + 60_000);
     await owner.alarm();
@@ -213,5 +214,59 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     });
     await fire(t);
     expect(await reasonOf(left.subject)).toContain('recorded as stranded');
+  });
+  it('settles an erasure whose only remainder is a stranded copy on its first run, then holds no item, alarm or call for it, and still reads it not done (#5537)', async () => {
+    const t = await tenant();
+    const h = host();
+    // The erased scope, and a copy of it removed with its storage left: nothing can reach that storage, so nothing
+    // is owed for it, and the erasure is the pass's to finish only at its own scope.
+    const erased = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: erased });
+    const copy = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: copy, forkedFrom: erased, forkedAt: new Date().toISOString() });
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, copy);
+    });
+    expect(await h.admin.settleScopeScriptCopy(actor, t, copy, 'old-script', STRANDED_MOVE_ID, 'stranded')).toBe(true);
+    const subject = ulid();
+    await h.admin.holdOwedErasure!(actor, t, erased, subject, null);
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+    });
+    let calls = 0;
+    const counted = { ...reach, DISPATCH: { get: () => { calls += 1; throw new Error('no deployment is asked here'); } } };
+
+    // First run: the erasure lands at its scope, and the row settles with nothing kept owed.
+    // It is the erasure itself, once. The copy ledger costs one row for the seek for a move in flight at the scope,
+    // and the stranded entries, which the `(state, scope_id)` index reads for every tenant: one row per stranded
+    // entry in the directory, whosever it is (this file leaves one other).
+    const strandedInDirectory = await runInDurableObject(directory(), (_i, state) =>
+      state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM scope_script_copies WHERE state = 'stranded'").one().n);
+    const first = await rowsBy(() => fire(t, counted));
+    expect(first.read, `read per table: ${JSON.stringify(first.read)}`).toEqual({
+      _substrat_owed_erasures: 9, route_read_model_outbox: 29, scopes: 8, _substrat_dependent_erasures: 1, _substrat_admin_log: 10,
+      _substrat_ops_failures: 1, _substrat_issues: 1, _substrat_sweep_runs: 2, scope_script_copies: strandedInDirectory + 1,
+    });
+    expect(first.written, `written per table: ${JSON.stringify(first.written)}`).toEqual({
+      _substrat_access_log: 30, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
+    });
+    expect((await h.admin.owedErasures!(actor, t)).erasures).toEqual([]);
+    expect(calls).toBe(0);
+    // Settled as far as the alarm is concerned: no item, and no alarm keeps coming for it.
+    expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+
+    // A second run, forced, as one already due would be: what it reads, writes and calls is what an emptied tenant's
+    // run costs (the owed ledger, the read model's outbox, the access rows of those two reads), never the copy ledger.
+    const { read, written } = await rowsBy(() => fire(t, counted));
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, route_read_model_outbox: 4 });
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    expect(calls).toBe(0);
+    expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+
+    // And the status still says it is not done: the copy that may hold the person is named.
+    const api = createControlPlaneApi({ host: h, authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: (() => { calls += 1; throw new Error('no deployment'); }) as never });
+    const res = await api.request(`/tenants/${t}/scopes/${erased}/subjects/${subject}/shred`, { headers: { [DEV_ACTOR_HEADER]: actor } });
+    expect(await res.json()).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: copy }] } });
+    expect(calls).toBe(0);
   });
 });

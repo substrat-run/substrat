@@ -817,6 +817,19 @@ export const subjectShredStillOwed = z.object({
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
+/**
+ * Whether an erasure's `stillOwed` leaves nothing open for the person, so its status may say `done`: the one place that
+ * decides it. Every field is judged, the schema's and any other the value carries, and a field is clear only when absent
+ * or an empty list, so a field added to `subjectShredStillOwed` keeps an erasure open with no change here.
+ */
+export function stillOwedIsClear(stillOwed: SubjectShredStillOwed): boolean {
+  const keys = new Set([...Object.keys(subjectShredStillOwed.shape), ...Object.keys(stillOwed)]);
+  return [...keys].every((key) => {
+    const value = (stillOwed as Record<string, unknown>)[key];
+    return value === undefined || (Array.isArray(value) && value.length === 0);
+  });
+}
+
 /** What the status says when the record has no receipt but the scope's key for the person is a tombstone. */
 export const SHRED_STATUS_ERASED_NOTE =
   "this person's key at this scope is recorded as destroyed, so an erasure ran here, but its receipt is not in the record " +

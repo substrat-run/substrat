@@ -1,5 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
+import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { VerticalVersion } from '@substrat-run/contracts';
@@ -1916,8 +1917,12 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 
 /** How many of a scope's newest erasure rows the status read looks through for one subject's receipt. */
 const SHRED_STATUS_ROWS = 200;
-/** #5537: how far up a stranded copy's `forkedFrom` chain the erasure looks for the erased scope. */
-const STRANDED_CHAIN_MAX = 32;
+/**
+ * #5537: what an erasure says of each removed copy that may still hold the person, in words a person reads; the copy's
+ * scope is in its own field, never in the words.
+ */
+const STRANDED_COPY_REASON = 'a copy of this scope was removed, but some of its storage could not be wiped and is recorded as ' +
+  'stranded; the person may still be in it, and no erasure can reach it';
 /** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
 const FORK_SCAN_PAGE = 500;
 /** How many of the newest directory restores the status names as gaps in the record it reads. */
@@ -13874,8 +13879,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * the tenant whose scope's `forkedFrom` chain reaches this one, read as `forksOfScope` reads a gone copy's parent),
    * and so may still hold the person where no erasure reaches. Not named: a copy made after `erasedAt` (it was taken
    * after the person was erased), and one where the person was erased before it was removed (a `shredSubject` row
-   * there names them). Reads nothing past the ledger when the tenant has no stranded entry. A read that fails, or
-   * more entries than one page, says so in `strandedUnread`, never nothing.
+   * there names them). Reads nothing past the ledger when the tenant has no stranded entry. A read that fails, more
+   * entries than one page, or a copy whose chain cannot be followed to its end (a removed link nothing records the
+   * making of, or a loop) says so in `strandedUnread`, never nothing. The chain is walked as `forksReaching` walks it:
+   * to its root or a scope seen before, each scope's parent read once.
    */
   const strandedCopiesOf = async (
     c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string, erasedAt?: string,
@@ -13888,31 +13895,54 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (entries.length > STRANDED_COPIES_PAGE) {
         return { strandedUnread: `the tenant has more stranded copies than one read takes (${STRANDED_COPIES_PAGE}), so whether one holds the person is not known` };
       }
+      // Each scope's parent is read once, as `forksReaching` reads a gone copy's: from what its provision or
+      // removal recorded, then from its directory row. A removed scope neither names was never recorded as made
+      // (the record was restored from a copy, or predates it), so its chain cannot be read; nor can one that
+      // loops. Either is named, never read as reaching nothing.
+      const UNREAD = Symbol('unread');
+      const links = new Map<string, Promise<{ parent: string | null | typeof UNREAD; createdAt?: string }>>();
+      const linkOf = (id: string) => {
+        let link = links.get(id);
+        if (!link) {
+          links.set(id, (link = (async () => {
+            const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
+            const provisioned = rows.find((r) => r.action === 'provisionScope');
+            const createdAt = provisioned?.at;
+            const named = forkedFromOfRows(rows);
+            if (named) return { parent: named, createdAt };
+            const record = await admin.getScopeRecord(actor, tenantId, id as ScopeId);
+            if (record) return { parent: record.forkedFrom ?? null, createdAt };
+            return { parent: provisioned ? null : UNREAD, createdAt };
+          })()));
+        }
+        return link;
+      };
       const stranded: StrandedCopy[] = [];
+      let unread = 0;
       for (const copy of new Set(entries.map((e) => e.scopeId as string))) {
         if (copy === scopeId) continue;
-        let createdAt: string | undefined;
-        let reaches = false;
-        let id = copy;
-        for (let depth = 0; depth < STRANDED_CHAIN_MAX; depth += 1) {
-          const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
-          if (id === copy) createdAt = rows.find((r) => r.action === 'provisionScope')?.at;
-          const parent = forkedFromOfRows(rows) ?? (await admin.getScopeRecord(actor, tenantId, id as ScopeId))?.forkedFrom ?? null;
-          if (!parent) break;
-          if (parent === scopeId) { reaches = true; break; }
-          id = parent;
+        const { createdAt, parent } = await linkOf(copy);
+        let found: 'reaches' | 'not' | 'unread' = 'not';
+        const seen = new Set<string>([copy]);
+        for (let at = parent; at !== null; at = (await linkOf(at)).parent) {
+          if (at === UNREAD || seen.has(at)) { found = 'unread'; break; }
+          if (at === scopeId) { found = 'reaches'; break; }
+          seen.add(at);
         }
-        if (!reaches || (erasedAt !== undefined && createdAt !== undefined && createdAt > erasedAt)) continue;
+        if (found === 'not' || (erasedAt !== undefined && createdAt !== undefined && createdAt > erasedAt)) continue;
         const erasedThere = (await admin.auditLog(actor, { tenantId, scopeId: copy as ScopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS }))
           .some((e) => (e.after as { subjectId?: unknown } | null)?.subjectId === subjectId);
         if (erasedThere) continue;
+        if (found === 'unread') { unread += 1; continue; }
         stranded.push({
           scopeId: copy as ScopeId,
-          reason: `scope ${copy} is a copy of this scope that was removed, but some of its storage could not be wiped and is ` +
-            'recorded as stranded; the person may still be in it, and no erasure can reach it',
+          reason: STRANDED_COPY_REASON,
         });
       }
-      return stranded.length > 0 ? { stranded } : {};
+      return {
+        ...(stranded.length > 0 ? { stranded } : {}),
+        ...(unread > 0 ? { strandedUnread: 'where some removed copies were copied from could not be read, so whether one was a copy of this scope that holds the person is not known' } : {}),
+      };
     } catch (err) {
       return { strandedUnread: `the stranded copies could not be read (${mapError(err).status}), so whether one holds the person is not known` };
     }
@@ -13971,9 +14001,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // #5537: nor while a removed copy may still hold the person, or the copies could not be read to tell.
         ...(await strandedCopiesOf(c, tenantId, scopeId, subjectId, done.at)),
       };
-      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
-        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined
-        || stillOwed.stranded !== undefined || stillOwed.strandedUnread !== undefined) {
+      // Decided by the one function that judges every field of `stillOwed`, so a field added there is never left out here.
+      if (!stillOwedIsClear(stillOwed)) {
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed } as SubjectShredStatus);
       }
       return c.json({ state: 'done', at: done.at, receipt } as SubjectShredStatus);

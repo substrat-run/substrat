@@ -529,7 +529,10 @@ keeps that storage, and no erasure reaches it. The receipt names each such copy 
 with its reason, and the status read names them under `stillOwed.stranded`. The status is never
 `done` while it names one, or while it could not read them to tell (`stillOwed.strandedUnread`). A
 copy made after the erasure is not named, and neither is one the person was erased from before it
-was removed.
+was removed. A copy is found however many copies down it was made, and one whose line back cannot
+be followed to its start is counted under `strandedUnread` rather than taken for unrelated. The
+pass that retries owed erasures holds nothing for such a copy, since nothing can reach it, so the
+status stays `done-here` while it costs nothing to keep.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
