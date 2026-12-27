@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, type DueOwedErasure } from '@substrat-run/kernel';
-import { TenantDueWorkDO } from '../src/worker.js';
+import worker, { TenantDueWorkDO } from '../src/worker.js';
 
 /**
  * #37 with K-69: the subject erasures a tenant is owed are tried on the tenant's alarm (`erasures`),
@@ -104,6 +104,37 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(armed).toHaveLength(2);
+  });
+
+  it('is armed by the pass for a tenant whose owed row it meets, as one held before this version has no item', async () => {
+    const t = await tenant();
+    const subject = ulid();
+    // A row the directory wrote with no arm, past due, as a version before the item left it.
+    await runInDurableObject(directory(), (_i, state) => {
+      const past = new Date(Date.now() - 60_000).toISOString();
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_owed_erasures (tenant_id, scope_id, subject_id, actors, attempts, next_at, last_error, first_at)
+         VALUES (?, ?, ?, NULL, 1, ?, '502: away', ?)`,
+        t, scopeId.parse(ulid()), subject, past, past,
+      );
+    });
+    const handed: TenantDueItem[] = [];
+    const capture = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        ensure: async (to: string, items: TenantDueItem[]) => {
+          if (to === t) {
+            expect(name).toBe(tenantDueWorkName(t));
+            handed.push(...items);
+          }
+          return { held: 0, started: items.length, overdue: 0 };
+        },
+      }),
+    };
+    await worker.scheduled({} as ScheduledController, { ...env, ...reach, TENANT_DUE_WORK: capture } as never);
+    expect(handed.filter((i) => i.kind === 'erasures')).toEqual([{ kind: 'erasures', unit: t, dueAt: expect.any(Number) }]);
+    // The pass tries the row as before: its scope is gone, so it settles.
+    expect((await host().admin.owedErasures!(actor, t)).erasures).toEqual([]);
   });
 
   it("tries the tenant's due rows with the pass's guard, wakes at the earliest row left, and is done when nothing is owed", async () => {

@@ -176,6 +176,7 @@ import {
   PASS_RECORDS_ON,
   retryOwedDependentErasures,
   DEPENDENT_ERASURE_PASS_MAX,
+  type DueOwedErasure,
   AccessSummarySlot,
   type KeptAccessSummary,
   type PeerIntentAnswer,
@@ -5818,6 +5819,23 @@ export function noteFirstSelected(setting: string | undefined, tenant: string): 
   return !!selected && (selected === 'all' || selected === tenant);
 }
 
+/**
+ * #37 with K-69: arm the `erasures` item of each tenant among the pass's due rows, at its earliest. A tenant
+ * whose object cannot be reached is logged and left to the pass, which tries its rows anyway.
+ */
+async function armOwedErasuresMet(env: Env, due: readonly DueOwedErasure[]): Promise<void> {
+  if (due.length === 0 || !tenantOwnsDueWork(env, 'erasures')) return;
+  const earliest = new Map<string, number>();
+  for (const row of due) {
+    const at = Date.parse(row.nextAt);
+    if (Number.isFinite(at)) earliest.set(row.tenantId, Math.min(earliest.get(row.tenantId) ?? at, at));
+  }
+  for (const [tenant, dueAt] of earliest) {
+    await ensureTenantDueWork(env, tenant, [{ kind: 'erasures', unit: tenant, dueAt }])
+      .catch((err: unknown) => console.error('owed erasures: the tenant item could not be armed; the pass tries its rows', { tenantId: tenant, err }));
+  }
+}
+
 /** A `now` past every next try the ladder can set: the due read with it answers a tenant's earliest row. */
 const OWED_ERASURE_EARLIEST_NOW = '9999-12-31T23:59:59.999Z';
 
@@ -8256,6 +8274,9 @@ export default {
       // the next pass's, and is logged.
       try {
         const due = (await host.admin.dueOwedErasures?.(SWEEP_ACTOR, new Date().toISOString(), DEPENDENT_ERASURE_PASS_MAX)) ?? [];
+        // K-69: each tenant whose due row the pass meets gets its alarm's `erasures` item, before the pass tries it,
+        // so a row held before this version, or one whose arm was lost, is not left to the pass alone.
+        await armOwedErasuresMet(env, due);
         if (due.length > 0) {
           const owed = await createControlPlaneApi(controlPlaneApiOptionsFor(env, host)).retryOwedErasures({ actor: SWEEP_ACTOR, due });
           console.log(JSON.stringify({ owedErasures: owed }));

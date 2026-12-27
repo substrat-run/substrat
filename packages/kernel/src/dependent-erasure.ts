@@ -77,9 +77,10 @@ export interface OwedLedgerSql {
   /** One owed erasure: key. */
   row: string;
   /**
-   * Claim a due row for one try: move its `next_at` to the next rung, only while it still holds the
-   * `next_at` the starter read. Answers the row when claimed, nothing when another starter (or a
-   * request's own try) moved it first: until, key, next_at read.
+   * Claim a due row for one try: count the try (`attempts + 1`) and move its `next_at` to that try's
+   * rung, only while it still holds the `next_at` the starter read. Answers the row when claimed,
+   * nothing when another starter (or a request's own try) moved it first: until, key, next_at read.
+   * The try's own record must know it was claimed, or it counts the try twice.
    */
   claim: string;
 }
@@ -105,7 +106,7 @@ export function owedLedgerSql(ledger: OwedLedger): OwedLedgerSql {
     dueOf: `SELECT ${columns.join(', ')}
   FROM ${ledger.table} WHERE tenant_id = ? AND next_at <= ? ORDER BY next_at, ${keyList} LIMIT ?`,
     row: `SELECT ${columns.join(', ')} FROM ${ledger.table} WHERE ${keyed}`,
-    claim: `UPDATE ${ledger.table} SET next_at = ? WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
+    claim: `UPDATE ${ledger.table} SET next_at = ?, attempts = attempts + 1 WHERE ${keyed} AND next_at = ? RETURNING ${keyList}`,
   };
 }
 

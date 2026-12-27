@@ -13185,6 +13185,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * the row owed: the retry writes a re-run receipt, which the status then answers, as any retry does.
      */
     beforeSettle?: () => Promise<void>,
+    /** The row was claimed for this try (`claimOwedRow`), which counted it: the record does not count it again. */
+    claimed = false,
   ): Promise<{ receipt: SubjectShredReceipt } | { owed: DueOwedErasure } | { refused: unknown }> => {
     const admin = c.var.admin;
     const actor = c.get('actor');
@@ -13199,7 +13201,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       console.error('owed erasure: a try did not finish', { tenantId: scope.tenantId, scopeId: scope.id, status });
       // A ledger that cannot take the try leaves the hold standing, which the pass finds: the request is
       // answered the refusal it met, rather than the ledger's.
-      const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason, actors: actors ?? null }).catch((e) => {
+      const owed = await admin.recordOwedErasure!(...key, { outcome: 'owed', reason, actors: actors ?? null, ...(claimed ? { claimed } : {}) }).catch((e) => {
         console.error('owed erasure: record failed', e);
         return undefined;
       });
@@ -13209,7 +13211,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return { owed };
     }
     // Erased: a settle that fails leaves a row whose retry converges on the same receipt.
-    await admin.recordOwedErasure!(...key, { outcome: 'done' }).catch((e) => console.error('owed erasure: settle failed', e));
+    await admin.recordOwedErasure!(...key, { outcome: 'done', ...(claimed ? { claimed } : {}) }).catch((e) => console.error('owed erasure: settle failed', e));
     return { receipt };
   };
 
@@ -13314,13 +13316,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<{ forks: ForkErasure[]; forkNotes: string[] }> => {
     const forks: ForkErasure[] = [...previous];
     for (const f of held) {
-      const tried = await tryOwedErasure(c, f.scope, f.owed, actors);
+      // A fork already owed may be due to the pass or the tenant's alarm as well: claimed, so it is tried once.
+      // One another starter has is still owed here, and that starter finishes it.
+      const claimed = await claimOwedRow(c, f.owed, new Date().toISOString());
+      const tried = claimed === false ? { owed: f.owed } : await tryOwedErasure(c, f.scope, f.owed, actors, undefined, claimed === true);
       forks.push({ scopeId: f.scope.id, archived: f.archived, outcome: 'receipt' in tried ? 'erased' : 'owed' });
     }
     const forkNotes = forkNotesOf(forks);
     await c.var.admin.recordForkErasures!(c.get('actor'), target.tenantId, target.id, subjectId, forks, forkNotes)
       .catch((e) => console.error('fork erasures: record failed', e));
     return { forks, forkNotes };
+  };
+
+  /**
+   * #37: claim an owed row for one try (`claimOwedErasure`), so two starters at once try it once. True when
+   * this starter has it, false when another moved it since it was read, and undefined on a host without
+   * claims, which tries it unclaimed as before.
+   */
+  const claimOwedRow = async (c: ReqCtx, row: DueOwedErasure, now: string): Promise<boolean | undefined> => {
+    const admin = c.var.admin;
+    if (!admin.claimOwedErasure) return undefined;
+    return admin.claimOwedErasure(c.get('actor'), row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId, row.nextAt,
+      owedErasureClaimUntil(now, row.attempts));
   };
 
   /**
@@ -13344,12 +13361,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const c: ReqCtx = { get: () => input.actor, var: { host, admin } };
     for (const row of due) {
       try {
-        if (admin.claimOwedErasure && !(await admin.claimOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId,
-          row.subjectId, row.nextAt, owedErasureClaimUntil(now, row.attempts)))) continue;
+        const claimed = await claimOwedRow(c, row, now);
+        if (claimed === false) continue;
         const scope = await admin.getScopeRecord(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId);
         if (!scope || scope.status === 'reaped') {
           await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'refused', reason: `scope ${row.scopeId} is gone: nothing is left to erase there` });
+            { outcome: 'refused', reason: `scope ${row.scopeId} is gone: nothing is left to erase there`, ...(claimed ? { claimed } : {}) });
           tally.settled += 1;
           continue;
         }
@@ -13365,7 +13382,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const actors = row.actors ?? undefined;
         const later = searching ? await holdNewForks(c, scope, row.subjectId, actors, known) : [];
         const tried = await tryOwedErasure(c, scope, row, actors,
-          searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined);
+          searching ? async () => void later.push(...(await holdNewForks(c, scope, row.subjectId, actors, known))) : undefined, claimed === true);
         if (later.length > 0) await reachForks(c, scope, row.subjectId, later, actors, kept?.forks ?? []);
         if ('receipt' in tried) tally.erased += 1;
         else if ('owed' in tried) tally.owed += 1;

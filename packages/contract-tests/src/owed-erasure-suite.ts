@@ -9,7 +9,7 @@
  * - the actors a request named come back to the retry as they were held, an empty list included;
  * - the tenant's list carries what it is owed at its scopes and at its masters' dependents;
  * - one tenant's due read answers that tenant's rows only, and of two starters claiming a row read
- *   at the same `next_at`, one has it and the row moves to the claimed rung.
+ *   at the same `next_at`, one has it, the try is counted and the row moves to the claimed rung.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { platformActorId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
@@ -101,9 +101,9 @@ export function owedErasureContractSuite(name: string, makeFixture: () => Promis
         host.admin.claimOwedErasure!(staff, other, scope, subject, held.nextAt, until),
       ]);
       expect(claims.sort()).toEqual([false, true]);
-      // Claimed: not due before its rung, with its tries and first ask as they were.
+      // Claimed: the try is counted, it is not due before its rung, and its first ask is as it was.
       expect(await host.admin.dueOwedErasures!(staff, at, 100, other)).toEqual([]);
-      expect(await host.admin.dueOwedErasures!(staff, until, 100, other)).toEqual([{ ...held, nextAt: until }]);
+      expect(await host.admin.dueOwedErasures!(staff, until, 100, other)).toEqual([{ ...held, attempts: 1, nextAt: until }]);
     });
 
     it("lists the dependents a tenant's masters are owed beside its own", async () => {
