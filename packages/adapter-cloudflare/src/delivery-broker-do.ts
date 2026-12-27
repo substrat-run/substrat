@@ -113,11 +113,18 @@ import {
  * How long the broker waits before its next pass after one that threw, doubling with each pass in a row
  * that throws, up to {@link BROKER_FAILED_PASS_MAX_MS}. A pass that throws still arms the alarm (in its
  * `finally`), or nothing would wake the broker again until the next handoff; the wait keeps a work that
- * stays due from waking it on every round trip. In memory, like `shipBlockedUntil`: a reset starts again
- * at the first wait, and a pass that runs through clears it. A healthy pass arms exactly as before.
+ * stays due from waking it on every round trip. The count is kept in storage (`BROKER_FAILED_PASSES_KEY`)
+ * on the failure path only, so it survives an eviction between tries and the wait reaches its cap; a
+ * healthy pass reads and writes nothing of it and arms exactly as before.
  */
 export const BROKER_FAILED_PASS_RETRY_MS = 2_000;
 export const BROKER_FAILED_PASS_MAX_MS = 5 * 60_000;
+/**
+ * Where the passes in a row that threw are kept: `{ n, at }`, written by a pass that threw. Read only by
+ * the next pass that throws, which counts it as none when it is older than twice the cap or older than
+ * a pass this instance ran through, so a streak that ended is not carried on.
+ */
+export const BROKER_FAILED_PASSES_KEY = 'broker:failed-passes';
 
 /** One receiver of the broker, made from the script's env. */
 export interface DeliveryBrokerSubscription<Env> {
@@ -278,8 +285,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private readonly deliveryLake: BrokerDeliveryEventSink | null;
     /** #3472: as `shipBlockedUntil`, for the delivery events. */
     private deliveryShipBlockedUntil = 0;
-    /** The passes in a row that threw (`BROKER_FAILED_PASS_RETRY_MS`). In memory: a reset starts again at none. */
-    private failedPasses = 0;
+    /** When this instance last ran a pass through: a failure count stored before it belongs to an ended streak. */
+    private lastPassThroughAt = 0;
     /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
     private readonly brokerName: string | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
@@ -484,13 +491,17 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
         return pass;
       } finally {
         if (ranThrough) {
-          this.failedPasses = 0;
+          this.lastPassThroughAt = Date.now();
           await this.armFor();
         } else {
-          const wait = Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** this.failedPasses, BROKER_FAILED_PASS_MAX_MS);
-          this.failedPasses += 1;
-          // The pass's own throw is the one that leaves here: an arm that throws too is only logged.
-          await this.armFor(Date.now() + wait).catch((err: unknown) => console.error('substrat: the broker could not re-arm after a pass that threw', err));
+          // The pass's own throw is the one that leaves here: a count or an arm that throws too is only logged.
+          await (async () => {
+            const at = Date.now();
+            const kept = await this.ctx.storage.get<{ n: number; at: number }>(BROKER_FAILED_PASSES_KEY);
+            const n = kept && at - kept.at <= 2 * BROKER_FAILED_PASS_MAX_MS && kept.at > this.lastPassThroughAt ? kept.n : 0;
+            await this.ctx.storage.put(BROKER_FAILED_PASSES_KEY, { n: n + 1, at });
+            await this.armFor(at + Math.min(BROKER_FAILED_PASS_RETRY_MS * 2 ** n, BROKER_FAILED_PASS_MAX_MS));
+          })().catch((err: unknown) => console.error('substrat: the broker could not re-arm after a pass that threw', err));
         }
       }
     }
