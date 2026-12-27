@@ -3,7 +3,7 @@ import { base64url } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fleetRegionSubmission, platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { insertRegion } from '../src/fleet-regions.js';
+import { fleetRegionRoutes, insertRegion } from '../src/fleet-regions.js';
 import { masterBinding, regionCredential, regionNodeCredentials } from '../src/region-credentials.js';
 import { diskName, provisionForm, resourceName } from '../src/region-provision/plan.js';
 import { RUN_LABEL, type ProviderClient, type ResourceSpec } from '../src/region-provision/provider.js';
@@ -246,8 +246,7 @@ describe('the nodes\' sealed keys, held by the shape and by the run (CHECKPOINT:
       const ended = await drive(storage, w, runId);
       expect(ended.steps.find((s) => s.key === 'register')?.status).not.toBe('done');
       expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringContaining(`region ${regionId}'s credential record holds another nodes' key than this run made`) });
-      expect(ended.reason).not.toContain('another-runs-node-key');
-      expect(ended.reason).not.toContain(mine);
+      for (const value of ['another-runs-node-key', 'another-runs-node-secret-0123', 'K'.repeat(42), mine]) expect(ended.reason).not.toContain(value);
       expect(await regionNodeCredentials(env.AUTH_DB, bindings, regionId)).toMatchObject({ ok: true, nodeKeyId: 'another-runs-node-key' });
     });
   });
@@ -595,7 +594,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
   });
 });
 
-it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token', async () => {
+it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token; the nodes\' key and the cluster key are held only sealed', async () => {
   const w = world({ echoToken: true });
   const snapshots: unknown[] = [];
   let keptStorageOf = '';
@@ -631,14 +630,28 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
   const routes = regionRunRoutes({ enabled: true, staff: async () => actor, runs: () => ns().get(ns().idFromName('run-secrets-route')), regions: async () => [] });
   const refused = await routes.request('/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ form: formFor('run-secrets-route'), token: `${TOKEN} two`, tokenExpiresAt: 'soon' }) });
   w.answers.push(await refused.text());
+  // The sealed record holds the nodes' key and the cluster key: its one reader opens them, so the search below
+  // looks for values that are really stored.
+  const forNodes = await regionNodeCredentials(env.AUTH_DB, bindings, 'run-secrets');
+  if (!forNodes.ok) throw new Error(`no node credentials: ${forNodes.missing.join(', ')}`);
+  expect(w.secrets).toContain(forNodes.nodeSecret);
+  // What staff read of the registry, and what the deploy reader hands out.
+  const registry = fleetRegionRoutes({ db: env.AUTH_DB, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null });
+  const listed = await registry.request('/');
+  expect(listed.status).toBe(200);
+  w.answers.push(await listed.text());
+  // The deploy reader hands out the deploy key, its job, and nothing of the nodes'.
+  const forDeploy = (await regionCredential(env.AUTH_DB, bindings, 'run-secrets', 'bucket', 'UNUSED'))!;
+  for (const value of [forNodes.nodeSecret, forNodes.clusterKey, forNodes.nodeKeyId]) expect(forDeploy.includes(value)).toBe(false);
 
-  const tables = ['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials', 'fleet_tenant_regions', 'fleet_app_placements'];
-  const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM ${t}`).all()));
+  const tables = (await env.AUTH_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results.map((t) => t.name);
+  expect(tables).toEqual(expect.arrayContaining(['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials']));
+  const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM "${t}"`).all()));
   const everything = JSON.stringify({ snapshots, logs: w.logs, written, answers: w.answers, rows: rows.map((r) => r.results) });
   // The provider does repeat a token, in its labels and its error text: a raw call shows it.
   expect(JSON.stringify(await w.cloud.as('probe-token-0123').labelled('storage', keptStorageOf))).toContain('probe-token-0123');
   expect(w.secrets.length).toBeGreaterThanOrEqual(4);
-  for (const secret of [TOKEN, UNDO_TOKEN, TOKEN_2, UNDO_TOKEN_2, ...w.secrets]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
+  for (const secret of [TOKEN, UNDO_TOKEN, TOKEN_2, UNDO_TOKEN_2, ...w.secrets, forNodes.clusterKey]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
 });
 
 describe('the stored run, under the run\'s guarantees', () => {
