@@ -14062,7 +14062,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const unconfirmed: ScopeId[] = [];
       for (const d of doors.lines) {
-        if (d.via === undefined) continue;
         const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (own.ownData ? (await seenAt(c, tenantId, subjectId, d, own.ownData)).outcome === 'not-found' : !(await scopeLeftNothing(c, tenantId, d.scopeId))) {
@@ -14106,7 +14105,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const from = instant.safeParse((r.after as { capturedAt?: unknown } | null)?.capturedAt);
         return { from: from.success ? from.data : null, to: instant.parse(r.at) };
       });
+      // Newest first, as the restores are read: the capped read's gap ends at the oldest row it read, which may be newer.
       if (capped) gaps.push({ from: null, to: instant.parse(capped.at) });
+      gaps.sort((x, y) => (x.to < y.to ? 1 : x.to > y.to ? -1 : 0));
       const notes = [...(capped ? [shredStatusUnreadNoteOf(statusPage * statusPages)] : []), ...(open.length > 0 ? [SHRED_STATUS_UNKNOWN_NOTE] : [])];
       return c.json({ state: 'unknown', gaps, note: notes.join('; ') } satisfies SubjectShredStatus);
     }

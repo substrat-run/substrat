@@ -689,6 +689,15 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const status = await read(m, subject);
     expect(status).toMatchObject({ state: 'done-here' });
     expect(status.state === 'done-here' && [...(status.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
+    // The master's receipt lost, its key a tombstone: the same lines, first-level apps among them, are unconfirmed.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare("DELETE FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ? AND json_extract(after, '$.subjectId') = ?").run(m, subject);
+    } finally {
+      db.close();
+    }
+    const lost = await read(m, subject);
+    expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
 
     // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
     const twin = dataSubjectId.parse(ulid());
@@ -702,8 +711,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const m = await at('todo');
     const subject = dataSubjectId.parse(ulid());
     expect(await read(m, subject)).toMatchObject({ state: 'none' });
+    // A restore after the scope was provisioned, older than every row the capped read reaches.
+    const restoredAt = new Date().toISOString();
+    plantRow({ action: 'restoreDirectory', tenant: tn, after: {}, at: restoredAt });
+    await new Promise((r) => setTimeout(r, 5));
     plantOthers(5, { action: 'shredSubject', tenant: tn, scope: m });
     const short = (await (await shortReader().request(`/tenants/${tn}/scopes/${m}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
-    expect(short).toMatchObject({ state: 'unknown', gaps: [{ from: null, to: expect.any(String) }], note: expect.stringContaining('was not read further back') });
+    expect(short).toMatchObject({ state: 'unknown', note: expect.stringContaining('was not read further back') });
+    // Newest first: the capped read's gap, then the restore's.
+    expect(short.state === 'unknown' && short.gaps.map((g) => g.to === restoredAt)).toEqual([false, true]);
   });
 });
