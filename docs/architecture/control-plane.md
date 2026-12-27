@@ -1699,6 +1699,12 @@ restore → keep serving), which is what turns this from a claim into a procedur
    says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
    was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
    per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
+   `newestSizes` is the newest copy's own count of each table, largest first: the rows its pages carry and the bytes
+   they take in the stored pages (the table's JSON), and whether the table was read from the snapshot the copy's
+   first page takes or by reference. The copy counts them while it writes the pages it stores anyway, so no read is
+   added; a pause carries the count to the pass that resumes it, and the manifest keeps it (`tableSizes`). A copy
+   written before sizes were kept, or resumed from a pause that carried none, has `null`. The snapshot is one
+   transaction over every table read from it, so the `snapshot` rows are the ones to watch.
 
    **What a restore from a by-reference copy finds.** The copy stores the rows it read: the pages hold the tables
    themselves, so nothing in it points at a live table. What it leaves out is what already left the directory
@@ -1710,8 +1716,11 @@ restore → keep serving), which is what turns this from a claim into a procedur
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
    that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
-   prune or a deploy is changing a table under the copy every night: do not leave the switch on. The production
-   switch stays with the owner.
+   prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
+   leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
+   within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table
+   in one transaction, which is not shown to be safe for a large directory. The production switch stays with
+   the owner.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
    It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
    (today's are) cannot be served this way; read its manifest and pages from the bucket

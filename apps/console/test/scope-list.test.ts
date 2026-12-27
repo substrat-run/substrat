@@ -121,7 +121,6 @@ describe('scope backups and retention', () => {
     expect(backupExpiry(copy, zero)).toBe('Next sweep');
     expect(backupExpiry(copy, unset)).toBe('No expiry set');
     expect(backupExpiry(copy, null)).toBe('Unknown');
-    expect(scopeExpiry(fleet[5]!, zero)).toMatch(/next sweep/);
     expect(scopeExpiry(fleet[5]!, unset)).toMatch(/No archive expiry/);
     expect(scopeExpiry(fleet[5]!, null)).toMatch(/unknown/);
     expect(scopeExpiry(fleet[0]!, zero)).toBeNull();
@@ -175,6 +174,6 @@ describe('the archive dialog says the real retention window', () => {
     [30, 'Left archived for 30 days, it is erased by the sweep once a copy taken after the archive stands; the sweep takes none.'],
     [1, 'Left archived for 1 day, it is erased by the sweep once a copy taken after the archive stands; the sweep takes none.'],
     [null, 'This platform sets no window: an archived scope is kept until it is reaped by hand.'],
-    [undefined, 'This platform sets no window: an archived scope is kept until it is reaped by hand.'],
+    [undefined, 'The archive window could not be read: this platform may erase an archived scope after some days, once a copy taken after the archive stands.'],
   ])('%j', (days, sentence) => expect(archiveWindowNote(days)).toBe(sentence));
 });

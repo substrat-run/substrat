@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -83,6 +83,7 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
@@ -5264,6 +5265,15 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   // it signs in now, which the delivery above recorded, so only once that landed.
   if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
   if (delivered) await settleMachineClient(cp, appScope);
+  // An install that failed at this step is finished by the choice: Retry then marks the app active.
+  // Only once the choice truly reached the app, and never for an app whose deletion has begun. When that
+  // leaves no install step open and the scope is running, the app is whole and is marked active here.
+  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED) {
+    const whole = await settleIdentityStep(dash, appScope).catch(() => false);
+    if (whole && (await retryGroundOf(cp, appScope)).kind === 'in-place') {
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: appScope }).catch(() => {});
+    }
+  }
   return { delivered, ...(note ? { note } : {}) };
 }
 
@@ -5463,6 +5473,41 @@ async function retryAppIn(
   // since the page loaded, even if nobody has refreshed the Apps list yet.
   const recovered = await recoverFinishedInstall(dash, cp, appRow);
   if (recovered) return recovered;
+  // What the scope really is decides, not the row: one that is running is finished where it stands and
+  // never replaced; a state that cannot be read changes nothing.
+  const ground = await retryGroundOf(cp, appRow.app_scope_id);
+  if (ground.kind === 'refuse') throw new HTTPException(409, { message: ground.message });
+  if (ground.kind === 'in-place') {
+    const inPlace = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
+    if (inPlace.refused) throw new HTTPException(409, { message: `${inPlace.refused.code}: ${inPlace.refused.message}` });
+    const spec = await installSpecFor(host, appRow.vertical_slug, cp);
+    if (spec.issuer) await installerRecovery(dash, appRow.created_by, node.principal);
+    const owningTeam = await host.admin.getTenant(STAFF, node.tenantId);
+    try {
+      return await finishFailedApp(host, {
+        issuer: spec.issuer,
+        installBox: secretBoxFor(c.env),
+        node,
+        appScopeId: scopeId.parse(appRow.app_scope_id),
+        verticalSlug: appRow.vertical_slug,
+        name: appRow.name,
+        appEntitlements: spec.entitlements,
+        appOwnerGrants: spec.ownerGrants,
+        teamHandle: owningTeam?.name ? slugify(owningTeam.name) : undefined,
+        ...installBaseDomain(c.env),
+        controlPlane: cp,
+        tenantName: owningTeam?.name ?? 'Workspace',
+        ownerEmail: await installerAddress(c),
+        ...(inPlace.peopleMaster ? { peopleMaster: scopeId.parse(inPlace.peopleMaster) } : {}),
+        ...(inPlace.contracts ? { contracts: inPlace.contracts } : {}),
+      });
+    } catch (e) {
+      if (e instanceof InstallStepsLeft) {
+        throw new HTTPException(409, { message: `${e.message}. The app was not replaced; nothing was removed.${e.steps.includes('identity') ? ' Choose its sign-in under Settings, Identity, then press Retry.' : ''}` });
+      }
+      throw e;
+    }
+  }
   // Judged as an install is, and before the failed attempt is torn down, so a refused retry leaves the
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
@@ -5470,7 +5515,8 @@ async function retryAppIn(
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
   if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
-  return retryApp(host, {
+  try {
+    return await retryApp(host, {
     issuer,
     installBox: secretBoxFor(c.env),
     node,
@@ -5489,7 +5535,11 @@ async function retryAppIn(
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
-  });
+    });
+  } catch (e) {
+    if (e instanceof RetryRefused) throw new HTTPException(409, { message: e.message });
+    throw e;
+  }
 }
 
 /**
@@ -7130,13 +7180,24 @@ async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: 
     const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
     if (asked.length > 0) {
       const rows = new Map((await asHttp(() => readBoundScopes(cp, slug))).scopes.map((s) => [s.id, s.name]));
-      const needsExport = asked.map((id) => ({ scopeId: id, name: rows.get(id) ?? id }));
+      // Whether the dashboard can export it: the export reads the app's own page, which an install made elsewhere has none of.
+      const needsExport = await Promise.all(
+        asked.map(async (id) => ({ scopeId: id, name: rows.get(id) ?? id, canExport: (await appByScopeId(dash, id)) !== undefined })),
+      );
       const names = needsExport.map((p) => p.name).join(', ');
+      const many = needsExport.length > 1;
       return {
         retired: [] as string[],
         failure: {
           scopeId: needsExport[0]!.scopeId,
-          message: `${names} ${needsExport.length === 1 ? 'is a plugin' : 'are plugins'}: ${needsExport.length === 1 ? 'its' : 'their'} data is deleted with ${needsExport.length === 1 ? 'it' : 'them'}. Export ${needsExport.length === 1 ? 'it' : 'them'} from the app page first, or confirm retiring without an export. Nothing was retired.`,
+          message:
+            `${names} ${many ? 'are plugins' : 'is a plugin'}: ${many ? 'their' : 'its'} data is deleted with ${many ? 'them' : 'it'}. ` +
+            (needsExport.every((p) => p.canExport)
+              ? `Export ${many ? 'them' : 'it'} from the app page first, or confirm retiring without an export. `
+              : needsExport.some((p) => p.canExport)
+                ? `${needsExport.filter((p) => !p.canExport).map((p) => p.name).join(', ')} ${needsExport.filter((p) => !p.canExport).length > 1 ? 'have' : 'has'} no app page in this dashboard and cannot be exported from here; export the others from their app pages first, and confirm retiring without an export only if you do not need the data. `
+                : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
+            'Nothing was retired.',
         },
         needsExport,
       };
