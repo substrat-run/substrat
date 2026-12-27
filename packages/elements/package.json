@@ -37,6 +37,14 @@
       "types": "./dist/auth-gate.d.ts",
       "default": "./dist/auth-gate.js"
     },
+    "./entity-detail": {
+      "types": "./dist/entity-detail.d.ts",
+      "default": "./dist/entity-detail.js"
+    },
+    "./entity-detail-model": {
+      "types": "./dist/entity-detail-model.d.ts",
+      "default": "./dist/entity-detail-model.js"
+    },
     "./entity-table": {
       "types": "./dist/entity-table.d.ts",
       "default": "./dist/entity-table.js"
