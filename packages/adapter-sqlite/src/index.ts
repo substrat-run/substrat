@@ -1490,7 +1490,7 @@ import {
   type Requirement,
 } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
-import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
+import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, HELD_SUBJECT_KEY_TOMBSTONES_SQL, HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL, HELD_OWED_ERASURES_SQL, HELD_DEPENDENT_ERASURES_SQL, HELD_SCOPE_EPOCHS_SQL, reapplyKeyTombstones, type HeldKeyTombstones, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
 import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, tracedSql } from './trace.js';
@@ -4301,6 +4301,23 @@ export class SqliteScopeHost implements ScopeHost {
       // #4828 (1): the revocations this directory holds, read before the drops take them, and
       // applied again once the dump has landed: a copy older than a revoke never brings it back.
       const revocations = this.directory.prepare(HELD_CONNECTION_REVOCATIONS_SQL).all() as HeldConnectionRevocation[];
+      // The key tombstones too: a key shredded after the copy was taken stays shredded; and the erasures
+      // still owed, which may have no tombstone yet.
+      const tombstones: HeldKeyTombstones = {
+        subjects: this.directory.prepare(HELD_SUBJECT_KEY_TOMBSTONES_SQL).all() as HeldKeyTombstones['subjects'],
+        archives: this.directory.prepare(HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL).all() as HeldKeyTombstones['archives'],
+        owed: this.directory.prepare(HELD_OWED_ERASURES_SQL).all() as NonNullable<HeldKeyTombstones['owed']>,
+        dependents: this.directory.prepare(HELD_DEPENDENT_ERASURES_SQL).all() as NonNullable<HeldKeyTombstones['dependents']>,
+        // And the copy fence: no scope's erasure epoch falls back to the copy's.
+        epochs: this.directory.prepare(HELD_SCOPE_EPOCHS_SQL).all() as NonNullable<HeldKeyTombstones['epochs']>,
+      };
+      // And the erasures each scope owes since a load (never in a dump): the scopes' own files are not
+      // replaced, so what a load brought back into them is still there to erase.
+      const owedScopeErasures = this.directory.prepare('SELECT scope_id, subject_id, owed_at FROM private_owed_scope_erasures').all() as {
+        scope_id: string;
+        subject_id: string;
+        owed_at: string;
+      }[];
       const existing = this.directory
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
         .all() as { name: string }[];
@@ -4327,6 +4344,9 @@ export class SqliteScopeHost implements ScopeHost {
         },
       });
       reapplyConnectionRevocations((sql, ...params) => this.directory.prepare(sql).run(...params).changes, revocations);
+      reapplyKeyTombstones((sql, ...params) => this.directory.prepare(sql).run(...params).changes, tombstones);
+      const oweAgain = this.directory.prepare('INSERT OR IGNORE INTO private_owed_scope_erasures (scope_id, subject_id, owed_at) VALUES (?, ?, ?)');
+      for (const o of owedScopeErasures) oweAgain.run(o.scope_id, o.subject_id, o.owed_at);
       // The dump's rows have landed in the rebuilt tables. Append this restore's
       // own row before commit, so a failed insert rolls the imported state back.
       this.recordAdmin(
