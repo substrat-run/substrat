@@ -8189,8 +8189,11 @@ function scopeClass(
      */
     private async runPurgeAlarm(): Promise<void> {
       let held: PurgeAlarmState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+        read = true;
         held = state;
         if (!state) return;
         // The switch turned off, or the scope became a copy: the pass has it again, or nothing does.
@@ -8376,8 +8379,10 @@ function scopeClass(
       } catch (err) {
         console.error('substrat: due alarm failed; asking again after the recovery wait', { tenantId: held?.tenantId, scopeId: held?.scopeId, err });
         // A throw before the record was kept leaves nothing armed: the scope asks again by itself, on a wait
-        // that does not depend on the pass. Only where a record said it was due.
-        if (held) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        // that does not depend on the pass. Only where a record said it was due, or where the record could not be
+        // read at all: then whether one is due is unknown, and the alarm that ran was its only look. A read
+        // that found nothing arms nothing, so an idle scope still writes nothing.
+        if (held || !read) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 
@@ -8462,8 +8467,11 @@ function scopeClass(
       // Where a failure happened and what the wake held, for the line that names them.
       let step = 'read';
       let held: ScopeWakeState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? null;
+        read = true;
         held = state;
         if (!state) return;
         if (!kick) {
@@ -8527,7 +8535,8 @@ function scopeClass(
         });
         // A throw before the next look is stored leaves the look it held in the past and its alarm spent: the next call
         // would heal it, a scope nobody calls waits for the pass. Asked again in a quarter of an hour, as the other steps are.
-        if (wakeDueAt(held) !== null && (step === 'kick' || step === 'store')) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        // So too when the wake could not be read at all: whether it holds a look is unknown, and this alarm was that look.
+        if (!read || (wakeDueAt(held) !== null && (step === 'kick' || step === 'store'))) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 
@@ -8763,8 +8772,11 @@ function scopeClass(
     /** K-74: the handoff's half of the alarm. Never throws. */
     private async retryHandoff(): Promise<void> {
       let held: HandoffState | null = null;
+      // K-69: false until the record is read, so a read that throws is told from one that found nothing.
+      let read = false;
       try {
         const state = (await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY)) ?? null;
+        read = true;
         held = state;
         if (state?.due === undefined) return;
         // The alarm is shared: another of its users may have fired it first. Keep this one's time.
@@ -8790,6 +8802,10 @@ function scopeClass(
           } catch (again) {
             console.error('substrat: the handoff retry could not be kept', again);
           }
+        } else if (!read) {
+          // The record could not be read, so its back-off cannot be stepped: whether a round is owed is unknown,
+          // and this alarm was its only look. Asked again after the recovery wait, storing nothing.
+          await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
         }
       }
     }
