@@ -13373,7 +13373,13 @@ export class CloudflareScopeHost implements ScopeHost {
         // (c): what the scope's own alarm deleted under the pass's hand-over, answered by this visit: its own row, naming
         // who deleted it, how many, and up to when (the cutoff it deleted up to, which the pass's row does not carry).
         if (byAlarm !== undefined) {
-          await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
+          // A report whose acknowledgement was lost is answered again: it is the same report when a row of this scope
+          // already names its `at` and `upTo`, and then no second row is written, only the acknowledgement again.
+          const seenBefore = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 6 })).some((row) => {
+            const after = row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null;
+            return after?.by === 'scope-alarm' && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
+          });
+          if (!seenBefore) await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
             pruned: byAlarm.count,
             drainedBefore: byAlarm.through,
             by: 'scope-alarm',

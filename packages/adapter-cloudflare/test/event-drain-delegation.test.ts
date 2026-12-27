@@ -207,21 +207,23 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
     expect(acknowledged).toEqual([7, 12]);
   });
 
-  it('keeps the report for the next visit when the acknowledgement is lost: the row is already written, and the repeat is the same row', async () => {
+  it('writes the row once when the acknowledgement is lost and the report answered again, and acknowledges again', async () => {
     const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
     const before = (await rows()).length;
+    const acked = acknowledged.length;
     ackFails = true;
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     answer = { pruned: 0, alarmPruned: { count: 3, through, at, upTo: 15 } };
     await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
-    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
     ackFails = false;
-    const repeats = (await rows()).slice(before);
-    // Two rows naming the same report, told apart from a second report by `at`, `drainedBefore` and `upTo`.
-    expect(repeats).toEqual([
-      { pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 },
-      { pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 },
-    ]);
+    // The scope kept it, so the next visit answers the same report: no second row, the acknowledgement sent again.
+    await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
+    expect((await rows()).slice(before)).toEqual([{ pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 }]);
+    expect(acknowledged.slice(acked)).toEqual([15]);
+    // A grown report is a new one: its row counts only what was not acknowledged.
+    answer = { pruned: 0, alarmPruned: { count: 2, through, at: '2026-09-18T03:00:00.000Z', upTo: 17 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    expect((await rows()).slice(before)).toHaveLength(2);
     vi.restoreAllMocks();
   });
 });
