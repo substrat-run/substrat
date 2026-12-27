@@ -145,21 +145,6 @@ export {
   type Values,
 } from './entity-form-model.js';
 export { SubAvatar, type AvatarShow } from './avatar.js';
-export {
-  APP_SHELL_LABELS,
-  SHELL_LAYOUTS,
-  currentItem,
-  groupItems,
-  layoutOf,
-  pathOf,
-  placementOf,
-  safeHref,
-  type AppShellLabels,
-  type NavItem,
-  type NavPlacement,
-  type ShellLayout,
-  type ShellView,
-} from './app-shell-model.js';
 export { SubUserMenu, USER_MENU_LABELS, registerUserMenuLabels, type UserMenuLabels } from './user-menu.js';
 export {
   AUTH_GATE_LABELS,

@@ -92,4 +92,9 @@ describe('subpaths', () => {
     const modules = runtimeImports(sourceOf('index')).map((spec) => spec.replace(/\.js$/, ''));
     expect(exported).toEqual(expect.arrayContaining(modules));
   });
+
+  it('keeps the app shell off the root: only /app-shell and /app-shell-model carry it', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('app-shell'))).toEqual([]);
+    expect(sourceOf('index')).not.toMatch(/app-shell/);
+  });
 });

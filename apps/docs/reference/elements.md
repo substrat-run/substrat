@@ -57,7 +57,7 @@ Import `@substrat-run/elements/app-shell`: the shell is not part of the package 
   `labels`, a partial `AppShellLabels`, resolved like the user menu's. `registerAppShellLabels('sv',
   {…})` registers them for a language.
 - `currentItem`, `groupItems`, `placementOf` and `safeHref` are its logic with no DOM, and
-  `import '@substrat-run/elements/app-shell-model'` imports nothing else.
+  `import '@substrat-run/elements/app-shell-model'` imports nothing else. Neither is exported from the package root.
 
 ## `<sub-user-menu>`
 
