@@ -7199,7 +7199,12 @@ function scopeClass(
      * broker handoff retries (K-74), and the purge alarm (#3540) asks for the purges its bins have
      * made due. Each re-arms for what it has next, earliest wins.
      */
-    async alarm(): Promise<void> {
+    async alarm(info?: { isRetry?: boolean }): Promise<void> {
+      // The runtime runs an alarm again when its run did not finish (the object was reset inside it, or its isolate was
+      // ended where no catch sees it, as at the CPU limit), and drops it after a few retries. A retry arms the next look
+      // first, so a scope whose alarm ends that way again and again is never left to the runtime's cap: the alarm it sets
+      // is a new one, whose own retries start over (the supervisor does the same, `isRetry`). A first run writes nothing.
+      if (info?.isRetry === true && runtime === 'object') await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       // Erasures a load left owing come first: until they are done no wake's work runs, and nothing
       // restored leaves (a drain, a delivery, a move's page). A failure tries again on a later wake.
       if (this.owedErasures) {
@@ -8463,6 +8468,9 @@ function scopeClass(
           step,
           err,
         });
+        // A throw before the next look is stored leaves the look it held in the past and its alarm spent: the next call
+        // would heal it, a scope nobody calls waits for the pass. Asked again in a quarter of an hour, as the other steps are.
+        if (wakeDueAt(held) !== null && (step === 'kick' || step === 'store')) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 
