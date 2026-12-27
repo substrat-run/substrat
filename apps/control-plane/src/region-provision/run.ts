@@ -1,4 +1,4 @@
-import { diskName, doubtsInWords, NO_TIME_SERVER, REGION_BUCKET_PREFIX, factsOf, interfacesInWords, networkRefusals, leftInWords, monthlyOf, nodeFirewall, plan, privateAddressOf, resourceName, stepsOf, stillCosting, type EarlierRun, type NodeStartKind, type PlannedStep, type ProvisionForm } from './plan.js';
+import { alsoLeft, diskName, doubtsInWords, NO_TIME_SERVER, REGION_BUCKET_PREFIX, factsOf, interfacesInWords, networkRefusals, leftInWords, monthlyOf, nodeFirewall, plan, privateAddressOf, resourceName, stepsOf, stillCosting, type EarlierRun, type NodeStartKind, type PlannedStep, type ProvisionForm } from './plan.js';
 import { CREATE_TIMEOUT_MS, LABELLED_KINDS, ProviderError, reachName, RUN_LABEL, type BucketHolds, type ChildKind, type Reach, type CloudProvider, type LabelledKind, type PriceList, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
 
 /**
@@ -1578,7 +1578,7 @@ function withUnknownCreates(found: { words: string; monthly?: string; currency?:
     const named = `a ${kind ?? key} named ${resourceName(record.runId, key)}`;
     return kind !== undefined && (LABELLED_KINDS as readonly string[]).includes(kind) ? `${named}, with the label ${RUN_LABEL}=${record.runId} or by that name alone` : named;
   });
-  return { words: `${found.words === 'Nothing billed is left.' ? '' : `${found.words} `}A create was sent and what it made is not known, so more may be billed than is said: look at the provider for ${look.join('; ')}.` };
+  return alsoLeft(found, `A create was sent and what it made is not known, so more may be billed than is said: look at the provider for ${look.join('; ')}.`);
 }
 
 /** What a later pass over an undo's kept things did. */

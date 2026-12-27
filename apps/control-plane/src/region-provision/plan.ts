@@ -514,14 +514,25 @@ export function leftInWords(
   const rest = leftPriced(left.filter((r) => !backups.includes(r)), prices, form, reasons);
   if (backups.length === 0) return rest;
   const kept = `Kept backups, which may still cost money (their price is not read): ${backups.map((b) => b.name || b.id).join(', ')}.`;
-  return { words: rest.words === 'Nothing billed is left.' ? kept : `${rest.words} ${kept}` };
+  return alsoLeft(rest, kept);
+}
+
+/** The words for an undo that leaves nothing billed: written here alone, and only compared through {@link alsoLeft}. */
+const NOTHING_BILLED = 'Nothing billed is left.';
+
+/**
+ * What is left with more said after it, and no sum: "nothing billed" never stands beside words that say something
+ * may still cost money, and a sum is dropped because what is added is not in it.
+ */
+export function alsoLeft(left: { words: string }, more: string): { words: string } {
+  return { words: left.words === NOTHING_BILLED ? more : `${left.words} ${more}` };
 }
 
 function leftPriced(
   left: readonly Resource[], prices: PriceList | undefined, form: Pick<ProvisionForm, 'serverPlan' | 'diskGb'>, reasons: ReadonlyMap<string, string>,
 ): { words: string; monthly?: string; currency?: string } {
   const billed = left.filter((r) => billingOf(r, form).length > 0);
-  if (billed.length === 0) return { words: 'Nothing billed is left.' };
+  if (billed.length === 0) return { words: NOTHING_BILLED };
   const named = billed.map((r) => `${r.kind} ${r.name || r.id}${r.kind === 'server' ? ` (${r.plan ?? form.serverPlan})` : r.kind === 'disk' ? ` (${r.sizeGb ?? form.diskGb} GB)` : ''}${reasons.has(r.id) ? ` (${reasons.get(r.id)})` : ''}`).join(', ');
   if (!prices) return { words: `Left: ${named}. What it costs a month is not known: the price list could not be read.` };
   const priced = billed.map((r) => priceLines(r.name, billingOf(r, form), prices));
