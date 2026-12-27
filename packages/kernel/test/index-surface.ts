@@ -309,6 +309,8 @@ export const INDEX_VALUE_EXPORTS = [
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
   'LAKE_RECEIVER',
+  // The event drain's words when the lake seals and the host holds no wrapping key.
+  'LAKE_SEAL_KEY_MISSING',
   'LEGACY_SCOPE_ROWS_BACKFILL',
   // #3471 (A5): the real receiver's subscription name.
   'LIVE_RECEIVER',
@@ -677,6 +679,8 @@ export const INDEX_VALUE_EXPORTS = [
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
   'ackDirectoryOutbox',
+  // A kernel-written file event's subject (file-event-subject.ts); both adapters classify through it.
+  'actingPersonOf',
   'actorOf',
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
@@ -1146,6 +1150,7 @@ export const INDEX_VALUE_EXPORTS = [
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
+  'fileEventClassified',
   'findingOfOpsFailure',
   'findingOfSweepRun',
   'finishStoreDriverRolloutIn',

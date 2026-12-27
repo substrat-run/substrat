@@ -22,12 +22,14 @@
  * prove the check. `upl/mint-locked` is the shape a vertical writes — its own entity lock
  * decided BEFORE the mint, which the platform does not re-run at redemption.
  */
-import { errorCodeOf, moduleManifest, permissionKey, substratError, type EntityRef } from '@substrat-run/contracts';
+import { ATTACHMENT_ADDED, errorCodeOf, moduleManifest, permissionKey, substratError, type EntityRef } from '@substrat-run/contracts';
+import { z } from 'zod';
 import {
   type ConsumerHandler,
   type ModuleRegistration,
   type OperationContext,
   type OperationHandler,
+  readHistory,
   ulid,
 } from '@substrat-run/kernel';
 import { testOperations } from './test-operations.js';
@@ -63,7 +65,11 @@ export const uploadLinkModManifest = moduleManifest.parse({
       { type: 'attachment.download-link-minted', schemaVersion: 1 },
       { type: 'attachment.download-link-revoked', schemaVersion: 1 },
     ],
-    consumes: [{ type: 'upl.poke', schemaVersion: 1 }],
+    consumes: [
+      { type: 'upl.poke', schemaVersion: 1 },
+      // `fileEventSubjectContractSuite`: a consumer that parses a file event strictly.
+      { type: 'attachment.added', schemaVersion: 1 },
+    ],
   },
   migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
   attachmentTargets: [
@@ -88,7 +94,26 @@ export const uploadLinkModManifest = moduleManifest.parse({
     },
   ],
   entitlementKey: 'upl',
+  // `fileEventSubjectContractSuite`: a `udoc` row names its people, the owner before the reviewer, so a
+  // file event about a document is classified to its first named person. Written out, as
+  // `manifestEntities` would derive it for this table.
+  erasure: {
+    tables: ['upl_locks', 'upl_consumer_attempts', 'upl_docs', 'upl_seen'],
+    entities: [
+      {
+        entityType: 'udoc',
+        table: 'upl_docs',
+        mode: 'blank',
+        subjects: ['owner', 'reviewer'],
+        primaryKey: ['id'],
+        fields: [{ name: 'title', blank: null }],
+      },
+    ],
+  },
 });
+
+/** What the `attachment.added` consumer reads, parsed strictly: an erased payload fails it. */
+const addedPayload = z.object({ attachment: z.object({ id: z.string(), filename: z.string() }) });
 
 type Mint = Parameters<OperationContext['attachments']['mintUploadUrl']>[0];
 type Handler = OperationHandler<never, unknown>;
@@ -111,6 +136,12 @@ export const uploadLinkMod: ModuleRegistration = {
     {
       version: '0002-consumer-attempts',
       sql: 'CREATE TABLE upl_consumer_attempts (event_id TEXT NOT NULL, verb TEXT NOT NULL, outcome TEXT NOT NULL)',
+    },
+    {
+      version: '0003-docs',
+      sql:
+        'CREATE TABLE upl_docs (id TEXT PRIMARY KEY, owner TEXT, reviewer TEXT, title TEXT); ' +
+        'CREATE TABLE upl_seen (event_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, filename TEXT NOT NULL)',
     },
   ],
   ...testOperations({
@@ -169,6 +200,26 @@ export const uploadLinkMod: ModuleRegistration = {
       ctx.emit({ type: 'upl.poke', schemaVersion: 1, entity: i.entity, piiClass: 'none', payload: i });
       return { poked: true };
     }) as Handler,
+    // `fileEventSubjectContractSuite`: a document and the people it names, and its deletion.
+    'upl/doc': ((ctx, input) => {
+      const i = input as { id: string; owner?: string | null; reviewer?: string | null };
+      ctx.sql.exec('INSERT INTO upl_docs (id, owner, reviewer, title) VALUES (?, ?, ?, ?)', [i.id, i.owner ?? null, i.reviewer ?? null, 'a title']);
+      return { id: i.id };
+    }) as Handler,
+    'upl/drop-doc': ((ctx, input) => {
+      ctx.sql.exec('DELETE FROM upl_docs WHERE id = ?', [(input as { id: string }).id]);
+      return { dropped: true };
+    }) as Handler,
+    // The file events as classified: whose they are, and whether the payload is still held.
+    'upl/classed': ((ctx) =>
+      ctx.sql.query(
+        `SELECT type, entity_id AS entityId, pii_class AS piiClass, subject_id AS subjectId, payload IS NOT NULL AS held
+           FROM _substrat_outbox WHERE type LIKE 'attachment.%' ORDER BY id`,
+      )) as Handler,
+    // A record's history through the kernel's helper, as an app reads it: an erased payload reads as null.
+    'upl/history': ((ctx, input) =>
+      readHistory(ctx, (input as { entity: EntityRef }).entity).entries.map((h) => ({ type: h.type, subjectId: h.subjectId ?? null, payload: h.payload ?? null }))) as Handler,
+    'upl/seen': ((ctx) => ctx.sql.query('SELECT attachment_id AS attachmentId, filename FROM upl_seen ORDER BY rowid')) as Handler,
     'upl/consumer-attempts': ((ctx) =>
       ctx.sql.query('SELECT verb, outcome FROM upl_consumer_attempts ORDER BY rowid')) as Handler,
   }),
@@ -184,6 +235,13 @@ export const uploadLinkMod: ModuleRegistration = {
         ]);
       record('mint', await outcomeOf(() => ctx.attachments.mintUploadUrl({ entity })));
       record('revoke', await outcomeOf(() => ctx.attachments.revokeUploadLink(linkId)));
+    }) as ConsumerHandler,
+    // A strict parse of a file's upload, as a consumer of the platform's events writes one. Only
+    // `udoc` files: every other suite's uploads are delivered to it and left alone.
+    [ATTACHMENT_ADDED]: ((ctx, event) => {
+      if (event.entity.entityType !== 'udoc') return;
+      const { attachment } = addedPayload.parse(event.payload);
+      ctx.sql.exec('INSERT INTO upl_seen (event_id, attachment_id, filename) VALUES (?, ?, ?)', [event.id, attachment.id, attachment.filename]);
     }) as ConsumerHandler,
   },
 };

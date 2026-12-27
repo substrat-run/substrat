@@ -1821,6 +1821,11 @@ twelfth once a module's own tables were, #2068):
    naming a dozen people is keyed to one of them. *"I cannot do 'erase Jens Palmgren from
    everywhere' … That's a real Article 17 scenario. Don't promise it"*
    (the agent's own verdict in agent-loop run 008).
+   A file event (below, limit 11) on a record whose entity declares several subject columns is
+   classified to the first that holds a value, in declaration order, and to nobody else. An event
+   classified to one person can carry another's id: a staff member who uploads to a customer's record
+   is named in that customer's event (`createdBy`, `mintedBy`, `revokedBy`), and the id stays after
+   the staff member's own erasure.
 2. **An entity that declares no subject link is not reached.** A module's own table is
    reached when its entity declares `erasure` (K-46). One with `erasable` fields and no
    `erasure` is named in every receipt's `unreachedEntities` and warned on by `lint:model`,
@@ -1901,7 +1906,11 @@ twelfth once a module's own tables were, #2068):
    in the clear before sealing was set, payloads sit in the lake unsealed: an event drained
    before its subject was erased keeps its payload there, and nothing here removes it. A
    control plane with no wrapping key ships nothing for a batch carrying personal data, never
-   the clear payload. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
+   the clear payload: its events wait in the outbox, which prunes only a row the lake has taken
+   (`outbox-prune.ts`), so nothing is lost, and the drain's error says to give the host its wrapping
+   key or turn sealing off on purpose. Since the file events and a named run's end are classified
+   (limits 8 and 11), a host that ships to the lake needs the key, or sealing off on purpose, for them
+   too. An event classified `none` is not sealed whatever it carries. Only `payload` is sealed. `subject_id`,
    `actor` and `authorization` are pseudonymous ids and stay in the clear, as they do in a
    backup. The lake gateway returns no payload either way.
 7. **An intent that carries PII outside a classified event is not reached, with one
@@ -1924,7 +1933,10 @@ twelfth once a module's own tables were, #2068):
    no declared subject; the embedded-envelope walk still reaches their classified event
    copies. External output without either link cannot be assigned to a person reliably,
    so it is not erased by guessing from free text. Hosts handling one person's external
-   data should declare the subject when starting the run.
+   data should declare the subject when starting the run. A run's end (`job.run-ended`, with its
+   error text and result) is classified to the run's declared subject, else to the person who started
+   a process (`started_by`, never an app). A job an operation starts with `ctx.jobs.start` records
+   neither, so its end stays `none`, in the outbox and in the lake.
 9. **Free text that names a person without their id or a link is not reached.** The four
    free-text columns above, and a queued `sweep-runs` entry's error, are redacted when they
    follow a tombstoned intent or contain the subject's id. A sentence that gives only the
@@ -1945,7 +1957,14 @@ twelfth once a module's own tables were, #2068):
     same residue. A copy of the file taken in that window holds it; limit 4 is the bound on
     the live one.
 11. **Attachment text is not reached.** An attachment carries no subject, so neither its bytes
-    nor its extracted-text index (#1575) is in an erasure.
+    nor its extracted-text index (#1575) is in an erasure. The events about a file
+    (`attachment.added` and `.removed`, an upload or download link minted, redeemed or revoked) are
+    classified as they are written (`file-event-subject.ts`): to the record's first named subject,
+    read in the same transaction, else, for a removal, to the subject its upload was classified to,
+    else to the person who acted, else `none` (a connection, the system, a capability, another app).
+    A classified one is emptied with its person and sealed in the lake; one written before this, or
+    classified `none`, keeps its file name and uploader. A consumer handed one erased before its
+    delivery gets no payload, and a strict parse dead-letters that delivery alone.
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a

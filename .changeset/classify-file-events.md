@@ -1,0 +1,8 @@
+---
+"@substrat-run/kernel": minor
+"@substrat-run/adapter-sqlite": minor
+"@substrat-run/adapter-cloudflare": minor
+"@substrat-run/contract-tests": minor
+---
+
+The platform's file events (an attachment added or removed, an upload or download link minted, redeemed or revoked) are classified as they are written: to the record's first named person, else, for a removal, to the person its upload was, else to the person who acted, else to nobody. A process run's end (`job.run-ended`) is classified to the run's subject or the person who started it. A classified event is emptied when its person is erased, and the lake seals it. A host that ships to a lake needs its wrapping key, or sealing turned off on purpose: without either, its lake waits and nothing is lost meanwhile, and the drain's error now says so. A consumer handed an event erased before its delivery gets no payload, and a strict parse dead-letters that delivery alone. `fileEventSubjectContractSuite` holds the rule on both adapters.

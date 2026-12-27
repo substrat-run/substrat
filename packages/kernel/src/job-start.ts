@@ -31,6 +31,7 @@
  * (`registerJob`, host code); the container placement of D-85 comes later.
  */
 import {
+  dataSubjectId,
   domainEvent,
   eventId,
   JOB_RUN_ENDED,
@@ -949,6 +950,18 @@ export interface JobRunScope {
 }
 
 /**
+ * Whose a run's end is: the run's declared subject, else the person who started it (a process records
+ * its starter; an app starter is not a person). Its error text and result can be about that person, so
+ * a subject erasure blanks this copy as it does the run's row, and the lake seals it. A run naming
+ * nobody, as a job an operation starts does, stays `none`.
+ */
+function runEndedClass(run: JobRunRow): { piiClass: 'direct'; subjectId: string } | { piiClass: 'none' } {
+  const starter = run.started_by != null && !isAppStarter(run.started_by) ? run.started_by : null;
+  const subject = dataSubjectId.safeParse(run.subject_id ?? starter);
+  return subject.success ? { piiClass: 'direct', subjectId: subject.data } : { piiClass: 'none' };
+}
+
+/**
  * The outbox write that announces a declared run's end (D-85, `job.run-ended`), or null when there is
  * none to write: the run is still `running`, or it is not a declared job's (no definition version —
  * the kernel's own text run, a host's `startJobRun`).
@@ -986,7 +999,7 @@ export function jobRunEndedOutbox(
     scopeId: stamp.scopeId,
     actor: KERNEL_ACTOR,
     entity: { entityType: JOB_RUN_ENTITY_TYPE, entityId: run.id },
-    piiClass: 'none',
+    ...runEndedClass(run),
     payload,
   });
   return kernelOutboxInsertSql(event, stamp.version, run.trace_id ?? null);
