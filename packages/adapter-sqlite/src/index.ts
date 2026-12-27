@@ -1355,6 +1355,7 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  SERVING_PAYERS_DUE_OF_SQL,
   refuseUnderDeletedManager,
   refuseWhileManaging,
   replayStoreErasures,
@@ -16014,6 +16015,9 @@ export class SqliteScopeHost implements ScopeHost {
               AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
             ORDER BY serving_checked_at, tenant_id`,
         ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
+      servingPayersDueOf: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        (this.directory.prepare(SERVING_PAYERS_DUE_OF_SQL).all(JSON.stringify(tenantIds), notBefore) as { tenantId: TenantId; payer: TenantId }[])
+          .map((r) => ({ tenantId: r.tenantId, payer: r.payer })),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       setBackgroundPause: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {

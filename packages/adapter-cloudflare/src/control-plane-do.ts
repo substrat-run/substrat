@@ -395,7 +395,7 @@ import {
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { SCRIPT_HOLDS_INDEX_DDL, retentionWindowDays, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
-import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
+import { canonicalInstant, payerSql, provisionedParent, SERVING_PAYERS_DUE_OF_SQL, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
   ROUTE_READ_MODEL_TABLE_GLOB,
@@ -5550,6 +5550,12 @@ export class ControlPlaneDO extends DurableObject {
         ORDER BY serving_checked_at, tenant_id`,
       JSON.stringify(tenantIds), notBefore,
     ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+  }
+
+  /** D-88: `servingPayersDue` with who pays for each asked tenant (`HostAdmin.servingPayersDueOf`), one statement both directories run. */
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): { tenantId: string; payer: string }[] {
+    return (this.sql.exec(SERVING_PAYERS_DUE_OF_SQL, JSON.stringify(tenantIds), notBefore).toArray() as { tenantId: string; payer: string }[])
+      .map((r) => ({ tenantId: r.tenantId, payer: r.payer }));
   }
 
   /** D-88: the notice a payer's owners are sent, and whether it changed (`HostAdmin.recordServingNotice`). */

@@ -540,6 +540,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
+  // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
+  'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
