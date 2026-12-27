@@ -60,7 +60,13 @@ export interface PlatformS3Target {
 
 
 /** What a call came to, for the connection's uses: a class, never the server's text or anything signed. */
-export type PlatformS3Use = { ok: true } | { ok: false; error: string };
+export type PlatformS3Use =
+  | { ok: true }
+  /** `step` is the call that failed and `status` the HTTP status the storage answered, when it answered one. */
+  | { ok: false; error: string; step: PlatformS3Step; status?: number };
+
+/** The step a use belongs to: the five of an upload, `parts` being the one that only signs. */
+export type PlatformS3Step = SourceUploadCall['op'];
 
 export interface PlatformS3Options extends TypedHostSender {
   /** The platform's clock, in milliseconds. */
@@ -84,6 +90,8 @@ class Failed {
   constructor(
     readonly error: string,
     readonly refused: SourceUploadCallRefusal,
+    /** The HTTP status the storage answered, when it did. */
+    readonly status?: number,
   ) {}
 }
 
@@ -126,12 +134,20 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
     );
     if (!sent.ok) throw new Failed(FAILURES[sent.failure], 'unreachable');
     const response = sent;
-    if (response.status === 401 || response.status === 403) throw new Failed(`the storage refused the credential (HTTP ${response.status})`, 'credential');
+    if (response.status === 401 || response.status === 403) {
+      const { status } = response;
+      // The same status is a clock more than the storage's tolerance off (S3 servers hold 15 minutes), which
+      // says nothing of the key, and a page of HTML from a proxy in front of the storage, which no S3 server
+      // writes. Neither is the credential refused; an error document or no body at all still is.
+      if (errorCodeOf(response.text) === 'RequestTimeTooSkewed') throw new Failed(`the storage judged the request's time too far from its own clock (HTTP ${status})`, 'unreachable', status);
+      if (/^\s*<(!doctype\s+html|html[\s>])/i.test(response.text)) throw new Failed(`a page of HTML answered, not the storage (HTTP ${status})`, 'unreachable', status);
+      throw new Failed(`the storage refused the credential (HTTP ${status})`, 'credential', status);
+    }
     return { status: response.status, headers: response.headers, text: response.text };
   }
 
   const failedAt = (status: number): never => {
-    throw new Failed(`the storage answered HTTP ${status}`, 'unreachable');
+    throw new Failed(`the storage answered HTTP ${status}`, 'unreachable', status);
   };
   const notS3 = (): never => {
     throw new Failed("the storage's answer is not S3's", 'unreachable');
@@ -156,9 +172,9 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
    * the refusal unchanged, so a connection in error is not noted as healthy by it; 'exists' and
    * 'incomplete' say the storage worked and stay a successful use.
    */
-  const refusalFromBody = (code: string | null): SourceUploadCallRefusal | null => {
+  const refusalFromBody = (code: string | null, status: number): SourceUploadCallRefusal | null => {
     const refused = refusalOf(code);
-    if (refused === 'credential') throw new Failed('the storage refused the credential (an error answer)', 'credential');
+    if (refused === 'credential') throw new Failed('the storage refused the credential (an error answer)', 'credential', status);
     return refused;
   };
   const int = (el: XmlElement | undefined, min: number, max: number): number => {
@@ -219,7 +235,7 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         if (parsed === null) return notS3();
         if (parsed.name === 'Error') {
           // Only a refused credential means something to a person who is just starting: 'exists' or 'incomplete' would say something false.
-          refusalFromBody(xmlChild(parsed, 'Code')?.text ?? null);
+          refusalFromBody(xmlChild(parsed, 'Code')?.text ?? null, r.status);
           return notS3();
         }
         // Another S3 document (a page of parts, a list of uploads) carries an UploadId too: it is not this answer.
@@ -263,10 +279,10 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         const r = await exchange('POST', request.key, [['uploadId', request.uploadId]], { 'content-type': 'application/xml', ...(request.ifNoneMatch ? { 'if-none-match': '*' } : {}) }, body);
         if (r.status === 412) return { ok: false, refused: 'exists' };
         if (r.status === 404) return { ok: false, refused: 'incomplete' };
-        if (r.status !== 200) return { ok: false, refused: refusalFromBody(errorCodeOf(r.text)) ?? failedAt(r.status) };
+        if (r.status !== 200) return { ok: false, refused: refusalFromBody(errorCodeOf(r.text), r.status) ?? failedAt(r.status) };
         // S3 may answer 200 and then an error, once it has started sending: the body decides.
         const parsed = parseS3Xml(r.text);
-        if (parsed?.name === 'Error') return { ok: false, refused: refusalFromBody(xmlChild(parsed, 'Code')?.text ?? null) ?? notS3() };
+        if (parsed?.name === 'Error') return { ok: false, refused: refusalFromBody(xmlChild(parsed, 'Code')?.text ?? null, r.status) ?? notS3() };
         if (parsed?.name !== 'CompleteMultipartUploadResult') notS3();
         const resolved = await head(request.key);
         return resolved ? { ok: true, resolved } : notS3();
@@ -284,7 +300,7 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
     host,
     async call<Op extends SourceUploadCall['op']>(request: Extract<SourceUploadCall, { op: Op }>): Promise<Answered<Op>> {
       if (!credentialUsable) {
-        use({ ok: false, error: 'the connection holds no usable key for its storage' });
+        use({ ok: false, error: 'the connection holds no usable key for its storage', step: request.op });
         return { ok: true, answer: { ok: false, refused: 'credential' } as SourceUploadAnswer<Op> };
       }
       try {
@@ -293,11 +309,11 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         return { ok: true, answer };
       } catch (e) {
         if (e instanceof Failed) {
-          use({ ok: false, error: `upload ${request.op}: ${e.error}` });
+          use({ ok: false, error: `upload ${request.op}: ${e.error}`, step: request.op, ...(e.status !== undefined ? { status: e.status } : {}) });
           return { ok: true, answer: { ok: false, refused: e.refused } as SourceUploadAnswer<Op> };
         }
         // Nothing of the error is kept: it could carry a signed URL.
-        use({ ok: false, error: `upload ${request.op}: the platform could not make the call` });
+        use({ ok: false, error: `upload ${request.op}: the platform could not make the call`, step: request.op });
         return { ok: false };
       }
     },

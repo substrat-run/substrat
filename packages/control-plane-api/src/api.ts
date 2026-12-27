@@ -776,6 +776,7 @@ import {
   type CustomHostnameProvisioner,
 } from './custom-hostnames.js';
 import type { HostnameBinding } from '@substrat-run/contracts';
+import { readSourceUploadFailure } from './source-upload-failure.js';
 import {
   isSocialRelayVertical,
   reconcileScopeSocialRelay,
@@ -7030,6 +7031,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // Staff/service only: deliberately absent from BUILDER_ROUTES and TENANT_ROUTES.
   // No generic connector-state write and no grant escalation: the connector verifies the
   // scope's delivered permission again before writing its own binding record.
+  // #4315: the last upload call the connection's storage failed (`source-upload-failure.ts`): the step, the
+  // HTTP status and the time, kept apart from the health line a later success clears. Staff only, like the
+  // bindings beside it, and it names no URL, key or file.
+  app.get('/tenants/:tenantId/connections/:id/source-upload-failure', async (c) => {
+    const row = await inspectableConnection(c);
+    if (!row) return refuse(c, 'not_found', 'unknown connection');
+    return c.json({ failure: await readSourceUploadFailure(c.var.host.admin, row) });
+  });
   app.get('/tenants/:tenantId/connections/:id/bindings', async (c) => {
     const row = await inspectableConnection(c);
     if (!row) return refuse(c, 'not_found', 'unknown connection');
