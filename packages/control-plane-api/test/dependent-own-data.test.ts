@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { erasureMod } from '@substrat-run/contract-tests';
 import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
@@ -51,11 +52,14 @@ describe("an erasure at the master erases each dependent's own data, after its d
   const calls: string[] = [];
   const refusing = new Set<string>();
   const doorDown = new Set<string>();
+  /** Answer as an app whose version runs no people door. */
+  const noDoor = new Set<string>();
   let app: ReturnType<typeof createControlPlaneApi>;
 
   const deployment = {
     erasePerson: async (input: { scopeId: string }) => {
       if (doorDown.has(input.scopeId)) throw new Error('the door did not answer');
+      if (noDoor.has(input.scopeId)) throw new ControlPlaneError(501, 'this app takes no people from another app');
       calls.push(`door:${input.scopeId}`);
       return { logins: 1, seats: 1 };
     },
@@ -176,5 +180,33 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(calls.indexOf(`door:${declaring}`)).toBeLessThan(calls.indexOf(`redact:${declaring}`));
     expect(await owedAt(subject)).toEqual([]);
     expect(await status(subject)).toMatchObject({ state: 'done' });
+  });
+
+  it("keeps a dependent's own data owed for good while its door never answers, untouched, and tells staff after a week", async () => {
+    const subject = dataSubjectId.parse(ulid());
+    calls.length = 0;
+    noDoor.add(declaring);
+    try {
+      const receipt = await shred(subject);
+      expect(receipt.dependents.find((d) => d.scopeId === declaring)).toMatchObject({
+        outcome: 'outstanding',
+        ownData: { outcome: 'owed', reason: expect.stringContaining('this app takes no people from another app') },
+      });
+      // Planted: first held eight days ago, last tried a rung before its next try, which is due now.
+      const db = new Database(join(dir, '_directory.sqlite'));
+      const day = 24 * 60 * 60_000;
+      db.prepare('UPDATE _substrat_owed_erasures SET first_at = ?, attempts = 9, next_at = ? WHERE subject_id = ? AND scope_id = ?')
+        .run(new Date(Date.now() - 8 * day).toISOString(), new Date(Date.now() - 1000).toISOString(), subject, declaring);
+      db.close();
+      const alerts = async () => (await host.admin.listOpsFailures(staff, { tenantId: t })).filter((f) => f.message.includes(subject));
+      await pass(subject);
+      await pass(subject);
+      expect(calls).not.toContain(`redact:${declaring}`);
+      expect(await owedAt(subject)).toEqual([declaring]);
+      expect(await alerts()).toEqual([expect.objectContaining({ operation: 'subject-erasure', stage: 'owed', scopeId: declaring })]);
+      expect(await status(subject)).toMatchObject({ state: 'done-here', stillOwed: { ownData: [declaring] } });
+    } finally {
+      noDoor.delete(declaring);
+    }
   });
 });

@@ -13436,8 +13436,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         const waiting = await doorFirst(row);
         if (waiting !== null) {
-          await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
+          // A door that never answers (down for good, or an app whose version runs none) keeps the own data owed for
+          // good, never erased unasked and never reported erased; staff are told once it has been owed a week.
+          const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
             { outcome: 'owed', reason: waiting, actors: row.actors ?? null });
+          if (owed) await alertLongOwed(c, row, owed);
           tally.owed += 1;
           continue;
         }
