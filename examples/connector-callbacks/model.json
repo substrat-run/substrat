@@ -22,6 +22,28 @@
         ],
         "additionalProperties": false
       }
+    },
+    "kept": {
+      "table": "callbacks_connections",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "connection_id"
+        ],
+        "additionalProperties": false
+      },
+      "primaryKey": [
+        "provider"
+      ]
     }
   }
 }

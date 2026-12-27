@@ -17,8 +17,9 @@ is deployed by a workflow.
     the person running the trial, goes nowhere (`sentTo: { hosts: [] }`) and is withheld from the app's code. `handle`
     lands ONE row per bound scope, keyed by the delivery's id, so a repeated delivery lands once.
   - `fixture.idp` declares `oauth` and holds no credential. Its provider host is the one entry of `substrat.outbound` in
-    `package.json`, which the push and the deployed worker both read: edit it once before the push. Until then a
-    placeholder that resolves nowhere stands in, so `pnpm run check` passes with no provider at all.
+    `package.json`, which the push and the deployed worker both read: edit it once before the push. With none
+    listed, `fixture.idp` is not declared at all (no stand-in host), the app's round button answers 409, and the
+    webhook half pushes and runs as it is.
 - [`spec/model.ts`](spec/model.ts), [`src/module.ts`](src/module.ts): `GET /api/deliveries` reads what landed, and
   `callbacks/land` is the landing `fixture.hook` writes through, as the connection (its key, `callbacks:land`, is
   the connector's standing grant and no role's).

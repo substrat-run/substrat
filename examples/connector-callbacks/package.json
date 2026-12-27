@@ -9,9 +9,7 @@
     "slug": "connector-callbacks",
     "permissions": "src/provision.ts",
     "connectors": "src/connectors.ts",
-    "outbound": [
-      "idp.example.test"
-    ],
+    "outbound": [],
     "runtimeNeeds": {
       "entry": "src/worker.ts",
       "stores": [

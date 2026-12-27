@@ -18,6 +18,7 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
 import { globalFetch } from '@substrat-run/kernel';
+import { OAUTH_HOST } from './connectors.js';
 import type { EntryRoutes, Env } from './worker.js';
 
 /** `CONTROL_PLANE_URL` is injected into every pushed vertical; the generated `Env` does not name it. */
@@ -71,6 +72,8 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
   });
 
   app.post('/api/callbacks/idp', async (c) => {
+    // No host listed in package.json `substrat.outbound`: no provider is declared, and no stand-in answers for one.
+    if (OAUTH_HOST === undefined) return c.json({ step: 'round', error: 'no provider host: list it in package.json substrat.outbound and push again' }, 409);
     const { scope, principal, node, cp } = await authorized(c);
     const round = await post(cp, '/internal/connections/connect-url', {
       tenantId: node.tenantId,

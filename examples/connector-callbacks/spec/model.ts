@@ -14,6 +14,12 @@ export const fixtureEntities = defineEntities({
     table: 'callbacks_deliveries',
     fields: z.object({ id: z.string(), event: z.string(), landed_at: z.string() }),
   },
+  /** The id of the platform connection this scope keeps for one provider. */
+  kept: {
+    table: 'callbacks_connections',
+    primaryKey: ['provider'],
+    fields: z.object({ provider: z.string(), connection_id: z.string() }),
+  },
 });
 
 export const FIXTURE_PERMISSIONS = ['callbacks:read', 'callbacks:connect', 'callbacks:land'] as const;
@@ -34,7 +40,15 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     summary: 'Keep the id of the webhook connection this scope stored',
     permission: 'callbacks:connect',
     input: z.object({ provider: z.literal('fixture.hook'), connectionId: z.string().min(1) }),
-    output: z.object({ principal: z.string() }),
+    output: z.object({ provider: z.string(), connectionId: z.string(), principal: z.string() }),
+    emits: {
+      entity: 'kept',
+      entityIdFrom: 'provider',
+      type: 'callbacks.connection-kept',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: ['provider', 'connectionId'],
+    },
   },
 
   'callbacks/authorize-relay': {
@@ -48,7 +62,15 @@ export const fixtureOperations = defineOperations(fixtureEntities, FIXTURE_PERMI
     summary: 'The landing the webhook connector writes a verified delivery through, as the connection',
     permission: 'callbacks:land',
     input: z.object({ deliveryId: z.string().min(1).max(200), event: z.string().min(1).max(100) }),
-    output: z.object({ ok: z.literal(true), deliveryId: z.string() }),
+    output: z.object({ ok: z.literal(true), deliveryId: z.string(), event: z.string() }),
+    emits: {
+      entity: 'delivery',
+      entityIdFrom: 'deliveryId',
+      type: 'callbacks.delivery-landed',
+      schemaVersion: 1,
+      piiClass: 'none',
+      payload: ['deliveryId', 'event'],
+    },
   },
 });
 

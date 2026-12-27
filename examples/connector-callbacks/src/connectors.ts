@@ -20,8 +20,9 @@ import pkg from '../package.json' with { type: 'json' };
 /**
  * The provider host of the OAuth connector: the one host `substrat.outbound` lists, read from package.json, which both runs
  * see (the push reads this module in Node; the deployed worker bundles it). Edit that one entry before the push.
+ * With none listed there is NO `fixture.idp` at all, never a stand-in host: the round is refused, and the app says so.
  */
-export const OAUTH_HOST: string = pkg.substrat.outbound[0]!;
+export const OAUTH_HOST: string | undefined = pkg.substrat.outbound[0];
 
 const IDP = 'fixture.idp';
 
@@ -48,7 +49,7 @@ export const connectors = defineConnectors({
     },
   },
 
-  [IDP]: injectedConnector({
+  ...(OAUTH_HOST === undefined ? {} : { [IDP]: injectedConnector({
     label: 'Fixture identity provider',
     description: 'A provider the platform connects by a consent round and whose token it renews.',
     fields: [{ key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: [OAUTH_HOST] }, injectAs: { as: 'bearer' } }],
@@ -62,16 +63,16 @@ export const connectors = defineConnectors({
     // Both name the account the token belongs to (the connection is keyed on it). The platform injects the token
     // at the exit: the code names the credential and never holds it.
     async probeCandidate(_typed, { fetch }) {
-      return whoAmI(fetch);
+      return whoAmI(OAUTH_HOST, fetch);
     },
     async probe(ctx) {
-      return whoAmI(ctx.fetch);
+      return whoAmI(OAUTH_HOST, ctx.fetch);
     },
-  }),
+  }) }),
 });
 
-async function whoAmI(fetch: FetchLike) {
-  const res = await fetch(`https://${OAUTH_HOST}/userinfo`, { headers: { [CREDENTIAL_REF_HEADER]: credentialRefHeader({ provider: IDP, field: 'accessToken' }) } });
+async function whoAmI(host: string, fetch: FetchLike) {
+  const res = await fetch(`https://${host}/userinfo`, { headers: { [CREDENTIAL_REF_HEADER]: credentialRefHeader({ provider: IDP, field: 'accessToken' }) } });
   if (!res.ok) throw new ConnectorRefusal(`the provider answered ${res.status}`);
   const who = (await res.json()) as { sub?: unknown };
   if (typeof who.sub !== 'string' || who.sub === '') throw new ConnectorRefusal('the provider named no account');

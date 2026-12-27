@@ -1,7 +1,6 @@
 /**
  * The fixture's one module. Every module rule holds: `ctx.sql` only, the permission check first, the
- * clock is `ctx.now()`, inputs parsed by the host against `spec/model.ts`. It emits no events: a trial fixture,
- * not an app to copy.
+ * clock is `ctx.now()`, inputs parsed by the host against `spec/model.ts`. Each mutation emits.
  *
  * `callbacks/land` is what the webhook connector lands a verified delivery through: the manifest declares it
  * as the landing of `fixture.hook`, and the connection holds `callbacks:land` as a standing grant of the
@@ -71,7 +70,14 @@ const bound = operationsFor(fixtureOperations)({
   'callbacks/remember-connection': async (ctx, input) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.connect));
     ctx.sql.exec('INSERT INTO callbacks_connections (provider, connection_id) VALUES (?, ?) ON CONFLICT (provider) DO UPDATE SET connection_id = excluded.connection_id', [input.provider, input.connectionId]);
-    return { principal: ctx.principal };
+    ctx.emit({
+      type: 'callbacks.connection-kept',
+      schemaVersion: 1,
+      entity: { entityType: 'kept', entityId: input.provider },
+      piiClass: 'none',
+      payload: { provider: input.provider, connectionId: input.connectionId },
+    });
+    return { provider: input.provider, connectionId: input.connectionId, principal: ctx.principal };
   },
 
   'callbacks/authorize-relay': async (ctx) => {
@@ -82,8 +88,18 @@ const bound = operationsFor(fixtureOperations)({
   'callbacks/land': async (ctx, input) => {
     assertAllowed(await ctx.check(FIXTURE_PERM.land));
     // By the delivery's own id: the platform lands at least once, so a repeat changes nothing.
-    ctx.sql.exec('INSERT INTO callbacks_deliveries (id, event, landed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [input.deliveryId, input.event, ctx.now()]);
-    return { ok: true as const, deliveryId: input.deliveryId };
+    const known = ctx.sql.query('SELECT 1 FROM callbacks_deliveries WHERE id = ?', [input.deliveryId]).length > 0;
+    if (!known) ctx.sql.exec('INSERT INTO callbacks_deliveries (id, event, landed_at) VALUES (?, ?, ?)', [input.deliveryId, input.event, ctx.now()]);
+    if (!known) {
+      ctx.emit({
+        type: 'callbacks.delivery-landed',
+        schemaVersion: 1,
+        entity: { entityType: 'delivery', entityId: input.deliveryId },
+        piiClass: 'none',
+        payload: { deliveryId: input.deliveryId, event: input.event },
+      });
+    }
+    return { ok: true as const, deliveryId: input.deliveryId, event: input.event };
   },
 });
 

@@ -489,8 +489,14 @@ export const READS = [
   // The connector-callbacks fixture's connectors and module, run through the control plane's webhook ingress (D-100, D-91).
   {
     reader: '@substrat-run/control-plane-api',
-    paths: /^examples\/connector-callbacks\/(spec|src)\//,
+    paths: /^examples\/connector-callbacks\/(spec\/|src\/|package\.json$)/,
     suite: 'packages/control-plane-api/test/connector-callbacks-fixture.test.ts',
+  },
+  // The same app's worker entry, bundled and called as the platform calls it: it has to mount the connectors.
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^examples\/connector-callbacks\/(spec\/|src\/|package\.json$)/,
+    suite: 'packages/control-plane-api/test/connector-callbacks-entry.test.ts',
   },
   // D-88's not-billable mark: every place that judges a payer asks contracts' one rule, listed by file.
   {
