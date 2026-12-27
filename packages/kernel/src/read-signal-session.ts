@@ -457,7 +457,10 @@ export class ReadSignalSession {
   private firstUnsignalled: number | null = null;
   /** The rest after a costly pass, so passes take a tenth of the scope (RFC §8). */
   private passRest = 0;
-  /** Passes in a row in which a run failed as a whole. A pass whose runs all ran clears it. */
+  /**
+   * Passes in a row in which a run failed as a whole. A pass whose runs all ran clears it; a close does not,
+   * so a socket reopened on a scope still failing is closed after its first failed pass.
+   */
   private failedPasses = 0;
   /** Messages and passes, one at a time: each reads a socket's state and writes it back. */
   private chain: Promise<void> = Promise.resolve();

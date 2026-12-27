@@ -807,7 +807,10 @@ export function defineScopeSupervisorDO(
     #readsSince: number | null = null;
     /** The wait before a pass, as the facet last said (it lengthens after a costly pass). */
     #readsPassMs: number = READ_SIGNAL_LIMITS.passEveryMs;
-    /** Facet calls for signals that threw in a row, a pass or a message. A good one clears it. */
+    /**
+     * Facet calls for signals that threw in a row, a pass or a message. A good one clears it; a close does
+     * not, so a socket reopened on a facet still throwing is closed on its first failure.
+     */
     #readsFailed = 0;
     readonly #sockets: LiveSockets;
 

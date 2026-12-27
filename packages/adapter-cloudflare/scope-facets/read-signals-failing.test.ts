@@ -9,7 +9,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { READ_SIGNAL_CLOSE, ulid, type ReadTable, type ScopeStub } from '@substrat-run/kernel';
+import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, ulid, type ReadTable, type ScopeStub } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { READS_FAILED_POLL } from '../src/scope-supervisor-do.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -93,6 +93,8 @@ async function page(stub: ScopeStub, have: string) {
 describe('signals for reads behind a facet that keeps throwing', () => {
   it('closes the sockets with poll after three failed passes in a row, a good pass starting the count again', async () => {
     expect(READS_FAILED_POLL).toBe(3);
+    // The fixture's facet passes every 20 ms; the platform's pass waits 250.
+    expect(READ_SIGNAL_LIMITS.passEveryMs).toBe(250);
     const { s, stub, have } = await freshScope();
     // A failure, a good pass, then failures until the sockets close.
     const calls = await scriptFacet(s, { readsPass: [false, true, false, false, false, false] });
@@ -104,7 +106,7 @@ describe('signals for reads behind a facet that keeps throwing', () => {
     await until(() => p.closes.length > 0);
     expect([calls.readsPass, p.closes, p.opened()]).toEqual([5, [READ_SIGNAL_CLOSE.poll], 1]);
     // The page rests and no pass is queued: the object may sleep.
-    await sleep(300);
+    await sleep(100);
     expect([calls.readsPass, p.opened()]).toEqual([5, 1]);
   });
 
@@ -113,7 +115,7 @@ describe('signals for reads behind a facet that keeps throwing', () => {
     const calls = await scriptFacet(s, { readsMessage: [false, false, false, false] });
     const p = await page(stub, have);
     await until(() => p.closes.includes(READ_SIGNAL_CLOSE.poll));
-    await sleep(300);
+    await sleep(100);
     expect([calls.readsMessage, p.closes, p.opened()]).toEqual([
       3,
       [READ_SIGNAL_CLOSE.again, READ_SIGNAL_CLOSE.again, READ_SIGNAL_CLOSE.poll],
