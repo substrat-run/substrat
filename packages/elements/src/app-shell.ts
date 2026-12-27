@@ -324,7 +324,7 @@ export class SubAppShell extends SubstratElement {
       @wa-after-hide=${this.#onDrawer}
     >
       <span slot="skip-to-content">${words.skipToContent}</span>
-      <wa-button slot="navigation-toggle" size="s" appearance="plain" variant="neutral" aria-expanded=${this.open ? 'true' : 'false'}>
+      <wa-button slot="navigation-toggle" size="s" appearance="plain" variant="neutral">
         <wa-icon library="system" name="bars" aria-hidden="true"></wa-icon>
         <span class="sr-only">${this.open ? words.closeMenu : words.openMenu}</span>
       </wa-button>

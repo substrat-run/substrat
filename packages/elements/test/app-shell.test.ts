@@ -77,11 +77,10 @@ describe('<sub-app-shell>', () => {
     expect(navs(el).map((n) => n.className)).toEqual(['top']);
   });
 
-  it('says in the menu button whether the drawer is open, and announces the choice of an item', async () => {
+  it('names the menu button for what it does, and announces the choice of an item', async () => {
     const el = await shell();
     await inView(el, 'mobile');
     const button = () => el.shadowRoot!.querySelector('wa-button[slot=navigation-toggle]')!;
-    expect(button().getAttribute('aria-expanded')).toBe('false');
     expect(button().textContent).toContain('Open menu');
     const chosen: string[] = [];
     el.addEventListener('sub-navigate', (e) => chosen.push((e as CustomEvent<{ item: NavItem }>).detail.item.id));

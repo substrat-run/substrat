@@ -22,9 +22,9 @@ const items = screens.filter((s) => s.nav !== false).map((s) => ({ id: s.path, l
 function draw(): void {
   const path = location.hash.replace(/^#\/?/, '').split('?')[0];
   const current = screens.find((s) => s.path === path) ?? screens[0]!;
-  // The frame marks the current item from the location itself, and narrows into a menu button on a small screen.
+  // The frame is told which screen is current (the home screen is shown at an empty path), and narrows into a menu button on a small screen.
   render(
-    html`<sub-app-shell brand=${document.title} .items=${items}><div class="page">${current.render()}</div></sub-app-shell>`,
+    html`<sub-app-shell brand=${document.title} current=${current.path} .items=${items}><div class="page">${current.render()}</div></sub-app-shell>`,
     root,
   );
 }
