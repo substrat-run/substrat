@@ -1,0 +1,27 @@
+{
+  "entities": {
+    "delivery": {
+      "table": "callbacks_deliveries",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "landed_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "landed_at"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}
