@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { EMAIL_RELAY_MAX_ATTACHMENTS } from './control-plane.js';
 import { entityRef } from './events.js';
-import { dataSubjectId, platformRequestId } from './ids.js';
+import { dataSubjectId, instant, platformRequestId } from './ids.js';
 import { connectCredentialOutcomeEvent, connectLinkSendOutcomeEvent } from './connect-intent.js';
 import { peerCallOutcomeEvent } from './peer-call-outcome.js';
 import { relayWriteOutcomeEvent } from './relay-intents.js';
@@ -30,6 +30,12 @@ export const EMAIL_CLEARED_FIELDS = ['subject', 'html', 'text'] as const;
 /** The fields a sender may name in `clearAlso`, beyond the message itself. */
 export const EMAIL_CLEARABLE_FIELDS = ['fromName', 'attachments', 'about'] as const;
 export type EmailClearableField = (typeof EMAIL_CLEARABLE_FIELDS)[number];
+
+/**
+ * The longest a mail may be valid for, from its request (#5488): two quota days, which is also how long the
+ * platform waits for a spent daily quota (#4407).
+ */
+export const EMAIL_VALIDITY_MAX_MS = 48 * 60 * 60_000;
 
 export const sendEmailRequest = z
   .object({
@@ -80,6 +86,17 @@ export const sendEmailRequest = z
      * carried, and that settle clears its copy too.
      */
     clearOnSettle: z.literal(true).optional(),
+    /**
+     * Until when this mail is still worth sending (#5488): for a mail that carries a link or a code, when the
+     * link or code stops working. A mail with it that the platform's daily quota refuses waits for the quota as
+     * long as it is valid, even with `clearOnSettle`, and is given up (`email.refused`) once the instant has passed,
+     * whatever kept it. Without it nothing changes: a link or code mail keeps its ten attempts, about three hours.
+     * `requestEmail` refuses an instant that has passed or is more than `EMAIL_VALIDITY_MAX_MS` ahead.
+     *
+     * The link or code stays in the waiting request until the mail is sent or this time passes; a settle clears it either way.
+     * A platform older than this field refuses the whole mail as invalid, for good: set it once the platform you run on has it.
+     */
+    expiresAt: instant.optional(),
     /** Fields beyond the message that a settle clears as well. Only with `clearOnSettle`. */
     clearAlso: z.array(z.enum(EMAIL_CLEARABLE_FIELDS)).min(1).optional(),
   })

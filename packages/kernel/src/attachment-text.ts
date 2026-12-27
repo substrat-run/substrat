@@ -449,12 +449,20 @@ export interface AttachmentTextCarryRow {
    * of that id has the same digest. Absent from a side built before it: such a row is not verified.
    */
   readonly sha256?: string | null;
+  /**
+   * The row's rowid on the side it was read from, which a capture's log names it by. A move that follows the text
+   * (scope-facets.md §6) takes each row under it (`keepRids`), so a later change logged by rowid finds the row.
+   * Absent from a side built before it.
+   */
+  readonly rid?: number;
 }
 
 /** One page of a scope's text rows, by attachment id. `next`: where the next page starts after, or null at the end. */
 export interface AttachmentTextCarryPage {
   readonly rows: readonly AttachmentTextCarryRow[];
   readonly next: string | null;
+  /** The side that served it logs its text's changes in a capture a move follows. Absent from an older side. */
+  readonly followed?: true;
 }
 
 /** What a move's check compares of the text on each side: the rows per status, and the bytes indexed. */
@@ -482,6 +490,7 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
   let cursor = after ?? '';
   for (;;) {
     const read = sql.query<{
+      rid: number;
       attachment_id: string;
       status: AttachmentTextStatus;
       extractor: string | null;
@@ -492,7 +501,7 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
       updated_at: string;
       sha256: string | null;
     }>(
-      `SELECT t.attachment_id, t.status, t.extractor, t.body, t.body_bytes, t.truncated, t.detail, t.updated_at,
+      `SELECT t.rid, t.attachment_id, t.status, t.extractor, t.body, t.body_bytes, t.truncated, t.detail, t.updated_at,
               (SELECT a.sha256 FROM _substrat_attachments a WHERE a.id = t.attachment_id) AS sha256
          FROM _substrat_search__attachment_text t
         WHERE t.attachment_id > ?
@@ -502,6 +511,7 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
     );
     for (const r of read) {
       rows.push({
+        rid: Number(r.rid),
         attachmentId: r.attachment_id,
         status: r.status,
         extractor: r.extractor,
@@ -525,6 +535,47 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
 }
 
 /**
+ * The text rows held under `rids`, as a move that follows the text carries them (`rid` included): the rows a capture
+ * logged as changed. A rowid not held here is not answered (the row was deleted). At most a few hundred rowids a call;
+ * the caller chunks. Reads only.
+ */
+export function readAttachmentTextRows(sql: ScopedSql, rids: readonly number[]): AttachmentTextCarryRow[] {
+  if (rids.length === 0) return [];
+  return sql
+    .query<{
+      rid: number;
+      attachment_id: string;
+      status: AttachmentTextStatus;
+      extractor: string | null;
+      body: string | null;
+      body_bytes: number | null;
+      truncated: number;
+      detail: string | null;
+      updated_at: string;
+      sha256: string | null;
+    }>(
+      `SELECT t.rid, t.attachment_id, t.status, t.extractor, t.body, t.body_bytes, t.truncated, t.detail, t.updated_at,
+              (SELECT a.sha256 FROM _substrat_attachments a WHERE a.id = t.attachment_id) AS sha256
+         FROM _substrat_search__attachment_text t
+        WHERE t.rid IN (${rids.map(() => '?').join(', ')})
+        ORDER BY t.rid`,
+      [...rids],
+    )
+    .map((r) => ({
+      rid: Number(r.rid),
+      attachmentId: r.attachment_id,
+      status: r.status,
+      extractor: r.extractor,
+      body: r.body,
+      bodyBytes: r.body_bytes === null ? null : Number(r.body_bytes),
+      truncated: Number(r.truncated) === 1,
+      detail: r.detail,
+      updatedAt: r.updated_at,
+      sha256: r.sha256,
+    }));
+}
+
+/**
  * Take one page of a moved scope's text rows, inside the caller's transaction. `first`: the
  * carry starts here, so every text row this store held goes first (an earlier attempt's, or
  * the rows of attachments a load rewound away). A row is written only while its attachment is
@@ -542,16 +593,38 @@ export function takeAttachmentTextPage(
    * (`reconcileAttachmentText`). A `pending` row is taken as it is: the run behind it came in the
    * dump, and queueing another would extract it twice.
    */
-  { verified = false }: { verified?: boolean } = {},
+  { verified = false, keepRids = false }: {
+    verified?: boolean;
+    /**
+     * A move that follows the text (scope-facets.md §6): each row goes in under the rowid it carries, the row held under
+     * that rowid and the row of the same attachment deleted first, so the index's triggers see both. A row without a
+     * rowid is refused.
+     */
+    keepRids?: boolean;
+  } = {},
 ): number {
   for (const r of rows) {
     if (typeof r.attachmentId !== 'string' || !TEXT_STATUSES.has(r.status) || typeof r.updatedAt !== 'string') {
       throw substratError('validation_failed', 'a carried attachment text row names an attachment, a status and when it was written');
     }
   }
+  if (keepRids && rows.some((r) => !Number.isSafeInteger(r.rid))) {
+    throw substratError('validation_failed', 'a text row a move follows carries its rowid');
+  }
   if (first) sql.exec(`DELETE FROM _substrat_search__attachment_text`);
   let taken = 0;
   for (const r of rows) {
+    if (keepRids) {
+      sql.exec(`DELETE FROM _substrat_search__attachment_text WHERE rid = ? OR attachment_id = ?`, [r.rid!, r.attachmentId]);
+      const { changes } = sql.exec(
+        `INSERT INTO _substrat_search__attachment_text
+           (rid, attachment_id, status, extractor, body, body_bytes, truncated, detail, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM _substrat_attachments WHERE id = ?)`,
+        [r.rid!, r.attachmentId, r.status, r.extractor, r.body, r.bodyBytes, r.truncated ? 1 : 0, r.detail, r.updatedAt, r.attachmentId],
+      );
+      if (changes > 0) taken += 1;
+      continue;
+    }
     if (verified && typeof r.sha256 !== 'string') continue;
     const digest = verified ? (r.sha256 ?? null) : null;
     const { changes } = sql.exec(

@@ -31,7 +31,7 @@ import {
 } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
-import type { InstallReview } from '@substrat-run/control-plane-api/browser';
+import type { InstallReview, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
 import { retireScope } from '../lib/retire';
@@ -159,7 +159,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // (terminal, they never block the delete). The retire dialog target + its hostnames,
   // plus a type-to-confirm guard because retiring a primary scope reaps it.
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
-  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[] } | null>(null);
+  const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[]; plan: RetirePlan } | null>(null);
   const [retireInput, setRetireInput] = useState('');
 
   // Bulk selection over the bound scopes, keyed by id so a reload never carries a stale
@@ -180,7 +180,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   } | null>(null);
   // Bulk retire: every selected scope with the hostnames each will release, armed by
   // typing the count (the Scopes-view convention for storage-wiping bulk actions).
-  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]> } | null>(null);
+  const [bulkRetire, setBulkRetire] = useState<{ scopes: Scope[]; hostnames: Map<ScopeId, string[]>; plans: Map<ScopeId, RetirePlan> } | null>(null);
   const [bulkArmed, setBulkArmed] = useState('');
 
   // What every mutation control on the page is disabled by. Both halves matter: a bulk
@@ -299,9 +299,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   async function openRetire(s: Scope) {
     setBusy(`open-retire:${s.id}`);
     try {
-      const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
+      // #4696: the plan this confirmation is about (the family, its states, every name), which the plane holds the retire to.
+      const plan = await api.retirePlan(s.tenantId, s.id);
       setRetireInput('');
-      setRetire({ scope: s, hostnames: hs.map((h) => h.hostname) });
+      setRetire({ scope: s, hostnames: plan.hostnames.map((h) => h.hostname), plan });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -315,7 +316,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     const s = retire.scope;
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
+      () => retireScope(api, s, { archived: s.status === 'archived', plan: retire.plan }),
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
     ).then(() => setRetire(null));
@@ -414,12 +415,14 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBusy('open-bulk-retire');
     try {
       const hostnames = new Map<ScopeId, string[]>();
+      const plans = new Map<ScopeId, RetirePlan>();
       for (const s of selectedScopes) {
-        const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
-        hostnames.set(s.id, hs.map((h) => h.hostname));
+        const plan = await api.retirePlan(s.tenantId, s.id);
+        hostnames.set(s.id, plan.hostnames.map((h) => h.hostname));
+        plans.set(s.id, plan);
       }
       setBulkArmed('');
-      setBulkRetire({ scopes: selectedScopes, hostnames });
+      setBulkRetire({ scopes: selectedScopes, hostnames, plans });
     } catch (e) {
       onToast('Failed to load hostnames', (e as Error).message, 'danger');
     } finally {
@@ -436,7 +439,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     let failed = 0;
     for (const s of bulkRetire.scopes) {
       try {
-        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
+        const plan = bulkRetire.plans.get(s.id);
+        // Every scope in the selection had its plan read when the dialog opened; one without is not retired.
+        if (!plan) throw new Error(`no confirmed plan for ${s.id}`);
+        await retireScope(api, s, { archived: s.status === 'archived', plan });
         ok++;
       } catch {
         failed++;
@@ -1181,7 +1187,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={deleteInput !== null}
         danger
         title={`Delete ${vertical.slug}`}
-        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Deployed scripts are left for orphan cleanup."
+        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Its serving scripts are deleted with it; scripts of archived installs stay."
         confirmLabel="Delete vertical"
         confirmDisabled={deleteInput !== vertical.slug || boundScopes.length > 0}
         busy={busy === 'delete'}
@@ -1209,7 +1215,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Retire one bound scope — the reap, made visible. Names every hostname it will
           release, and arms behind a type-the-slug confirm because retiring a primary scope
-          reaps its storage (a fork is hard-deleted); there is no restore either way. */}
+          reaps its storage (a fork is hard-deleted); a fork has no copy, a primary scope gets one. */}
       <Dialog
         open={retire !== null}
         danger
@@ -1217,7 +1223,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
+            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped after a copy is taken, which is kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1327,12 +1333,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Bulk retire — the single-scope retire at selection scale. Names every hostname
           that goes offline, and arms by typing the count (the storage-wiping bulk
-          convention from the fleet view): there is no restore. */}
+          convention from the fleet view). */}
       <Dialog
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped. Irreversible; there is no restore."
+        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped after a copy is taken, kept for up to 30 days; staff restore it into a new scope (uploaded files are not in it). The wipe itself is irreversible."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}

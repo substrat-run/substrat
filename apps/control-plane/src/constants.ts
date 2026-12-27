@@ -79,3 +79,10 @@ export const DRAIN_ROW_ERROR_CHARS = 2_000;
  * hour's renewal carries it to the next. The scope caps it by its own clock at an hour past its next prune hour.
  */
 export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
+
+/**
+ * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
+ * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
+ * is off. Such rows are old and sort first, so left alone they would fill the capped read.
+ */
+export const INTENT_DRAIN_NET_CLEARS = 20;

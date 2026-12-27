@@ -4,8 +4,9 @@ export {
   CLI_MIN_VERSION_HEADER,
   CLI_LATEST_VERSION_HEADER,
   servingCeilingOf,
+  wholeCopySinceArchive,
 } from './api.js';
-export type { ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
+export type { ControlPlaneApi, ControlPlaneApiOptions, ConnectionInspector, DirectoryRegistryReads, GithubChange, MailInTenantDoor, ServingCeilingApiOptions } from './api.js';
 export {
   SERVING_CEILING_USD_DEFAULT,
   SERVING_CEILING_WARN_SHARE,
@@ -65,6 +66,7 @@ export {
   CONNECT_STATE_KEY_MIN_LENGTH,
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
+export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -75,7 +77,29 @@ export {
   connectCredentialDrainHandler,
   connectCredentialExpiry,
 } from './connect-credential.js';
-export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
+export type {
+  ConnectCredentialAnswer,
+  ConnectCredentialDeps,
+  ConnectCredentialFirstUploadQuestion,
+  ConnectCredentialStored,
+  ConnectCredentialUploadQuestion,
+} from './connect-credential.js';
+export {
+  CONNECT_CREDENTIAL_ACTION_FIELD,
+  CONNECT_CREDENTIAL_BOUND_FIELD,
+  CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_WITHDRAW_UPLOAD,
+} from './connect-credential.js';
+export {
+  adoptSourceUploadPending,
+  withdrawSourceUploadPending,
+  writeSourceUploadPending,
+  type SourceUploadAdoption,
+  type SourceUploadWithdrawal,
+} from './source-upload-pending.js';
+export { GENERATION_UNREADABLE, raiseCredentialGeneration } from './credential-generation.js';
+// #4315: a person's upload choice for a scope's bound folder, asked for by writing, made on the platform's page.
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {
@@ -224,6 +248,28 @@ export {
   STALE_INTENT_MARGIN_MS,
   type StaleIntentsFiled,
 } from './stale-intents.js';
+// K-69 (#3540): the intent drain's net, noted in the tenant due index, and the pass's comparison with it.
+export {
+  INTENT_DRAIN_NET_NAMED,
+  INTENT_DRAIN_NET_SETTING,
+  intentDrainNetCompare,
+  intentDrainNetOf,
+  intentDrainNetSelects,
+  noteScopeDue,
+  SCOPE_DUE_NOTED_KEY,
+  SCOPE_DUE_NOTE_TIMEOUT_MS,
+  scopeDueOf,
+  scopeScriptKey,
+  unreachedRowFate,
+  type IntentDrainNet,
+  type IntentDrainNetComparison,
+  type ScopeDue,
+  type ScopeDueIndex,
+  type ScopeDueRef,
+  type ScopeDueRow,
+  type ScopeDueStore,
+  type ScopeDueWalked,
+} from './intent-drain-net.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.

@@ -36,6 +36,7 @@ import {
   bindLinkContractSuite,
   impersonationContractSuite,
   dependentErasureContractSuite,
+  owedErasureContractSuite,
   inertScopeContractSuite,
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
@@ -2139,6 +2140,12 @@ bindingInviteContractSuite(
 
 // K-63 (#3624): an erasure owed to a master's dependent is kept in the directory until its door answers.
 dependentErasureContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  return { host, cleanup: async () => host.close() };
+});
+
+// #37: a subject erasure the platform owes is kept in the directory until it lands.
+owedErasureContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   return { host, cleanup: async () => host.close() };
 });

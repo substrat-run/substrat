@@ -387,6 +387,16 @@ export async function pluginHostsOf(
   return held.flat();
 }
 
+/**
+ * Every install of the tenant whose running version declares it a plugin, in any state short of
+ * reaped: an archived one, and one whose binding to a host is gone or invalidated, are plugins all the
+ * same, and their data goes with them (D-84). `pluginHostsOf` is the narrower list the app list reads.
+ */
+export async function pluginInstallsOf(deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>, tenantId: TenantId): Promise<ScopeId[]> {
+  const installs = await contractInstallsOf(deps, tenantId, ['provisioning', 'active', 'suspended', 'archiving', 'archived']);
+  return installs.filter((i) => i.declared.plugin === true).map((i) => i.scope.id);
+}
+
 /** `installsBoundTo`, for a scope that may be a copy or already taken down: neither has an install bound to it. */
 export const retireBlockersOf = async (deps: Parameters<typeof installsBoundTo>[0], scope: Scope): Promise<string[]> =>
   isPrimaryScope(scope) && scope.status !== 'archived' && scope.status !== 'reaped' ? await installsBoundTo(deps, scope) : [];

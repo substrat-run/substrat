@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -295,12 +295,15 @@ import {
   type ScopeDumpPageTable,
   type ScopeDumpSample,
   type ScopeCopyEstimate,
+  type UnreadableIndexRecord,
   type ScopeLineage,
   subjectShredReceipt,
+  erasureRemainderFields,
   subjectAccessReceipt,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
+  owedErasureList,
   type SubjectReadPage,
   type SubjectReadRequest,
   type ScopeId,
@@ -330,6 +333,7 @@ import {
   outboundOfManifestJson,
   SCOPE_GATE_REASONS,
   substratError,
+  FACET_ROUTE_REFUSED,
   MODULE_OBJECTS_NOT_CARRIED,
   type ModuleObjectsRecord,
   errorCodeOf,
@@ -393,6 +397,7 @@ import {
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   containerPassRegistration,
+  releaseParkedPasses,
   registeredContainerPasses,
   serveContainerPassDoor,
   passDoorRequestOf,
@@ -403,12 +408,15 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { rewindErasureRefusal } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
+import { orAbsentOnOlderCallee } from './older-callee.js';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
@@ -843,7 +851,7 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
@@ -925,8 +933,11 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
-  type FacetMoveSide,
   type FacetRollbackFence,
+  type FacetRollbackRequest,
+  type FacetRollbackRequestAnswer,
+  type FacetRollbackWithdrawn,
+  type FacetMoveSide,
   type RouteBackRefusal,
   ROUTE_BACK_STATE,
   type ScopeClass,
@@ -1043,6 +1054,7 @@ export interface ControlPlaneStub {
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): Promise<{ tenantId: string; payer: string }[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
@@ -1418,9 +1430,15 @@ export interface ControlPlaneStub {
   bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   servesNow(expected: ExpectedServing): Promise<boolean>;
   scopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
+  bumpScopeErasureEpoch(tenantId: string, scopeId: string): Promise<number>;
   recordDependentErasures(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], audit: AdminEntry): Promise<void>;
   dueDependentErasures(now: string, limit: number): Promise<OwedDependentErasure[]>;
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
+  holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
+  recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
+  dueOwedErasures(now: string, limit: number, tenantId?: string): Promise<DueOwedErasure[]>;
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
+  owedErasures(tenantId: string): Promise<{ erasures: unknown[]; dependents: unknown[] }>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
   backfillScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, audit: AdminEntry): Promise<ScopeCopyBackfillResult>;
@@ -1593,6 +1611,7 @@ export interface ControlPlaneStub {
   }, audit?: AdminEntry): Promise<void>;
   listConnections(filter: {
     tenantId?: string;
+    connectionId?: string;
     vertical?: string;
     provider?: string;
     externalAccountRef?: string;
@@ -1817,11 +1836,15 @@ export interface ControlPlaneStub {
     subjectIds: readonly string[],
     tenantId?: string,
   ): Promise<{ subjectId: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[]>;
-  /** Tombstoned subjects, in subject-id order. `cursor` is the last id already returned. */
+  /**
+   * Tombstoned subjects, in subject-id order, and with `owed` those owed an erasure there too.
+   * `cursor` is the last id already returned.
+   */
   listShreddedSubjects(
     scopeId: string,
     tenantId: string,
     cursor: string | null,
+    owed?: boolean,
   ): Promise<string[]>;
   insertSubjectKey(input: {
     scopeId: string;
@@ -1846,6 +1869,7 @@ export interface ControlPlaneStub {
   redactSubjectText(target: SubjectTextTarget): Promise<void>;
   listOpsFailures(query: OpsFailureQuery): Promise<OpsFailureEntry[]>;
   recordSweepRun(row: SweepRunRow): Promise<void>;
+  recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
@@ -1952,6 +1976,47 @@ interface AdminEntry {
 }
 
 
+/** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
+export interface LocalLoadAnswer {
+  tables: number;
+  switchedOff?: SwitchedOff[];
+  rolesProjected?: true;
+  moduleObjects?: ModuleObjectsRecord;
+  /** How many subjects the caller sent as owed: present whenever it sent the field, so a caller can
+   *  tell a deployment that took them from one built before it could. */
+  erasuresOwed?: number;
+  /** How many of them the load had brought anything back of, erased again before the scope served. */
+  erasuresReapplied?: number;
+  /** Erasing them again failed: the scope answers no call until it is done. */
+  erasureIncomplete?: true;
+  /** Why erasing them again failed, as the error's code or class, never its message. */
+  erasureFailure?: string;
+}
+
+/** The subjects a load owes, as a list: none when there are none. */
+function owedSubjectsOf(shredded: ShreddedSubjects | undefined): readonly string[] {
+  return shredded ? [...shredded.subjects] : [];
+}
+
+/**
+ * A load's owed-erasure options for `subjects`: none when there are none, the list itself when it fits
+ * one call (`OWED_ERASURE_STAGE_MAX`), else staged in pages of that size first, under a stage the load
+ * names, so a list of any length reaches the scope. No call between the pages and the load erases
+ * them early: a staged subject is owed only once the load starts.
+ */
+export async function owedLoadOptions(
+  stub: Pick<ScopeStubRpc, 'stageOwedErasures'>,
+  subjects: readonly string[] | undefined,
+): Promise<{ owedErasures?: readonly string[]; owedStage?: string }> {
+  if (!subjects || subjects.length === 0) return {};
+  if (subjects.length <= OWED_ERASURE_STAGE_MAX) return { owedErasures: subjects };
+  const stageId = ulid();
+  for (let i = 0; i < subjects.length; i += OWED_ERASURE_STAGE_MAX) {
+    await stub.stageOwedErasures(stageId, subjects.slice(i, i + OWED_ERASURE_STAGE_MAX));
+  }
+  return { owedStage: stageId };
+}
+
 interface ScopeStubRpc {
   /**
    * #2993 part 3: fix the scope's type at its provision, judged by the class's declared types; the
@@ -2001,6 +2066,7 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
+  noteServed(tenantId: TenantId): Promise<{ noted: boolean }>;
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
   lifecycle(): Promise<StoredScopeLifecycle | null>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
@@ -2498,6 +2564,8 @@ interface ScopeStubRpc {
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
   /** #3823: a job's passes running now, other than one run's — a container pass's slot. */
   jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number>;
+  jobPassSlot(moduleId: string, job: string, runId: string, max: number): Promise<{ admitted: boolean; live: number; ahead: number }>;
+  jobSlotsRelease(moduleId: string, job: string, max: number): Promise<number>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
   jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
@@ -2622,19 +2690,25 @@ interface ScopeStubRpc {
   /** #2314: the receipt's tenant (or null) and whether any attachment row is held; read without migrating. */
   sweepFenceFacts(): Promise<{ tenant: string | null; holdsAttachments: boolean }>;
   /** Track B (`scope-facet-move.ts`): what a move checks on each side. */
-  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  moveCheck(opts?: { objects?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** Track B: the object form's record of which class serves the scope. */
   scopeClassHere(): Promise<ScopeClass>;
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker, by?: 'wake'): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
   /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
   fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
+  /** Track B: register a rollback the scope's own wakes run. */
+  requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer>;
+  /** Track B: withdraw a rollback by wakes before the facet's seal. */
+  withdrawFacetRollback(): Promise<FacetRollbackWithdrawn>;
+  /** Track B: the rollback by wakes registered on the scope, or null. */
+  facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -2854,8 +2928,14 @@ interface ScopeStubRpc {
       markCopy?: boolean;
       /** #2016: the tenant the platform says the scope belongs to, recorded as its receipt. */
       provisionedFor?: TenantId;
+      /** The subjects erased here or in the source: owed before the load, erased again before the scope serves. */
+      owedErasures?: readonly string[];
+      /** More of them than one call carries, staged first (`stageOwedErasures`). */
+      owedStage?: string;
     },
   ): Promise<SwitchedOff[]>;
+  /** A page of the subjects a coming load owes, staged under `stageId` for the load to name (`owedStage`). */
+  stageOwedErasures(stageId: string, subjects: readonly string[]): Promise<{ staged: number }>;
   /** #1722: what a carry's restore into this store expects to find unchanged. */
   loadMarker(): Promise<LoadMarker>;
   /** #1722: `importDump` with its refusals (`changed` under `expect`, `kept`) answered as values. */
@@ -2872,11 +2952,15 @@ interface ScopeStubRpc {
       provisionedFor?: TenantId;
       /** #1722: the copy move's lease; `lapsed` once `notAfter` has passed. */
       fence?: CopyRestoreFence;
+      /** The subjects erased here or in the source: owed before the load, erased again before the scope serves. */
+      owedErasures?: readonly string[];
+      /** More of them than one call carries, staged first (`stageOwedErasures`). */
+      owedStage?: string;
     },
   ): Promise<
     | { refused: 'changed' | 'kept' | 'lapsed' }
     | { refused: 'tenant' | 'roles'; message: string }
-    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }
+    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string }
   >;
   /** #2531: `importDumpChecked` with the role repair judged and projected in the load's transaction. */
   importDumpJudged(
@@ -2889,9 +2973,9 @@ interface ScopeStubRpc {
   importDumpProjected(
     tables: ScopeDumpTable[],
     destScopeId: ScopeId,
-    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean },
+    opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string },
     projection: LoadProjection | null,
-  ): Promise<DoReply<{ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } | { refusedRoles: string }>>;
+  ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
   /** #2531: `commitStagedDumpChecked` with the role repair in the load's transaction. */
   commitStagedDumpJudged(
     stageId: string,
@@ -2910,7 +2994,9 @@ interface ScopeStubRpc {
     loadStamp?: string | null,
   ): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }>;
   /** #1722: `exportDump` and the store's load stamp, read in one call. */
-  exportDumpStamped(): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null }>;
+  exportDumpStamped(): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] }>;
+  /** The text indexes a dump of this store leaves out, unreadable: what `exportDump`'s caller names beside its tables. */
+  unreadableIndexesHere(): Promise<UnreadableIndexRecord[]>;
   /** #2450: one page of `exportDumpStamped`; the first (`cursor` null) mints the load stamp. */
   exportDumpPage(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpPage>>;
   /** #2450: one batch of what was written since the capture's first page; `final` ends it. */
@@ -4215,6 +4301,20 @@ async function compensatingRefusal<T>(
 }
 
 /**
+ * #3823: the two slot questions a scope object answers, asked of one that may predate them (or sit behind a
+ * supervisor that does). An older callee reads as: no answer to `passSlot`, which makes the caller ask
+ * `livePasses` and park nothing, and nothing freed by `releaseSlots`.
+ */
+export function jobSlotCalls(
+  stub: Pick<ScopeStubRpc, 'jobPassSlot' | 'jobSlotsRelease'>,
+): Pick<JobRunStore, 'passSlot' | 'releaseSlots'> {
+  return {
+    passSlot: (moduleId, job, runId, max) => orAbsentOnOlderCallee('jobPassSlot', () => stub.jobPassSlot(moduleId, job, runId, max), null),
+    releaseSlots: (moduleId, job, max) => orAbsentOnOlderCallee('jobSlotsRelease', () => stub.jobSlotsRelease(moduleId, job, max), 0),
+  };
+}
+
+/**
  * Ask the scope's write gate before a streamed body is read (#2516). A scope DO from before the
  * verb exists cannot answer it, and a missing answer is never a pass: the call fails closed with a
  * retryable `unavailable` that says to redeploy, rather than skipping the gate and reading the body.
@@ -5076,13 +5176,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
   private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee('claimExecutorAttempt', async () => stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   async drainDue(
@@ -5160,6 +5255,8 @@ export class CloudflareScopeHost implements ScopeHost {
       listPasses: (page) => stub.jobPassList(page),
       // #3823: the job's passes running now, by the scope object's clock.
       livePasses: (moduleId, job, exceptRunId) => stub.jobLivePasses(moduleId, job, exceptRunId),
+      // #3823: a slot in the order the runs asked, and the next waiter due when a pass ends.
+      ...jobSlotCalls(stub),
       recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
@@ -5311,6 +5408,12 @@ export class CloudflareScopeHost implements ScopeHost {
       }
       return door;
     };
+    // #3823: the scope's one look: the waiting runs that fit the slots nothing reported free.
+    await releaseParkedPasses(
+      this.containerPasses ?? registeredContainerPasses(),
+      this.jobStore(tenantId, scopeId),
+      [...this.declaredJobs].map(([job, d]) => ({ moduleId: d.moduleId, job })),
+    );
     return runDueJobRuns({
       store: this.jobStore(tenantId, scopeId),
       handlerFor: (run) =>
@@ -5443,6 +5546,16 @@ export class CloudflareScopeHost implements ScopeHost {
     await this.validateScopeAccess(tenantId, scopeId, 'executorDeadLetters');
     await this.migrateAndRecord(tenantId, scopeId);
     return this.scopeStub(scopeId).executorDeadLetters();
+  }
+
+  /**
+   * Whether this host's report carries a script's list of idle scopes (`pulses`): it does when the
+   * `sweepRunsPayload` it parses with names it. Every adapter published before the list parses a report with
+   * a schema that strips the key without a word, so a sweeper that sent the list through such a host would
+   * name nobody but the one scope whose own entry rides in the report. The sweeper asks (`ScopeSweepHost`).
+   */
+  get carriesSweepPulses(): boolean {
+    return sweepReportCarriesPulses(sweepRunsPayload);
   }
 
   /**
@@ -5954,8 +6067,14 @@ export class CloudflareScopeHost implements ScopeHost {
        *  transaction, and the answer says `rolesProjected: true`; the caller then has no
        *  `projectRolesLocal` left to call. */
       roles?: RoleDefinition[];
+      /** The subjects the platform's directory has erased in this scope or in the dump's source: this
+       *  deployment holds no tombstones of its own. Owed before the load, erased again before the scope
+       *  serves, and answered (`erasuresOwed`, so a caller can tell a deployment that took them). */
+      owedErasures?: readonly string[];
+      /** More of them than one call carries, staged first (`stageOwedErasuresLocal`) under this id. */
+      owedStage?: string;
     },
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }> {
+  ): Promise<LocalLoadAnswer> {
     const out = await this.loadLocal(scopeId, opts, (load, repair) =>
       repair ? this.scopeStub(scopeId).importDumpJudged(tables, scopeId, load, repair) : this.scopeStub(scopeId).importDumpChecked(tables, scopeId, load),
     );
@@ -6025,12 +6144,21 @@ export class CloudflareScopeHost implements ScopeHost {
     return unwrapReply(await this.scopeStub(scopeId).stageDumpChangesPlatform(stageId, seq, tables));
   }
 
+  /**
+   * One page of the subjects a coming restore of this scope owes, staged under `stageId` for the
+   * restore to name (`owedStage`): a list longer than one call carries crosses in pages. A subject
+   * staged is owed only once the load starts; a stage no load named is dropped later.
+   */
+  async stageOwedErasuresLocal(scopeId: ScopeId, stageId: string, subjects: readonly string[]): Promise<{ staged: number }> {
+    return this.scopeStub(scopeId).stageOwedErasures(stageId, subjects);
+  }
+
   /** `restoreScopeLocal` from the dump staged under `stageId` (#2450), with the same fences and answers. */
   async restoreStagedScopeLocal(
     scopeId: ScopeId,
     stageId: string,
     opts?: Parameters<CloudflareScopeHost['restoreScopeLocal']>[2],
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }> {
+  ): Promise<LocalLoadAnswer> {
     return this.loadLocal(scopeId, opts, (load, repair) =>
       repair
         ? this.scopeStub(scopeId).commitStagedDumpJudgedPlatform(stageId, scopeId, load, repair)
@@ -6082,7 +6210,7 @@ export class CloudflareScopeHost implements ScopeHost {
       load: Parameters<ScopeStubRpc['importDumpChecked']>[2],
       repair: LoadRoleRepair | undefined,
     ) => Promise<Awaited<ReturnType<ScopeStubRpc['importDumpChecked']>> & { tables?: number }>,
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }> {
+  ): Promise<LocalLoadAnswer> {
     if (opts?.markCopy) assertCopyLineage(opts.markCopy);
     if (opts?.roles && !opts.tenantId) {
       throw substratError('validation_failed', 'restore refused: a role repair needs the tenant it is projected for; nothing was loaded');
@@ -6101,6 +6229,7 @@ export class CloudflareScopeHost implements ScopeHost {
       markCopy: opts?.markCopy !== undefined,
       provisionedFor: opts?.tenantId,
       ...(opts?.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+      ...(opts?.owedStage ? { owedStage: opts.owedStage } : await owedLoadOptions(this.scopeStub(scopeId), opts?.owedErasures)),
     };
     // The refusals come back as values (a throw over the RPC carries only its message) and are
     // thrown here, in the vertical's own isolate, so its route answers 409 or 412, not a fault.
@@ -6119,6 +6248,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // Only a load that ran the judged method can say the repair landed in it.
         ...(repair && out.rolesProjected === true ? { rolesProjected: true as const } : {}),
         ...(out.moduleObjects ? { moduleObjects: out.moduleObjects } : {}),
+        ...(opts?.owedErasures || opts?.owedStage ? { erasuresOwed: opts.owedErasures?.length ?? 0 } : {}),
+        ...(out.erasuresReapplied !== undefined ? { erasuresReapplied: out.erasuresReapplied } : {}),
+        ...(out.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
+        ...(out.erasureIncomplete && typeof out.erasureFailure === 'string' ? { erasureFailure: out.erasureFailure } : {}),
       };
     }
     if (out.refused === 'kept') throw substratError('conflict', KEPT_COPY_REFUSAL);
@@ -6250,12 +6383,12 @@ export class CloudflareScopeHost implements ScopeHost {
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself (`ScopeDO.noteServed`), so its own alarm needs no sweeper's roster to tell (`ownPathHeld`).
    * The vertical's surface calls it where it notes the scope on its sweeper's roster: provision, seat
-   * and reconcile. Made on the scope's object, whose alarm it gates; where a facet serves the scope,
-   * the object refuses it and its supervisor keeps asking the sweeper.
+   * and reconcile. Made where the scope is served, through the object's door: a move's hold waits it
+   * out, so it never writes into a source whose work state the move has already taken. Where a facet
+   * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
    */
   async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
-    const stub = this.scopeNs.get(this.scopeNs.idFromName(scopeId)) as unknown as { noteServed(tenantId: TenantId): Promise<{ noted: boolean }> };
-    return stub.noteServed(tenantId);
+    return this.scopeStub(scopeId).noteServed(tenantId);
   }
 
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
@@ -6305,10 +6438,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
-      if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
-      throw err;
-    });
+    const answer = await orAbsentOnOlderCallee('readSubject', async () => stub.readSubject?.(subjectId, page ?? {}), undefined);
     if (answer === undefined) {
       throw substratError('unavailable', `scope ${scopeId} runs a ScopeDO from before subject access (D-74) — redeploy and retry`);
     }
@@ -6440,7 +6570,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async exportScopeStampedLocal(
     scopeId: ScopeId,
-  ): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null }> {
+  ): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] }> {
     return this.scopeStub(scopeId).exportDumpStamped();
   }
 
@@ -7750,8 +7880,8 @@ export class CloudflareScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<void> {
-    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
+  ): Promise<StoreErasureReplay | void> {
+    return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -7764,7 +7894,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<void> {
+  ): Promise<StoreErasureReplay | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -7788,8 +7918,10 @@ export class CloudflareScopeHost implements ScopeHost {
       forkedFrom: input.forkedFrom ?? (dump.scopeId as ScopeId),
       forkedAt: input.forkedAt ?? dump.capturedAt,
     });
-    // A fork: its callers (snapshotScope) hand it a dump the platform exported.
-    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true };
+    // A fork: its callers (snapshotScope) hand it a dump the platform exported. Its source's erasures
+    // are owed: the copy may predate them.
+    const shredded = await this.shreddedForLoad(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId);
+    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true, ...(await owedLoadOptions(this.scopeStub(input.scopeId), owedSubjectsOf(shredded))) };
     // #2555: an import lands with the directory's current permission state, as a restore does. A
     // snapshot is left as it was: a same-instant copy of a live scope the fan-out keeps current.
     const projection = judge ? await this.loadProjectionFor(input.tenantId, input.vertical, input.scopeId) : undefined;
@@ -7815,23 +7947,28 @@ export class CloudflareScopeHost implements ScopeHost {
         if (created) await this.dropRefusedImport(actor, input.tenantId, input.scopeId, created);
         else {
           await this.importScopeStores(input.tenantId, input.scopeId, dump.stores);
-          await this.recordImport(actor, input, dump, reprojected);
+          const replayed = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
+          await this.recordImport(actor, input, dump, reprojected, replayed);
         }
         throw converged.error;
       }
     }
     await this.importScopeStores(input.tenantId, input.scopeId, dump.stores);
+    // A store part brought in from before an erasure is erased again before the copy serves, as a restore's is. An
+    // incomplete replay is reported in the answer and the admin row, never thrown.
+    const replay = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
     await this.admin.activateScope(actor, input.tenantId, input.scopeId);
-    await this.recordImport(actor, input, dump, reprojected);
+    await this.recordImport(actor, input, dump, reprojected, replay);
+    return replay;
   }
 
-  private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined): Promise<void> {
+  private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined, replay?: StoreErasureReplay): Promise<void> {
     await this.recordAdmin(
       actor,
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(reprojected ? { reprojected } : {}) },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...replay },
     );
   }
 
@@ -7871,20 +8008,24 @@ export class CloudflareScopeHost implements ScopeHost {
     const ownStore = this.cpLess || existing.vertical === null;
     const replayAt = new Date().toISOString();
     const carry = ownStore ? await this.recordedOffCarry(tenantId, scopeId, replayAt) : undefined;
-    const { switchedOff, moduleObjects } = await this.loadProjected(
+    const source = (opts?.sourceScopeId ?? dump.scopeId) as ScopeId;
+    // The subjects erased here or in the source, read once for the scope's own re-run and the stores'.
+    const shredded = await this.shreddedForLoad(actor, tenantId, scopeId, source);
+    // As on the pure host: the load will owe these erasures, so the epoch moves before it, and a refused move refuses the restore.
+    if (owedSubjectsOf(shredded).length > 0) await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
+    const { switchedOff, moduleObjects, erasures } = await this.loadProjected(
       scopeId,
       dump.tables,
-      { switchOff: carry ? { at: replayAt, ...carry } : undefined, sourceScopeId: opts?.sourceScopeId ?? (dump.scopeId as ScopeId) },
+      {
+        switchOff: carry ? { at: replayAt, ...carry } : undefined,
+        sourceScopeId: opts?.sourceScopeId ?? (dump.scopeId as ScopeId),
+        ...(await owedLoadOptions(this.scopeStub(scopeId), owedSubjectsOf(shredded))),
+      },
       projection,
       'restore',
     );
     await this.importScopeStores(tenantId, scopeId, dump.stores);
-    const replay = await this.replayShreddedStoreErasures(
-      actor,
-      tenantId,
-      scopeId,
-      (opts?.sourceScopeId ?? dump.scopeId) as ScopeId,
-    );
+    const replay = withErasureReapply(await this.replayShreddedStoreErasures(actor, tenantId, scopeId, source, shredded), erasures);
     // The load has committed, so a re-projection refused or failed is recorded with the restore and
     // the switches still go back off below; it is thrown last, loud.
     const converged = projection ? await this.convergeLoadedProjection(tenantId, scopeId, existing.vertical, projection, 'restore') : {};
@@ -7898,6 +8039,8 @@ export class CloudflareScopeHost implements ScopeHost {
         sourceScopeId: dump.scopeId,
         tables: dump.tables.length,
         capturedAt: dump.capturedAt,
+        // A copy that left a text index out says so where it is loaded too, so nobody reads the load as whole.
+        ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}),
         // #2820: only where this load IS the scope's store. A hosted scope is loaded again in its
         // deployment after this row is written, so what this copy took would say nothing true there.
         ...(ownStore ? { moduleObjects } : {}),
@@ -8512,6 +8655,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * The subjects erased in a load's target and its source (`shreddedSubjectsOf`), from the control
+   * plane's directory. A host with no control plane holds no tombstones: its caller sends the
+   * subjects with the load (`restoreScopeLocal`'s `owedErasures`).
+   */
+  private async shreddedForLoad(actor: PlatformActorId, tenantId: TenantId, target: ScopeId, source: ScopeId): Promise<ShreddedSubjects | undefined> {
+    if (this.cpLess) return undefined;
+    return shreddedSubjectsOf({ admin: this.admin, actor, tenantId, target, source });
+  }
+
+  /**
    * `substrat.erase` again for every tombstoned subject (#2207), on the target's and the
    * source's marks (`replayStoreErasures`). A target this host names no store for (no
    * binding, or no vertical a store is kept for) has nothing to replay into: nothing is read.
@@ -8521,6 +8674,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     target: ScopeId,
     source: ScopeId,
+    shredded?: ShreddedSubjects,
   ): Promise<StoreErasureReplay | undefined> {
     if (this.scopeStoreBindingNames().length === 0) return undefined;
     if (!(await this.erasureStoreVertical(tenantId, target))) return undefined;
@@ -8530,6 +8684,7 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId,
       target,
       source,
+      ...(shredded ? { shredded } : {}),
       erase: async (subjectId) => (await this.eraseScopeStores(tenantId, target, subjectId)).length,
     });
   }
@@ -9491,13 +9646,8 @@ export class CloudflareScopeHost implements ScopeHost {
     stub: ScopeStubRpc,
     operation: string,
   ): Promise<{ token: string; lastRunAt: string | null } | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimScheduleRun?.(operation, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee('claimScheduleRun', async () => stub.claimScheduleRun?.(operation, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   /** Give the claim back. A failure here loses nothing: the claim lapses after its length. */
@@ -9632,6 +9782,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -9716,6 +9868,9 @@ export class CloudflareScopeHost implements ScopeHost {
           latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
           ...(emitted ? { emitted } : {}),
         });
+        // An ok run that emitted nothing and asked for nothing: its report may be held back and counted.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
         report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // #1288: 'schedule', whatever this operation happens to be called — including
@@ -12637,6 +12792,21 @@ export class CloudflareScopeHost implements ScopeHost {
       rewindScope: async (actor, tenantId, scopeId, bookmark, opts) => {
         const scope = await this.cp.getScopeRecord(tenantId, scopeId);
         if (!scope) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+        // #37: never across a subject erasure, local or delegated, forced or not. Before the audit:
+        // a refusal here changes nothing. The scope object judges its own mark too, on every door.
+        const takenAt =
+          opts?.bookmarkTakenAt !== undefined
+            ? opts.bookmarkTakenAt
+            : opts?.localApply === false
+              ? null
+              : await this.migrationBookmarksLocal(scopeId).then(
+                  (marks) => marks.find((m) => m.bookmark === bookmark)?.takenAt ?? null,
+                  () => null,
+                );
+        const crossing = await rewindErasureRefusal({
+          admin: this.admin, actor, tenantId, scopeId, takenAt, copy: opts?.promoteCopy,
+        });
+        if (crossing) throw crossing;
         // Audit FIRST: a destructive rewind that fails halfway must still be on the
         // record — the entry names the intent; the DO's refusals name the outcome.
         await this.recordAdmin(actor, 'rewindScope', { tenantId, scopeId }, null, {
@@ -12793,6 +12963,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
         (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
+      servingPayersDueOf: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDueOf(tenantIds, notBefore)).map((r) => ({ tenantId: r.tenantId as TenantId, payer: r.payer as TenantId })),
       recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       setBackgroundPause: async (actor, tenantId, until: string | null) => {
         // D-88: as setServingHold, on the pause's column.
@@ -13418,10 +13590,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // tenant's database. The DO returns the tables; the coordinator, which knows the
         // scope's identity, stamps the dump.
         await this.scopeRecordForRead(tenantId, scopeId);
-        const tables = await this.scopeStub(scopeId).exportDump();
+        const stub = this.scopeStub(scopeId);
+        const tables = await stub.exportDump();
+        // A text index the dump left out, unreadable, is named beside the tables it did carry.
+        // An object of an app built before this question answers none named, as it did before it was asked.
+        const unreadable = await orAbsentOnOlderCallee('unreadableIndexesHere', () => stub.unreadableIndexesHere(), []);
         await this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
-        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores };
+        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(unreadable.length ? { unreadableIndexes: unreadable } : {}) };
       },
       exportDirectory: async (actor): Promise<DirectoryDump> => {
         // No K-3 cross-check to make: there is one directory, and it is the thing that
@@ -13646,9 +13822,9 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'secretBoxCanaryPreflight', {}, receipt.params, receipt.resultCount);
         return report;
       },
-      listShreddedSubjects: async (actor, tenantId, scopeId, cursor) => {
+      listShreddedSubjects: async (actor, tenantId, scopeId, cursor, options) => {
         await this.assertScope(tenantId, scopeId);
-        const rows = await this.cp.listShreddedSubjects(scopeId, tenantId, cursor ?? null);
+        const rows = await this.cp.listShreddedSubjects(scopeId, tenantId, cursor ?? null, options?.owed === true);
         const subjects = rows.slice(0, 100);
         const nextCursor = rows.length > 100 ? (subjects[99] ?? null) : null;
         await this.recordAccess(actor, 'listShreddedSubjects', { tenantId, scopeId }, null, subjects.length);
@@ -13767,6 +13943,8 @@ export class CloudflareScopeHost implements ScopeHost {
         // Scope stores after the scope-side redaction and before the key (#2068).
         const storeErasures = await this.eraseScopeStores(tenantId, scopeId, subjectId);
         if (fence) await this.claimSubjectErasure(tenantId, scopeId, fence);
+        // An unfenced erasure moves the epoch itself, after its rows changed and before the key.
+        else await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
         const at = new Date().toISOString();
         const { existed } = await this.subjectKeysFor(tenantId, scopeId).destroy(subjectId, at);
         const receipt = subjectShredReceipt.parse({
@@ -13774,7 +13952,11 @@ export class CloudflareScopeHost implements ScopeHost {
           eventsRedacted,
           intentsRedacted,
           jobRunsRedacted,
-          ...vertical,
+          // The module counts by name: a remainder that does not parse stays out of the receipt (not counted), never refusing it after the key.
+          verticalRows: vertical.verticalRows,
+          hookRows: vertical.hookRows,
+          unreachedEntities: vertical.unreachedEntities,
+          ...erasureRemainderFields([vertical]),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -13795,6 +13977,10 @@ export class CloudflareScopeHost implements ScopeHost {
         return receipt;
       },
       scopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.scopeErasureEpoch(tenantId, scopeId),
+      bumpScopeErasureEpoch: async (_actor, tenantId, scopeId) => this.cp.bumpScopeErasureEpoch(tenantId, scopeId),
+      recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
+        await this.recordAdmin(actor, 'eraseAtForks', { tenantId, scopeId }, null, { subjectId, forks, forkNotes: notes });
+      },
       recordDependentErasures: async (actor, tenantId, subjectId, outcomes) => {
         if (outcomes.length === 0) return;
         await this.cp.recordDependentErasures(tenantId, subjectId, outcomes,
@@ -13807,6 +13993,21 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         if (dependents.length > 0) await this.cp.holdDependentErasures(tenantId, subjectId, dependents);
+      },
+      holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors),
+      recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) =>
+        this.cp.recordOwedErasure(tenantId, scopeId, subjectId, attempt, this.adminEntry(actor, 'subjectShredOwed', { tenantId, scopeId }, null, null)),
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const owed = await this.cp.dueOwedErasures(now, limit, tenantId);
+        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, owed.length);
+        return owed;
+      },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        this.cp.claimOwedErasure(tenantId, scopeId, subjectId, readNextAt, until),
+      owedErasures: async (actor, tenantId) => {
+        const owed = owedErasureList.parse(await this.cp.owedErasures(tenantId));
+        await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);
+        return owed;
       },
       finalizeSubjectShred: async (actor, tenantId, scopeId, subjectId, redactions, expected, storeErasures = []): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
@@ -13823,6 +14024,7 @@ export class CloudflareScopeHost implements ScopeHost {
           verticalRows: redactions.flatMap((r) => r.vertical.verticalRows),
           hookRows: redactions.flatMap((r) => r.vertical.hookRows),
           unreachedEntities: redactions.flatMap((r) => r.vertical.unreachedEntities),
+          ...erasureRemainderFields(redactions.map((r) => r.vertical)),
           storeErasures,
           keyDestroyed: existed,
           tombstoned: true,
@@ -14760,8 +14962,10 @@ export class CloudflareScopeHost implements ScopeHost {
           observed_at: entry.observedAt ?? null,
           platform_requests: entry.platformRequests == null ? null : JSON.stringify(entry.platformRequests),
           at: entry.at ?? new Date().toISOString(),
+          ...(entry.mayRepeat === true ? { may_repeat: true } : {}),
         });
       },
+      recordSweepPulses: async (input) => this.cp.recordSweepPulses(input),
       listSweepRuns: async (actor, filter?: SweepRunFilter): Promise<SweepRunEntry[]> => {
         const rows = await this.cp.listSweepRuns({
           kind: filter?.kind,
@@ -15866,7 +16070,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
     /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
+    opts: { maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15886,10 +16090,12 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
+    opts: { maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
-      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      // The tenant is the source's own provision receipt, never a caller's: the copy's receipt is held to it,
+      // and the move's final step pins it in the supervisor (scope-facets.md §2).
+      const tenantId = (await from.sweepFenceFacts()).tenant as TenantId | null;
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
       const sealed = await copyAndSeal({
         scopeId,
@@ -15927,6 +16133,10 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
+    // A rollback by wakes registered on the scope runs it: this call would only race it for the claim.
+    if (await to.facetRollbackRequested()) {
+      throw substratError('conflict', `scope ${scopeId} has a rollback by its own wakes registered; withdraw it first, or let it run`);
+    }
     try {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
         // Shown to the facet before anything else touches it: from here on a holder whose lease lapsed
@@ -15955,7 +16165,13 @@ export class CloudflareScopeHost implements ScopeHost {
           // Only to the load the facet's seal names.
           const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
           const routed = await to.setScopeClassHere('object', fence, sealedLoad);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
+          if ('refused' in routed) {
+            const said = `the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`;
+            // A later holder took the scope over: its own run moves the route.
+            if (routed.refused === 'superseded') throw new FacetMoveError(said);
+            // Served by neither until a person acts: its own reason, which the state read explains (`routeBack`).
+            throw substratError('conflict', said, { reason: FACET_ROUTE_REFUSED });
+          }
           routedBack = true;
         };
         const sealed = await copyAndSeal({
@@ -16040,9 +16256,23 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
   }
 
+  /** Register a rollback this moved scope's own wakes run, for a scope whose rollback does not fit one call. */
+  async requestFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackRequestAnswer> {
+    return this.objectFormStub(scopeId).requestFacetRollback(scopeId);
+  }
+
+  /** Withdraw a rollback by wakes before the facet's seal; the facet goes on serving the scope. */
+  async withdrawFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
+    return this.objectFormStub(scopeId).withdrawFacetRollback();
+  }
+
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
-    return this.objectFormStub(scopeId).facetMoveState();
+  async facetMoveStateLocal(
+    scopeId: ScopeId,
+    /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
+    opts: { wakeRoute?: boolean } = {},
+  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+    return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
   /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */
@@ -17115,10 +17345,18 @@ export class CloudflareScopeHost implements ScopeHost {
     opts: Parameters<ScopeStubRpc['importDumpProjected']>[2],
     projection: LoadProjection | null,
     verb: 'restore' | 'import',
-  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord }> {
+  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord; erasures?: ErasureReapply }> {
     const loaded = unwrapReply(await this.scopeStub(scopeId).importDumpProjected(tables, scopeId, opts, projection));
     // #2820: what the load did with the dump's own objects; a store that does not say put none back.
-    if ('switchedOff' in loaded) return { switchedOff: loaded.switchedOff, moduleObjects: loaded.moduleObjects ?? MODULE_OBJECTS_NOT_CARRIED };
+    if ('switchedOff' in loaded) {
+      return {
+        switchedOff: loaded.switchedOff,
+        moduleObjects: loaded.moduleObjects ?? MODULE_OBJECTS_NOT_CARRIED,
+        ...(loaded.erasuresReapplied !== undefined
+          ? { erasures: { erasuresReapplied: loaded.erasuresReapplied, erasureIncomplete: loaded.erasureIncomplete === true, ...(typeof loaded.erasureFailure === 'string' ? { erasureFailure: loaded.erasureFailure } : {}) } }
+          : {}),
+      };
+    }
     const refused = substratError('forbidden', `${verb} refused: ${loaded.refusedRoles}`);
     loadRoleRefusals.add(refused);
     throw refused;
@@ -18576,3 +18814,6 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
+
+/** Whether a sweep-runs schema keeps `pulses` (a schema from before the list strips it). */
+export const sweepReportCarriesPulses = (schema: { shape: Record<string, unknown> }): boolean => 'pulses' in schema.shape;

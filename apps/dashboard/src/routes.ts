@@ -164,6 +164,30 @@ const integrationProviderForm = z.object({
   // #3221: the provider takes payments, so each app pays through one connection the team chooses.
   takesPayments: z.boolean(),
 });
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, as its Integrations tab lists
+ * them: read only, with no action on any of them. `details` says whether the caller may manage
+ * integrations; only then does a row carry its account and folder.
+ */
+const integrationPerSpace = z.object({
+  /** The connector declares `connect: 'app-scope'`, so the list stands in for the card's Connect; else it comes under the card. */
+  declared: z.boolean(),
+  details: z.boolean(),
+  rows: z.array(z.object({
+    scopeId: z.string(),
+    scopeName: z.string(),
+    // The plane's folder mode, so it stays a string; null where none was read.
+    // These and the rest only with `details`: a caller who may not manage integrations gets the name alone.
+    mode: z.string().nullable().optional(),
+    state: z.enum(['usable', 'reconnect-to-upload', 'not-usable']).optional(),
+    account: z.string().nullable().optional(),
+    folder: z.string().nullable().optional(),
+  })),
+  /** Rows past the ones listed, which the tab counts and does not name. */
+  more: z.number().int().min(0),
+  /** Scopes holding one that are no longer active: counted, never named. */
+  archived: z.number().int().min(0).optional(),
+});
 // The plane owns a sweep's outcome, so it stays a string.
 const integrationSweepRun = z.object({
   id: z.string(), outcome: z.string(), at: z.string(), error: z.string().nullable(), elapsedMs: z.number().nullable(),
@@ -1687,7 +1711,8 @@ export const dashboardRoutes = defineRoutes({
     // ordinary app's ignores it.
     input: z.object({ id: z.string().min(1), exportOffered: z.enum(['true', 'false']).optional() }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
+    // copy is being made, or after a refused wipe, its record goes only after the wipe.
     output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
@@ -1981,6 +2006,8 @@ export const dashboardRoutes = defineRoutes({
       // #3221: for a payment provider, the connection this app's checkouts go through; null when none
       // is, or several are and a choice is owed. Absent when the plane could not say.
       paysThrough: z.object({ chosen: z.string().nullable(), bound: z.array(z.string()) }).optional(),
+      // #4315: present for a provider the app connects from inside, per scope.
+      perSpace: integrationPerSpace.optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/integrations' },
   },
@@ -2569,10 +2596,15 @@ export const dashboardRoutes = defineRoutes({
       scopeIds: z.array(z.string().min(1)).min(1).max(100),
       // What the caller TYPED, verbatim — checked server-side against how many scopes are retired.
       confirm: z.string(),
+      // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
+      // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
+      exportOffered: z.boolean().optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
+      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/scopes/retire' },
   },

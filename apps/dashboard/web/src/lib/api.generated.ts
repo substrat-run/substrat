@@ -896,7 +896,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/export` — `dashboard/export-installed-app`
    */
-  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; masked: boolean }>;
+  exportInstalledApp(input: { scopeId: string }): Promise<{ tenantId: string; scopeId: string; capturedAt: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; stores?: { binding: string; driver: string; tables: { name: string; ddl: string; columns: string[]; rows: unknown[][]; objects?: { type: string; name: string; ddl: string }[] }[]; kind?: never }[]; unreadableIndexes?: { name: string; contentTable: string; error: string }[]; masked: boolean }>;
 
   /**
    * Counts of one app scope's events by a selected dimension
@@ -994,7 +994,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/integrations` — `dashboard/get-app-integrations`
    */
-  getAppIntegrations(input: { scopeId: string }): Promise<{ providers: ({ provider: string; name: string; description: string; monogram: string; fields: { key: string; label: string; secret: boolean; placeholder?: string; optional?: boolean; toggle?: boolean; choices?: { value: string; label: string; hint?: string; heldWhen?: string[] }[]; showWhen?: { field: string; values: string[] }; requiredWhen?: string[]; input?: "date"; file?: { accept: string } }[]; connectFlow: "redirect" | null; multiAccount: boolean; sendsMail: boolean; takesPayments: boolean; required: boolean; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null } | null; connections: ({ id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null })[]; paysThrough?: { chosen: string | null; bound: string[] } })[]; syncCheckFailed?: boolean }>;
+  getAppIntegrations(input: { scopeId: string }): Promise<{ providers: ({ provider: string; name: string; description: string; monogram: string; fields: { key: string; label: string; secret: boolean; placeholder?: string; optional?: boolean; toggle?: boolean; choices?: { value: string; label: string; hint?: string; heldWhen?: string[] }[]; showWhen?: { field: string; values: string[] }; requiredWhen?: string[]; input?: "date"; file?: { accept: string } }[]; connectFlow: "redirect" | null; multiAccount: boolean; sendsMail: boolean; takesPayments: boolean; required: boolean; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null } | null; connections: ({ id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null })[]; paysThrough?: { chosen: string | null; bound: string[] }; perSpace?: { declared: boolean; details: boolean; rows: ({ scopeId: string; scopeName: string; mode?: string | null; state?: "usable" | "reconnect-to-upload" | "not-usable"; account?: string | null; folder?: string | null })[]; more: number; archived?: number } })[]; syncCheckFailed?: boolean }>;
 
   /**
    * One app's mail-in address, the landing its vertical declares, and whether the platform receives mail
@@ -1295,7 +1295,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/tables` — `dashboard/list-app-tables`
    */
-  listAppTables(input: { scopeId: string }): Promise<{ name: string; rowCount: number; system: boolean; liveRowCount?: number }[]>;
+  listAppTables(input: { scopeId: string }): Promise<{ name: string; rowCount: number; system: boolean; liveRowCount?: number; unreadable?: string }[]>;
 
   /**
    * One page of this team's apps, newest first
@@ -1689,7 +1689,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
    */
-  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null }>;
+  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null; needsExport?: { scopeId: string; name: string; canExport?: boolean }[] }>;
 
   /**
    * Re-provision a failed app under a fresh scope (409 unless it failed)

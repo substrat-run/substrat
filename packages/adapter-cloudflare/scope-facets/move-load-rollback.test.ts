@@ -15,6 +15,8 @@ import {
   copyAndSeal,
   definiteMoveFailure,
   FACET_MOVE_KEY,
+  FACET_ROUTE_BACK_PENDING,
+  FACET_ROUTE_BACK_WAIT_MS,
   FACET_MOVE_MAX_STALLS,
   FacetMoveError,
   FacetMovePaused,
@@ -288,7 +290,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : 'paged');
+        phases.push(progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.loading ? 'loading' : 'paged');
         // The facet serves the scope whole until the rollback cuts over.
         expect(await count(routed, t, s)).toBe(3);
         // A load begun and not finished serves nothing: a caller still addressing the object form is refused
@@ -299,7 +301,8 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         }
       }
     }
-    expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
+    expect(phases[0]).toBe('paged');
+    expect(phases).toContain('caught up');
     expect(phases.at(-1)).toBe('loaded');
     expect(phases.filter((p) => p === 'loading').length).toBeGreaterThan(3);
     expect(partial).toBe(true);
@@ -334,18 +337,25 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(run.state.reached).toBe(true);
 
     // a 3, b 1, c 1, d 1, in-the-facet 1, read whole where the scope is served. Once the facet is sealed
-    // and before the route is back, a call is refused there rather than taken; until then the facet takes
-    // writes between the two runs.
+    // and before the route is back, a call is never taken by the sealed facet: with the run's claim lapsed,
+    // the object form moves the route back to the load the seal names and serves it there
+    // (`routeBackForCall`). Until the seal the facet takes writes between the two runs.
     const sealed = label.includes('seal');
     if (sealed) {
-      await expect(count(routed, t, s)).rejects.toThrow(/routed before the move/);
+      expect([await count(routed, t, s), await sum(routed)]).toEqual([5, 7]);
+      expect(await routed.scopeClassLocal(s)).toBe('object');
     } else {
       expect([await count(routed, t, s), await sum(routed)]).toEqual([5, 7]);
       for (const noteId of ['b', 'e']) await invoke(routed, t, s, 'facets/touch', { noteId });
     }
 
-    // The platform's next rollback continues it, under a claim of its own, and moves the route back.
-    expect(await routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 3 })).toMatchObject({ class: 'object' });
+    // The platform's next rollback continues it, under a claim of its own, and moves the route back; past the
+    // seal the call above has moved it already, and the rollback answers so.
+    if (sealed) {
+      await expect(routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 3 })).rejects.toThrow(/served by its object form already/);
+    } else {
+      expect(await routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 3 })).toMatchObject({ class: 'object' });
+    }
     const expected = sealed ? [5, 7] : [6, 9];
     expect([await count(objectOnly, t, s), await sum(objectOnly)]).toEqual(expected);
     expect([await count(routed, t, s), await sum(routed)]).toEqual(expected);
@@ -425,8 +435,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // A rollback whose run stopped after the facet's seal: the object form's copy is the scope's now.
     const one = await movedWithLapsedClaim();
     await copyAndSeal({ scopeId: one.s, tenantId: one.t, from: side(e.SCOPE, one.s), to: side(e.OBJECT_SCOPE, one.s), toClass: 'object', fence: one.fence });
+    // Asked in the facet: the copy is the scope, so the route moves back to it then and there.
     expect(await objectStub(one.s).wipeObjectCopy()).toEqual({ wiped: false, reason: 'serving' });
-    await routed.rollbackScopeFromFacetLocal(one.s);
+    expect(await routed.scopeClassLocal(one.s)).toBe('object');
     expect(await count(routed, one.t, one.s)).toBe(3);
 
     // A rollback whose lease lapsed reaches its seal after a wipe took its load: the seal is refused,
@@ -460,7 +471,11 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence,
       onProgress: async (p) => void (await objectStub(s).noteFacetRollback(fence, p)),
     });
-    await expect(count(routed, t, s)).rejects.toThrow(/routed before the move/);
+    // A call meanwhile waits for the run holding the claim to move the route, at most the production bound, and is
+    // refused in words saying so (the one test that waits that bound out).
+    const asked = Date.now();
+    await expect(count(routed, t, s)).rejects.toThrow(FACET_ROUTE_BACK_PENDING);
+    expect(Date.now() - asked).toBeGreaterThanOrEqual(FACET_ROUTE_BACK_WAIT_MS);
     // Recording its load armed the object form's wake for when its claim lapses; a wake before that leaves
     // the route to the run that holds the claim.
     const lease = await runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!.until);

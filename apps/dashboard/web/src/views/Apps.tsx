@@ -6,6 +6,7 @@ import { uninstalledVerticals } from '../lib/app-objects';
 import { verticalMeta } from '../lib/demo';
 import { relativeTime } from '../lib/format';
 import { Ic } from '../lib/icons';
+import { deleteUnfinished } from '../lib/fleet-rows';
 import { AppCard, type AppCardData } from '../components/AppCard';
 import { FleetHealth } from './FleetHealth';
 import { Page } from '../components/layout';
@@ -24,7 +25,8 @@ export function toCard(a: AppRow): AppCardData & { scopeId: string } {
     verticalLabel: m.label,
     version: '',
     status: a.status,
-    host: a.hostname,
+    ...(deleteUnfinished(a) ? { deleting: true } : {}),
+    host: deleteUnfinished(a) ? null : a.hostname,
     updated: relativeTime(a.created_at),
     accent: m.accent,
     stalled: a.status === 'provisioning' && Date.now() - Date.parse(a.created_at) > STALL_AFTER_MS,

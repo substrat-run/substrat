@@ -55,6 +55,12 @@ describe('a schedule due by an event (#3540)', () => {
     consumeScheduleDue(sql, 'm/expire');
     expect(row().dueAt).toBeNull();
     expect(row().established).toBe(true);
+
+    // A row that already holds nothing due is not written again.
+    const written = () => Number((db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
+    const before = written();
+    consumeScheduleDue(sql, 'm/expire');
+    expect(written()).toBe(before);
   });
 
   it('refuses a name that is not a due-by-event schedule, and a value that is not an instant', () => {

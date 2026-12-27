@@ -7,8 +7,8 @@ import type { FacetMoveCopyProgress, FacetMoveSide } from '../src/scope-facet-mo
 /** A side's methods bound to it, so a test can replace one and keep the rest. */
 export const SIDE_METHODS: (keyof FacetMoveSide)[] = [
   'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
-  'loadStagedStep', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-  'loadMarker', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
+  'loadStagedStep', 'applyLoadedChanges', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
+  'loadMarker', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'takeLoadedAttachmentText', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
   'noteFacetCopy', 'noteObjectCopy', 'holdCalls', 'releaseCalls',
 ];
 
@@ -75,8 +75,9 @@ export function evictedAfter(from: FacetMoveSide, to: FacetMoveSide, step: (call
 /** Every step of a move's last stage a run can be evicted right after (`evictedAfter`), named. */
 export const lastPageStaged = (c: MoveCall) =>
   c.method === 'stageDumpPage' && (c.before as { value?: { next: string | null } } | undefined)?.value?.next === null;
-export const batchStaged = (final: boolean) => (c: MoveCall) =>
-  c.method === 'stageDumpChanges' && (c.before as { value?: { final: boolean } } | undefined)?.value?.final === final;
+/** A round of changes applied to the load: `drained`, the one that left the capture's log empty. */
+export const roundApplied = (drained: boolean) => (c: MoveCall) =>
+  c.method === 'applyLoadedChanges' && (c.before as { value?: { final: boolean } } | undefined)?.value?.final === drained;
 /** The `n`th step of the load in pieces, not its last. */
 export const loadStep = (n: number) => {
   let seen = 0;
@@ -85,14 +86,14 @@ export const loadStep = (n: number) => {
 export const crashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
   ['after the last page is staged, before it is recorded', lastPageStaged, false],
   ['after the last page is staged and recorded', lastPageStaged, true],
-  ['after a change batch that is not the last, before it is recorded', batchStaged(false), false],
-  ['after a change batch that is not the last, recorded', batchStaged(false), true],
-  ['after the final change batch, before it is recorded', batchStaged(true), false],
-  ['after the final change batch, recorded', batchStaged(true), true],
   ['after the load begins, before it is recorded', loadStep(1), false],
   ['after the load begins, recorded', loadStep(1), true],
   ['after a piece of rows, before it is recorded', loadStep(2), false],
   ['after a piece of rows, recorded', loadStep(2), true],
+  ['after a round of changes that leaves some behind, before it is recorded', roundApplied(false), false],
+  ['after a round of changes that leaves some behind, recorded', roundApplied(false), true],
+  ['after a round of changes that catches up, before it is recorded', roundApplied(true), false],
+  ['after a round of changes that catches up, recorded', roundApplied(true), true],
   ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
   ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
   ["after the target takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],
