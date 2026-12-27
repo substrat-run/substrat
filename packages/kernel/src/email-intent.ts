@@ -2,12 +2,14 @@ import {
   DELIVER_LOGOUT_KIND,
   EMAIL_CLEARABLE_FIELDS,
   EMAIL_CLEARED_FIELDS,
+  EMAIL_VALIDITY_MAX_MS,
   MAIL_IN_ADDRESS_KIND,
   SEND_EMAIL_KIND,
   clearedLogoutRequest,
   domainEvent,
   eventId,
   logoutTargetOf,
+  substratError,
   platformOutcomeEvent,
   sendEmailRequest,
   type PlatformOutcomeEvent,
@@ -35,14 +37,21 @@ import type { SwitchSql } from './system-switch.js';
  * address and the message, and that id is how a subject erasure finds and cancels it.
  *
  * Parsed here rather than at drain time, so a malformed address fails the operation that wrote
- * it, in front of the person who typed it, instead of a refusal event minutes later. Needs the
+ * it, in front of the person who typed it, instead of a refusal event minutes later. The same goes for an
+ * `expiresAt` that has passed or is more than 48 hours away (#5488). Needs the
  * vertical's `emailSender` grant, as the relay always has; without it the send is refused.
  */
 export function requestEmail(
-  ctx: Pick<OperationContext, 'requestPlatform'>,
+  ctx: Pick<OperationContext, 'requestPlatform'> & Partial<Pick<OperationContext, 'now'>>,
   mail: Omit<SendEmailRequest, 'piiClass'>,
 ): PlatformRequestId {
   const parsed = sendEmailRequest.parse(mail);
+  // A validity that has passed or runs past two quota days is refused here, in front of the person, not queued.
+  if (parsed.expiresAt !== undefined && ctx.now) {
+    const ahead = Date.parse(parsed.expiresAt) - Date.parse(ctx.now());
+    if (ahead <= 0) throw substratError('validation_failed', "a mail's `expiresAt` has already passed: there is nothing to send");
+    if (ahead > EMAIL_VALIDITY_MAX_MS) throw substratError('validation_failed', "a mail's `expiresAt` is more than 48 hours away: a mail is not held longer than the platform waits for its quota");
+  }
   // Classified like an event naming the same person, so a subject erasure reaches the row.
   const payload = parsed.subjectId ? { ...parsed, piiClass: 'direct' as const } : parsed;
   return ctx.requestPlatform({ kind: SEND_EMAIL_KIND, payload });
