@@ -26,6 +26,8 @@ import { readFileSync } from 'node:fs';
 import { judge, readScope, type RoundFigures } from './rounds.js';
 import { Client, pct } from './client.js';
 import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
+import { readHealth } from './health.js';
+import { Peak } from './peak.js';
 import { cores, memoryState, sample, timeWaitCount, type Sample } from './probe.js';
 import tlsModule from 'node:tls';
 import { bootWorld, type Node, type World } from './world.js';
@@ -76,6 +78,7 @@ async function bail(code: number, why: string): Promise<never> {
   if (stopping) return new Promise<never>(() => {});
   stopping = true;
   console.error(`STOP: ${why}`);
+  Peak.stopAll();
   for (const c of clients) c.close();
   await world?.stop().catch(() => {});
   process.exit(code);
@@ -135,17 +138,6 @@ function record(row: Record<string, unknown>): void {
   console.log(JSON.stringify(row));
 }
 const r1 = (n: number) => Math.round(n * 10) / 10;
-
-/** Peak resident memory of a process over a window, polled once a second. */
-class Peak {
-  max = 0;
-  private t = setInterval(() => (this.max = Math.max(this.max, sample(this.pid).rssMB)), 1000);
-  constructor(private pid: number) {}
-  stop(): number {
-    clearInterval(this.t);
-    return r1(this.max);
-  }
-}
 
 /** CPU of a process over a window, in percent of one core. */
 async function cpuOver(pid: number, ms: number): Promise<number> {
@@ -208,7 +200,7 @@ async function idle(): Promise<void> {
   for (const n of steps) {
     guard();
     const t0 = performance.now();
-    const peak = new Peak(node.pid);
+    const peak = new Peak(node.pid, (pid) => sample(pid).rssMB);
     const r = await openIdle(node, n - open.length, open);
     const rampS = (performance.now() - t0) / 1000;
     await sleep(5000);
@@ -299,7 +291,7 @@ async function active(): Promise<void> {
   }
   const lat: number[] = [];
   let errors = 0;
-  const peak = new Peak(node.pid);
+  const peak = new Peak(node.pid, (pid) => sample(pid).rssMB);
   const stopAt = performance.now() + hold;
   const cpuP = cpuOver(node.pid, hold);
   await Promise.all(
@@ -322,7 +314,7 @@ async function active(): Promise<void> {
   // 3. Messages: ordinary (200 KB, 10 at once) and large (15 MiB, 2 at once), appended and fetched.
   for (const [label, size, par] of [['ordinary200KB', 200_000, 10], ['large15MiB', 15 * 1048576, 2]] as const) {
     guard();
-    const p = new Peak(node.pid);
+    const p = new Peak(node.pid, (pid) => sample(pid).rssMB);
     const cpu0 = sample(node.pid).cpuS;
     const t = performance.now();
     const res = await Promise.all(
@@ -445,7 +437,7 @@ async function takeover(): Promise<void> {
   const back: number[] = [];
   const failed: string[] = [];
   const again: Client[] = [];
-  const peak = new Peak(b.pid);
+  const peak = new Peak(b.pid, (pid) => sample(pid).rssMB);
   const cpu0 = sample(b.pid).cpuS;
   let killedAt = 0;
   const t0 = performance.now();
@@ -599,8 +591,13 @@ async function readers(): Promise<void> {
   });
   const node = world.nodes[0]!;
   const w = world;
-  const wide = async () =>
-    (await (await fetch(`http://127.0.0.1:${node.adminPort}/health`)).json()) as { open: number; buffered: number; bufferEvicted: number; notSignedIn: number };
+  // A node throttled by its memory limit can take seconds to answer: a read that gets no answer in time is a miss, counted and shown as null.
+  let healthMisses = 0;
+  const wide = async () => {
+    const h = await readHealth(node.adminPort);
+    if (!h) healthMisses++;
+    return h;
+  };
 
   const seed = await Client.open(node.port, w.ca);
   clients.add(seed);
@@ -627,7 +624,7 @@ async function readers(): Promise<void> {
     const stuck: Client[] = [];
     let failed = 0;
     let next = 0;
-    const peak = new Peak(node.pid);
+    const peak = new Peak(node.pid, (pid) => sample(pid).rssMB);
     await Promise.all(
       Array.from({ length: 50 }, async () => {
         while (next++ < n) {
@@ -676,9 +673,10 @@ async function readers(): Promise<void> {
       messageKiB: msgKiB,
       openFailed: failed,
       stuckStillOpen: stuck.filter((c) => !c.closed).length,
-      bridgeOpen: h.open,
-      bufferedMB: r1(h.buffered / 1048576),
-      closedForBudget: h.bufferEvicted,
+      bridgeOpen: h?.open ?? null,
+      bufferedMB: h ? r1(h.buffered / 1048576) : null,
+      closedForBudget: h?.bufferEvicted ?? null,
+      healthMisses,
       bridgeRssMB: r1(s.rssMB),
       bridgePeakMB: peak.stop(),
       backendRssMB: r1(sample(world.backend.pid).rssMB),
@@ -695,8 +693,8 @@ async function readers(): Promise<void> {
     await sleep(20_000);
     // What stays after everything is closed: memory the process keeps, not memory in use. A level is acceptable across rounds, a rise is not.
     const closed = readScope(node.pid);
-    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
-    figures.push({ round, wave, closed, open: (await wide()).open, keptOpen: healthy.length });
+    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide())?.open ?? null, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
+    figures.push({ round, wave, closed, open: (await wide())?.open, keptOpen: healthy.length });
   }
   await closeAll(healthy);
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.

@@ -47,6 +47,21 @@ export function parseOptions(args: string[], spec: Record<string, OptionSpec>): 
   return out;
 }
 
+/**
+ * A reading that can come back empty while the machine is under load is taken again before it counts as
+ * unreadable: `tries` attempts, `wait` between them. The last failure is the one thrown.
+ */
+export function retried<T>(attempt: () => T, tries = 3, wait: () => void = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)): T {
+  for (let i = 1; ; i++) {
+    try {
+      return attempt();
+    } catch (e) {
+      if (i >= tries) throw e;
+      wait();
+    }
+  }
+}
+
 // ---- TIME_WAIT -------------------------------------------------------------------------------
 
 /** Linux: /proc/net/tcp or tcp6. State `06` is TIME_WAIT. Every row must parse. */
