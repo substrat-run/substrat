@@ -234,6 +234,10 @@ describe('the install preflight (#3611)', () => {
     const { plugins } = (await (await pluginHosts(asInstaller)).json()) as { plugins: { scopeId: string }[] };
     expect(plugins.filter((p) => p.scopeId === label)).toEqual([{ scopeId: label, hostScopeId: shelf }]);
     expect((await pluginHosts(asPublisher)).status).toBe(403);
+    // `installs` is every plugin short of reaped, bound or not: the export prompt of a delete reads it.
+    const installsOf = async () => ((await (await pluginHosts(asInstaller)).json()) as { installs: string[] }).installs;
+    expect(await installsOf()).toContain(label);
+    expect(await installsOf()).not.toContain(shelf);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     // Nor by the app's own request to archive an install of itself, nor moved onto another app.
@@ -274,6 +278,8 @@ describe('the install preflight (#3611)', () => {
 
     // An archived plugin holds its host no longer, and holds it again when it comes back.
     await archive(label);
+    // Archived, it is still a plugin whose data a delete would wipe.
+    expect(await installsOf()).toContain(label);
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([]);
     await host.admin.unarchiveScope(staff, installer, label);
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);

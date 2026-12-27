@@ -340,7 +340,7 @@ export const SCOPE_RPC_METHODS = [
   'lifecycleFlowIfHeld', 'operationSeriesIfHeld', 'eventCauseIfHeld', 'entityHistoryIfHeld',
   'appliedMigrationsIfHeld', 'migrationBookmarksIfHeld', 'introspectTablesIfHeld', 'introspectTableIfHeld',
   'introspectQueryIfHeld', 'undrainedEventsReadIfHeld', 'redrainCountIfHeld', 'admission', 'importApply',
-  'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
+  'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'pruneDrainedEventsCompared', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
   'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
@@ -383,7 +383,7 @@ export const SCOPE_RPC_METHODS = [
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject', 'readSubjectPlatform',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
   'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'markCopyPlatform', 'clearCopyMarkPlatform', 'markEventsDrainedPlatform', 'redrainEventsPlatform', 'retryPlatformRequestPlatform', 'retryExecutorDeliveryPlatform', 'settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform', 'writeConnectionKeyPlatform', 'revokeConnectionKeyPlatform', 'importCursorMovePlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove', 'introspectTablesIfHeldPlatform', 'introspectTableIfHeldPlatform', 'introspectQueryIfHeldPlatform', 'entityHistoryIfHeldPlatform', 'appliedMigrationsIfHeldPlatform', 'databaseSizeIfHeldPlatform', 'migrationBookmarksIfHeldPlatform', 'eventEffectsIfHeldPlatform', 'deadLettersIfHeldPlatform', 'undrainedEventsReadIfHeldPlatform', 'invocationEventsIfHeldPlatform', 'eventCauseIfHeldPlatform', 'facetEventsIfHeldPlatform', 'lifecycleFlowIfHeldPlatform', 'operationSeriesIfHeldPlatform',
-  'facetMoveState', 'withdrawFacetMove', 'fenceRollback', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
+  'facetMoveState', 'withdrawFacetMove', 'requestFacetRollback', 'withdrawFacetRollback', 'fenceRollback', 'facetRollbackRequested', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
   'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy', 'holdCalls', 'releaseCalls',
 ] as const;
 

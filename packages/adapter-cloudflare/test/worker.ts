@@ -21,6 +21,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
+  searchMod,
   brokenMod,
   causedByMod,
   contractTestModules,
@@ -81,6 +82,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
 // K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
@@ -412,6 +414,9 @@ export const PreviewV1ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}),
 export const PreviewV2ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 export const PreviewV3ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 
+/** #2450: a scope whose module's erasure hook leaves a read open (capture-catchup.test.ts). */
+export const ErasureCursorScopeDO = withTestWrite(onDirectory(defineScopeDO([erasureCursorMod], {}), 'PC_CONTROL_PLANE'));
+
 /**
  * #1898: a module whose migration declares a foreign key to the spine, and its twin whose
  * foreign key names its own table. One class each, for the reason `BrokenScopeDO` has one.
@@ -541,6 +546,8 @@ export class PurgeDueScopeDO extends PurgeDueBase {
     });
   }
 }
+/** A scope whose module declares a searchable, so it owns a derived search index (migration-proof.test.ts). */
+export const SearchProofScopeDO = defineScopeDO([searchMod], {});
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
@@ -1316,7 +1323,8 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
   }
 }
 /**
- * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill, the comparison AND the
+ * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill (removing what the directory
+ * no longer holds, `DIRECTORY_REFILL_REMOVE`), the comparison AND the
  * cut-over on (inert until a suite flips a tenant, directory-cutover.test.ts),
  * with pages of two rows, a few pages a pass and no pause, so a suite sees a fill or a comparison
  * span pages, tables and passes. The backfill's retry and the comparison's interval are an hour, so a
@@ -1324,7 +1332,7 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
  */
 export class BackfillControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_REFILL_REMOVE: 'on', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
   }
   protected override directoryBackfillLimits() {
     return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };
@@ -1502,6 +1510,18 @@ export interface SweepNetTestState {
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
   reported?: Record<string, SweepRunsPayload['entries']>;
+  /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
+  /** Whether the script reports its idle scopes as one (the platform reads that); on unless a test says not. */
+  scriptPulse?: boolean;
+  /** Whether the host's report carries the list of idle scopes; it does unless a test says an older adapter's does not. */
+  carries?: boolean;
+  /** The next this many report attempts find the carrier's room full (`null`). */
+  refuse?: number;
+  /** The most scopes one pulse report names; the payload's cap unless a test lowers it. */
+  perReport?: number;
+  /** Every attempt to put a pulse report in a queue, the carrier first. */
+  attempts?: string[];
+  pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
@@ -1510,11 +1530,15 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
   intervalMs: 3_600_000,
   netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
   schedulePulse: () => sweepNetTest().pulse !== false,
+  scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
     const state = sweepNetTest();
     const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
     return {
+      // Whether this host's report keeps the list of idle scopes (an adapter from before it does not say so).
+      carriesSweepPulses: state.carries !== false,
       // Every visit starts here, a held scope's too.
       lifecycleHeld: async (s) => {
         state.visits[s] = (state.visits[s] ?? 0) + 1;
@@ -1535,7 +1559,13 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
         return answer(s).freshness ?? { checks: [], byAlarm: true };
       },
       enqueueSweepRuns: async (s, payload) => {
+        if (payload.pulses) (state.attempts ??= []).push(s);
+        if (payload.pulses && (state.refuse ?? 0) > 0) {
+          state.refuse = (state.refuse ?? 0) - 1;
+          return null;
+        }
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
+        if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
     };
   },

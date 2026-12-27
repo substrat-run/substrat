@@ -58,6 +58,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
   /** The same, switch on, whose wake judges a move against a 4 KB object limit (`ObjectScopeSmallLimitDO`). */
   OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
+  /** The same, switch on, whose call waits a moment for a rollback's route back (`ObjectScopeQuickRouteBackDO`). */
+  OBJECT_SCOPE_QUICK_ROUTE_BACK: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   OLDER_FACET_BUNDLE: string;
@@ -191,6 +193,17 @@ export class ObjectScopeShortLeaseDO extends defineScopeDO(MODULES, {}, { permis
  * so every scope is too large to move: the up-front size refusal, with no large data.
  */
 export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, objectLimitBytes: 4096 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose call waits 60 ms, not `FACET_ROUTE_BACK_WAIT_MS`, for the run holding the claim to move a
+ * rollback's route back (`rollback-route-on-call.test.ts`), so a test of the refusal after the wait need not
+ * wait the production bound.
+ */
+export class ObjectScopeQuickRouteBackDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { routeBackWaitMs: 60 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }

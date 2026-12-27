@@ -35,6 +35,7 @@ import type {
   DirectoryBackup,
   DirectoryCopyByReference,
   DirectoryCopyReferenceSummary,
+  DirectoryCopyTableSize,
   DirectoryDump,
   ScopeBackup,
   ScopeDump,
@@ -221,6 +222,11 @@ export interface DirectoryBackupStore {
    * fails the restore there, before the restore commits. Null when no such copy is held.
    */
   pages?(input: { capturedAt: string }): Promise<AsyncIterable<ScopeDumpTable[]> | null>;
+  /**
+   * One copy's size per table, as its writer counted them, read from its manifest alone. Null when no such copy
+   * is held or it carries none (written before sizes were kept).
+   */
+  tableSizes?(input: { capturedAt: string }): Promise<DirectoryCopyTableSize[] | null>;
   /** Drop one copy, its pages included — how the retention window is enforced. Missing is not an error. */
   delete(input: { capturedAt: string }): Promise<void>;
   /**
@@ -260,6 +266,11 @@ export interface DirectoryCopyPause extends DirectoryCopyStage {
 export interface DirectoryCopyStage {
   stageId: string;
   sizes: number[];
+  /**
+   * Each table's rows and stored bytes in the pages written so far, so a resumed copy goes on counting. Absent
+   * from a pause written before sizes were kept: such a copy is stored without sizes, never with a part of them.
+   */
+  tableSizes?: DirectoryCopyTableSize[];
 }
 
 /** One directory copy being written (#2868). */

@@ -210,6 +210,47 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect(await host.admin.getScopeRecord(staff, t, s)).toBeUndefined();
   });
 
+  it('an archive that asks for its copy first takes it while the app serves, and a copy it cannot take leaves the app serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    refuses = () => true;
+    const refused = await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+    expect(await list(t, s)).toHaveLength(0);
+    refuses = () => false;
+    expect((await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true })).status).toBe(200);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('archived');
+    expect(await list(t, s)).toHaveLength(1);
+  });
+
+  it('an archive whose body is not JSON is refused, and the scope is left serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body: '{"backup":tru' });
+    expect(res.status).toBe(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+  });
+
+  it.each([['no body', undefined], ['an empty body', ''], ['an empty object', '{}']])('an archive with %s is a plain archive: no copy asked, none taken', async (_case, body) => {
+    const t = await team();
+    const s = await install(t);
+    const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, ...(body === undefined ? {} : { body }) });
+    expect(res.status).toBe(200);
+    expect(await list(t, s)).toHaveLength(0);
+  });
+
+  it.each([['null', 'null'], ['an array', '[]'], ['a non-boolean', '{"backup":"yes"}']])(
+    'an archive whose body is %s is an archive as it always was, not an error',
+    async (_case, body) => {
+      const t = await team();
+      const s = await install(t);
+      const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body });
+      expect(res.status).toBe(200);
+      expect(await list(t, s)).toHaveLength(0);
+    },
+  );
+
   it('a reap whose ends cannot be filed is not finished, and asking again ends every copy', async () => {
     const t = await team();
     const s = await install(t);

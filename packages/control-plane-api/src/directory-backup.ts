@@ -171,7 +171,7 @@ export async function backupDirectoryIfDue(
     const copy = store.begin({
       capturedAt: pause.capturedAt,
       ...(pause.bookmark ? { bookmark: pause.bookmark } : {}),
-      resume: { stageId: pause.stageId, sizes: pause.sizes },
+      resume: { stageId: pause.stageId, sizes: pause.sizes, ...(pause.tableSizes ? { tableSizes: pause.tableSizes } : {}) },
     });
     try {
       const page = await admin.exportDirectoryPage(actor, pause.next);

@@ -130,7 +130,7 @@ describe('an iCal calendar, connected, tested and swept as a person does it (#35
       sweepers: connectorSweepersFor({}),
       ...(opts.waited ? { sweepEveryMinutes: connectorSweepEveryMinutesFor() } : {}),
       connectionLandings: { read: (v, versionId) => host.versionConnectionLandings(v, versionId), binders: connectionBindersFor({}) },
-      recordSweepRun: (e) => {
+      recordSweepRun: async (e) => {
         recordedRuns.push(e);
         writes.push(host.admin.recordSweepRun(e));
       },

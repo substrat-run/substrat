@@ -28,7 +28,7 @@ describe('a swept schedule that is not due leaves no sweep-run row', () => {
       drainRetries: false,
       gcSnapshots: false,
       reconcileMigrations: false,
-      recordSweepRun: (e) => void recorded.push(e),
+      recordSweepRun: async (e) => void recorded.push(e),
     });
   const at = (minute: number) => vi.setSystemTime(Date.UTC(2099, 0, 1, 10, minute, 0, 0));
 

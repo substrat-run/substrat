@@ -509,3 +509,58 @@ describe('what a copy by reference holds of the tables it refers to (#3389)', ()
     expect(done.taken?.reference).toEqual({ tables: [{ table: 'tenants', kind: 'append-only', expected: 3, read: 3 }], whole: true, problems: [] });
   });
 });
+
+describe('a copy measures itself while it is written', () => {
+  const NOW = new Date('2026-12-27T00:00:00.000Z');
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+  /** What the paged admin's three pages hold, table by table: tenants over pages 0 and 1, verticals on page 2. */
+  const EXPECTED = [
+    { table: 'tenants', rows: 3, bytes: bytes({ ...TENANTS, rows: [['t1'], ['t2']] }) + bytes({ ...TENANTS, rows: [['t3']] }) },
+    { table: 'verticals', rows: 1, bytes: bytes({ name: 'verticals', ddl: 'CREATE TABLE verticals (slug TEXT)', columns: ['slug'], rows: [['todo']] }) },
+  ];
+
+  it('counts each table\'s rows and stored bytes over its pages into the manifest, and stores the same page text as before', async () => {
+    const { store, objects } = fakeStore();
+    const result = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW), store, actor: ACTOR, now: () => NOW });
+    const capturedAt = result.taken!.capturedAt;
+    expect(await store.tableSizes!({ capturedAt })).toEqual(EXPECTED);
+    // The page is the text `JSON.stringify({ tables })` wrote, and the copy's size still counts it exactly.
+    const pages = [...objects.values()].filter((o) => o.key.startsWith(`directory/${capturedAt}/`));
+    for (const page of pages) expect(page.body).toBe(JSON.stringify(JSON.parse(page.body as string)));
+    const manifest = objects.get(`directory/${capturedAt}.json`)!.body as string;
+    const pageBytes = pages.reduce((n, p) => n + new TextEncoder().encode(p.body as string).length, 0);
+    expect(result.taken!.size).toBe(new TextEncoder().encode(manifest).length + pageBytes);
+  });
+
+  it('goes on counting across pauses: a copy taken over three passes measures what one pass does', async () => {
+    const { store, objects } = fakeStore();
+    let minutes = 0;
+    const clock = () => new Date(Date.UTC(2026, 11, 27, 12) + minutes++ * 60_000);
+    const pass = () => backupDirectoryIfDue({ admin: pagedAdmin(clock), store, actor: ACTOR, budgetMs: 60_000, now: clock });
+    await pass();
+    // The pause note carries the sizes so far: one entry a table, never one a page.
+    const note = JSON.parse(objects.get('directory-attempt.json')!.body as string) as { paused: { tableSizes: unknown } };
+    expect(note.paused.tableSizes).toEqual([{ table: 'tenants', rows: 2, bytes: bytes({ ...TENANTS, rows: [['t1'], ['t2']] }) }]);
+    await pass();
+    const last = await pass();
+    expect(await store.tableSizes!({ capturedAt: last.taken!.capturedAt })).toEqual(EXPECTED);
+  });
+
+  it('a copy resumed from a pause that carried no sizes is stored without them, and so is read an older copy', async () => {
+    const { store, objects } = fakeStore();
+    let minutes = 0;
+    const clock = () => new Date(Date.UTC(2026, 11, 27, 12) + minutes++ * 60_000);
+    const pass = () => backupDirectoryIfDue({ admin: pagedAdmin(clock), store, actor: ACTOR, budgetMs: 60_000, now: clock });
+    await pass();
+    // As the code before sizes wrote it.
+    const attempt = objects.get('directory-attempt.json')!;
+    const note = JSON.parse(attempt.body as string) as { paused: { tableSizes?: unknown } };
+    delete note.paused.tableSizes;
+    objects.set('directory-attempt.json', { ...attempt, body: JSON.stringify(note) });
+    await pass();
+    const last = await pass();
+    expect(last.taken).toBeTruthy();
+    expect(await store.tableSizes!({ capturedAt: last.taken!.capturedAt })).toBeNull();
+    expect(await store.tableSizes!({ capturedAt: '2026-01-01T00:00:00.000Z' })).toBeNull();
+  });
+});
