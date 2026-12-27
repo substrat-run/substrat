@@ -12395,6 +12395,8 @@ function scopeClass(
     /** #3823: a write that ends a container pass frees its slot, inside that write's transaction. Answers how many runs became due. */
     private freeSlots(id: string, patch: JobRunPatch): number {
       if (patch.releaseSlots === undefined) return 0;
+      // A failed pass is not waiting: a run in backoff is no longer in the queue (`JobRunPatch.leavesQueue`).
+      if (patch.leavesQueue) this.sql.exec('UPDATE _substrat_job_runs SET queued_at = NULL WHERE id = ? AND queued_at IS NOT NULL', id);
       const r = this.sql.exec('SELECT module_id, job FROM _substrat_job_runs WHERE id = ?', id).toArray()[0] as { module_id: string; job: string } | undefined;
       return r ? releaseFreeSlots(this.passSlotSql(), new Date().toISOString(), r.module_id, r.job, patch.releaseSlots) : 0;
     }

@@ -10558,6 +10558,8 @@ export class SqliteScopeHost implements ScopeHost {
     // fit the job's free slots become due. Exactly that many, so two ends cannot start more than the cap.
     const freeSlots = (id: string, p: JobRunPatch): void => {
       if (p.releaseSlots === undefined) return;
+      // A failed pass is not waiting: a run in backoff is no longer in the queue (`JobRunPatch.leavesQueue`).
+      if (p.leavesQueue) db.prepare('UPDATE _substrat_job_runs SET queued_at = NULL WHERE id = ? AND queued_at IS NOT NULL').run(id);
       const r = db.prepare('SELECT module_id, job FROM _substrat_job_runs WHERE id = ?').get(id) as { module_id: string; job: string } | undefined;
       if (r) releaseFreeSlots(passSlotSql(db), now(), r.module_id, r.job, p.releaseSlots);
     };
@@ -21065,9 +21067,9 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(db, '_substrat_job_runs', 'lease_began_at', 'lease_began_at TEXT');
     // #2042 r3: consecutive admission misses. NULL = none, right for every run already there.
     this.ensureColumn(db, '_substrat_job_runs', 'admission_misses', 'admission_misses INTEGER');
-    // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
     // #3823: when a run first waited for a slot of its job. NULL = not waiting, right for every run already there.
     this.ensureColumn(db, '_substrat_job_runs', 'queued_at', 'queued_at TEXT');
+    // D-85: the declared job's definition version. NULL = a run of an undeclared job, or one before it.
     this.ensureColumn(db, '_substrat_job_runs', 'definition_version', 'definition_version INTEGER');
     // Track C process v0: the starter and the hold, on a scope DB built before them. NULL = not a
     // process and no hold, the honest reading of every run already there.

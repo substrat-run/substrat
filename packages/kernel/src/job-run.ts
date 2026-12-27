@@ -1267,6 +1267,12 @@ export interface JobRunPatch {
    * `releaseFreeSlots` for the run's job in the same transaction as the write.
    */
   readonly releaseSlots?: number;
+  /**
+   * #3823: the pass this ends FAILED, so a run that waited for a slot is no longer waiting: the write
+   * clears its `queued_at`, and the run in backoff neither counts as ahead of the queue nor is made due
+   * before its backoff is out. A deferral leaves it set, since the run still waits.
+   */
+  readonly leavesQueue?: boolean;
 }
 
 /**
@@ -1763,6 +1769,7 @@ function settle(
   at: string,
   outcome: Pick<JobRunPatch, 'status' | 'attempts' | 'lastError' | 'nextAttemptAt'>,
   slots?: number,
+  leavesQueue = false,
 ): Promise<boolean> {
   return store.patch(
     run.id,
@@ -1773,6 +1780,7 @@ function settle(
       updatedAt: at,
       endedAt: outcome.status === 'running' ? null : at,
       ...(slots !== undefined ? { releaseSlots: slots } : {}),
+      ...(leavesQueue ? { leavesQueue: true } : {}),
     },
     owner,
   );
@@ -2407,7 +2415,7 @@ async function failOutcome(
     lastError: error,
     // The backoff, never the lease's expiry the claim wrote: the lease ends with the pass (#2034).
     nextAttemptAt: exhausted ? null : backoffAt(against, policy, new Date(at)),
-  }, slots);
+  }, slots, true);
   if (!patched) return { status: 'superseded' };
   return { status: exhausted ? 'failed' : 'retrying', error };
 }

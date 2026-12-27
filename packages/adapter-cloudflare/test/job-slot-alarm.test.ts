@@ -51,6 +51,19 @@ describe('a write that ends a container pass and frees a slot arms the scope’s
           await state.storage.deleteAlarm();
           const now = new Date().toISOString();
           const patch: JobRunPatch = { status: 'done', cursor: null, counters: '{}', attempts: 0, lastError: null, updatedAt: now, nextAttemptAt: null, endedAt: now, releaseSlots: 1 };
+          // A failed pass leaves the queue where a deferred one stays (`leavesQueue`): the run in backoff is no waiter.
+          if (method === 'jobRunPatch') {
+            const queued = () => state.storage.sql.exec<{ queued_at: string | null }>('SELECT queued_at FROM _substrat_job_runs WHERE id = ?', waiting.id).one().queued_at;
+            const at = new Date().toISOString();
+            const backoff: JobRunPatch = { status: 'running', cursor: null, counters: '{}', attempts: 1, lastError: 'failed', updatedAt: at, nextAttemptAt: hourOn, endedAt: null };
+            state.storage.sql.exec("UPDATE _substrat_job_runs SET lease_owner = 'late' WHERE id = ?", waiting.id);
+            await (instance as unknown as { jobRunPatch(id: string, p: JobRunPatch, o: string): Promise<boolean> }).jobRunPatch(waiting.id, { ...backoff, releaseSlots: 1 }, 'late');
+            expect(queued()).not.toBeNull();
+            state.storage.sql.exec("UPDATE _substrat_job_runs SET lease_owner = 'late' WHERE id = ?", waiting.id);
+            await (instance as unknown as { jobRunPatch(id: string, p: JobRunPatch, o: string): Promise<boolean> }).jobRunPatch(waiting.id, { ...backoff, releaseSlots: 1, leavesQueue: true }, 'late');
+            expect(queued()).toBeNull();
+            state.storage.sql.exec('UPDATE _substrat_job_runs SET queued_at = started_at, next_attempt_at = ? WHERE id = ?', hourOn, waiting.id);
+          }
           const end = instance as unknown as Record<typeof method, (id: string, patch: JobRunPatch, owner: string) => Promise<boolean>>;
           expect(await end[method]!(running.id, patch, 'container')).toBe(true);
           state.storage.setAlarm = setAlarm;

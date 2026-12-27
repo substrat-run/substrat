@@ -63,4 +63,17 @@ describe('a run parked for a slot comes due by itself', () => {
     await drive(b, T0, refuse(false));
     expect([...b.table.values()][0]!.next_attempt_at).toBe(iso(T0 + JOB_DEFER_MS));
   });
+
+  it('leaves the queue when its pass fails, and stays in it when its pass is only deferred', async () => {
+    const patches: { status: string; leavesQueue?: boolean }[] = [];
+    const run = async (handler: JobRegistration['handler'], admit?: JobRegistration['admit']) => {
+      const mem = memoryJobStore([waiting({ next_attempt_at: null })]);
+      const store = { ...mem.store, patch: async (id: string, p: Parameters<Mem['store']['patch']>[1], owner?: string) => (patches.push(p), mem.store.patch(id, p, owner)) };
+      await drive({ ...mem, store } as Mem, T0, { handler, slots: 2, ...(admit ? { admit } : {}) });
+    };
+    await run(async () => { throw new Error('the store failed'); });
+    await run(async () => ({ done: true }), async () => 'at capacity');
+    // A failed pass is in backoff, not waiting; a refused one still waits.
+    expect(patches).toEqual([expect.objectContaining({ status: 'running', leavesQueue: true }), expect.not.objectContaining({ leavesQueue: true })]);
+  });
 });
