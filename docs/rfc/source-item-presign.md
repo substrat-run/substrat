@@ -1317,7 +1317,7 @@ first.**
 
 ## 13. What the first build PR made (reads, behind a switch that is off)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_PRESIGN` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_PRESIGN=on`: off, the
 control plane's `/internal/connections/presign` answers 404:
 
 - **Contracts:** the item grammar, `fileSourceRoot`, `resolvedItem` and the inside-the-root check; the
@@ -1442,7 +1442,7 @@ cross-site open, and landed text through `process`.
 ## 16. What the fourth build PR made (upload contracts and the scope's session, §12 steps 8 and 9)
 
 Part of #4315. **Built**, with nothing in the platform calling it yet: no connector role, relay path or
-route reaches an upload, so uploads stay off in every environment, as §11 Q2 requires until the
+route reaches an upload, so this part alone uploads nothing, as §11 Q2 requires until the
 platform signs.
 
 - **Contracts** (`source-upload.ts`): `providerUploadLimits`, refused at push when it contradicts itself
@@ -1487,7 +1487,7 @@ MCP mark; and platform signing, which §11 Q2 requires before uploads reach any 
 
 ## 17. What the fifth build PR made (the upload roles, the relay, landing and clean-up, §12 steps 10 to 12)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_UPLOAD` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`: off, the
 control plane's `/internal/connections/upload/{step}` answers 404 and nothing is started. Even with the
 switch on, every upload is refused `source_write_refused` until the tenant's door to choose `read-write`
 exists, because every folder reads as `read`.
@@ -1586,7 +1586,7 @@ takes the whole `s3-sigv4` scheme:
 
 ## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
 
-Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment, so nothing is signed
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`; off, nothing is signed
 or sent. No new binding, entrypoint or deploy step.
 
 - **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
@@ -1671,7 +1671,7 @@ ever gets uploads (for now, it is refused at push).
 
 ## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
   /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
@@ -1733,7 +1733,7 @@ documentation (step 14), and platform signing (§11 Q2).
 ## 20. What the abort-on-revoke PR made (§12 step 13)
 
 Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
-`SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
+`SOURCE_ITEM_UPLOAD=on`. No migration, stored column, table or permission.
 
 - **One hook on both hosts, `beforeConnectionsEnd`** (kernel `connections-ending.ts`, a host option on
   `SqliteScopeHost` and `CloudflareScopeHost`). A host runs it, outside any storage transaction and in
@@ -1801,7 +1801,7 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
 
 ## 21. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
   from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
@@ -1837,3 +1837,71 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   `SOURCE_ITEM_UPLOAD` or `SOURCE_ITEM_PRESIGN` is on (`typedHostSender`); only the latter also runs the
   header check at a bind or a test. `platformS3Host` was `sourceReadLinkHost` and is gone.
 - **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.
+
+## 22. What the upload-mode PR made (the choice rides with the credential)
+
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. Where it is on, this changes behaviour at release: a folder
+opened for uploads earlier stays open until the connection's first new key. A folder is opened for uploads
+only in a submit that carries the connection's credential, because a page an app can send a person to can
+also be driven by the app's own server. Cookies and the `Origin` defend against a third site, not against
+the app itself. **Built:**
+
+- **The question on the platform's credential form.** When the form takes a key that rotates a connection
+  bound in the scope it was asked from, it shows the folder and its mode and asks whether the app may
+  upload, with read checked. The connector must declare `upload` and `presign.signing`. Not in a preview or
+  a fork, and not for an impersonated requester (the form refuses those already). Not in a scope a tenant
+  connection is shared into from another space (D-99); that connection is answered in its own space.
+  Whoever types the key in that submit may choose `read-write`, whoever connected the account first; the
+  connection's `createdBy` does not move. A button sets the folder to read only without a key. It only
+  narrows, so anyone the app sends may press it. It spends nothing.
+- **A mode belongs to a binding and a credential.** Every rotation a person or an app makes (the relay's
+  rotation, which the form, the relay route and a consent round all go through) raises the connection's
+  credential generation, `vc:credential-generation`, before the new credential is written
+  (`raiseCredentialGeneration`, a compare-and-set). A stored mode carries the generation it was chosen for, and
+  `sourceBindingModeOf` reads `read` for any other. So a rotation without an answer leaves every folder of the
+  connection read, a shared one's in other spaces included, and they stay read until a later design says who
+  opens them. A token refresh writes the credential naming no one who rotated it, and raises nothing. A mode row
+  written before generations existed has none, and counts while the connection keeps none, so it works until
+  the first rotation.
+- **The choice is recorded for the credential its own store wrote.** The relay tells the form (and nothing
+  else: not the relay's HTTP answer) the generation it wrote. The mode write is fenced on exactly that value
+  (`putConnectorStateFenced`), so a rotation in between wins and a late write from an earlier submit is never
+  recorded for a later key. The dashboard's door fences on the generation it reads.
+- **Only a whole key.** `read-write` is recorded only when every field the stored credential holds came from
+  that submit. A connector connected by its consent round keeps the token half when a person types its webhook
+  secret (#5269), so its typed form offers no upload. A choice inside a consent round is not built.
+- **The folder in the connector's words.** A connector may give `bindLabel(options)`, a short text for where a
+  binding points. The bind path keeps it at `vc:root-label:<scopeId>` with the binding's `boundAt`. Without one,
+  or for an earlier binding, the form shows the binding's own options in key order (`sourceBindingRootText`). The
+  sentence on overwriting comes from the connector's `upload.conditionalCreate`.
+- **The refusal says where to go.** `source_write_refused` names the credential form of the connection's own
+  space, and that a new key sets every folder of the connection back to read.
+- **Turning it back.** `SOURCE_ITEM_UPLOAD` off stops every upload: the relay paths and the door answer 404, and
+  the form asks nothing. A release rolled back to the code before this one reads a mode written with a
+  `generation` as `read`, because its stored shape is strict; a mode written while the connection keeps no
+  generation is the shape it already knows and reads as before. It ignores `vc:credential-generation` and
+  `vc:root-label:<scopeId>`, and rotations it makes raise no generation, so a `read-write` choice written
+  before the rollback and never replaced counts again after a later roll forward, though a key may have
+  changed in between.
+
+**Not built here:** the dashboard's list of every scope's folders; the question at a connection's first bind;
+a choice inside a consent round. The door and the relay still build keys under `fileSourceRoot`, as before.
+
+## 23. What the folder check at completion made (§5.3)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:** the upload completes
+only into the folder it was started for, checked at completion.
+
+- **The key is fixed at the start** (`prefix/directory/name`, §5.3), so an upload that lasts hours completes
+  at that key whatever the app's folder is called by then. A `complete` proof may now carry the folder the app
+  derives at that moment (`SourceUploadProof.folder`, `{ directory, name }`); the mount hands the platform
+  what the app's operation answered, never a value from the browser.
+- **The relay judges it before it asks the provider**: the key must be under the root the binding names now,
+  and, when a folder is named, it must be the key that folder builds (or the platform's own `rename` of it).
+  Otherwise `source_upload_folder_changed` (code `conflict`), with nothing aborted and the session and its
+  record left open: the person's bytes are not the platform's to throw away, and the app may call `abort`.
+- **No folder named behaves as before.** The root check is new for every completion: until now the key was
+  judged inside the root only after the provider had written it.
+- **What remains:** the one provider round trip between the relay's check and the provider applying the
+  completion, and an app that derives the folder from a name instead of the folder's id.
+- No migration, stored column or permission: the record is unchanged, and the field is optional on the wire.

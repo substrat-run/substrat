@@ -1700,8 +1700,11 @@ restore → keep serving), which is what turns this from a claim into a procedur
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
    that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
-   prune or a deploy is changing a table under the copy every night: do not leave the switch on. The production
-   switch stays with the owner.
+   prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
+   leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
+   within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table
+   in one transaction, which is not shown to be safe for a large directory. The production switch stays with
+   the owner.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
    It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
    (today's are) cannot be served this way; read its manifest and pages from the bucket
