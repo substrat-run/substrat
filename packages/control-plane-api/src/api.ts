@@ -417,7 +417,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -13863,44 +13863,62 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * K-63: a dependent's own data as it is now, from the ledgers and its own scope's record, never from a receipt:
    * owed while the owed-erasure ledger holds the person there, else what the newest erasure of the person at that
-   * scope after `since` shows, else nothing (not reached, as for an erasure made before dependents' own data was).
+   * scope shows, else nothing. That erasure is evidence only when it is no older than `doorAt`, the scope's newest
+   * door row that erased the person: every path erases an app's own data after its door's row is written, so an older
+   * receipt (an erasure made at the app directly, long before) says nothing of data written since. A tie counts.
    */
   const ownDataNow = async (
     c: ReqCtx,
     tenantId: TenantId,
     scopeId: ScopeId,
     subjectId: string,
-    since: string | undefined,
+    doorAt: string | undefined,
     owedNow: readonly { subjectId: string; scopeId: string; reason: string }[],
   ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean }> => {
     const owed = owedNow.find((o) => o.subjectId === subjectId && o.scopeId === scopeId);
     if (owed) return { ownData: { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) }, complete: true };
-    // The scope's erasures back to `since`, page by page: a scope with many erasures of other people since then still
-    // finds the person's, or says it could not read back that far.
-    const read = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { ...(since !== undefined ? { since } : {}), found: (e) => subjectOf(e) === subjectId });
+    // The scope's erasures back to the person's newest, page by page: a scope with many erasures of other people since
+    // then still finds the person's, or says it could not read back that far.
+    const read = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
     const row = read.rows.find((e) => subjectOf(e) === subjectId);
-    const receipt = row ? subjectShredReceipt.safeParse(row.after) : undefined;
+    const receipt = row && !(doorAt !== undefined && row.at < doorAt) ? subjectShredReceipt.safeParse(row.after) : undefined;
     return { ownData: receipt?.success ? ownDataOfReceipt(receipt.data) : undefined, complete: read.complete };
   };
 
   /**
-   * #37: a person's dependents as the erasure's receipt names them, from the `eraseAtDependents` rows written
-   * after `since` (the person's previous erasure at the scope, if any): the newest outcome per dependent scope,
-   * outstanding where the ledger still holds it. The rows carry the tenant, not the master scope, so a
-   * dependent reached for this person from another of the tenant's masters is named too.
+   * K-63: whether a dependent line that has no own data to show (no receipt that is evidence, no owed row) lawfully has
+   * none: its scope is gone from the directory or reaped (the app uninstalled), so nothing is left there to erase. Any
+   * other line without one is not known to be erased, and is unconfirmed. A read that fails says nothing is known.
    */
-  const dependentsSince = async (
+  const scopeLeftNothing = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<boolean> => {
+    try {
+      const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      return !scope || scope.status === 'reaped';
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * #37: a person's dependents as the erasure's receipt names them, from every `eraseAtDependents` row of the person
+   * in the tenant: the newest outcome per dependent scope, outstanding where the ledger still holds it, and `doorAt`,
+   * when the newest row that erased them at each scope was written. No lower bound: an erasure that stays owed may
+   * have asked a door on its first try and not again, and no record says when that try began. The rows carry the
+   * tenant, not the master scope, so a dependent reached for this person from another of the tenant's masters is named
+   * too, and its line counts here until a newer one replaces it.
+   */
+  const dependentLinesOf = async (
     c: ReqCtx,
     tenantId: TenantId,
     subjectId: string,
-    since: string | undefined,
     owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string }[],
-  ): Promise<{ lines: DependentErasure[]; complete: boolean }> => {
-    // Every row of the tenant's back to `since`, page by page: other people's erasures and retries in between do not
-    // push the person's lines out of reach. A read that reaches the cap first says so.
-    const read = await readBack(c, { tenantId, action: 'eraseAtDependents' }, since !== undefined ? { since } : {});
+  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; complete: boolean }> => {
+    // Every row of the tenant's, page by page: other people's erasures and retries do not push the person's lines out
+    // of reach. A read that reaches the cap first says so.
+    const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
     const rows = read.rows;
     const newest = new Map<string, DependentErasure>();
+    const doorAt = new Map<string, string>();
     // K-63: the app a line further down the chain takes its people from, from whichever row named it: the dependents'
     // own pass asks a door without knowing the chain, so its row does not.
     const viaOf = new Map<string, string>();
@@ -13911,6 +13929,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const parsed = dependentErasure.safeParse(d);
         if (!parsed.success) continue;
         if (!newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+        if (parsed.data.outcome === 'erased' && !doorAt.has(parsed.data.scopeId)) doorAt.set(parsed.data.scopeId, row.at);
         if (parsed.data.via !== undefined && !viaOf.has(parsed.data.scopeId)) viaOf.set(parsed.data.scopeId, parsed.data.via);
       }
     }
@@ -13922,7 +13941,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
         : d;
     });
-    return { lines, complete: read.complete };
+    return { lines, doorAt, complete: read.complete };
   };
 
   /** #37: whether the scope's key for the person is a tombstone, read through the subject-ordered pages of `listShreddedSubjects`. */
@@ -13965,8 +13984,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const owedNow = ledgers.erasures;
     const owed = owedNow.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
     if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
-    // The person's newest two receipts here, page by page: the newest is this erasure's, the one before bounds what is
-    // read of the dependents' rows. Other people's erasures in between do not push either out of reach.
+    // The person's newest two receipts here, page by page: the newest is this erasure's, the one before bounds which
+    // fork row the receipt shows. Other people's erasures in between do not push either out of reach.
     let found = 0;
     const receipts = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId && (found += 1) === 2 });
     const mine = receipts.rows.filter((e) => subjectOf(e) === subjectId);
@@ -13989,9 +14008,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // owed first writes its forks when it is asked and its receipt when it lands, so the row may be the older.
       // Shown on the receipt only: what is still owed at a fork is read from the ledger (`stillOwedOf`).
       const previous = mine[1];
-      // With no previous receipt (none, or further back than the cap read), the dependents' rows are read back to the
-      // log's start, or to the cap, which `recordUnread` then says.
-      const since = previous?.at;
       const forkRow = await keptForksOf(c, tenantId, scopeId, subjectId);
       const kept = forkRow && !(previous && forkRow.at <= previous.at) ? (forkRow.after as { forks: ForkErasure[] }) : undefined;
       const forks = kept?.forks.map((f) => ({
@@ -14000,12 +14016,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }));
       // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
       // outcome per dependent, and outstanding where the ledger still holds it.
-      const doors = await dependentsSince(c, tenantId, subjectId, since, ledgers.dependents);
-      if (!doors.complete) unread.push(since === undefined ? "the tenant's rows of the apps that take their people from here" : "the tenant's rows of the apps that take their people from here, back to the person's previous erasure");
+      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
+      if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const dependents: DependentErasure[] = [];
+      /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
+      const unknownOwn: ScopeId[] = [];
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, since, owedNow);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
+        if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d.scopeId);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData) } : d);
       }
       const receipt = subjectShredReceipt.parse({
@@ -14013,9 +14032,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(forks ? { forks, forkNotes: forkNotesOf(forks) } : {}),
         ...(dependents.length > 0 ? { dependents } : {}),
       });
-      // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it, and
-      // none further down the chain where nothing was found under the person's id (`not-found`), which is unconfirmed.
-      const unconfirmed = dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => d.scopeId);
+      // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it, none
+      // where nothing was found under the person's id (`not-found`), and none whose own data is not known to be erased:
+      // both are unconfirmed.
+      const unconfirmed = [...dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => d.scopeId), ...unknownOwn];
       // Nor while an app is left out today (`notReached`), or the installs could not be read to tell, or the record
       // was not read back far enough to tell (`recordUnread`).
       const stillOwed: SubjectShredStillOwed = {
@@ -14038,14 +14058,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // older tombstone is the earlier erasure's, whose receipt is not this one's.
     if (!(done && gone) && (await hasTombstone(c, tenantId, scopeId, subjectId))) {
       if (!receipts.complete) unread.push("this scope's erasure rows, for the person's receipt");
-      const doors = await dependentsSince(c, tenantId, subjectId, undefined, ledgers.dependents);
+      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const unconfirmed: ScopeId[] = [];
       for (const d of doors.lines) {
         if (d.via === undefined) continue;
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, undefined, owedNow);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
-        if (own.ownData && (await seenAt(c, tenantId, subjectId, d, own.ownData)).outcome === 'not-found') unconfirmed.push(d.scopeId);
+        if (own.ownData ? (await seenAt(c, tenantId, subjectId, d, own.ownData)).outcome === 'not-found' : !(await scopeLeftNothing(c, tenantId, d.scopeId))) {
+          unconfirmed.push(d.scopeId);
+        }
       }
       const stillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
@@ -14076,12 +14098,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
     })();
     const open = restores.filter((r) => !(provisioned && provisioned.at > r.at && minted !== null && minted > Date.parse(r.at)));
-    if (open.length > 0) {
+    // The person's receipts were read back to the cap without reaching one: the record before the oldest row read is
+    // a gap of its own, never `none`.
+    const capped = !done && !receipts.complete ? receipts.rows.at(-1) : undefined;
+    if (open.length > 0 || capped) {
       const gaps = open.map((r) => {
         const from = instant.safeParse((r.after as { capturedAt?: unknown } | null)?.capturedAt);
         return { from: from.success ? from.data : null, to: instant.parse(r.at) };
       });
-      return c.json({ state: 'unknown', gaps, note: SHRED_STATUS_UNKNOWN_NOTE } satisfies SubjectShredStatus);
+      if (capped) gaps.push({ from: null, to: instant.parse(capped.at) });
+      const notes = [...(capped ? [shredStatusUnreadNoteOf(statusPage * statusPages)] : []), ...(open.length > 0 ? [SHRED_STATUS_UNKNOWN_NOTE] : [])];
+      return c.json({ state: 'unknown', gaps, note: notes.join('; ') } satisfies SubjectShredStatus);
     }
     return c.json({ state: 'none' } satisfies SubjectShredStatus);
   });

@@ -527,10 +527,24 @@ id of its own, and the reason on the line says so. The erasure's status names su
 walk takes the person's id to be the same down the chain, so `not-found` is not proof that the app
 holds nothing about the person: only that it holds nothing under that id. An erasure with such a
 line stays `done-here` for good, even where the person truly never reached that app, so a caller
-waiting for `done` should read `unconfirmed` rather than wait. That holds however many erasures of
-other people follow: the status reads the record back page by page, to the person's previous erasure
-at that scope (or to the record's start), and when a busy tenant's record is longer than it reads,
-it answers `done-here` with `stillOwed.recordUnread`, saying what it did not read, never `done`.
+waiting for `done` should read `unconfirmed` rather than wait. A `not-found` line counts however old
+it is, until a newer line or receipt for that app confirms the person there, and wherever it came from:
+another of the tenant's masters reaching the same app names it too. That errs to `done-here`, since an
+erasure that stays owed may ask a door on its first try and not again, and the record does not say
+when that try began.
+
+A dependent app whose own data is not known to be erased is named under `unconfirmed` as well: no
+receipt of an erasure there since its newest door row that erased the person (an app's own data is
+always erased after its door), and no owed row, while the app is still installed. An erasure from
+before dependent apps' own data was erased reads `done-here` that way where it reached a dependent,
+which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
+An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
+
+The status reads the record back page by page, 200 rows a page and 25 pages at most, so other
+people's erasures do not push the person's out of view. When a busy tenant's record is longer than
+those 5,000 rows, the status answers `done-here` with `stillOwed.recordUnread`, saying what it did
+not read, never `done`; and when the person's receipt at the scope is not among them, it answers
+`unknown` with a gap reaching back from the oldest row it read, never `none`.
 
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
