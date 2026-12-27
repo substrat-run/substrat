@@ -4322,6 +4322,14 @@ export interface HostAdmin {
   /** The scope inventory. Ordered by scope_id (ULID = chronological); cursor = scope id. */
   listScopes(actor: PlatformActorId, filter?: ScopeFilter): Promise<Scope[]>;
   /**
+   * K-68 step 3f: a mark of one app's installs as the host's install index holds them, which changes whenever
+   * an install lands there or starts being added. A walk over the app's installs in pages that must not miss
+   * one reads it before its first page and after its last, and refuses if the two differ: an install that
+   * started and landed between two pages, before the cursor, is in no page. Null where no index answers the
+   * app's installs (the copy, or a host that reads every row in one place), so the walk needs no mark.
+   */
+  appInstallsMark?(actor: PlatformActorId, vertical: string): Promise<string | null>;
+  /**
    * K-68 step 3f, part B3: every tenant's scopes, read from the apps' install indexes rather than from
    * the directory's copy, one page in `listScopes`' order and cursor. A host with no install indexes has
    * none; one whose index reads are off, or whose index read failed, answers null, and the caller reads
@@ -6898,6 +6906,16 @@ export interface ScopeFilter extends ListPage {
   vertical?: string;
   /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
   parentScopeId?: ScopeId;
+  /**
+   * K-68 step 3f: with `vertical` and no tenant, a list of one app's installs is by default one that must not
+   * lack an install, since its caller may act on an empty or a complete answer (delete a script, pass a gate,
+   * refuse a push). A host that answers one app's installs from an index whose newest installs are registered
+   * before their row lands there refuses such a read, as `unavailable`, while one is being added. A read that
+   * only shows its answer, or tolerates one install missing until its next pass, names itself here
+   * (`unsettled: 'reconcile progress'`) and is answered as it stands. A host that reads every scope row in one
+   * place ignores it. A read that decides never sets it.
+   */
+  unsettled?: string;
 }
 
 /** `listFleetScopes`' filter: a whole fleet's, so no tenant and no app, and always a page. */

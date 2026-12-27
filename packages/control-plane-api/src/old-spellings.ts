@@ -139,7 +139,7 @@ export async function readOldSpellings(admin: ReadAdmin, actor: PlatformActorId,
     const perVersion = new Map<string, number>();
     let cursor: string | undefined;
     for (;;) {
-      const page = await admin.listScopes(actor, { vertical, status: 'active', limit: PAGE, ...(cursor ? { cursor } : {}) });
+      const page = await admin.listScopes(actor, { vertical, status: 'active', limit: PAGE, unsettled: 'old spellings reading', ...(cursor ? { cursor } : {}) });
       for (const scope of page) {
         const id = runningVersionOf(scope, serving);
         if (id) perVersion.set(id, (perVersion.get(id) ?? 0) + 1);

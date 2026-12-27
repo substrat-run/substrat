@@ -63,6 +63,7 @@ import {
   UPL_READ,
   UPL_WRITE,
   attachmentBytesContractSuite,
+  fileEventSubjectContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -468,6 +469,8 @@ capabilityAttachmentContractSuite('adapter-cloudflare', attachmentHostFixture);
 // Upload links, on the DO path: the link row and the spend live in the ScopeDO, the bytes in the bucket.
 uploadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
 downloadLinkContractSuite('adapter-cloudflare', attachmentHostFixture);
+// A kernel-written file event's subject: the record's person, else the person who acted.
+fileEventSubjectContractSuite('adapter-cloudflare', attachmentHostFixture);
 
 // #2314: the orphan-byte sweep, judged by the real ScopeDO (the tombstone, the insert's and the
 // load's refusals, the copy refusal) over a bucket whose puts a test can hold. Its listing

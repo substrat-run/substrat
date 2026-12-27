@@ -66,12 +66,16 @@ const change = (el: Element) => el.dispatchEvent(new Event('change', { bubbles: 
 /** Everything a person sees or hears in the table: its text (no CSS), and the attributes a screen reader reads. */
 function spoken(table: Table): string[] {
   const out: string[] = [];
-  const walker = document.createTreeWalker(root(table), NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement?.closest('style')) continue;
-    out.push(node.textContent ?? '');
+  // The toolbar's views, search and filters are the filter bar's, in its own shadow root.
+  const roots = [root(table), ...[...root(table).querySelectorAll('sub-filter-bar')].map((bar) => bar.shadowRoot!)];
+  for (const from of roots) {
+    const walker = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest('style')) continue;
+      out.push(node.textContent ?? '');
+    }
   }
-  for (const el of root(table).querySelectorAll('*')) {
+  for (const el of roots.flatMap((from) => [...from.querySelectorAll('*')])) {
     // The attributes that carry words; the other `aria-*` carry tokens (`true`, `polite`).
     for (const attr of ['aria-label', 'aria-roledescription', 'aria-description', 'aria-valuetext', 'aria-placeholder', 'title', 'placeholder', 'label']) {
       const value = el.getAttribute(attr);
