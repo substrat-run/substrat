@@ -81,13 +81,13 @@ const itemOf = (tenant: string) =>
     alarm: await state.storage.getAlarm(),
   }));
 
-/** Rows the directory wrote while `run` went on, per table (`rowsWritten`, index entries included). */
-async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, number>> {
+/** Rows the directory read and wrote while `run` went on, per table (`rowsRead`, `rowsWritten`, index entries included). */
+async function rowsBy(run: () => Promise<unknown>): Promise<{ read: Record<string, number>; written: Record<string, number> }> {
   const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
   await runInDurableObject(directory(), (_i, state) => {
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
-    const open: { q: string; c: { rowsWritten: number } }[] = [];
+    const open: { q: string; c: { rowsRead: number; rowsWritten: number } }[] = [];
     Object.assign(globalThis, { __depDueOpen: open, __depDueExec: exec });
     sql.exec = ((q: string, ...b: unknown[]) => {
       const c = exec(q, ...b);
@@ -100,11 +100,17 @@ async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, nu
   } finally {
     // eslint-disable-next-line no-unsafe-finally
     return runInDurableObject(directory(), (_i, state) => {
-      const g = globalThis as unknown as { __depDueOpen: { q: string; c: { rowsWritten: number } }[]; __depDueExec: typeof state.storage.sql.exec };
+      const g = globalThis as unknown as { __depDueOpen: { q: string; c: { rowsRead: number; rowsWritten: number } }[]; __depDueExec: typeof state.storage.sql.exec };
       state.storage.sql.exec = g.__depDueExec;
-      const per: Record<string, number> = {};
-      for (const { q, c } of g.__depDueOpen) if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
-      return per;
+      const read: Record<string, number> = {};
+      const written: Record<string, number> = {};
+      for (const { q, c } of g.__depDueOpen) {
+        // Drain the cursor first, so a read counts every row it stepped over.
+        for (const _row of c as unknown as Iterable<unknown>) void _row;
+        if (c.rowsRead) read[table(q)] = (read[table(q)] ?? 0) + c.rowsRead;
+        if (c.rowsWritten) written[table(q)] = (written[table(q)] ?? 0) + c.rowsWritten;
+      }
+      return { read, written };
     });
   }
 }
@@ -193,8 +199,17 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     expect(Date.parse(row!.nextAt)).toBeGreaterThan(Date.now());
 
     // The item for a tenant with nothing owed: its reads' access rows only, and it is gone with its alarm.
-    const written = await writtenBy(() => fire(idle));
-    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
+    const empty = await rowsBy(() => fire(idle));
+    expect(empty, `per table: ${JSON.stringify(empty)}`).toEqual({ read: { _substrat_dependent_erasures: 1, _substrat_owed_erasures: 2, route_read_model_outbox: 6 }, written: { _substrat_access_log: 9 } });
     expect(await itemOf(idle)).toEqual({ row: undefined, alarm: null });
+
+    // A pass with nothing due: each erasure ledger is read once through its `next_at` index, as before this item, and
+    // written not at all, and no tenant is handed the item. An idle tenant holds no item, so nothing wakes for it.
+    handed.length = 0;
+    const ledgers = (per: Record<string, number>) =>
+      Object.fromEntries(Object.entries(per).filter(([t]) => t === '_substrat_dependent_erasures' || t === '_substrat_owed_erasures'));
+    const idlePass = await rowsBy(() => worker.scheduled({} as ScheduledController, { ...env, ...reach, TENANT_DUE_WORK: capture } as never));
+    expect({ read: ledgers(idlePass.read), written: ledgers(idlePass.written) }, `per table: ${JSON.stringify(idlePass)}`).toEqual({ read: { _substrat_dependent_erasures: 2, _substrat_owed_erasures: 2 }, written: {} });
+    expect(handed).toEqual([]);
   });
 });
