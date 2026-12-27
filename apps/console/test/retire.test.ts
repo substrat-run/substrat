@@ -39,6 +39,34 @@ describe('retireScope', () => {
     expect(asked).toEqual([{ backup: true }]);
   });
 
+  it('with a confirmed plan, the reap releases the names after its copy, held to the plan the archive left (#4696)', async () => {
+    const calls: unknown[] = [];
+    const plane = (archiveAnswer: object) =>
+      ({
+        archiveScope: async (_t: string, _s: string, opts?: unknown) => {
+          calls.push(['archive', opts]);
+          return archiveAnswer;
+        },
+        unbindHostname: async (h: string) => void calls.push(['unbind', h]),
+        reapScope: async (_t: string, _s: string, opts?: unknown) => void calls.push(['reap', opts]),
+        deleteScope: async () => void calls.push(['delete']),
+      }) as unknown as Parameters<typeof retireScope>[0];
+    const primary = { id: 'S', tenantId: 'T', forkedFrom: null } as unknown as Scope;
+    await retireScope(plane({ plan: 'p2' }), primary, { archived: false, hostnames: ['a'], plan: 'p1' });
+    expect(calls.splice(0)).toEqual([
+      ['archive', { backup: true, plan: 'p1' }],
+      ['reap', { backup: true, plan: 'p2', releaseNames: true }],
+    ]);
+    await retireScope(plane({}), primary, { archived: true, hostnames: ['a'], plan: 'p1' });
+    expect(calls.splice(0)).toEqual([['reap', { backup: true, plan: 'p1', releaseNames: true }]]);
+    // A plane that answers no plan for the archive is not reaped on a guess.
+    await expect(retireScope(plane({}), primary, { archived: false, hostnames: ['a'], plan: 'p1' })).rejects.toThrow(/did not answer the plan/);
+    expect(calls.splice(0)).toEqual([['archive', { backup: true, plan: 'p1' }]]);
+    // A fork is deleted as before.
+    await retireScope(plane({}), { ...primary, forkedFrom: 'P' } as unknown as Scope, { archived: false, hostnames: ['a'], plan: 'p1' });
+    expect(calls.splice(0)).toEqual([['unbind', 'a'], ['delete']]);
+  });
+
   it('a retire that failed after its archive is retried from the scopes read again, so it is not archived twice', async () => {
     const calls: string[] = [];
     let status = 'active';

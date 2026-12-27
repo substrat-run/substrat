@@ -382,6 +382,17 @@ Three decisions worth not re-litigating:
   the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
   still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+- **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
+  scope's family (its unreaped children and itself), each member's status, archive time and archived-from
+  status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. Sent back as
+  `plan`, the archive checks it before its copy and again before the transition, and answers the plan it
+  left; the reap checks it before anything and again once every copy is whole. A different digest refuses
+  `409 plan_changed` with nothing done: the person reads the plan again and confirms it. With `plan` and
+  `releaseNames: true` the reap releases the plan's names itself, after that second check, so a copy that
+  fails leaves every name bound (`backup: false` with it is refused). The console's Reap and its retire,
+  single and bulk, send both; without them both routes are as before. Not covered: a change after the
+  second check (no lock spans the directory, the storage and the routing), and a status left and returned
+  to without an archive, which the record does not count. A fork's delete takes no copy, as before.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
