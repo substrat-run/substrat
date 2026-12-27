@@ -22,7 +22,6 @@ import {
   type EmittedAppContracts,
   type EmittedContractOffer,
   peopleOfManifestJson,
-  substratError,
   type PlatformActorId,
   type Scope,
   type ScopeId,
@@ -30,6 +29,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
+import { wholeInstallsOf } from './installs-mark.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import {
   contractBindingPlan,
@@ -422,32 +422,30 @@ export interface BoundUseBreak {
 }
 
 /**
- * Every live install of `slug`, in every tenant, a page at a time, for a refusal that must not miss one. Each
- * page is a settled read (`ScopeFilter.unsettled` unset), refused while an install is being added; and where
- * the host's install index answers alone, its mark is read before the first page and after the last, so an
- * install that started and landed between two pages, before the cursor and in neither, refuses the walk too.
+ * Every live install of `slug`, in every tenant, for a refusal that must not miss one: the pages are read
+ * whole first, settled and bracketed by the install index's mark (`wholeInstallsOf`), and then visited.
  */
 async function walkLiveInstalls(
   deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
   slug: string,
   visit: (page: Scope[]) => Promise<void>,
 ): Promise<void> {
-  const before = (await deps.admin.appInstallsMark?.(deps.actor, slug)) ?? null;
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await deps.admin.listScopes(deps.actor, {
-      vertical: slug,
-      status: [...LIVE_INSTALL_STATUSES],
-      limit: LIST_PAGE_MAX,
-      ...(cursor ? { cursor } : {}),
-    });
-    await visit(page);
-    if (page.length < LIST_PAGE_MAX) break;
-    cursor = page.at(-1)!.id;
-  }
-  if (before !== null && (await deps.admin.appInstallsMark!(deps.actor, slug)) !== before) {
-    throw substratError('unavailable', `the installs of app '${slug}' changed while they were read in pages; try again`);
-  }
+  const installs = await wholeInstallsOf(deps.admin, deps.actor, slug, async () => {
+    const all: Scope[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await deps.admin.listScopes(deps.actor, {
+        vertical: slug,
+        status: [...LIVE_INSTALL_STATUSES],
+        limit: LIST_PAGE_MAX,
+        ...(cursor ? { cursor } : {}),
+      });
+      all.push(...page);
+      if (page.length < LIST_PAGE_MAX) return all;
+      cursor = page.at(-1)!.id;
+    }
+  });
+  await visit(installs);
 }
 
 /**
