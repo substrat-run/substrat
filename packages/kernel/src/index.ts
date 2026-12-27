@@ -686,6 +686,7 @@ export {
   queueAttachmentTextBackfill,
   readAttachmentText,
   readAttachmentTextPage,
+  readAttachmentTextRows,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,

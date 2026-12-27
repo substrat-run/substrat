@@ -573,9 +573,10 @@ it('stops the move after two copies whose last steps outlast the hold, with both
 it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
   const { t, s } = await existingScope();
   // The window holds one cold start of the facet: the load's last step pins the tenant, which names the facet's
-  // isolate, so the next call starts it again (about 60 ms locally). The hold covers that, and only the delayed take
-  // below outlasts it.
-  const holdMs = 200;
+  // isolate, so the next call starts it again (about 60 ms locally, and past 200 ms once on a loaded CI runner). The
+  // hold covers that with room to spare, and only the delayed take below outlasts it. Two takes at twice the hold
+  // make this test about 2.5 s, over the workerd budget for that reason; the suite's 30 s timeout is well over 3x it.
+  const holdMs = 600;
   const from = bound(side(e.OBJECT_SCOPE, s));
   const to = bound(side(e.SCOPE, s));
   const hold = from.holdCalls!.bind(from);
@@ -589,7 +590,7 @@ it('carries its overrun count across a pause, so the second overrun in the try s
   let takes = 0;
   to.takeScopeWorkState = async (...args) => {
     takes++;
-    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    await new Promise((r) => setTimeout(r, 2 * holdMs));
     return take(...args);
   };
   // The first attempt overruns; the copy again pauses at its first boundary, before any hold.
