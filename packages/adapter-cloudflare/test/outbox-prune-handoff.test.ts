@@ -175,6 +175,15 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     executors = [MAIL];
   };
 
+  it('deletes nothing when no pass ever handed it the prune: its alarm only judges', async () => {
+    const s = await freshScope();
+    await plant(s);
+    await runAlarmPrune(s);
+    expect(await handOffOf(s)).toBeUndefined();
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B1', 'B2']);
+    expect((await pruneState(s))?.deleted).toBeUndefined();
+  });
+
   it('deletes nothing once a plain visit took the prune back, or the lease lapsed', () =>
     deletesNothingAfter([
       ['a plain visit', async (s) => {

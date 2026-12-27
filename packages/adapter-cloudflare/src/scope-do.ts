@@ -5093,7 +5093,9 @@ function scopeClass(
     /**
      * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
      * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
-     * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
+     * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
+     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction.
+     * Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);

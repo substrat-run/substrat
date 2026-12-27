@@ -139,9 +139,18 @@ it('asks only an owned scope to compare, prunes every scope once as before, and 
 });
 
 it('compares nothing and writes no line unset, and reads `on` without the owner\'s day as compare, with a line that says so', async () => {
-  for (const [settings, compared] of [[{}, false], [{ LAKE_PASS_NET: `on:${apps.owned},${apps.handIn}`, LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 6 * DAY).toISOString().slice(0, 10) }, true]] as const) {
+  for (const [settings, compared] of [[{}, false], [{ LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10) }, false], [{ LAKE_PASS_NET: `on:${apps.owned},${apps.handIn}`, LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 6 * DAY).toISOString().slice(0, 10) }, true]] as const) {
     const { prunes, line, refused } = await pass(settings);
     expect([...prunes.values()].flat().some((body) => 'handOff' in body)).toBe(false);
+    // Off (unset, whatever else is set): every scope pruned exactly once as before, no pass state kept, nothing handed over.
+    if (!compared) {
+      for (const scope of Object.values(scopes)) {
+        const sent = prunes.get(scope) ?? [];
+        expect(sent).toHaveLength(1);
+        expect('handOff' in sent[0]! || 'alarmCompare' in sent[0]!).toBe(false);
+      }
+      expect(await keptBehind()).toBeUndefined();
+    }
     expect(prunes.get(scopes.owned)).toEqual([expect.objectContaining({ ...(compared ? { alarmCompare: true } : {}) })]);
     expect(line).toEqual(compared ? [expect.objectContaining({ mode: 'compare' })] : []);
     expect(refused).toEqual(compared ? [expect.objectContaining({ refused: expect.stringMatching(/LAKE_PASS_NET_COMPARED_SINCE/) })] : []);
