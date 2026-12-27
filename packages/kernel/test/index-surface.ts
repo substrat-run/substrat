@@ -880,6 +880,8 @@ export const INDEX_VALUE_EXPORTS = [
   'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
+  // #37 with K-69: the claim that lets the pass and the tenant alarm try an owed erasure once; both adapters run it.
+  'claimOwedErasureIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
@@ -1451,6 +1453,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideReleaseHoldersIn',
   // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
   'owedErasureBackoffMs',
+  // #37 with K-69: the rung a claimed owed erasure is left on, shared by every starter.
+  'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.

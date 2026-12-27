@@ -878,6 +878,7 @@ import {
   OWED_ERASURES_DDL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -16889,11 +16890,15 @@ export class SqliteScopeHost implements ScopeHost {
           return owed;
         })();
       },
-      dueOwedErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit) as OwedErasureRow[];
-        this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, rows.length);
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit)
+          : this.directory.prepare(OWED_ERASURE_SQL.dueOf).all(tenantId, now, limit)) as OwedErasureRow[];
+        this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map(dueOwedErasureOf);
       },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until),
       owedErasures: async (actor, tenantId) => {
         const erasures = (this.directory.prepare(OWED_ERASURE_LIST_SQL).all(tenantId) as OwedErasureRow[]).map(owedErasureOf);
         const dependents = (this.directory.prepare(DEPENDENT_ERASURE_LIST_SQL).all(tenantId) as (Omit<OwedErasureRow, 'actors'> & { vertical: string })[]).map((r) => ({
