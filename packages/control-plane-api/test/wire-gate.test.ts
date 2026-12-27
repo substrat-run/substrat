@@ -1263,10 +1263,15 @@ describe('the nonce store the entry claims in (RFC wire-signing §4)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   beforeAll(() => {
+    // The gate's clock reads NOW, and so must the store's: it keeps a nonce until exp plus skew and prunes by the wall clock,
+    // so on the real date every nonce minted at NOW would be past its window once the real date passed it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW * 1000);
     dir = mkdtempSync(join(tmpdir(), 'substrat-wire-gate-nonce-'));
     host = new SqliteScopeHost({ dir });
   });
   afterAll(async () => {
+    vi.useRealTimers();
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
