@@ -129,6 +129,12 @@ export interface RowAction<T> {
    * absent, the action is offered. One that throws, answers a promise or is slow counts as not offered.
    */
   allowed?(row: T): boolean;
+  /**
+   * Whether the table asks before running it, on every route (row button, "More", the bulk bar and the
+   * menu). `true` asks everywhere, `false` nowhere. Absent, the menu asks for a danger action and the
+   * buttons do not. A bulk action asks once, with the count.
+   */
+  confirm?: boolean;
   run(row: T): Promise<unknown>;
 }
 

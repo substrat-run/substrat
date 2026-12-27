@@ -506,7 +506,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   /** A menu of the row's actions at a right-click, a long press or the context-menu key. */
   declare contextMenu: boolean;
   /** The row menu that is open. */
-  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[] } | null;
+  declare menu: { x: number; y: number; key: string; row: T; name: string; entries: MenuEntry<T>[]; asking?: boolean } | null;
   declare selectFollowsCursor: boolean;
   /** Not `draggable`: every element already has one, and it means the element itself. */
   declare rowDraggable: boolean;
@@ -1794,7 +1794,8 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     if (!m) return nothing;
     return html`<sub-row-menu
       lang=${this.#l}
-      .entries=${m.entries.map(({ action }) => ({ id: action.id, label: action.label, tone: action.tone, icon: action.icon }))}
+      .entries=${m.entries.map(({ action }) => ({ id: action.id, label: action.label, tone: action.tone, ask: action.confirm, icon: action.icon }))}
+      ?asking=${m.asking ?? false}
       .name=${m.name}
       .x=${m.x}
       .y=${m.y}
@@ -1820,7 +1821,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
             variant=${a.tone === 'danger' ? 'danger' : 'neutral'}
             ?loading=${state.busy === BULK}
             ?disabled=${state.busy !== null}
-            @click=${() => this.#runBulk(a)}
+            @click=${(e: Event) => this.#guard(a, null, e)}
             >${a.label}</wa-button
           >`,
         )}
@@ -2262,7 +2263,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         ?loading=${busy}
         ?disabled=${blocked}
         title=${a.icon ? a.label : nothing}
-        @click=${() => this.#run(a, row)}
+        @click=${(e: Event) => this.#guard(a, row, e)}
         >${a.icon ? html`${this.#icon(a.icon)}<span class="vh">${this.#w.actionOn(a.label, name)}</span>` : html`${a.label}<span class="vh"> ${name}</span>`}</wa-button
       >`,
     )}${more.length
@@ -2270,7 +2271,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
           lang=${this.#l}
           @wa-select=${(e: CustomEvent<{ item: { value: string } }>) => {
             const action = more.find((a) => a.id === e.detail.item.value);
-            if (action) void this.#run(action, row);
+            if (action) void this.#guard(action, row, e);
           }}
         >
           <wa-button lang=${this.#l} slot="trigger" size="s" appearance="plain" ?disabled=${blocked}
@@ -2353,6 +2354,19 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
         >
       </span>
     </footer>`;
+  }
+
+  /** A route other than the menu: runs the action, after asking when its `confirm` says `true`. */
+  async #guard(action: RowAction<T>, row: T | null, e: Event) {
+    if (action.confirm !== true) return row === null ? this.#runBulk(action) : this.#run(action, row);
+    const model = this.#model!;
+    const from = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+    const x = from ? from.left : 24;
+    const y = from ? from.bottom : 24;
+    const entry = row === null ? undefined : model.entries.find((n): n is RowEntry<T> => n.kind === 'row' && n.row === row);
+    const name = row === null ? this.#w.selected(model.state.selected.size) : entry && this.columns[0] ? cellText(this.columns[0], row, new Date(), this.#l, this.#w).text : (entry?.key ?? '');
+    await import('./row-menu.js');
+    this.menu = { x, y, key: entry?.key ?? '', row: row ?? model.selectedRows[0]!, name, entries: [{ action, bulk: row === null }], asking: true };
   }
 
   async #run(action: RowAction<T>, row: T) {

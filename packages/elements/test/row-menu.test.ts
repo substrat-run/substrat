@@ -202,7 +202,7 @@ describe('what it offers, and how it is used', () => {
 
   it('asks before a danger action, with Cancel focused, and runs it only on the second step', async () => {
     const run = vi.fn(async () => undefined);
-    const el = await table([remove(run)]);
+    const el = await table([removeWith(run)]);
     await rightClick(el, rowOf(el));
     items(el)[0]!.click();
     for (let i = 0; i < 3; i++) await menuOf(el)!.updateComplete;
@@ -233,5 +233,95 @@ describe('what it offers, and how it is used', () => {
     expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Duplicate']);
     await rightClick(el, rowOf(el, 1));
     expect(items(el).map((i) => i.textContent!.trim())).toEqual(['Edit', 'Duplicate']);
+  });
+});
+
+const editWith = (run = vi.fn(async () => undefined), extra: Partial<RowAction<Row>> = {}): RowAction<Row> => ({ id: 'edit', label: 'Edit', run, ...extra });
+const removeWith = (run = vi.fn(async () => undefined), extra: Partial<RowAction<Row>> = {}): RowAction<Row> => ({ id: 'remove', label: 'Remove', tone: 'danger', run, ...extra });
+const asker = (el: SubEntityTable<Row>) => el.shadowRoot!.querySelector('sub-row-menu') as (HTMLElement & { updateComplete: Promise<boolean> }) | null;
+async function settle(el: SubEntityTable<Row>) {
+  for (let i = 0; i < 4; i++) {
+    await flush();
+    await el.updateComplete;
+    await asker(el)?.updateComplete;
+  }
+}
+const button = (el: SubEntityTable<Row>, i: number, label: string) =>
+  [...rowOf(el, i).querySelectorAll<HTMLElement>('wa-button')].find((b) => b.textContent!.includes(label))!;
+
+describe('RowAction.confirm: one rule for every route', () => {
+  it('true: the row button asks first, with Cancel focused, and runs only on the second step', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([editWith(run, { confirm: true })], { contextMenu: false });
+    button(el, 0, 'Edit').click();
+    await settle(el);
+    const q = asker(el)!.shadowRoot!;
+    expect(run).not.toHaveBeenCalled();
+    expect(q.querySelector('[role=alert]')!.textContent).toContain('Edit: Alpha?');
+    expect(q.querySelector('[role=menuitem]:not([data-cancel])')!.textContent!.trim()).toBe('Edit');
+    expect(q.activeElement?.textContent!.trim()).toBe('Cancel');
+    q.querySelector<HTMLElement>('[data-cancel]')!.click();
+    await settle(el);
+    expect(asker(el)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+    button(el, 0, 'Edit').click();
+    await settle(el);
+    asker(el)!.shadowRoot!.querySelector<HTMLElement>('button.danger')!.click();
+    await settle(el);
+    expect(run).toHaveBeenCalledExactlyOnceWith(ROWS[0]);
+  });
+
+  it('true: "More" asks too, and Escape ends the question with nothing run', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([edit(), editWith(run, { id: 'more', label: 'Archive', menu: true, confirm: true })], { contextMenu: false });
+    rowOf(el, 1).querySelector('wa-dropdown')!.dispatchEvent(new CustomEvent('wa-select', { detail: { item: { value: 'more' } } }));
+    await settle(el);
+    expect(asker(el)!.shadowRoot!.querySelector('[role=alert]')!.textContent).toContain('Archive: Beta?');
+    (asker(el)!.shadowRoot!.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    await settle(el);
+    expect(asker(el)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('true: the bulk bar asks once, with the count, and runs once per selected row after it', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([editWith(run, { bulk: true, confirm: true })], { contextMenu: false, selectable: true, selection: ['1', '2'] });
+    const bar = el.shadowRoot!.querySelector('.bulk')!;
+    [...bar.querySelectorAll<HTMLElement>('wa-button')].find((b) => b.textContent!.includes('Edit'))!.click();
+    await settle(el);
+    expect(run).not.toHaveBeenCalled();
+    expect(asker(el)!.shadowRoot!.querySelectorAll('[role=alert]').length).toBe(1);
+    expect(asker(el)!.shadowRoot!.querySelector('[role=alert]')!.textContent).toContain('Edit: 2 selected?');
+    asker(el)!.shadowRoot!.querySelector<HTMLElement>('button.danger')!.click();
+    await settle(el);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('false: a danger action is run from the menu without asking', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([removeWith(run, { confirm: false })]);
+    await rightClick(el, rowOf(el));
+    items(el)[0]!.click();
+    await settle(el);
+    expect(run).toHaveBeenCalledExactlyOnceWith(ROWS[0]);
+  });
+
+  it('true: the menu asks for an action that is not danger', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([editWith(run, { confirm: true })]);
+    await rightClick(el, rowOf(el));
+    items(el)[0]!.click();
+    await menuOf(el)!.updateComplete;
+    expect(run).not.toHaveBeenCalled();
+    expect(menuOf(el)!.shadowRoot!.querySelector('[role=alert]')).not.toBeNull();
+  });
+
+  it('absent: as before, the button runs a danger action at once and the menu asks', async () => {
+    const run = vi.fn(async () => undefined);
+    const el = await table([removeWith(run)]);
+    button(el, 0, 'Remove').click();
+    await settle(el);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(asker(el)).toBeNull();
   });
 });

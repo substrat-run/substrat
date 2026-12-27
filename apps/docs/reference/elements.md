@@ -364,8 +364,10 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   an input or an editable field, over selected text, with Shift held, and when the row has no action to
   offer. Every action is also reachable without the gesture, by the row's buttons and "More". Arrows, Home
   and End move, Enter or Space picks, Escape closes and the focus returns to the row.
-  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused. The row's own buttons and "More" do not ask, so
-  an app that already asks inside its `run()` asks twice when the action is picked from the menu.
+  An action with `tone: 'danger'` asks "Label: row?" first, with Cancel focused. The row's own buttons and "More" do not ask by
+  default, so an app that already asks inside its `run()` asks twice when the action is picked from the menu.
+  `RowAction.confirm` makes it one rule: `true` asks on every route (the row's buttons, "More", the bulk bar and the menu),
+  `false` on none, and absent keeps the default above. A bulk action asks once, with the count ("Label: 3 selected?").
   `RowAction.allowed(row)` narrows what is offered per row. It is **synchronous only** and has to return
   exactly `true`: a throw, a promise, anything else, or a call over 50 ms leaves the action out, and the
   menu opens regardless. An action the host refused with a 403 is left out until the next read. The

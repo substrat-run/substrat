@@ -23,6 +23,8 @@ export interface RowMenuEntry {
   id: string;
   label: string;
   tone?: 'neutral' | 'danger';
+  /** Asks first. Absent, a danger entry asks and the others do not. */
+  ask?: boolean;
   icon?: string | { src: string };
 }
 
@@ -54,6 +56,7 @@ export class SubRowMenu extends SubstratElement {
     entries: { attribute: false },
     labels: { attribute: false },
     name: {},
+    asking: { type: Boolean },
     x: { type: Number },
     y: { type: Number },
     confirming: { state: true },
@@ -63,6 +66,8 @@ export class SubRowMenu extends SubstratElement {
   declare entries: RowMenuEntry[];
   declare labels: Partial<RowMenuLabels> | undefined;
   declare name: string;
+  /** Opens on the question for the one entry, with no list behind it: Cancel and Escape close. */
+  declare asking: boolean;
   declare x: number;
   declare y: number;
   /** The danger entry waiting for its second step. */
@@ -75,6 +80,7 @@ export class SubRowMenu extends SubstratElement {
     super();
     this.entries = [];
     this.name = '';
+    this.asking = false;
     this.x = 0;
     this.y = 0;
     this.confirming = null;
@@ -121,6 +127,15 @@ export class SubRowMenu extends SubstratElement {
     if (changed.has('confirming')) this.renderRoot.querySelector<HTMLElement>(this.confirming ? '[data-cancel]' : '[role=menuitem]')?.focus();
   }
 
+  protected willUpdate(changed: PropertyValues): void {
+    if (this.asking && changed.has('entries')) this.confirming = this.entries[0] ?? null;
+  }
+
+  #cancel() {
+    if (this.asking) this.#close();
+    else this.confirming = null;
+  }
+
   #items(): HTMLElement[] {
     return [...this.renderRoot.querySelectorAll<HTMLElement>('[role=menuitem]')];
   }
@@ -147,7 +162,7 @@ export class SubRowMenu extends SubstratElement {
         this.#focusItem(-1);
         break;
       case 'Escape':
-        if (this.confirming) this.confirming = null;
+        if (this.confirming) this.#cancel();
         else this.#close();
         break;
       case 'Tab':
@@ -161,7 +176,7 @@ export class SubRowMenu extends SubstratElement {
   }
 
   #pick(entry: RowMenuEntry) {
-    if (entry.tone === 'danger' && !this.confirming) {
+    if ((entry.ask ?? entry.tone === 'danger') && !this.confirming) {
       this.confirming = entry;
       return;
     }
@@ -235,7 +250,7 @@ export class SubRowMenu extends SubstratElement {
       ${c
         ? html`<div class="ask" role="alert">${words.confirm(c.label, this.name)}</div>
             <button role="menuitem" class="danger" tabindex="0" @click=${() => this.#pick(c)}>${c.label}</button>
-            <button role="menuitem" data-cancel tabindex="0" @click=${() => (this.confirming = null)}>${words.cancel}</button>`
+            <button role="menuitem" data-cancel tabindex="0" @click=${() => this.#cancel()}>${words.cancel}</button>`
         : this.entries.map(
             (e, i) => html`<button role="menuitem" class=${e.tone === 'danger' ? 'danger' : ''} tabindex=${i === 0 ? '0' : '-1'} @click=${() => this.#pick(e)}>
               ${e.icon ? (typeof e.icon === 'string' ? html`<wa-icon name=${e.icon} aria-hidden="true"></wa-icon>` : html`<wa-icon src=${e.icon.src} aria-hidden="true"></wa-icon>`) : nothing}${e.label}

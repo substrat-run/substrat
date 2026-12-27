@@ -188,7 +188,7 @@ const LIST_ACTIONS: RowAction<List>[] = [
   { id: 'restore', label: 'Restore', views: ['trash'], bulk: true, run: (l) => api.restoreList({ listId: l.id }) },
   { id: 'trash', label: 'Trash', tone: 'danger', views: ['active', 'archived'], bulk: true, run: (l) => api.trashList({ listId: l.id }) },
   // Deliberately not a bulk action: "delete for good" is said about one list at a time.
-  { id: 'delete', label: 'Delete for good', tone: 'danger', views: ['trash'], run: (l) => api.deleteList({ listId: l.id }) },
+  { id: 'delete', label: 'Delete for good', tone: 'danger', confirm: true, views: ['trash'], run: (l) => api.deleteList({ listId: l.id }) },
 ];
 
 export function ListsTable() {
