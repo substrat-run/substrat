@@ -125,7 +125,7 @@ export {
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileManaging } from './managed-tenants.js';
-export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
+export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
@@ -1608,9 +1608,11 @@ export {
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   nextOwedErasureAt,
+  owedErasureClaimUntil,
   owedErasureOf,
   recordOwedErasureIn,
   type DueOwedErasure,

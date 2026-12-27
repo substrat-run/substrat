@@ -268,12 +268,18 @@ describe("an erasure at the master erases each dependent's own data, after its d
       expect(redactions()).toBe(1);
       expect(Date.parse((await ownRow())!.nextAt) - asked).toBeGreaterThan(PEOPLE_TTL_SECONDS * 1000);
       // The second round, then no more while the door is missing; the door stays owed, and staff are told on the third try.
+      // Each run is one try on the row's ladder, whether it erases (a claimed round) or waits.
+      const tries = async () => (await ownRow())!.attempts;
+      const first = await tries();
       await pass(subject);
+      expect(await tries()).toBe(first + 1);
       expect(redactions()).toBe(2);
       expect((await ownRow())!.reason).toContain('erased at once and again after a kept sign-in ran out');
       expect(await alerts('refused')).toEqual([]);
       await pass(subject);
+      expect(await tries()).toBe(first + 2);
       await pass(subject);
+      expect(await tries()).toBe(first + 3);
       expect(redactions()).toBe(2);
       expect((await ownRow())!.reason).toContain('erased at once and again after a kept sign-in ran out');
       expect(await alerts('refused')).toEqual([expect.objectContaining({ operation: 'subject-erasure', scopeId: declaring, status: 501 })]);

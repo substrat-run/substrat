@@ -1052,6 +1052,7 @@ export interface ControlPlaneStub {
   servingHoldOf(tenantId: string): Promise<string | null>;
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
+  servingPayersDueOf(tenantIds: readonly string[], notBefore: string): Promise<{ tenantId: string; payer: string }[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
@@ -1433,7 +1434,8 @@ export interface ControlPlaneStub {
   holdDependentErasures(tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[]): Promise<void>;
   holdOwedErasure(tenantId: string, scopeId: string, subjectId: string, actors: readonly string[] | null): Promise<DueOwedErasure>;
   recordOwedErasure(tenantId: string, scopeId: string, subjectId: string, attempt: OwedErasureAttempt, audit: AdminEntry): Promise<DueOwedErasure | null>;
-  dueOwedErasures(now: string, limit: number): Promise<DueOwedErasure[]>;
+  dueOwedErasures(now: string, limit: number, tenantId?: string): Promise<DueOwedErasure[]>;
+  claimOwedErasure(tenantId: string, scopeId: string, subjectId: string, readNextAt: string, until: string): Promise<boolean>;
   owedErasures(tenantId: string): Promise<{ erasures: unknown[]; dependents: unknown[] }>;
   claimSubjectErasure(tenantId: string, scopeId: string, fence: SubjectErasureFence): Promise<boolean>;
   recordScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, role?: ScopeCopyRole | null, loadStamp?: string | null, leaseMs?: number): Promise<'recorded' | 'reaping' | 'missing' | 'invalid'>;
@@ -5148,13 +5150,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
   private async claimExecutorAttempt(stub: ScopeStubRpc, eventId: string, deliveryId: string): Promise<string | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee('claimExecutorAttempt', async () => stub.claimExecutorAttempt?.(eventId, deliveryId, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   async drainDue(
@@ -6407,10 +6404,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
-      if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
-      throw err;
-    });
+    const answer = await orAbsentOnOlderCallee('readSubject', async () => stub.readSubject?.(subjectId, page ?? {}), undefined);
     if (answer === undefined) {
       throw substratError('unavailable', `scope ${scopeId} runs a ScopeDO from before subject access (D-74) — redeploy and retry`);
     }
@@ -9610,13 +9604,8 @@ export class CloudflareScopeHost implements ScopeHost {
     stub: ScopeStubRpc,
     operation: string,
   ): Promise<{ token: string; lastRunAt: string | null } | null | 'unclaimed'> {
-    return Promise.resolve(stub.claimScheduleRun?.(operation, this.scheduleClaimMs)).then(
-      (claim) => (claim === undefined ? 'unclaimed' : claim),
-      (err: unknown) => {
-        if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return 'unclaimed' as const;
-        throw err;
-      },
-    );
+    const claim = await orAbsentOnOlderCallee('claimScheduleRun', async () => stub.claimScheduleRun?.(operation, this.scheduleClaimMs), undefined);
+    return claim === undefined ? 'unclaimed' : claim;
   }
 
   /** Give the claim back. A failure here loses nothing: the claim lapses after its length. */
@@ -12932,6 +12921,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
         (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
+      servingPayersDueOf: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
+        (await this.cp.servingPayersDueOf(tenantIds, notBefore)).map((r) => ({ tenantId: r.tenantId as TenantId, payer: r.payer as TenantId })),
       recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
       setBackgroundPause: async (actor, tenantId, until: string | null) => {
         // D-88: as setServingHold, on the pause's column.
@@ -13561,7 +13552,7 @@ export class CloudflareScopeHost implements ScopeHost {
         const tables = await stub.exportDump();
         // A text index the dump left out, unreadable, is named beside the tables it did carry.
         // An object of an app built before this question answers none named, as it did before it was asked.
-        const unreadable = await orAbsentOnOlderCallee(() => stub.unreadableIndexesHere(), []);
+        const unreadable = await orAbsentOnOlderCallee('unreadableIndexesHere', () => stub.unreadableIndexesHere(), []);
         await this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
         return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(unreadable.length ? { unreadableIndexes: unreadable } : {}) };
@@ -13964,11 +13955,13 @@ export class CloudflareScopeHost implements ScopeHost {
       holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) => this.cp.holdOwedErasure(tenantId, scopeId, subjectId, actors),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) =>
         this.cp.recordOwedErasure(tenantId, scopeId, subjectId, attempt, this.adminEntry(actor, 'subjectShredOwed', { tenantId, scopeId }, null, null)),
-      dueOwedErasures: async (actor, now, limit) => {
-        const owed = await this.cp.dueOwedErasures(now, limit);
-        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, owed.length);
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const owed = await this.cp.dueOwedErasures(now, limit, tenantId);
+        await this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, owed.length);
         return owed;
       },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        this.cp.claimOwedErasure(tenantId, scopeId, subjectId, readNextAt, until),
       owedErasures: async (actor, tenantId) => {
         const owed = owedErasureList.parse(await this.cp.owedErasures(tenantId));
         await this.recordAccess(actor, 'owedErasures', { tenantId }, {}, owed.erasures.length + owed.dependents.length);

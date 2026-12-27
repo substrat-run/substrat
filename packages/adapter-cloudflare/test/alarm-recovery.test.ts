@@ -11,6 +11,7 @@ import { ulid } from '@substrat-run/kernel';
 import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../src/delivery-handoff.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { SCOPE_WAKE_KEY } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { purgeDueHost } from './worker.js';
 
@@ -124,6 +125,60 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(handoffs).toBe(1);
     expect(await alarmOf(stub)).toBeGreaterThan(before);
     expect(logged('live expiry could not be armed')?.[1]).toMatchObject({ scopeId: s });
+  });
+});
+
+const RECOVERY_MS = 15 * 60_000;
+/**
+ * Run the alarm once with its armed time spent, as the runtime leaves it, and with the first read of one step's
+ * record throwing. Counts every storage write the run makes, and answers the alarm it leaves.
+ */
+const alarmWithReadThrowing = (stub: DurableObjectStub, key: string | null) =>
+  runInDurableObject(stub, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const writes: string[] = [];
+    const realGet = storage['get']!.bind(storage);
+    storage['get'] = (k: unknown, ...rest: unknown[]) =>
+      k === key ? Promise.reject(new Error(`${key} could not be read`)) : realGet(k, ...rest);
+    const names = ['put', 'delete', 'setAlarm', 'deleteAlarm'];
+    for (const name of names) {
+      const real = storage[name]!.bind(storage);
+      storage[name] = (...a: unknown[]) => {
+        writes.push(name === 'put' || name === 'delete' ? `${name} ${typeof a[0] === 'string' ? a[0] : 'many'}` : name);
+        return real(...a);
+      };
+    }
+    try {
+      await (instance as unknown as { alarm(): Promise<void> }).alarm();
+    } finally {
+      for (const name of ['get', ...names]) delete storage[name];
+    }
+    return { writes, alarm: await state.storage.getAlarm() };
+  });
+
+describe('a step whose first read throws arms the recovery look (K-69)', () => {
+  // Before this, each step armed only for a record it had read, so a read that threw left the scope with no alarm:
+  // whether its wake, handoff or due record held a look was unknown, and the alarm that ran was that look.
+  it.each([
+    ['the wake', SCOPE_WAKE_KEY, 'scope wake failed'],
+    ['the handoff retry', DELIVERY_HANDOFF_KEY, 'delivery handoff retry failed'],
+    ['the due alarm', PURGE_ALARM_KEY, 'due alarm failed'],
+  ])('%s', async (_step, key, line) => {
+    const { stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    const before = Date.now();
+    const { writes, alarm } = await alarmWithReadThrowing(stub, key);
+    expect(logged(line)).toBeDefined();
+    // The recovery look alone, and nothing stored: a record it could not read is not rewritten.
+    expect(writes).toEqual(['setAlarm']);
+    expect(alarm).toBeGreaterThanOrEqual(before + RECOVERY_MS);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + RECOVERY_MS);
+  });
+
+  it('BUDGET: an idle scope, whose reads find nothing, writes nothing and arms nothing', async () => {
+    const { stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    // MEASURED on origin/main before this change, and the same after: no storage write, no alarm.
+    expect(await alarmWithReadThrowing(stub, null)).toEqual({ writes: [], alarm: null });
   });
 });
 

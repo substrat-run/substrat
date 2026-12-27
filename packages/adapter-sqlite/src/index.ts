@@ -878,6 +878,7 @@ import {
   OWED_ERASURES_DDL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
+  claimOwedErasureIn,
   dueOwedErasureOf,
   holdOwedErasureIn,
   owedErasureOf,
@@ -1355,6 +1356,7 @@ import {
   proofCheckedStoreInvoke,
   storeOnBehalfUnverifiable,
   payerSql,
+  SERVING_PAYERS_DUE_OF_SQL,
   refuseUnderDeletedManager,
   refuseWhileManaging,
   replayStoreErasures,
@@ -16014,6 +16016,9 @@ export class SqliteScopeHost implements ScopeHost {
               AND (serving_checked_at IS NULL OR serving_checked_at <= ?)
             ORDER BY serving_checked_at, tenant_id`,
         ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
+      servingPayersDueOf: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
+        (this.directory.prepare(SERVING_PAYERS_DUE_OF_SQL).all(JSON.stringify(tenantIds), notBefore) as { tenantId: TenantId; payer: TenantId }[])
+          .map((r) => ({ tenantId: r.tenantId, payer: r.payer })),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
       setBackgroundPause: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
@@ -16885,11 +16890,15 @@ export class SqliteScopeHost implements ScopeHost {
           return owed;
         })();
       },
-      dueOwedErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit) as OwedErasureRow[];
-        this.recordAccess(actor, 'dueOwedErasures', { tenantId: null }, { now, limit }, rows.length);
+      dueOwedErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(OWED_ERASURE_SQL.due).all(now, limit)
+          : this.directory.prepare(OWED_ERASURE_SQL.dueOf).all(tenantId, now, limit)) as OwedErasureRow[];
+        this.recordAccess(actor, 'dueOwedErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map(dueOwedErasureOf);
       },
+      claimOwedErasure: async (_actor, tenantId, scopeId, subjectId, readNextAt, until) =>
+        claimOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, readNextAt, until),
       owedErasures: async (actor, tenantId) => {
         const erasures = (this.directory.prepare(OWED_ERASURE_LIST_SQL).all(tenantId) as OwedErasureRow[]).map(owedErasureOf);
         const dependents = (this.directory.prepare(DEPENDENT_ERASURE_LIST_SQL).all(tenantId) as (Omit<OwedErasureRow, 'actors'> & { vertical: string })[]).map((r) => ({

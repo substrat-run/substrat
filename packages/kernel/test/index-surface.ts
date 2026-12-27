@@ -540,6 +540,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
+  // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
+  'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
@@ -878,6 +880,8 @@ export const INDEX_VALUE_EXPORTS = [
   'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
+  // #37 with K-69: the claim that lets the pass and the tenant alarm try an owed erasure once; both adapters run it.
+  'claimOwedErasureIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
@@ -1449,6 +1453,8 @@ export const INDEX_VALUE_EXPORTS = [
   'outsideReleaseHoldersIn',
   // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
   'owedErasureBackoffMs',
+  // #37 with K-69: the rung a claimed owed erasure is left on, shared by every starter.
+  'owedErasureClaimUntil',
   // #37: a ledger row as staff read it, one mapping for both adapters.
   'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
