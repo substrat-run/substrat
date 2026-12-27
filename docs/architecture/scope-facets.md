@@ -592,6 +592,28 @@ with the facet refusing, evictions after the first step, after a piece and after
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
 
+**Rounds of changes into a load in pieces (built, not used by the move yet).** A load whose first step asks for
+it (`keepRowids`) inserts each row of a table with a rowid under the rowid it was staged with, which a capture's
+pages and changes name it by in the source. Once its rows are all in and before its last step, such a load takes
+rounds of the capture's later changes (`applyLoadedChanges`), so the copy can follow a source that keeps taking
+writes without staging again. A round is applied exactly, never by a conflict resolution: for each changed row,
+the row held under its rowid and every row equal to it on one of the table's unique keys are deleted (on a partial
+index's key only where the changed row is in that index too, and a key that cannot be matched so refuses the
+round), then the row is inserted under its rowid; a deleted rowid is deleted. Every removal is a delete, so the kernel's derived
+index triggers see it. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
+Foreign keys are off while a round goes in, as for a piece, and back on once its transaction has committed (read back, so a store left without them says so); the guards and state triggers come with the last step,
+after every round, and each round sends the foreign key check back to the first table. The rounds form a chain kept
+with the load, in its transaction: each round follows the stage's last batch or the round before it, and starts from
+the revision that one ended at, which a stage keeps as its stager names it. A round asked again changes nothing; a
+round after a missing one, from another revision, on a stage that kept no revision, or before the load's rows are
+all in, is refused. Shown in local workerd
+(`exact-apply.test.ts`): steady writes followed round by round with the loaded rows equal to the source's, rowids
+included; a unique key swapped between two rows that arrive in different rounds; a row outside a partial unique index
+beside an equal row inside it; a rowid another row takes; a table without a rowid replaced whole; a parent changed
+with its cascading children kept; a child naming no parent caught after a round; seeded random writes over every kind
+of unique key; and the chain's refusals. Which move runs rounds, and when it holds the calls, is the
+next step.
+
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
 the scope class's, whichever runtime): the object form records each step in its own key-value storage,
 and from the first step to the last it serves nothing. The route stays on the facet meanwhile (the record

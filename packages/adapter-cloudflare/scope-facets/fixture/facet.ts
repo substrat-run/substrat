@@ -5,6 +5,7 @@
  * keep a call in flight, `facetAdmits` asks the facet's own door what it runs.
  */
 import { env as ambient } from 'cloudflare:workers';
+import { READ_SIGNAL_LIMITS, type ReadSignalLimits } from '@substrat-run/kernel';
 import { defineScopeFacet } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
 import { MODULES, permissions } from './module.js';
@@ -21,6 +22,12 @@ const inherited = Base.prototype as unknown as {
 export class ScopeFacet extends Base {
   /** Drawn when this object is constructed: a new value means the facet was evicted or restarted. */
   readonly instance = crypto.randomUUID();
+
+  /** A signal pass that waits 20 ms rather than 250, as the adapter's own test worker has it, so a suite does not pay for the constant. */
+  constructor(...args: ConstructorParameters<typeof Base>) {
+    super(...args);
+    (this as unknown as { readSignalLimits: ReadSignalLimits }).readSignalLimits = { ...READ_SIGNAL_LIMITS, passEveryMs: 20 };
+  }
 
   /** Counts each alarm the supervisor forwards, in the facet's own storage, then runs the scope's. */
   override async alarm(): Promise<void> {

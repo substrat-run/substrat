@@ -8,6 +8,7 @@ import {
   readLastUse,
   readSort,
   archiveWindowNote,
+  ownExpiryNote,
   backupRefusal,
   backupRetention,
   backupExpiry,
@@ -179,4 +180,15 @@ describe('the archive dialog says the real retention window', () => {
     [null, 'This platform sets no window: an archived scope is kept until it is reaped by hand.'],
     [undefined, 'The archive window could not be read: this platform may erase an archived scope after some days, once a copy taken after the archive stands.'],
   ])('%j', (days, sentence) => expect(archiveWindowNote(days)).toBe(sentence));
+});
+
+describe('the archive dialog names a preview or fork\'s own expiry', () => {
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const past = new Date(Date.now() - 86_400_000).toISOString();
+  it.each([
+    [{ kind: 'preview', forkedFrom: null, expiresAt: future }, /^This preview has its own expiry, .+: it is erased then, even if the archive window is longer or unset, with no copy taken first; the copies it already has are given an end 30 days on\.$/],
+    [{ kind: 'standard', forkedFrom: 'a', expiresAt: past }, /^This fork has its own expiry, .+, which has passed: the sweep erases it whatever the archive window says, with no copy taken first; the copies it already has are given an end 30 days on\.$/],
+    [{ kind: 'standard', forkedFrom: null, expiresAt: future }, /^$/],
+    [{ kind: 'preview', forkedFrom: null, expiresAt: null }, /^$/],
+  ])('%j', (scope, sentence) => expect(ownExpiryNote(scope)).toMatch(sentence));
 });
