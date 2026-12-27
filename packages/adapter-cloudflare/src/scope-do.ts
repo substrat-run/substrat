@@ -7089,7 +7089,14 @@ function scopeClass(
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
       try {
-        await this.armLiveExpiry();
+        // Its own catch: a throw here used to skip the four steps below and fail the alarm, which the runtime
+        // retries a few times and then drops.
+        try {
+          await this.armLiveExpiry();
+        } catch (err) {
+          console.error('substrat: the live expiry could not be armed; asking again after the recovery wait', { scopeId: this.ctx.id.name, err });
+          await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
+        }
         await this.runScopeWake();
         await this.retryHandoff();
         await this.runPurgeAlarm();

@@ -78,6 +78,22 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(at).toBeLessThan(before + DAY);
     expect(logged('the alarm prune could not judge')?.[1]).toMatchObject({ scopeId: s });
   });
+
+  it('A5: arming the live expiry that throws skips none of the other steps, and is armed again', async () => {
+    const { t, s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    await failing(stub, 'armLiveExpiry');
+    let handoffs = 0;
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as Record<string, unknown>)['handOffCommitted'] = async () => {
+        handoffs += 1;
+      };
+    });
+    const before = Date.now();
+    expect(await runAlarm(stub, (state) => state.storage.put(DELIVERY_HANDOFF_KEY, { tenantId: t, scopeId: s, due: Date.now() - 1 } satisfies HandoffState))).toBe(true);
+    expect(handoffs).toBe(1);
+    expect(await alarmOf(stub)).toBeGreaterThan(before);
+    expect(logged('live expiry could not be armed')?.[1]).toMatchObject({ scopeId: s });
+  });
 });
 
 describe('a healthy alarm', () => {
