@@ -1009,10 +1009,16 @@ export function reconcileWarmupStarterFor(
 /** #4315: the deployment that serves a scope, which redeems and settles its source reads and uploads. */
 /**
  * #4315 (source-item-presign.md §5.8): where uploads are on, an unbind first aborts the open uploads
- * started through the binding and settles them in the scope's deployment (`endSourceUploads`).
+ * started through the binding and settles them in the scope's deployment (`endSourceUploads`), and a
+ * scope's first bind consumes the choice its credential form recorded before the folder was bound (A2).
  */
-function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick<VerticalConnectorDeps, 'settleSourceUpload'> {
-  return env.SOURCE_ITEM_UPLOAD === 'on' ? { settleSourceUpload: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body) } : {};
+function sourceUploadEndingFor(env: Env, host: ReturnType<typeof hostFor>): Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> {
+  return env.SOURCE_ITEM_UPLOAD === 'on'
+    ? {
+        settleSourceUpload: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body),
+        sourceModes: () => sourceBindingModesFor(env, SERVICE_ACTOR),
+      }
+    : {};
 }
 
 /**

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sourceBindOptions } from './source-bind-options.js';
 import { entityRef } from './events.js';
 import { instant, permissionKey, scopeId, tenantId } from './ids.js';
 import { connectionProvider } from './connections.js';
@@ -203,6 +204,54 @@ export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknow
   if ((parsed.data.generation ?? null) !== credentialGenerationOf(generation)) return SOURCE_BINDING_MODE_DEFAULT;
   return parsed.data.mode;
 }
+
+/**
+ * #4315 (A2): a person's choice of `read-write` on the platform's credential form, made before the folder it is
+ * for was bound in the scope, kept at {@link sourceUploadPendingKey}. It is consumed by the scope's first bind of
+ * the connection, whatever that bind names, and becomes the folder's mode only when that bind comes before
+ * `adoptBefore`, the connection still holds the credential generation the submit wrote (`credential`, `null` for
+ * a connection that keeps none), the binding is new, and both the options the app sent the bind and the options
+ * the connector stored are canonically `bindOptions`. Anything else reads `read`. Every submit of the form for the
+ * connection and scope replaces it; `requestId` is the request that wrote it, the one its page may take it back by.
+ */
+export const SOURCE_UPLOAD_PENDING_PREFIX = 'vc:mode-pending:';
+export function sourceUploadPendingKey(scopeId: string): string {
+  return `${SOURCE_UPLOAD_PENDING_PREFIX}${scopeId}`;
+}
+/** How long a pending choice waits for the scope's first bind: 10 minutes from the submit. */
+export const SOURCE_UPLOAD_PENDING_MS = 10 * 60 * 1000;
+export const storedSourceUploadPending = z
+  .object({
+    requestId: z.string().min(1).max(64),
+    mode: z.literal('read-write'),
+    chosenBy: z.string().min(1).max(200),
+    chosenAt: instant,
+    adoptBefore: instant,
+    bindOptions: sourceBindOptions,
+    credential: storedCredentialGeneration.nullable(),
+  })
+  .strict();
+export type StoredSourceUploadPending = z.infer<typeof storedSourceUploadPending>;
+/**
+ * What the scope's first bind leaves at {@link sourceUploadPendingKey} once it consumed a pending choice: which request
+ * it was, and whether the bind opened the folder with it, so that request's page can say so truly. `opened` is the
+ * folder's mode row as the adoption wrote it ({@link storedSourceBindingMode}'s `boundAt` and `setAt`), added once that
+ * write landed: while the row is still exactly that, the folder is open because of this request and its page may set
+ * it back to read; once anything else has written the row since, it is not this request's to change. Every later
+ * submit replaces it, as it replaces a pending choice.
+ */
+export const storedSourceUploadConsumed = z
+  .object({
+    requestId: z.string().min(1).max(64),
+    chosenBy: z.string().min(1).max(200),
+    consumedAt: instant,
+    adopted: z.boolean(),
+    opened: z.object({ boundAt: instant, setAt: instant }).strict().optional(),
+  })
+  .strict();
+export type StoredSourceUploadConsumed = z.infer<typeof storedSourceUploadConsumed>;
+/** What a writer hands {@link storedSourceUploadPending}: the same fields, instants as plain ISO strings. */
+export type SourceUploadPendingInput = z.input<typeof storedSourceUploadPending>;
 
 /**
  * What a person reads as "the folder" for one binding, in the connector's own words (#4315): the text its

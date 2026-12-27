@@ -1,4 +1,13 @@
-import { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_BOUND_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD, type ConnectCredentialAnswer, type ConnectCredentialUploadQuestion } from '@substrat-run/control-plane-api';
+import {
+  CONNECT_CREDENTIAL_ACTION_FIELD,
+  CONNECT_CREDENTIAL_BOUND_FIELD,
+  CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_UPLOAD_FIELD,
+  CONNECT_CREDENTIAL_WITHDRAW_UPLOAD,
+  type ConnectCredentialAnswer,
+  type ConnectCredentialFirstUploadQuestion,
+  type ConnectCredentialUploadQuestion,
+} from '@substrat-run/control-plane-api';
 import type { ConnectCredentialRefusal } from '@substrat-run/contracts';
 
 /**
@@ -57,6 +66,25 @@ const BASE_HEADERS = {
   'x-content-type-options': 'nosniff',
 } as const;
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/**
+ * #4315 (A2): the question a form asks before the app has connected its folder: the options the app sent, every one
+ * shown whole as the app's words for the folder. Read is checked; a yes waits for the app's first connection of the
+ * folder and is used only if that connection is exactly this one.
+ */
+function firstUploadQuestion(q: ConnectCredentialFirstUploadQuestion): string {
+  const name = CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD;
+  const lines = q.lines.map((l) => `<li><code>${escapeHtml(l)}</code></li>`).join('');
+  return (
+    '<fieldset style="margin:1rem 0;padding:.75rem;border:1px solid #ccc"><legend style="font-weight:600">May the app upload to the folder it will connect?</legend>' +
+    `<p>These are the app’s own words for the folder, as it sent them:</p><ul>${lines}</ul>` +
+    `<p>If you say yes, uploads open only if the app connects exactly this folder within ${q.minutes} minutes; otherwise it stays read only. ${overwriteSentence(q.conditionalCreate)}</p>` +
+    `<p><label><input type="radio" name="${name}" value="read" checked> No, read only</label></p>` +
+    `<p><label><input type="radio" name="${name}" value="read-write"${q.mayAllowUploads ? '' : ' disabled'}> Yes, it may upload</label></p>` +
+    (q.mayAllowUploads ? '' : '<p>This form cannot let the app upload for this account: part of its key comes from the account’s sign-in, not from what is typed here.</p>') +
+    '</fieldset>'
+  );
+}
 
 /** The form's hidden token field; never a key a field may take (a field key starts with a letter). */
 export const CONNECT_CREDENTIAL_TOKEN_FIELD = '_token';
@@ -153,6 +181,25 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
   // Back to the app only on a return URL the hostname map vouched for, and only as a link (see above).
   const back = (location: string | null) =>
     location ? `<p><a href="${escapeHtml(location)}" rel="noreferrer">Back to the app</a></p>` : '';
+  // #4315 (A2): the take-back button, paired with this browser as the form was, so its page is the form's document.
+  const withdrawForm = () =>
+    `<form method="post"><input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
+    `<p><button type="submit" name="${CONNECT_CREDENTIAL_ACTION_FIELD}" value="${CONNECT_CREDENTIAL_WITHDRAW_UPLOAD}" style="padding:.25rem .75rem;font:inherit">Do not allow uploads</button></p></form>`;
+  if (answer.kind === 'stored' && answer.withdrawn !== undefined) {
+    const [title, said] = WITHDRAWN[answer.withdrawn];
+    const body = `<h1 style="font-size:1.25rem">${title}</h1><p>${said}</p>`;
+    // Busy changed nothing: the person may press again, from the same paired form.
+    if (answer.withdrawn === 'busy') return page(200, title, body + withdrawForm(), { 'set-cookie': pairingCookie(pairing) }, 'strict-origin');
+    return page(200, title, body);
+  }
+  if (answer.kind === 'stored' && answer.uploadPending) {
+    // #4315 (A2): the choice waits for the app's first connection of the folder; this page can take it back, paired
+    // with this browser as the form was, so it is the form's document (its POST must carry this origin).
+    const next = (answer.location ? 'The key was stored.' : 'The key was stored. You can close this page and go back to the app.') +
+      ' Uploads open only if the app connects exactly the folder you were shown within 10 minutes; otherwise it stays read only.';
+    const body = `<h1 style="font-size:1.25rem">Connected</h1><p>${next}</p>` + withdrawForm() + back(answer.location);
+    return page(200, 'Connected', body, { 'set-cookie': pairingCookie(pairing) }, 'strict-origin');
+  }
   if (answer.kind === 'stored') {
     const uploads =
       answer.upload === 'read-write'
@@ -198,11 +245,32 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
       : '') +
     `<form method="post" autocomplete="off">${inputs}` +
     (answer.upload ? uploadQuestion(answer.upload) : '') +
+    (answer.firstUpload ? firstUploadQuestion(answer.firstUpload) : '') +
     `<input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
     '<p><button type="submit" style="padding:.5rem 1rem;font:inherit">Connect</button></p></form>';
   // The form's document only: its POST must carry this origin (see `ReferrerPolicy`).
   return page(answer.error ? 400 : 200, title, body, { 'set-cookie': pairingCookie(pairing) }, 'strict-origin');
 }
+
+/** #4315 (A2): what the page says after "Do not allow uploads", by what it came to. Never claims a mode it did not set. */
+const WITHDRAWN: Record<NonNullable<Extract<ConnectCredentialAnswer, { kind: 'stored' }>['withdrawn']>, [string, string]> = {
+  cleared: ['Uploads not allowed', 'Uploads will not be allowed: the app may only read the folder.'],
+  stopped: ['Uploads not allowed', 'The app had already connected the folder and could upload to it. It is read only now.'],
+  allowed: [
+    'Uploads are allowed',
+    'The app may upload to the folder. This page did not change that. To stop uploads, set the folder to read only on the connection’s page in the dashboard.',
+  ],
+  busy: ['Not changed yet', 'The folder is busy, so nothing was changed. Press the button again in a few minutes; it can take up to a quarter of an hour. To stop uploads without waiting, set the folder to read only on the connection’s page in the dashboard.'],
+  read: ['Uploads not allowed', 'The app has connected the folder read only: it may only read it.'],
+  nothing: [
+    'Nothing to take back',
+    'This page’s choice is no longer waiting, and the app has not connected the folder yet. To check whether the app may upload, open the connection’s page in the dashboard.',
+  ],
+  failed: [
+    'Nothing could be changed',
+    'Whether the app may upload to the folder could not be read or changed just now. Check it on the connection’s page in the dashboard, and set the folder to read only there if it is not.',
+  ],
+};
 
 /** The cookie a rendered form sets, pairing it with this browser (the upload-mode page uses it too). */
 export const pairingCookie = (pairing: { requestId: string; token: string }) =>
