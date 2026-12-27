@@ -512,7 +512,9 @@ no live install contradicts is erased as before. Every app that only such a link
 the receipt under `notReached`, with its reason and what to do, so nothing is left out in silence; an
 app any link that holds leads to is reached, whatever order the apps are found in. The status read
 names the same apps under `stillOwed.notReached`, judged by the installs as they stand when it is read,
-and is never `done` while it names one, or while it could not read the installs to tell. A
+and is never `done` while it names one, or while it could not read the installs to tell. Nothing
+retries such an app, so the erasure stays `done-here` until staff erase the person at the app it takes
+its people from now (or at that app itself), or until the installs change so that no link leads there. A
 further app whose door knew no login and no seat under the person's id, and whose own erasure found
 nothing under it, is reported `not-found`, never `erased`: the app between may know the person by an
 id of its own, and the reason on the line says so. The erasure's status names such an app under
