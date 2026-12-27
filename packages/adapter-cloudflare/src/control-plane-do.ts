@@ -442,6 +442,8 @@ const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
+/** The predicate that makes `scopes_tenant_slug` partial: a tombstoned scope releases its name (§4.4). */
+const SCOPES_TENANT_SLUG_PARTIAL = "WHERE status NOT IN ('archived', 'reaped')";
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -4206,12 +4208,15 @@ export class ControlPlaneDO extends DurableObject {
     // scope must be able to reclaim the slug while the tombstone survives — the same
     // predicate `provisionScope`'s slug pre-check uses. A full index would let the
     // tombstone block the reuse the contract intends. DROP-then-create migrates a
-    // directory DO carrying the old full index across a deploy.
-    this.sql.exec('DROP INDEX IF EXISTS scopes_tenant_slug');
-    this.sql.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) " +
-        "WHERE status NOT IN ('archived', 'reaped')",
-    );
+    // directory DO carrying the old full index across a deploy, and only that one: building the
+    // index writes an entry for every live scope, so an index already partial is left as it is.
+    const slugIndex = this.sql
+      .exec("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'scopes_tenant_slug'")
+      .toArray()[0] as unknown as { sql: string } | undefined;
+    if (!slugIndex?.sql.includes(SCOPES_TENANT_SLUG_PARTIAL)) {
+      this.sql.exec('DROP INDEX IF EXISTS scopes_tenant_slug');
+      this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) ${SCOPES_TENANT_SLUG_PARTIAL}`);
+    }
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug ON tenants (slug)');
     this.sql.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',
