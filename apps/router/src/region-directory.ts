@@ -83,8 +83,11 @@ export async function regionalEntries(env: DirectoryEnv) {
 }
 
 async function egressClosed(env: EgressEnv & { REGION_EGRESS?: string }): Promise<boolean> {
+  if (env.REGION_EGRESS !== REGION_EGRESS_ON) return false;
+  // Egress on and the network unbound: the app gets no outbound at all (`regionEgressOutbound`), which is closed too.
+  if (!env.EGRESS_NET) return true;
   const cluster = clusterAddressesOfEnv(env);
-  return env.REGION_EGRESS === REGION_EGRESS_ON && !!env.EGRESS_NET && !!cluster && !(await bindingRefusesRanges(env.EGRESS_NET, cluster));
+  return !!cluster && !(await bindingRefusesRanges(env.EGRESS_NET, cluster));
 }
 
 // Answer only a fresh control-plane probe. An empty published directory is valid.

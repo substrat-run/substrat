@@ -314,6 +314,7 @@ it('answers incomplete, never ready, from a node that needs the region\'s addres
   const egress = { REGION_EGRESS: 'on', REGION_CLUSTER_ADDRESSES: four, REGION_NODE_COUNT: '2' };
   expect(await stateOf({ ...egress, EGRESS_NET: net(false) })).toBe('egress-closed');
   expect(await stateOf({ ...egress, EGRESS_NET: net(true) })).toBe('ready');
+  expect(await stateOf(egress)).toBe('egress-closed'); // egress on, no network bound: no outbound at all
 });
 
 it('only stages the regional seat for its own installation and local issuer', async () => {
