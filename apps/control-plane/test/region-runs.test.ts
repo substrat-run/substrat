@@ -1245,11 +1245,17 @@ describe('a stop that lands while a secret is being made', () => {
     Object.entries(await entries(storage)).filter(([k, v]) => k.startsWith(`key:${runId}:`) && (v as { sealed?: string }).sealed).length;
 
   /** The key the provider made is held by id alone, still at the provider, and the run's undo removes it. */
-  const keptForUndo = async (storage: Storage, w: ReturnType<typeof world>, runId: string) => {
+  const keptForUndo = async (storage: Storage, w: ReturnType<typeof world>, runId: string, forgetId = false) => {
     const made = w.cloud.resources.filter((r) => r.kind === 'access-key');
     expect(made).toHaveLength(1);
-    const kept = Object.entries(await entries(storage)).filter(([k]) => k.startsWith(`key:${runId}:`)).map(([, v]) => v);
-    expect(kept).toEqual([{ keyId: made[0]!.id }]);
+    const held = Object.entries(await entries(storage)).filter(([k]) => k.startsWith(`key:${runId}:`));
+    expect(held.map(([, v]) => v)).toEqual([{ keyId: made[0]!.id }]);
+    if (forgetId) {
+      // Undo does not need the stored id: the step stays creating with its create counted, and undo lists the keys
+      // under the run's user by name and removes each before the user.
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.record.steps.find((s) => s.key === 'key-nodes')).toMatchObject({ status: 'creating', failedCreates: 1 });
+      await storage.delete(held.map(([k]) => k));
+    }
     await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });
     expect(w.cloud.resources.filter((r) => r.kind === 'access-key')).toEqual([]);
   };
@@ -1269,7 +1275,7 @@ describe('a stop that lands while a secret is being made', () => {
       await drive(storage, w, runId);
       expect(stopped).toBe(true);
       expect(await heldKeys(storage, runId)).toBe(0);
-      await keptForUndo(storage, w, runId);
+      await keptForUndo(storage, w, runId, true);
     });
   });
 
