@@ -108,8 +108,8 @@ interface ReplayOutcome {
   readonly failed?: Unchecked;
   readonly skipped?: readonly Unchecked[];
   readonly declared: readonly string[];
-  /** Absent from a kernel older than the field, which looks for none. */
-  readonly lostObjects?: readonly LostObject[];
+  /** Unchecked, as a later kernel may list what this CLI does not know. Absent from one older than the field. */
+  readonly lostObjects?: unknown;
 }
 
 const isLostObject = (o: unknown): o is LostObject => {
@@ -128,8 +128,7 @@ const isOutcome = (o: unknown): o is ReplayOutcome => {
     typeof r === 'object' && r !== null &&
     typeof r.authored === 'number' && typeof r.passed === 'number' &&
     Array.isArray(r.declared) && r.declared.every((d) => typeof d === 'string') &&
-    stop(r.refused) && stop(r.failed) && (r.skipped === undefined || (Array.isArray(r.skipped) && r.skipped.every(named))) &&
-    (r.lostObjects === undefined || (Array.isArray(r.lostObjects) && r.lostObjects.every(isLostObject)))
+    stop(r.refused) && stop(r.failed) && (r.skipped === undefined || (Array.isArray(r.skipped) && r.skipped.every(named)))
   );
 };
 
@@ -245,6 +244,7 @@ export function replayInChild(
 }
 
 const DOCS = 'see https://substrat.net/concepts/deploying ("A migration cannot quietly lose data")';
+const LOST_OBJECT_DOCS = 'https://substrat.net/concepts/deploying ("Indexes and triggers go with their table")';
 
 const TRUTHY = /^(1|true|yes)$/i;
 const FALSY = /^(0|false|no)?$/i;
@@ -301,7 +301,11 @@ export function lostObjectWarnings(check: DataLossCheck): string[] {
   return lost.map(
     (o) =>
       `⚠ ${o.key} loses the ${o.unique ? 'unique ' : ''}${o.type} ${o.name} on ${o.table}, and no later migration makes it again. ` +
-      `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has been promoted.`,
+      `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has been promoted.` +
+      (o.unique
+        ? ' If it has been promoted, scopes may hold duplicates by now: look for them and settle them first in that new migration, or the index fails there and closes the scope.'
+        : '') +
+      ` See ${LOST_OBJECT_DOCS}.`,
   );
 }
 
@@ -411,7 +415,9 @@ async function replay(
         `declare the loss on it (\`moves\` / \`discards\`, with its reason) for review — ${DOCS}.`,
     );
   }
-  const lost = outcome.lostObjects?.length ? { lostObjects: outcome.lostObjects } : {};
+  // Only a warning, so an entry this CLI cannot read costs that entry and never the answer above.
+  const readable = Array.isArray(outcome.lostObjects) ? outcome.lostObjects.filter(isLostObject) : [];
+  const lost = readable.length > 0 ? { lostObjects: readable } : {};
   const skipped = outcome.skipped ?? [];
   const unchecked = outcome.failed ?? skipped[0];
   if (unchecked) {

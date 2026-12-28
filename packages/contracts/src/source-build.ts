@@ -216,13 +216,13 @@ export const SOURCE_REQUEST_BYTES_MAX = SOURCE_BYTES_MAX + 8 * 1024 * 1024;
 export const SOURCE_STREAM_TYPE = 'application/x-substrat-source';
 export const SOURCE_STREAM_END = 0x00;
 
-/** What a build's data-loss replay (#2321) came to, as a release reports it. */
 /** The indexes and triggers the app's migrations lose. For a warning only, so a list that is no list is read as none. */
 const lostObjects = z
   .array(z.object({ key: z.string(), type: z.enum(['index', 'trigger']), unique: z.boolean(), name: z.string(), table: z.string() }))
   .optional()
   .catch(undefined);
 
+/** What a build's data-loss replay (#2321) came to, as a release reports it. */
 export const sourceDataLossCheck = z.discriminatedUnion('status', [
   z.object({ status: z.literal('passed'), authored: z.number().int().nonnegative(), lostObjects }),
   z.object({ status: z.literal('skipped'), why: z.string() }),
