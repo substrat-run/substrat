@@ -491,6 +491,13 @@ export const PLATFORM_BROKER_FACET_MODULE = 'substrat-broker-facet.txt';
 /** The `Symbol.for` key the platform entry publishes a supervised broker's facet text under. */
 export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
 /**
+ * The `Symbol.for` key adapter-cloudflare's `registerSupervisedDeliveryBroker` sets when it keeps a
+ * broker that holds rows as an object (`keepObjectBrokers`, an entry declaring `scopes: "new-supervised"`
+ * beside `broker: "supervised"`). The push route reads it from the bundle's text: a two-class release
+ * without it would run every broker through the supervisor, whose fence refuses each one holding rows.
+ */
+export const PLATFORM_BROKER_TWO_FORMS_KEY = 'substrat.broker-two-forms';
+/**
  * The plane uploads a bundle carrying {@link PLATFORM_BROKER_FACET_MODULE} (#3466). Listed behind the
  * same switch as {@link PLATFORM_FEATURE_SCOPE_FACET}: a supervised broker runs only beside supervised
  * scopes, and loads its facet through the same Worker Loader.

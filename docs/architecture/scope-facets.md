@@ -1136,8 +1136,8 @@ supervisor's `code`, refusing an empty one. Todo's `test/workerd-broker/` suite
 handoff, delivered by the alarm, and what the broker holds kept across a facet reload.
 
 **A local run serves it**, behind its own opt-in, off by default: `substrat.entry.broker:
-"supervised"`, accepted only beside `substrat.entry.scopes: "supervised"` and refused before any workerd
-starts when given alone, since the broker's supervisor reaches the app's scopes through their supervisor and loads
+"supervised"`, accepted only beside `substrat.entry.scopes: "supervised"` or `"new-supervised"` (below,
+**Beside both scope classes**) and refused before any workerd starts when given alone, since the broker's supervisor reaches the app's scopes through their supervisor and loads
 through the same loader. The generated entry then also exports the broker's supervisor
 (`DeliveryBrokerDO`), and `substrat serve` binds it as `SUBSTRAT_DELIVERY_BROKER` with a local
 migration, its facet the packaged broker as the `SUBSTRAT_BROKER_FACET` var. `brokerFacetCodeFrom`
@@ -1198,9 +1198,50 @@ as before, and no class or migration of the app's own is added. The platform ent
 publishes it under `Symbol.for('substrat.broker-facet')`, where `brokerFacetCodeFrom` reads it, and the
 supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
 `packages/control-plane-api/test/platform-entry.workerd.test.ts`: the wrapped bundle's supplied class
-forwards to the registered supervisor, which loads the published broker facet through the loader. Only
-beside `scopes: "supervised"`, as locally: an app that runs both scope classes has brokers that already
-hold rows, which the forward fence refuses, and moving a broker into a facet is not built.
+forwards to the registered supervisor, which loads the published broker facet through the loader.
+
+**Beside both scope classes** (step A). An app that declares `scopes: "new-supervised"` will be able
+to declare the broker too; the control plane and the adapter are ready for it, and the CLI still refuses
+the declaration until its own half ships (below). Such an app's brokers may already hold rows, which the forward fence refuses, and moving a broker into a
+facet is not built, so each broker object takes one form when it is constructed (`chooseBrokerForm`):
+one whose own storage holds rows in a `broker_*` table and carries no supervisor marker stays the object
+broker, and every other runs through the supervisor. The entry asks for this
+(`registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true })`), keeping the object
+broker `defineScopeDO` registered first; rendering that call into the generated entry is the CLI's half. Step A changes *which* form a broker takes, never *what* it
+holds: no row moves, an object holding rows keeps them, and a fresh broker starts in the facet. A broker
+that took a scope's handoff keeps its marks for good (`broker_marks` is never pruned), so it stays an
+object. The one broker that changes form is one whose tables are all empty, which only a broker that
+never took a handoff reaches (relay-only, after its prune window): it wakes as the supervisor, with
+nothing owed, and nothing is delivered again. The choice reads `sqlite_master` once and then at most one
+row of one table per construction, whatever the broker holds; an object a supervisor served costs only
+the marker's lookup. `scopes: "supervised"` keeps the plain registration, and a broker with every scope an
+object stays refused. The push route refuses a two-class bundle whose adapter-cloudflare does not keep
+the objects (`PLATFORM_BROKER_TWO_FORMS_KEY`); the CLI's half will refuse a pinned model-emit that does
+not render the option. Held in local workerd
+(`packages/adapter-cloudflare/broker-facets/two-forms.test.ts`): an object holding rows stays one and
+serves, an empty broker over a tenant's object scopes delivers each intent once, the emptied broker
+wakes as the supervisor, and the read budget.
+
+**A one-way step.** Once a version that serves its broker through the supervisor runs on a script, its
+brokers are facets, and the broker class as an object refuses every one of them. So pushing such a
+version is a one-way step for the app. The push records it with the version (`platformBrokerFacet`,
+written by the control plane only: a push cannot send it, and the publish route refuses a manifest that
+does), and an upload of a version without the broker facet onto a script whose current version recorded
+it is refused, naming both versions (`brokerFacetDropRefusal`). It is judged on the version the script
+runs now, which is exact: a script takes a version without the facet only from one that has none. A
+promote is refused before the channel moves, on the records; serve in place and an environment's serve
+are refused again right before the upload, from the bundle; a version's own script uploaded again holds
+its own record to its own bundle. Pinning a scope, rebinding it and carrying a preview move scopes
+between scripts and change no script's code, so they are not refused: a scope's handoff then reaches
+that script's broker, which has its own storage. A version pushed before the record reads as false.
+That is the stated exception: a script whose supervised broker came from such a version is not guarded
+until a version pushed since runs on it.
+
+**The control plane's floor.** A control plane older than step A's release ships the broker facet beside
+a two-class bundle whatever its adapter, and refuses no upload by the record. Once an app has pushed the
+broker beside `"new-supervised"`, rolling the control plane back below that release is not a way back:
+an older adapter's supervisor would refuse every broker holding rows. That release is the control plane's
+floor for such an app, written here and in its pull request.
 
 **The relay** (#3469, #3491) is carried through the same handle. Where the supervisor's script binds the
 relay's transport (`SUPERVISOR_RELAY_BINDING`, which the uploader gives a script carrying the platform's

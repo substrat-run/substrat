@@ -3893,6 +3893,17 @@ export const storedDeployManifest = deployManifest.extend({
    * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
    */
   platformBrokerSweepHandOff: z.boolean().optional(),
+  /**
+   * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
+   * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written
+   * by the control plane only: a push cannot send it (`deployManifest` has no such field) and the
+   * publish route refuses a manifest that does. A script running such a version takes no upload of a
+   * version without it (`brokerFacetDropRefusal`): the broker class as an object refuses every broker
+   * a supervisor served, and moving a broker out of its facet is not built. ABSENT: a version pushed
+   * before it, read as false. That is the stated exception: a script whose supervised broker came from
+   * a version pushed before this field is not guarded until a version pushed since runs on it.
+   */
+  platformBrokerFacet: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),
