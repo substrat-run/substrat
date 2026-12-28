@@ -63,7 +63,7 @@
     "@substrat-run/kernel": "workspace:^",
     "@substrat-run/model-providers": "workspace:^",
     "@substrat-run/vertical-auth": "workspace:^",
-    "ai": "7.1.15",
+    "ai": "7.1.20",
     "hono": "catalog:",
     "workers-ai-provider": "^4.0.0",
     "ws": "^8.18.0"
