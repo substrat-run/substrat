@@ -77,7 +77,7 @@ The app is for one trial. When the trial ends, in this order:
    password; `/internal/delete-scope`, which uninstalling the app from a team reaches, removes the install's entries), the `sessions`
    table (the account as user name plus the start of the password hash, and the connection id) and the `attempts` table
    (a count per name tried); in each `ImapSession`, a `used` and an `ended` marker and an alarm, from the bridge's
-   `WebSocketHost` (`apps/tcp-bridge/src/host-websocket.ts`). No message and no password is stored.
+   `WebSocketHost` (`packages/inbound-connection/src/host-websocket.ts`). No message and no password is stored.
    If the script is removed some other way and the storage stays, the content is the tables and entries above and a few
    markers: delete the script again with `force=true`, which is the one step that removes a class's storage.
 3. **Delete the code**, in one change: `apps/imap-trial`; the `@substrat-run/imap-trial` devDependency in

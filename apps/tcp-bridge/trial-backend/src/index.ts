@@ -11,10 +11,10 @@
  *            Session by RPC, a `connect()` invocation over a WebSocket it opened to `/watch`
  */
 import { DurableObject } from 'cloudflare:workers';
-import { WebSocketHost } from '../../src/host-websocket.js';
+import { WebSocketHost } from '@substrat-run/inbound-connection/host-websocket';
 import { requestDrain, serveSocket } from '../../src/host-socket.js';
-import type { InboundInfo } from '../../src/inbound.js';
-import { importVerifyKey, verifyClaim } from '../../src/wire.js';
+import type { InboundInfo } from '@substrat-run/inbound-connection/inbound';
+import { importVerifyKey, verifyClaim } from '@substrat-run/inbound-connection/wire';
 import { ImapHandler, type ImapDeps, type ImapState, type MailStore, type MessageMeta } from './imap.js';
 
 interface Env {

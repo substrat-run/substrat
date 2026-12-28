@@ -198,7 +198,7 @@ export const ALLOWED = [
   },
   {
     area: 'tcp bridge',
-    path: 'apps/tcp-bridge/src/host-websocket.ts',
+    path: 'packages/inbound-connection/src/host-websocket.ts',
     sites: 1,
     kind: 'protocol',
     reason: 'a replayed bridge upgrade (409): the bridge reads the status alone and logs it, the mail client never sees it',

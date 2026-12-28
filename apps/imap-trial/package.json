@@ -11,6 +11,7 @@
   "dependencies": {
     "@substrat-run/contracts": "workspace:^",
     "@substrat-run/imap-server": "workspace:*",
+    "@substrat-run/inbound-connection": "workspace:*",
     "@substrat-run/vertical-host": "workspace:^",
     "hono": "catalog:"
   },

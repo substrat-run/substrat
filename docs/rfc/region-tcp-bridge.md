@@ -655,7 +655,7 @@ Cloudflare Spectrum can now hand a TCP connection straight to a Worker's `connec
 (`traffic_type: "worker"`, public beta since 19 November 2026). If the app's protocol code is
 written against the bridge's WebSocket, moving to Spectrum would mean rewriting it. So it is
 written against neither: there is one small **inbound-connection contract**,
-[`src/inbound.ts`](../../apps/tcp-bridge/src/inbound.ts), and a host for each way in. Moving a
+[`inbound.ts`](../../packages/inbound-connection/src/inbound.ts), and a host for each way in. Moving a
 name from the bridge to Spectrum is then a change of DNS and configuration, not of protocol code
 or of the mail client's settings, within the limits §14.3 lists. Spectrum is not bought or
 enabled by this RFC; everything below about it is read from Cloudflare's documentation on
@@ -696,7 +696,7 @@ if a host ever can), and a server half-close.
 
 ### 14.2 The two hosts, and how they are held
 
-- **The bridge's host**, [`host-websocket.ts`](../../apps/tcp-bridge/src/host-websocket.ts): in
+- **The bridge's host**, [`host-websocket.ts`](../../packages/inbound-connection/src/host-websocket.ts): in
   the session Durable Object, over the signed WebSocket of §4–§6. `save()` writes the WebSocket's
   attachment, which hibernation keeps; `hold()` is a pending interval timer, which keeps the
   object from hibernating (and, from compatibility date 2026-10-01, in memory for at most

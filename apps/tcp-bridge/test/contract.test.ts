@@ -1,5 +1,5 @@
 /**
- * The inbound contract (src/inbound.ts), held the same way over both hosts: the region bridge into
+ * The inbound contract (@substrat-run/inbound-connection, src/inbound.ts), held the same way over both hosts: the region bridge into
  * a Durable Object that behaves as if it slept at every `release()`, and workerd's own TLS socket
  * into a Worker's `connect()`, the shape Spectrum calls. The far end is the trial IMAP handler, and
  * the client is a raw TLS socket, so every byte boundary is the test's choice.

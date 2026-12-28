@@ -4,9 +4,8 @@
     "noEmit": true,
     "declaration": false,
     "declarationMap": false,
-    "rootDir": "..",
     "lib": ["ES2023"],
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src", "../tcp-bridge/src/wire.ts", "../tcp-bridge/src/host-websocket.ts", "../tcp-bridge/src/inbound.ts"]
+  "include": ["src"]
 }

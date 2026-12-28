@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { Inbound, InboundHandler, InboundInfo } from '../../../apps/tcp-bridge/src/inbound.js';
+import type { Inbound, InboundHandler, InboundInfo } from '@substrat-run/inbound-connection/inbound';
 import { ImapHandler, MemoryStore, type Connection, type ConnectionInfo, type Handler, type ImapState } from '../src/index.js';
 
 // Compile-time only: the contract's real types and this package's structural ones must stay assignable

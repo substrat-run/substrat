@@ -4,12 +4,12 @@
  * IDLE, NOOP, LOGOUT. One mailbox, no EXPUNGE, no search, no flag changes. It is not the app's
  * IMAP server and must not grow into one. docs/rfc/region-tcp-bridge.md §5 and §14.
  *
- * Written against `src/inbound.ts` only, so the same code runs behind the bridge (in a Durable
+ * Written against `@substrat-run/inbound-connection/inbound` only, so the same code runs behind the bridge (in a Durable
  * Object that may sleep) and behind a `connect()` handler (Spectrum, or workerd's own TLS socket).
  * What must survive a sleep is in `ImapState`; the partial line and a literal in flight live in
  * fields, under `hold()`.
  */
-import type { Inbound, InboundHandler, InboundInfo } from '../../src/inbound.js';
+import type { Inbound, InboundHandler, InboundInfo } from '@substrat-run/inbound-connection/inbound';
 
 export interface MessageMeta {
   uid: number;
