@@ -3,11 +3,11 @@
  * Depends on contracts alone, so the scope class (which is also the facet's) reads it back without the
  * wire verifier in its bundle.
  */
-import { scopeDumpObject, z } from '@substrat-run/contracts';
+import { scopeDumpObject, scopeDumpRows, z } from '@substrat-run/contracts';
 
-/** A dump's tables as the door hands them on: its schema keeps these fields of each, and no others. */
+/** A dump's tables as the door hands them on: its schema keeps these fields of each, and no others, and reads tagged cells back. */
 const doorTables = z.array(
-  z.object({ name: z.string(), ddl: z.string(), columns: z.array(z.string()), rows: z.array(z.array(z.unknown())), objects: z.array(scopeDumpObject).optional() }),
+  z.object({ name: z.string(), ddl: z.string(), columns: z.array(z.string()), rows: scopeDumpRows, objects: z.array(scopeDumpObject).optional() }),
 );
 
 /**
