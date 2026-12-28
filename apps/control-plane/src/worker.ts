@@ -115,6 +115,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
+import { oldBuildPaths } from './old-build-paths.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -3861,7 +3862,7 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
     fetcher.fetch.bind(fetcher),
     on,
   );
-  return new VerticalClient({ fetch, platformSecret: secret });
+  return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
 }
 
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
@@ -8086,7 +8087,7 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
-  directoryObjectBookmarks(target: string): Promise<unknown>;
+  directoryObjectBookmarks(target: string, at?: string): Promise<unknown>;
   rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string; refill: { asked: boolean } }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
   restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
@@ -10643,6 +10644,40 @@ export default {
       return c.json({ versions: rows });
     });
 
+    // Which apps, at which version, still hold back which old path (`old-build-paths.ts`): the pass as
+    // the drain, the pass for scopes that do not wake themselves, the sweeper for schedules, a write in
+    // another app, the shared credential, envelope version 1, the old spellings. Staff only, never the
+    // service token: the answer names apps. Read-only: the directory's scope list, each running version's
+    // record and manifest once, the census verdict, each running script's capability record once. The
+    // tail line carries counts only.
+    app.get('/api/old-build-paths', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const admin = host.admin;
+      const scopes = await admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as /api/build-packages does.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const listWireAuth = admin.listWireAuth?.bind(admin);
+      const result = await oldBuildPaths(scopes, serving, {
+        versionOf: (app, id) => admin.getVersion(actor, id, app),
+        manifestOf: (app, id) => admin.versionManifest(actor, app, id),
+        verdictOf: (scope) => host.brokerRetirementVerdict(scope),
+        ...(listWireAuth
+          ? { recordOf: async (script: string) => (await listWireAuth(actor, { reach: { fleet: true }, deploymentRef: script, limit: 1 }))[0] ?? null }
+          : {}),
+      });
+      const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
+      console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
+      return c.json(result);
+    });
+
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
     // (`delivery-live-rule-check.ts`): the production scopes live under it and not under the rule
     // replacing it, and the other way round. Staff only, never the service token: the answer names
@@ -10776,6 +10811,10 @@ export default {
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const after = c.req.query('after') ?? undefined;
       const owner = c.req.query('owner') ?? undefined;
+      // An owner is named as the comparison stores it. Anything else matches no row and reads as "not compared".
+      if (owner !== undefined && owner !== 'registry' && !(owner.startsWith('tenant:') && tenantId.safeParse(owner.slice('tenant:'.length)).success)) {
+        return refuse('validation_failed', `owner is "registry" or "tenant:<tenant id>"${tenantId.safeParse(owner).success ? `: for this tenant, owner=tenant:${owner}` : ''}`);
+      }
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(
         await directorySplit(c.env).directoryVerifyStatus({ ...(after ? { after } : {}), ...(owner ? { owner } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
@@ -10834,15 +10873,16 @@ export default {
 
     // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
     // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
-    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // changed and its storage's bookmark now, and with `?at=` the bookmark Cloudflare gives for that time
+    // and the recorded ones it sorts before (restoring nothing); the rewind restores the object's whole storage, audited
     // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
-    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // 24 hours, and never a tenant cut over; with it, any bookmark Cloudflare holds (a time is held). The
     // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
     app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
-      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'), c.req.query('at') ?? undefined);
       if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
       return c.json(result);
     });

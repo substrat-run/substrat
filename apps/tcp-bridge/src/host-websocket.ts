@@ -115,6 +115,12 @@ export class WebSocketHost<S> {
   }
 
   async closed(ws: WebSocket, reason = 'peer'): Promise<void> {
+    // Answers the close before anything is awaited, so a handler that hangs cannot delay it. Always 1000: 1005 and 1006 are never sent.
+    try {
+      ws.close(1000, 'closed');
+    } catch {
+      // already closed
+    }
     const att = ws.deserializeAttachment() as Attachment<S>;
     const m = this.awake.get(ws);
     if (m) this.shut(m);

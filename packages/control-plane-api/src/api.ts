@@ -1,5 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
+import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -287,7 +288,7 @@ import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, 
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
-import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
+import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -419,7 +420,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -430,7 +431,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -723,7 +724,7 @@ import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -731,13 +732,14 @@ import {
   liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
+  wireFleetScriptNames,
   WIRE_WALK_LIMIT_DEFAULT,
   WIRE_WALK_LIMIT_MAX,
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
+import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
@@ -1087,6 +1089,11 @@ export interface ControlPlaneApiOptions {
    * one: the hosted worker passes none, so the reviewed registry is the one it runs.
    */
   storeDrivers?: readonly StoreDriverRegistration[];
+  /**
+   * #5537: how many directory reads one erasure or status read spends following removed copies back before it says
+   * the rest is not known (`strandedUnread`). `STRANDED_READS_MAX` unless a test sets a smaller one.
+   */
+  strandedReadsMax?: number;
   /**
    * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
    * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
@@ -1942,6 +1949,17 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 const SHRED_STATUS_ROWS = 200;
 /** How many pages an erasure's status reads back before it says the record was not read far enough (`erasureStatusLog.pages`). */
 const SHRED_STATUS_PAGES = 25;
+/**
+ * #5537: what an erasure says of each removed copy that may still hold the person, in words a person reads; the copy's
+ * scope is in its own field, never in the words.
+ */
+const STRANDED_COPY_REASON = 'a copy of this scope was removed and part of what it held could not be deleted; the person may still be in it';
+/** #5537: the same, for the erased scope itself, removed after the erasure with part of what it held left. */
+const STRANDED_SELF_REASON = 'this scope was removed and part of what it held could not be deleted; the person may still be in it';
+/** #5537: how many links up from a removed copy the erasure follows before it says the copy's origin is not known. */
+const STRANDED_CHAIN_MAX = 64;
+/** #5537: how many directory reads one erasure or status read spends following removed copies back, before it says the rest is not known. */
+const STRANDED_READS_MAX = 400;
 /** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
 const FORK_SCAN_PAGE = 500;
 /** How many of the newest directory restores the status names as gaps in the record it reads. */
@@ -12664,10 +12682,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await fenceStores();
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
     // as stranded storage, as `reapScopeScriptCopies` records its own.
+    // #5537: and, where the client names its script, a stranded entry for it in the copy ledger. A script already
+    // recorded stranded for the scope (the drain above, or a reap tried again) is not asked or recorded again.
     const viaDeployment = async (): Promise<boolean> => {
-      const stranded = await deleteScopeStorageOrStrand(c, await verticalForScope(c, scope), scope);
+      const client = await verticalForScope(c, scope);
+      const ref = client?.scriptRef;
+      const copies = ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
+      if (ref && strandedOnly(copies, ref)) return true;
+      const stranded = await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
-        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, `the deployment its app '${scope.vertical}' resolves to`);
+        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
+        if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
       }
       return stranded;
     };
@@ -13219,6 +13244,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
       ...receipt,
       ...(notReached.length > 0 ? { notReached } : {}),
+      // #5537: the removed copies whose storage was left, which the erasure did not reach, and what could not be read.
+      ...(await strandedCopiesOf(c, tenantId, scopeId)),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
         actor: c.get('actor'),
@@ -14067,6 +14094,88 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * #5537: the copies of this scope that were removed with some of their storage left (`stranded` ledger entries of
+   * the tenant), and so may still hold the person where no erasure reaches. A copy is named when its origin can reach
+   * this scope: any `forkedFrom` its admin rows or its directory row name (`forkedFromsOfRows`, the step `forksOfScope`
+   * takes), followed up the same way. Named whenever it was made and whatever was erased in it: a copy's id or rows do
+   * not say when its data was taken (a load from an older copy, a restore), so no rule leaves one out. The price is
+   * a false alarm for a person who was never in it, chosen over a hidden one. The scope's own stranded entries (it was
+   * removed after the erasure) are named too.
+   *
+   * Never silence for what is not known (`strandedUnread`): a read that fails, more entries than one page, a link whose
+   * origin nothing records (no directory row and no provision row: a gap left by a directory restore), a chain longer
+   * than `STRANDED_CHAIN_MAX`, or more than `STRANDED_READS_MAX` reads. Each scope's links are read once per call.
+   * Reads nothing past the ledger when the tenant has no stranded entry.
+   */
+  const strandedCopiesOf = async (
+    c: ReqCtx, tenantId: TenantId, scopeId: ScopeId,
+  ): Promise<Pick<SubjectShredStillOwed, 'stranded' | 'strandedUnread'>> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const unknown = 'where some removed copies of this tenant came from could not be read, so whether one of them still holds the person is not known';
+    try {
+      const entries = await admin.listScopeScriptCopies(actor, { tenantId, state: STRANDED_COPY_STATE, limit: STRANDED_COPIES_PAGE + 1 });
+      if (entries.length === 0) return {};
+      if (entries.length > STRANDED_COPIES_PAGE) {
+        return { strandedUnread: `the tenant has more removed copies with storage left than one read takes (${STRANDED_COPIES_PAGE}), so whether one still holds the person is not known` };
+      }
+      let reads = 0;
+      /** A scope's parents, every one its rows or directory row name; `known` false when nothing records its origin. */
+      const links = new Map<string, Promise<{ parents: string[]; known: boolean } | null>>();
+      const linkOf = (id: string) => {
+        let link = links.get(id);
+        if (!link) {
+          links.set(id, (link = (async () => {
+            if (reads + 2 > (options.strandedReadsMax ?? STRANDED_READS_MAX)) return null;
+            reads += 2;
+            const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
+            const record = await admin.getScopeRecord(actor, tenantId, id as ScopeId);
+            const parents = new Set(forkedFromsOfRows(rows));
+            if (record?.forkedFrom) parents.add(record.forkedFrom);
+            return { parents: [...parents], known: Boolean(record) || rows.some((r) => r.action === 'provisionScope') };
+          })()));
+        }
+        return link;
+      };
+      const stranded: StrandedCopy[] = [];
+      let unread = false;
+      for (const copy of new Set(entries.map((e) => e.scopeId as string))) {
+        // The scope itself, removed after the erasure with a script that could not delete it (one a move left holds it
+        // as at the move, which the erasure did not touch): named, with no chain to read.
+        if (copy === scopeId) {
+          stranded.push({ scopeId: copy as ScopeId, reason: STRANDED_SELF_REASON });
+          continue;
+        }
+        // Every way up from the copy, breadth first, each scope once: named on the first that reaches this scope.
+        let reaches = false;
+        let open = false;
+        const seen = new Set<string>([copy]);
+        let level = [copy];
+        for (let depth = 0; level.length > 0 && !reaches; depth += 1) {
+          if (depth >= STRANDED_CHAIN_MAX) { open = true; break; }
+          const next: string[] = [];
+          for (const id of level) {
+            const link = await linkOf(id);
+            if (!link) { open = true; continue; }
+            if (!link.known) open = true;
+            for (const parent of link.parents) {
+              if (parent === scopeId) reaches = true;
+              else if (!seen.has(parent)) { seen.add(parent); next.push(parent); }
+            }
+          }
+          level = next;
+        }
+        if (reaches) stranded.push({ scopeId: copy as ScopeId, reason: STRANDED_COPY_REASON });
+        else if (open) unread = true;
+      }
+      stranded.sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
+      return { ...(stranded.length > 0 ? { stranded } : {}), ...(unread ? { strandedUnread: unknown } : {}) };
+    } catch (err) {
+      return { strandedUnread: `the removed copies of this tenant could not be read (${mapError(err).status}), so whether one of them still holds the person is not known` };
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -14135,11 +14244,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
         ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        // #5537: nor while a removed copy may still hold the person, or the copies could not be read to tell.
+        ...(await strandedCopiesOf(c, tenantId, scopeId)),
       };
       // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
       const note = shredStatusNoteOf(receipt);
-      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
-        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined || stillOwed.recordUnread !== undefined) {
+      // Decided by the one function that judges every field of `stillOwed`, so a field added there is never left out here.
+      if (!stillOwedIsClear(stillOwed)) {
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
       return c.json({ state: 'done', at: done.at, receipt, note } as SubjectShredStatus);
@@ -14165,6 +14276,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
         ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        ...(await strandedCopiesOf(c, tenantId, scopeId)),
       };
       return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
     }
@@ -26681,7 +26793,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
     const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
     const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
@@ -26821,12 +26933,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
     const faultReader = options.observability?.wireFaults?.bind(options.observability);
+    // This environment's own scripts, to tell its fault lines from other scripts' in the account's log (kept with the counts).
+    const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
       if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
-      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours) });
+      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
@@ -26838,7 +26952,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours);
+    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -26861,7 +26975,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
-    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
     // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
     const relayCaller =
       cursor !== null
@@ -26906,10 +27020,45 @@ function cachedWireCounts<T extends object>(
   return options.wireCountsCache ? options.wireCountsCache.read(key, load) : load();
 }
 
-/** The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike. */
-function fleetWireCounts(options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache }, hours: number) {
-  return cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+/** The names of this environment's own scripts, kept with the counts; rejects when the fleet cannot be listed. */
+async function fleetScriptNames(
+  options: { readonly wireCountsCache?: WireCountsCache },
+  admin: HostAdmin,
+  actor: PlatformActorId,
+): Promise<ReadonlySet<string>> {
+  // A fleet too large to list is kept as an answer too, so a request does not spend the whole bound again.
+  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => {
+    try {
+      return { names: await wireFleetScriptNames(admin, actor) };
+    } catch (error) {
+      if (error instanceof WireFleetTooLarge) return { tooLarge: error.bound };
+      throw error;
+    }
+  })) as { names?: ReadonlySet<string>; tooLarge?: string };
+  if (read.tooLarge !== undefined) throw new WireFleetTooLarge(read.tooLarge);
+  return read.names ?? Promise.reject(new Error('the fleet could not be listed'));
 }
+
+/**
+ * The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike: the lines of this
+ * environment's own scripts only. Another service's lines in the account's log, and lines naming no script, are left out;
+ * a fleet that cannot be listed leaves the counts unread, which hold the flip.
+ */
+async function fleetWireCounts(
+  options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache },
+  hours: number,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) {
+  const read = await cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+  if ('unread' in read) return read;
+  try {
+    return wireCountsOfScripts(read, await fleetScriptNames(options, admin, actor));
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_DOWN_CHANNEL_HOLDS.fleetTooLarge : WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
+  }
+}
+
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room
