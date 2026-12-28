@@ -109,3 +109,148 @@ export function peerCallReport(counts: PeerCallCounts): PeerCallReport {
 
 /** The most a read may span: what the log store keeps. */
 export const PEER_CALL_READ_HOURS_MAX = OBSERVABILITY_RETENTION_DAYS * 24;
+
+/**
+ * A window wider than this is read in parts of this width, one after another, and the parts' counts
+ * added into one answer. One part is one reader call, whose queries all span that part alone, so a
+ * long window never asks the log store for its whole width at once.
+ */
+export const PEER_CALL_PART_HOURS = 24;
+/** The most parts one request reads: enough for the longest window the read admits. */
+export const PEER_CALL_PARTS_PER_REQUEST = Math.ceil(PEER_CALL_READ_HOURS_MAX / PEER_CALL_PART_HOURS);
+/** No new part is started past this much time spent in one request; the answer then names where to continue. */
+export const PEER_CALL_READ_BUDGET_MS = 45_000;
+
+/**
+ * Why the log store did not answer a part, as far as its answer says: `timeout` (it took too long),
+ * `busy` (it answered 429), `refused` (any other refusal, its own words kept), `error` (anything else,
+ * such as an unreachable store). Only what the store's status and text say; nothing here is inferred.
+ */
+export type PeerCallFailureCause = 'timeout' | 'busy' | 'refused' | 'error';
+
+export interface PeerCallPartFailure {
+  readonly cause: PeerCallFailureCause;
+  /** The log store's own HTTP status, when it answered one. */
+  readonly status: number | null;
+  /** The log store's own words, or the error's, cut short. */
+  readonly detail: string;
+}
+
+/** One part of a window: its edges, and whether it was read. */
+export interface PeerCallPart {
+  readonly since: string;
+  readonly until: string;
+  readonly status: 'read' | 'failed';
+  /** For a read part: whether its counts are estimates, and whether every group fitted. */
+  readonly sampled?: boolean;
+  readonly complete?: boolean;
+  readonly failure?: PeerCallPartFailure;
+}
+
+/** A window read in parts: the counts of every part read, added, and each part's state. */
+export interface PeerCallPartsRead {
+  /** The parts' counts added, over the parts read. `complete` is false unless every part was read whole. */
+  readonly counts: PeerCallCounts;
+  readonly parts: readonly PeerCallPart[];
+  /**
+   * Where the window was left unread, when it was: from the first part not read (a failed one
+   * included) to the window's end. The caller continues by asking for exactly that window, and the
+   * whole window is clear only when every answer of that chain is.
+   */
+  readonly next: { readonly since: string; readonly until: string } | null;
+}
+
+/**
+ * The window cut into consecutive parts of `partMs`, the last one shorter. Each part's end is the next
+ * one's start, the same edge the reader's own span split shares, so no instant falls in two parts and
+ * none in neither, as long as the log store reads a timeframe as half-open.
+ */
+export function peerCallParts(since: number, until: number, partMs: number): { since: number; until: number }[] {
+  const parts: { since: number; until: number }[] = [];
+  for (let from = since; from < until; from += partMs) parts.push({ since: from, until: Math.min(from + partMs, until) });
+  return parts;
+}
+
+/** Several parts' counts as one: every count added per its key, `sampled` if any part was, `complete` only if all were. */
+export function addPeerCallCounts(window: { readonly since: string; readonly until: string }, parts: readonly PeerCallCounts[]): PeerCallCounts {
+  const rows = new Map<string, { target: string; operation: string; caller: string; calls: number; query: number; notQuery: number; emitted: number }>();
+  const queued = new Map<string, { operation: string; caller: string; calls: number }>();
+  const unnamed = new Map<string, { target: string; operation: string; calls: number }>();
+  let untargeted = 0;
+  for (const part of parts) {
+    for (const r of part.rows) {
+      const key = `${r.target}\u0000${r.operation}\u0000${r.caller}`;
+      const at = rows.get(key) ?? { target: r.target, operation: r.operation, caller: r.caller, calls: 0, query: 0, notQuery: 0, emitted: 0 };
+      rows.set(key, { ...at, calls: at.calls + r.calls, query: at.query + r.query, notQuery: at.notQuery + r.notQuery, emitted: at.emitted + r.emitted });
+    }
+    for (const r of part.queued) {
+      const key = `${r.operation}\u0000${r.caller}`;
+      queued.set(key, { operation: r.operation, caller: r.caller, calls: (queued.get(key)?.calls ?? 0) + r.calls });
+    }
+    for (const r of part.unnamed) {
+      const key = `${r.target}\u0000${r.operation}`;
+      unnamed.set(key, { target: r.target, operation: r.operation, calls: (unnamed.get(key)?.calls ?? 0) + r.calls });
+    }
+    untargeted += part.untargeted;
+  }
+  return {
+    since: window.since,
+    until: window.until,
+    rows: [...rows.values()],
+    queued: [...queued.values()],
+    unnamed: [...unnamed.values()],
+    untargeted,
+    sampled: parts.some((p) => p.sampled),
+    complete: parts.every((p) => p.complete),
+  };
+}
+
+/**
+ * What a failed part's error says of the cause. A log store failure carries the store's own status
+ * and words (`logStore`, set by the reader); any other error is `error` with its message.
+ */
+export function peerCallFailureOf(err: unknown): PeerCallPartFailure {
+  const store = (err as { logStore?: { cause?: unknown; status?: unknown; detail?: unknown } } | null)?.logStore;
+  if (store && (store.cause === 'timeout' || store.cause === 'busy' || store.cause === 'refused')) {
+    return { cause: store.cause, status: typeof store.status === 'number' ? store.status : null, detail: String(store.detail ?? '').slice(0, 200) };
+  }
+  return { cause: 'error', status: null, detail: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
+}
+
+/**
+ * The window read in parts (`peerCallParts`), one part after another, never two at once. Stops at the
+ * first part that fails, which is named with its cause, and before starting a part past
+ * `maxParts` or `budgetMs`: what is left is `next`. A failed or unread part is never counted as an
+ * empty one, so the answer is not whole (`complete: false`) whenever `next` is set.
+ */
+export async function readPeerCallsInParts(
+  read: (window: { readonly since: string; readonly until: string }) => Promise<PeerCallCounts>,
+  window: { readonly since: string; readonly until: string },
+  opts: { partMs: number; maxParts: number; budgetMs: number; now?: () => number },
+): Promise<PeerCallPartsRead> {
+  const now = opts.now ?? Date.now;
+  const started = now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const cut = peerCallParts(Date.parse(window.since), Date.parse(window.until), opts.partMs);
+  const read_: PeerCallCounts[] = [];
+  const parts: PeerCallPart[] = [];
+  let next: { since: string; until: string } | null = null;
+  for (const [i, part] of cut.entries()) {
+    const edges = { since: iso(part.since), until: iso(part.until) };
+    if (i > 0 && (i >= opts.maxParts || now() - started >= opts.budgetMs)) {
+      next = { since: edges.since, until: window.until };
+      break;
+    }
+    try {
+      const counts = await read(edges);
+      read_.push(counts);
+      parts.push({ ...edges, status: 'read', sampled: counts.sampled, complete: counts.complete });
+    } catch (err) {
+      parts.push({ ...edges, status: 'failed', failure: peerCallFailureOf(err) });
+      next = { since: edges.since, until: window.until };
+      break;
+    }
+  }
+  const counts = addPeerCallCounts(window, read_);
+  return { counts: next === null ? counts : { ...counts, complete: false }, parts, next };
+}

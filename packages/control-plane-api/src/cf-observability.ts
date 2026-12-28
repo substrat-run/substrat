@@ -221,11 +221,19 @@ function telemetryFailure(status: number, body: string): ControlPlaneError {
   } catch {
     // Not JSON — the gateway's own page. The status says enough.
   }
+  // The store's own status and words travel on the error (`logStore`), so a read that keeps going past
+  // a failure can say which of the three it was rather than one sentence for all.
+  const said = detail ? `: ${detail}` : '';
   if (status === 504 || status === 524 || status === 408) {
-    return new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window');
+    return withLogStore(new ControlPlaneError(504, `the log store timed out answering this query (HTTP ${status}) — try a shorter window`), 'timeout', status, detail);
   }
-  if (status === 429) return new ControlPlaneError(503, 'the log store is busy — try again shortly');
-  return new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${detail ? `: ${detail}` : ''}`);
+  if (status === 429) return withLogStore(new ControlPlaneError(503, `the log store is busy (HTTP 429${said}) — try again shortly`), 'busy', status, detail);
+  return withLogStore(new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${said}`), 'refused', status, detail);
+}
+
+/** The log store's answer, kept on the error it became (`peerCallFailureOf` reads it). */
+function withLogStore(err: ControlPlaneError, cause: 'timeout' | 'busy' | 'refused', status: number, detail: string): ControlPlaneError {
+  return Object.assign(err, { logStore: { cause, status, detail } });
 }
 
 /** One data point of a `calculations` answer — an aggregate row or a series point. */
@@ -374,6 +382,16 @@ const MAX_FILL_QUERIES = 8;
  * take. Past the cap a span is refused rather than cached in part.
  */
 const GROUP_PAGE = 2000;
+
+/** D-90's peer-call read: how many of its queries one reader call has in flight at once. */
+const PEER_CALL_QUERIES_AT_ONCE = 3;
+
+/** The tasks run `size` at a time, in order, their answers in the same order; the first failure is thrown. */
+async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < tasks.length; i += size) out.push(...(await Promise.all(tasks.slice(i, i + size).map((t) => t()))));
+  return out;
+}
 
 /**
  * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
@@ -1561,17 +1579,18 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
-        grouped([], named),
-        grouped([isQueued], named),
-        grouped([isQueued], ['operation', 'peerCaller']),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        grouped([wrote], named),
-        grouped([wrote, isQueued], named),
-        grouped([], ['vertical', 'operation']),
-        grouped([], ['principalKind']),
-      ]);
+      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all nine at once.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
+        () => grouped([], named),
+        () => grouped([isQueued], named),
+        () => grouped([isQueued], ['operation', 'peerCaller']),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        () => grouped([wrote], named),
+        () => grouped([wrote, isQueued], named),
+        () => grouped([], ['vertical', 'operation']),
+        () => grouped([], ['principalKind']),
+      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>];
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {

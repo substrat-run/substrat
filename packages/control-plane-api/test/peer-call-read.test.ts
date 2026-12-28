@@ -7,7 +7,15 @@ import { ulid } from '@substrat-run/kernel';
 import { platformActorId, tenantId } from '@substrat-run/contracts';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { createCfObservabilityReader } from '../src/cf-observability.js';
-import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, peerCallReport, type ObservabilityReader, type PeerCallCounts } from '../src/index.js';
+import {
+  DEV_ACTOR_HEADER,
+  UNSAFE_devPlatformActorAuth,
+  peerCallParts,
+  peerCallReport,
+  readPeerCallsInParts,
+  type ObservabilityReader,
+  type PeerCallCounts,
+} from '../src/index.js';
 
 /** D-90: the read of which deployed apps make a synchronous call into another app that is no query. */
 
@@ -167,14 +175,163 @@ describe('GET /observability/peer-calls', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ rows: [{ caller: 'c', verdict: 'command' }], summary: { command: 1 }, clear: false });
     const span = (w: { since: string; until: string }) => (Date.parse(w.until) - Date.parse(w.since)) / 3_600_000;
-    expect(span(windows.at(-1)!)).toBe(168);
-    await app.request('/observability/peer-calls?hours=24', { headers: asStaff });
-    expect(span(windows.at(-1)!)).toBe(24);
+    // The whole retention is read as seven days, one after another, each its own reader call.
+    const parts = windows.splice(0);
+    expect(parts.map(span)).toEqual([24, 24, 24, 24, 24, 24, 24]);
+    for (let i = 1; i < parts.length; i++) expect(parts[i]!.since).toBe(parts[i - 1]!.until);
+    // A window of one part is one call, answered as it always was, with no parts.
+    const short = await app.request('/observability/peer-calls?hours=24', { headers: asStaff });
+    expect(windows.map(span)).toEqual([24]);
+    expect(await short.json()).not.toHaveProperty('parts');
     expect((await app.request('/observability/peer-calls?hours=169', { headers: asStaff })).status).toBe(400);
+  });
+
+  it('adds the parts into one answer and continues from a window an earlier answer named', async () => {
+    windows.length = 0;
+    const app = appWith(reader);
+    const all = (await (await app.request('/observability/peer-calls?hours=48', { headers: asStaff })).json()) as Record<string, unknown>;
+    // Each part answered one call: two parts add to two, read whole.
+    expect(all).toMatchObject({ rows: [{ calls: 2, notQuery: 2 }], complete: true, next: null });
+    expect((all.parts as unknown[]).length).toBe(2);
+    const until = new Date(Date.now() - 60_000).toISOString();
+    const since = new Date(Date.parse(until) - 30 * 3_600_000).toISOString();
+    windows.length = 0;
+    const res = await app.request(`/observability/peer-calls?since=${since}&until=${until}`, { headers: asStaff });
+    expect(res.status).toBe(200);
+    expect(windows[0]!.since).toBe(since);
+    expect(windows.at(-1)!.until).toBe(until);
+    // Both or neither; a window outside what the log store keeps, or ending after now, is refused.
+    expect((await app.request(`/observability/peer-calls?since=${since}`, { headers: asStaff })).status).toBe(400);
+    const old = new Date(Date.now() - 170 * 3_600_000).toISOString();
+    expect((await app.request(`/observability/peer-calls?since=${old}&until=${until}`, { headers: asStaff })).status).toBe(400);
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await app.request(`/observability/peer-calls?since=${since}&until=${later}`, { headers: asStaff })).status).toBe(400);
   });
 
   it('refuses a builder, and answers 501 where no reader counts the calls', async () => {
     expect((await appWith(reader).request('/observability/peer-calls', { headers: { [BUILDER_HEADER]: '1' } })).status).toBe(403);
     expect((await appWith(undefined).request('/observability/peer-calls', { headers: asStaff })).status).toBe(501);
+  });
+});
+
+describe('a long window read in parts (D-90)', () => {
+  const HOUR = 3_600_000;
+  const T0 = Date.parse('2026-12-21T00:00:00.000Z');
+  const window = { since: new Date(T0).toISOString(), until: new Date(T0 + 50 * HOUR).toISOString() };
+  const opts = { partMs: 24 * HOUR, maxParts: 7, budgetMs: 60_000 };
+  /** A command call at each of these instants, read half-open as the reader's own span split assumes. */
+  const at = [T0, T0 + 24 * HOUR - 1, T0 + 24 * HOUR, T0 + 48 * HOUR, T0 + 50 * HOUR - 1];
+  const countsOf = (w: { since: string; until: string }, over: Partial<PeerCallCounts> = {}): PeerCallCounts => {
+    const n = at.filter((t) => t >= Date.parse(w.since) && t < Date.parse(w.until)).length;
+    return {
+      ...w,
+      rows: n > 0 ? [{ target: 't', operation: 'o', caller: 'c', calls: n, query: 0, notQuery: n, emitted: 0 }] : [],
+      queued: n > 0 ? [{ operation: 'q', caller: 'c', calls: n }] : [],
+      unnamed: [],
+      untargeted: n,
+      sampled: false,
+      complete: true,
+      ...over,
+    };
+  };
+
+  it('cuts the window into consecutive parts whose edges meet: every instant in exactly one, an edge in the later', async () => {
+    const parts = peerCallParts(Date.parse(window.since), Date.parse(window.until), opts.partMs);
+    expect(parts.map((p) => (p.until - p.since) / HOUR)).toEqual([24, 24, 2]);
+    expect(parts[0]!.since).toBe(T0);
+    expect(parts.at(-1)!.until).toBe(T0 + 50 * HOUR);
+    const read = await readPeerCallsInParts(async (w) => countsOf(w), window, opts);
+    // The sums equal one read of the whole window: no instant lost at an edge, none counted twice.
+    const whole = countsOf(window);
+    expect(read.counts.rows).toEqual(whole.rows);
+    expect(read.counts.queued).toEqual(whole.queued);
+    expect(read.counts.untargeted).toBe(whole.untargeted);
+    expect(read).toMatchObject({ next: null, counts: { since: window.since, until: window.until, complete: true, sampled: false } });
+    expect(read.parts.map((p) => p.status)).toEqual(['read', 'read', 'read']);
+  });
+
+  it('a part that fails is named with its window and cause, nothing after it is read, and the answer is not clear', async () => {
+    const asked: string[] = [];
+    const busy = Object.assign(new Error('the log store is busy (HTTP 429: too many queries)'), { logStore: { cause: 'busy', status: 429, detail: 'too many queries' } });
+    const read = await readPeerCallsInParts(
+      async (w) => {
+        asked.push(w.since);
+        if (asked.length === 2) throw busy;
+        return countsOf(w, { rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 1, notQuery: 0, emitted: 0 }], queued: [], untargeted: 0 });
+      },
+      window,
+      opts,
+    );
+    expect(asked).toHaveLength(2);
+    expect(read.parts).toEqual([
+      { since: window.since, until: new Date(T0 + 24 * HOUR).toISOString(), status: 'read', sampled: false, complete: true },
+      { since: new Date(T0 + 24 * HOUR).toISOString(), until: new Date(T0 + 48 * HOUR).toISOString(), status: 'failed', failure: { cause: 'busy', status: 429, detail: 'too many queries' } },
+    ]);
+    expect(read.next).toEqual({ since: new Date(T0 + 24 * HOUR).toISOString(), until: window.until });
+    // The first part alone was a clean query, yet the window is not clear: the failed part is no empty part.
+    expect(read.counts.complete).toBe(false);
+    expect(peerCallReport(read.counts).clear).toBe(false);
+    // An error that is not the log store's says so.
+    const other = await readPeerCallsInParts(async () => { throw new Error('socket hang up'); }, window, opts);
+    expect(other.parts[0]!.failure).toEqual({ cause: 'error', status: null, detail: 'socket hang up' });
+  });
+
+  it('a sampled part, or one whose group page filled, keeps the whole answer from being clear', async () => {
+    const clean = (w: { since: string; until: string }) => countsOf(w, { rows: [], queued: [], untargeted: 0 });
+    expect(peerCallReport((await readPeerCallsInParts(async (w) => clean(w), window, opts)).counts).clear).toBe(true);
+    for (const over of [{ sampled: true }, { complete: false }]) {
+      let i = 0;
+      const read = await readPeerCallsInParts(async (w) => (i++ === 1 ? { ...clean(w), ...over } : clean(w)), window, opts);
+      expect(read.parts[1]).toMatchObject({ status: 'read', ...over });
+      expect(read.next).toBeNull();
+      expect(peerCallReport(read.counts).clear).toBe(false);
+    }
+  });
+
+  it('stops before a part past the cap or the time budget, and names where to continue', async () => {
+    const capped = await readPeerCallsInParts(async (w) => countsOf(w), window, { ...opts, maxParts: 2 });
+    expect(capped.parts).toHaveLength(2);
+    expect(capped.next).toEqual({ since: new Date(T0 + 48 * HOUR).toISOString(), until: window.until });
+    expect(capped.counts.complete).toBe(false);
+    let clock = 0;
+    const timed = await readPeerCallsInParts(async (w) => ((clock += 40_000), countsOf(w)), window, { ...opts, budgetMs: 60_000, now: () => clock });
+    expect(timed.parts).toHaveLength(2);
+    expect(timed.next?.since).toBe(new Date(T0 + 48 * HOUR).toISOString());
+  });
+});
+
+describe('the Cloudflare reader on a log store that does not answer (D-90)', () => {
+  const read = () => createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).peerCallCounts!({ since: '2026-12-02T00:00:00.000Z', until: '2026-12-03T00:00:00.000Z' });
+
+  it.each([
+    [429, '{"errors":[{"message":"rate limited"}]}', 503, 'busy', /busy \(HTTP 429: rate limited\)/],
+    [504, 'error code: 504', 504, 'timeout', /timed out .*\(HTTP 504\)/],
+    [400, '{"errors":[{"message":"query too large"}]}', 502, 'refused', /refused the query \(HTTP 400\): query too large/],
+  ])('an HTTP %s answers %s, and the error keeps the store’s own status and words', async (status, body, ours, cause, text) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status })));
+    const err = (await read().catch((e: unknown) => e)) as { status: number; message: string; logStore: unknown };
+    expect(err.status).toBe(ours);
+    expect(err.message).toMatch(text);
+    expect(err.logStore).toMatchObject({ cause, status });
+  });
+
+  it('has at most three of its queries in flight at once', async () => {
+    let inFlight = 0;
+    let most = 0;
+    let asked = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        inFlight++;
+        asked++;
+        most = Math.max(most, inFlight);
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series: [] }] } }), { status: 200 });
+      }),
+    );
+    await read();
+    expect(asked).toBe(9);
+    expect(most).toBe(3);
   });
 });
