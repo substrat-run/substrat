@@ -180,6 +180,38 @@ export function listContractSuite(
     });
 
     /**
+     * A sort column that may be empty. The rows with no value come first ascending and last descending,
+     * beside the empty strings and never mixed with them, and the walk hands out all of them: with pages
+     * ending among them, on the last of them, and with a first page of nothing else.
+     */
+    it('walks a sort column that may be empty, every row once in both orders', async () => {
+      const source = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: source, vertical: 'list-vertical' });
+      await host.admin.activateScope(staff, t1, source);
+      const there = await host.getScope(alice, t1, source);
+      const holds: Record<string, string | undefined> = { A: undefined, B: 'x', C: '', D: undefined, E: undefined, F: '', G: 'w', H: undefined };
+      for (const [id, hold] of Object.entries(holds)) {
+        await there.invoke('list/add', { id, number: id, status: id === 'E' ? 'closed' : 'open', kind: 'repair', hold });
+      }
+      const ascending = ['A', 'D', 'E', 'H', 'C', 'F', 'G', 'B'];
+      for (const filters of [{}, { status: 'open' }]) {
+        const kept = ascending.filter((id) => !('status' in filters) || id !== 'E');
+        for (const order of ['asc', 'desc']) {
+          for (const limit of [1, 2, 3, 4]) {
+            const seen: unknown[] = [];
+            let cursor: string | null | undefined;
+            for (let pages = 0; cursor !== null && pages < 10; pages++) {
+              const got: Page<Row> = await there.invoke('list/page', { sort: 'hold', order, filters, limit, cursor });
+              seen.push(...got.entries.map((r) => r['id']));
+              cursor = got.nextCursor;
+            }
+            expect(seen, `${order}, pages of ${limit}`).toEqual(order === 'asc' ? kept : [...kept].reverse());
+          }
+        }
+      }
+    });
+
+    /**
      * #2001. A cursor replayed in a walk that did not mint it is refused, with the reason
      * that tells a client to read the first page again — never answered with a page.
      */

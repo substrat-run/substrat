@@ -2096,9 +2096,10 @@ export const listModManifest = moduleManifest.parse({
     // something to prove against a column with ties in it.
     {
       entityType: 'listorder',
-      sortable: ['number', 'status', 'id'],
+      sortable: ['number', 'status', 'id', 'hold'],
       // `hold` is NULLABLE, and null means something (#1088): it is how the suite holds
-      // a `null` filter to `IS NULL` rather than to an `= NULL` that matches nothing.
+      // a `null` filter to `IS NULL` rather than to an `= NULL` that matches nothing, and a walk
+      // sorted by it to every row, the ones with no value included.
       filterable: ['status', 'kind', 'hold'],
       table: 'list_orders',
       idColumn: 'id',

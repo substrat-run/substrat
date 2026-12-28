@@ -52,6 +52,12 @@ describe('a minted cursor', () => {
     expect(keysetOf({ limit: 5, order: 'desc', cursor })).toEqual([value, ID]);
   });
 
+  it('tells a row with no sort value from one holding an empty string', () => {
+    const at = (name: string | null) => listQuery(plan, { limit: 5, cursor: cursorOf({ name, id: ID }, 'name', 'id', 'asc') });
+    expect(at(null).sql).toContain('name IS NULL AND id > ?');
+    expect(at('').sql).not.toContain('IS NULL');
+  });
+
   it('round-trips a walk by the id itself, as one value', () => {
     const cursor = cursorOf({ name: 'n', id: ID }, 'id', 'id', 'asc');
     expect(keysetOf({ limit: 5, sort: 'id', cursor })).toEqual([ID]);
@@ -71,7 +77,9 @@ describe('a malformed envelope is refused, never read as a position', () => {
     ['an impossible base64 length', 'eyJ2I'],
     ['bytes that are not UTF-8', toBase64url(new Uint8Array([0xff, 0xfe, 0x7b]))],
     ['UTF-8 that is not JSON', toBase64url(new TextEncoder().encode('{not json'))],
-    ['another version', envelope({ ...good, v: 2 })],
+    ['another version', envelope({ ...good, v: 3 })],
+    ['no value under version 1, which wrote it as an empty string', envelope({ ...good, value: null })],
+    ['a value under version 2, which holds only empty ones', envelope({ ...good, v: 2 })],
     ['an order that is neither', envelope({ ...good, order: 'sideways' })],
     ['a sort that is no identifier', envelope({ ...good, sort: 'name; DROP TABLE things' })],
     ['a value that is not a string', envelope({ ...good, value: 7 })],
@@ -80,6 +88,16 @@ describe('a malformed envelope is refused, never read as a position', () => {
     ['no id on a walk that needs one', envelope({ v: 1, order: 'asc', sort: 'name', value: 'n' })],
   ])('%s', (_, cursor) => {
     restart(() => listQuery(plan, { limit: 5, cursor }));
+  });
+
+  /**
+   * Version 1 wrote no value and an empty string alike, so a walk in flight across the deploy continues as
+   * it did: strictly past the empty string, and never back over the rows with no value.
+   */
+  it.each(['asc', 'desc'] as const)("a version 1 cursor holding '' continues its %s walk as it always did", (order) => {
+    const q = listQuery(plan, { limit: 5, order, cursor: envelope({ ...good, order, value: '' }) });
+    expect(q.sql).toBe(`SELECT * FROM things WHERE (name, id) ${order === 'asc' ? '>' : '<'} (?, ?) ORDER BY name ${order.toUpperCase()}, id ${order.toUpperCase()} LIMIT ?`);
+    expect(q.params).toEqual(['', ID, 5]);
   });
 
   it('an id on a walk by the id itself', () => {
