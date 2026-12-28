@@ -226,6 +226,21 @@ describe('<sub-kanban>', () => {
   });
 });
 
+describe('a card dragged by touch', () => {
+  it('holds the page still for touchmoves sent to the lifted card, which has left the board', async () => {
+    const { board } = await boardWith({ longPressMs: 0 });
+    const card = board.shadowRoot!.querySelector<HTMLElement>('[data-key="a"]')!;
+    const touch = { pointerId: 1, pointerType: 'touch' };
+    card.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { button: 0, bubbles: true }), touch));
+    await flush();
+    await board.updateComplete;
+    expect(card.isConnected).toBe(false);
+    const move = new Event('touchmove', { bubbles: true, cancelable: true });
+    card.dispatchEvent(move);
+    expect(move.defaultPrevented).toBe(true);
+  });
+});
+
 describe('a card\'s menu', () => {
   const root = (board: Board) => board.shadowRoot!;
   const more = (board: Board, key: string) => root(board).querySelector<HTMLButtonElement>(`[data-key="${key}"] .more`);

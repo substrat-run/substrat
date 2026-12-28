@@ -634,7 +634,6 @@ export class SubKanban<T = any> extends SubstratElement {
       padding: 0 var(--wa-space-s) var(--wa-space-s);
       list-style: none;
       overflow-y: auto;
-      overscroll-behavior-y: contain;
     }
     /* The surface is <wa-card>'s, token for token, so a theme that restyles panels restyles
        these too — without a <wa-card> (a shadow root and slot watchers) per card. */
