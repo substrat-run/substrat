@@ -102,6 +102,8 @@ export const PEER_HELD_WAIT_MS = 30 * 60_000;
 /**
  * How long a queued peer call following the process it started waits between reads of the run. A
  * process steps on its own alarms, so a minute keeps the answer close behind it without a read per step.
+ * A wait holds back nothing else only because peer calls are unordered (`PEER_DELIVERY_POLICY` sets no
+ * `ordered`): were they ordered, a call following a long run would hold its whole lane until it ended.
  */
 export const PEER_FOLLOW_WAIT_MS = 60_000;
 

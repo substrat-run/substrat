@@ -15,7 +15,9 @@
  *   broker both delivering the same call: the target's write runs once and one outcome is written;
  * - a call held by the team's pause waits at the broker until the pause ends, never at the drain;
  * - a call that starts a process is settled accepted and followed by the broker to the run's end, without
- *   the drain, a run still going asked again after the wait;
+ *   the drain, a run still going asked again after the wait; a run that never ends is ended refused at the
+ *   platform's limit on following a process, on the broker path; a broker reset between the start and the
+ *   follow, and a rollback to a broker that hands a started process to the drain, lose and double nothing;
  * - who delivered each call is on its receipt: `broker` when the broker did, the drain's own path when
  *   the drain did (`deliveryPath`), so the switch can be judged on what ran;
  * - the platform's switch flipped either way with calls in flight: a call owed the broker when the
@@ -28,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { assertAllowed, liveIntentReceiver, peerIntentReceiver, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { assertAllowed, DeliveryFailure, liveIntentReceiver, peerIntentReceiver, ulid, type DeliveryReceiver, type ScopeHost } from '@substrat-run/kernel';
 import {
   isPlatformRequest,
   moduleManifest,
@@ -51,7 +53,7 @@ import {
 import { PROCESS_MODULE_ID, PROCESS_WRITE_KEY, QUEUED_PROCESS_PEER, processMod, testOperations } from '@substrat-run/contract-tests';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { brokerPeerDelivery } from '../src/broker-peer-delivery.js';
-import { drainScopePlatformRequests, peerInvokeHandler } from '../src/platform-drain.js';
+import { drainScopePlatformRequests, PEER_PROCESS_FOLLOW_MAX_MS, peerInvokeHandler } from '../src/platform-drain.js';
 import { VerticalClient } from '../src/vertical-client.js';
 
 const TARGET = 'process-vertical';
@@ -110,6 +112,19 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
   let failCalls = 0;
   /** The team's background work is paused until this instant (D-88), when set. */
   let pausedUntil: string | null = null;
+  /** The platform's clock for following a process (`PeerInvokeDeps.now`), when set: epoch ms. */
+  let peerNow: number | null = null;
+  /** The broker runs as a build from before it followed a process (a rollback), when set. */
+  let rolledBack = false;
+  /** Each reset gives a tenant's broker a fresh, empty store. */
+  let generation = 0;
+  const retired: InProcessDeliveryBroker[] = [];
+  const resetBroker = (t: TenantId) => {
+    const b = brokers.get(t);
+    if (b) retired.push(b);
+    brokers.delete(t);
+    generation++;
+  };
 
   const contextOf = async (t: TenantId, s: ScopeId) => {
     const record = await host.admin.getScopeRecord(staff, t, s);
@@ -145,24 +160,36 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
         resolveVerticalForScope: async () => client,
         contextOf: brokerContextOf,
         options: () => ({ backgroundPause: { pausedUntil: async () => pausedUntil } }),
+        now: () => new Date(peerNow ?? Date.now()),
       });
+      const read = (m: { tenantId: string; scopeId: string; id: string }) => host.getPendingPlatformRequest(ids(m).t, ids(m).s, m.id);
+      const settle = async (m: { tenantId: string; scopeId: string; id: string }, outcome: Parameters<typeof host.settlePlatformRequest>[3]) => {
+        if (crashSettle) {
+          crashSettle = false;
+          throw new Error('the broker stopped between the call and the settle');
+        }
+        await host.settlePlatformRequest(ids(m).t, ids(m).s, platformRequestId.parse(m.id), outcome);
+      };
+      const current = peerIntentReceiver({ read, deliver, settle, fallback: live });
+      // A broker from before it followed a process: it reads `running` as the drain's (its strict wire knows
+      // no such answer), and hands a call that started a process to the drain once it is settled accepted.
+      const before: DeliveryReceiver = {
+        deliver: async (m) => {
+          const request = await read(m);
+          if (request === null) return;
+          const answer = await deliver(m, request);
+          if ('owned' in answer || 'deferred' in answer || 'running' in answer) return live.deliver(m);
+          await settle(m, answer.settle);
+          if (answer.follow === true && answer.settle.status === 'pending') return live.deliver(m);
+          if (answer.settle.status === 'pending') throw new DeliveryFailure(`peer call ${m.id} is still pending`, { status: 503 });
+        },
+      };
       b = new InProcessDeliveryBroker({
-        file: join(dir, `broker-${tenant}.sqlite`),
+        file: join(dir, `broker-${tenant}-${generation}.sqlite`),
         now: () => clock,
         live: { receiver: live },
         peer: {
-          receiver: peerIntentReceiver({
-            read: async (m) => host.getPendingPlatformRequest(ids(m).t, ids(m).s, m.id),
-            deliver,
-            settle: async (m, outcome) => {
-              if (crashSettle) {
-                crashSettle = false;
-                throw new Error('the broker stopped between the call and the settle');
-              }
-              await host.settlePlatformRequest(ids(m).t, ids(m).s, platformRequestId.parse(m.id), outcome);
-            },
-            fallback: live,
-          }),
+          receiver: { deliver: (m) => (rolledBack ? before : current).deliver(m) },
         },
       });
       brokers.set(tenant, b);
@@ -278,7 +305,7 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
 
   afterAll(async () => {
     await host.close();
-    for (const b of brokers.values()) b.close();
+    for (const b of [...brokers.values(), ...retired]) b.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -521,5 +548,67 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
     expect((await paths(w))[id]).toBe('broker');
     expect(asks).toEqual([]);
+  });
+
+  it('a run that never ends is ended refused on the broker path, at the platform’s limit on following a process', async () => {
+    const w = await world();
+    asks.length = 0;
+    const id = await send(w, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+    // Nothing steps the run. Past the longest a process may hold and the day besides, the next read ends it.
+    peerNow = Date.now() + PEER_PROCESS_FOLLOW_MAX_MS + 60_000;
+    try {
+      await deliverDue(w.t);
+    } finally {
+      peerNow = null;
+    }
+    expect(await answer(w, id)).toMatchObject({ outcome: 'refused', code: 'precondition_failed' });
+    expect(await outcomes(w)).toEqual([[PEER_CALL_REFUSED, id, 'precondition_failed']]);
+    expect(asks).toEqual([]);
+  });
+
+  it('a broker reset between the start and the follow loses and doubles nothing: the drain’s backstop follows the run', async () => {
+    const w = await world();
+    asks.length = 0;
+    const id = await send(w, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+    // The broker's store is gone: nothing owes the call any more but the scope's own pending row.
+    resetBroker(w.t);
+    expect(await host.runDueJobs(w.t, w.target)).toMatchObject({ failed: 0 });
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+    // The drain runs every pending intent the hold leaves it, and follows the saved run, not calling again.
+    expect(await drain(w)).toMatchObject({ done: 1 });
+    await deliverDue(w.t);
+    expect(await title(w)).toBe('B');
+    expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
+    expect((await paths(w))[id]).toBe('drain');
+  });
+
+  it('rolled back to a broker that hands a started process to the drain, the call is followed to its end once', async () => {
+    const w = await world();
+    asks.length = 0;
+    const id = await send(w, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+    rolledBack = true;
+    driveRunsDrain = true;
+    try {
+      // The older broker hands the waiting call to the drain, which follows the run: still going.
+      await deliverDue(w.t);
+      expect(asks).toEqual([id]);
+      expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+      expect(await host.runDueJobs(w.t, w.target)).toMatchObject({ failed: 0 });
+      await deliverDue(w.t);
+      await deliverDue(w.t);
+    } finally {
+      rolledBack = false;
+      driveRunsDrain = false;
+    }
+    expect(await answer(w, id)).toMatchObject({ outcome: 'done' });
+    expect(await title(w)).toBe('B');
+    expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
   });
 });
