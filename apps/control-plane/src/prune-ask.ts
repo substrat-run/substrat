@@ -48,9 +48,12 @@ export async function answerPruneAsk(deps: PruneAskDeps, rec: Scope, raw: unknow
   };
   if (rec.status !== 'active' || !rec.vertical || !deps.selected(rec)) return { refused: 'not selected' };
   const ask = typeof raw === 'object' && raw !== null ? (raw as { cannot?: unknown; versionId?: unknown; report?: unknown }) : {};
+  // Only a scope the pass would otherwise have LEFT goes in the behind set (the set holds a fixed number, and one more makes it
+  // full: plain visits for every owned scope that day). One the switch does not select, or whose lake is not the broker's, the pass
+  // never left, so its ask is refused without a trace.
+  if (!(await deps.lakeOwned(rec))) return { refused: 'not owned' };
   if (typeof ask.cannot === 'string') return refuse('the scope cannot delete under a hand-over');
   if (typeof ask.versionId !== 'string') return refuse('no version named');
-  if (!(await deps.lakeOwned(rec))) return refuse('the lake is not the broker’s');
   const mark = await deps.askMark(rec);
   if (!mark || mark.versionId !== ask.versionId) return refuse('the version is not the one running');
   const report = reportOf(ask.report);

@@ -35,16 +35,19 @@ describe('a scope’s ask for its outbox prune', () => {
     ['names no version', {}, {}],
     ['runs another version than the one on record', { askMark: async () => ({ versionId: 'v2' }) }, { versionId: 'v1' }],
     ['runs a version not marked at push', { askMark: async () => false as const }, { versionId: 'v1' }],
-    ['has a lake the broker does not own', { lakeOwned: async () => false }, { versionId: 'v1' }],
   ])('is refused and the scope put behind when it %s', async (_, over, ask) => {
     const { d, behind } = deps(over);
     expect(await answerPruneAsk(d, rec, ask)).toEqual({ refused: expect.any(String) });
     expect(behind).toHaveBeenCalledWith(rec);
   });
 
-  it('is refused without a trace where the switch does not select the app', async () => {
-    const { d, behind, recordReport } = deps({ selected: () => false });
-    expect(await answerPruneAsk(d, rec, { versionId: 'v1', report })).toEqual({ refused: 'not selected' });
+  it.each<[string, Partial<PruneAskDeps>, unknown, string]>([
+    ['the switch does not select the app', { selected: () => false }, { versionId: 'v1', report }, 'not selected'],
+    ['the lake is not the broker’s', { lakeOwned: async () => false }, { versionId: 'v1', report }, 'not owned'],
+    ['the lake is not the broker’s, even for a cannot', { lakeOwned: async () => false }, { cannot: 'facet' }, 'not owned'],
+  ])('is refused without a trace where %s: the behind set only takes a scope the pass would have left', async (_, over, ask, why) => {
+    const { d, behind, recordReport } = deps(over);
+    expect(await answerPruneAsk(d, rec, ask)).toEqual({ refused: why });
     expect(behind).not.toHaveBeenCalled();
     expect(recordReport).not.toHaveBeenCalled();
   });
