@@ -434,6 +434,7 @@ export const INDEX_VALUE_EXPORTS = [
   // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
   'PEER_DELIVERY_POLICY',
   'PEER_FOLLOW_WAIT_MS',
+  'PEER_HELD_WAIT_MS',
   'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -951,6 +952,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeOrphanSweepLicence',
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
+  // The bound on what a call's tail reads for its module consumers; both adapters dispatch through it.
+  'consumerWalks',
   'consumersFor',
   'containerPassRegistration',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
@@ -1765,6 +1768,8 @@ export const INDEX_VALUE_EXPORTS = [
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
   'registryReservations',
+  // The range a prefix of a tuple's relation is read by; both adapters' checkers seek with it.
+  'relationPrefixRange',
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',

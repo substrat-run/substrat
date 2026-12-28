@@ -87,7 +87,7 @@ export function BrokerDeadLettersCard({
       {state.kind === 'loading' && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)' }}>Loading…</p>}
       {state.kind === 'none' && (
         <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-          This app runs no delivery broker yet, so nothing of it can be in dead letter.
+          This app runs no delivery broker yet, or carries no kernel scope, so nothing of it can be in dead letter.
         </p>
       )}
       {state.kind === 'error' && (

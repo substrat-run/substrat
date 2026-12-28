@@ -1680,6 +1680,7 @@ export class VerticalClient {
     if (filter?.kind) q.set('kind', filter.kind);
     if (filter?.status) q.set('status', filter.status);
     if (filter?.limit) q.set('limit', String(filter.limit));
+    if (filter?.before) q.set('before', filter.before);
     return this.getInternal<PlatformRequestEntry[]>(`/internal/platform-requests/history?${q}`);
   }
 

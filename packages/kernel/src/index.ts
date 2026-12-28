@@ -432,6 +432,7 @@ export {
   memberAddedAudit,
   orgChangeBound,
   reachesWithin,
+  relationPrefixRange,
   tenantCoverage,
 } from './permission-eval.js';
 export type {
@@ -781,6 +782,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
+export { consumerWalks } from './consumer-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,
@@ -1094,7 +1096,7 @@ export type {
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
 // D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
-export { PEER_DELIVERY_POLICY, PEER_FOLLOW_WAIT_MS, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export { PEER_DELIVERY_POLICY, PEER_FOLLOW_WAIT_MS, PEER_HELD_WAIT_MS, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
 export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {

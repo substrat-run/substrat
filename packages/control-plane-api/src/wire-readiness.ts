@@ -41,9 +41,10 @@
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
-import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
+import { WireFleetTooLarge, type WireFleetScripts } from './wire-faults.js';
+import { wireSettingsRefusal, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
 /** A report page covers this many scripts when it names no limit. */
@@ -112,6 +113,12 @@ export interface WireReadinessScript {
    */
   readonly perDeployment?: boolean;
   /**
+   * K-78: whether the script's settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader
+   * gives an app it binds signals for, judged by its name and type, never its value. Only on a page that
+   * asked for the settings (`bindings: true`); absent there when they could not be read.
+   */
+  readonly readSignalsBound?: boolean;
+  /**
    * #3373: over the cutover window, the requests the router dispatched to it and the `wire` lines its
    * entry wrote. Present only for a script compared: one whose record says it verifies in `dual` or
    * `signed-only`, on a page whose per-deployment counts were read whole.
@@ -166,36 +173,58 @@ export async function readWireUpCallCounts(
 
 /**
  * Over a window, the relay calls the control plane let in with no proven caller (`up-call` lines with
- * `proven: false`, any origin), by route path and by the app serving the scope each named; `vertical`
- * is `null` for those that named a scope no app was found serving, or that were not attributed (the
- * platform's own call over a binding). What `RELAY_REQUIRE_CALLER` would refuse on a route it named.
+ * `proven: false`, any origin), by route path and by the app and script serving the scope each named;
+ * `vertical` and `deploymentRef` are `null` for those that named a scope no app was found serving, or
+ * that were not attributed (the platform's own call over a binding). What `RELAY_REQUIRE_CALLER` would
+ * refuse on a route it named.
  */
 export interface RelayUnprovenCounts {
   readonly since: string;
   readonly until: string;
-  readonly rows: readonly { readonly path: string; readonly vertical: string | null; readonly count: number }[];
+  readonly rows: readonly { readonly path: string; readonly vertical: string | null; readonly deploymentRef: string | null; readonly count: number }[];
   readonly sampled: boolean;
   readonly complete: boolean;
+}
+
+/** The unproven relay calls of this environment's own scripts, and how many named a script of no fleet of its own. */
+export interface RelayUnprovenFleetCounts extends RelayUnprovenCounts {
+  /** Lines naming a script that is not this environment's own: counted here, never in the rows. */
+  readonly notThisFleet: number;
 }
 
 /** Reads the unproven relay calls over a window. */
 export type RelayUnprovenCountsReader = (window: { readonly since: string; readonly until: string }) => Promise<RelayUnprovenCounts>;
 
-/** The unproven relay calls over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
+/**
+ * The unproven relay calls over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws.
+ * `fleet` lists this environment's own scripts: a line naming any other script is counted in `notThisFleet`, and a
+ * line naming none stays in the rows, unattributed.
+ */
 export async function readRelayUnprovenCounts(
   reader: RelayUnprovenCountsReader | undefined,
   now: Date,
-  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
-): Promise<RelayUnprovenCounts | { readonly unread: string }> {
+  hours: number,
+  fleet: WireFleetScripts,
+): Promise<RelayUnprovenFleetCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_READINESS_REASONS.relayUnprovenNoReader };
   const until = now.toISOString();
   const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
+  let read: RelayUnprovenCounts;
   try {
-    return await reader({ since, until });
+    read = await reader({ since, until });
   } catch (error) {
     // The log store's own text is not echoed: it is not ours to vouch for.
     return { unread: wireUnreadReason(WIRE_READINESS_REASONS.relayUnprovenUnread, error) };
   }
+  let own: ReadonlySet<string>;
+  try {
+    own = await fleet();
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_READINESS_REASONS.relayUnprovenFleetTooLarge : WIRE_READINESS_REASONS.relayUnprovenFleetUnread };
+  }
+  const rows = read.rows.filter((r) => r.deploymentRef === null || own.has(r.deploymentRef));
+  const notThisFleet = read.rows.reduce((n, r) => (r.deploymentRef !== null && !own.has(r.deploymentRef) && Number.isFinite(r.count) && r.count > 0 ? n + r.count : n), 0);
+  return { ...read, rows, notThisFleet };
 }
 
 /**
@@ -230,6 +259,8 @@ export interface RelayCallerReport {
         readonly complete: boolean;
         /** What the figure cannot say, in words: sampled or incomplete counts, and lines from before routes were named by their match. */
         readonly notes: readonly string[];
+        /** Lines naming a script that is not this environment's own, left out of the routes. */
+        readonly notThisFleet: number;
         readonly routes: readonly {
           readonly path: string;
           /** Whether the setting refuses an unproven call to it now; `null` when the setting is unread. */
@@ -237,7 +268,7 @@ export interface RelayCallerReport {
           readonly count: number;
           /** By the app serving the named scope. */
           readonly apps: Readonly<Record<string, number>>;
-          /** Those that named a scope no app was found serving, or that were not attributed. */
+          /** Those that named a scope no app was found serving, or that were not attributed: they name no script, so no fleet's own is told from another's. */
           readonly unattributed: number;
         }[];
       }
@@ -245,7 +276,7 @@ export interface RelayCallerReport {
 }
 
 /** The relay caller part of the report, from the setting the control plane reads and the counts read. */
-export function relayCallerReport(coverage: RelayCallerCoverage | undefined, counts: RelayUnprovenCounts | { readonly unread: string }): RelayCallerReport {
+export function relayCallerReport(coverage: RelayCallerCoverage | undefined, counts: RelayUnprovenFleetCounts | { readonly unread: string }): RelayCallerReport {
   const setting = coverage ? coverage.setting : { unread: WIRE_READINESS_REASONS.relayCallerSettingUnread };
   if ('unread' in counts) return { setting, unproven: counts };
   const byPath = new Map<string, { count: number; apps: Record<string, number>; unattributed: number }>();
@@ -265,7 +296,10 @@ export function relayCallerReport(coverage: RelayCallerCoverage | undefined, cou
     ...(counts.complete ? [] : [WIRE_READINESS_REASONS.relayUnprovenIncomplete]),
     WIRE_READINESS_REASONS.relayUnprovenSpelling,
   ];
-  return { setting, unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, routes } };
+  return {
+    setting,
+    unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, notThisFleet: counts.notThisFleet, routes },
+  };
 }
 
 /** The family a route path belongs to (`WIRE_UP_CALLS`), or the path itself for one no family lists. */
@@ -353,6 +387,12 @@ export interface WireReadinessReport {
    * fleet's is the sum over every page from the start.
    */
   readonly perDeployment: { readonly holding: number; readonly shared: number; readonly unknown: number };
+  /**
+   * K-78: of this page's scripts, how many hold the read-signals binding, how many do not and how many
+   * could not be read, and how many settings reads the page made (one per script, so at most the page's
+   * limit). Only on a page that asked (`bindings: true`).
+   */
+  readonly readSignals?: { readonly bound: number; readonly unbound: number; readonly unknown: number; readonly reads: number };
   readonly blockers: {
     readonly signedOnly: readonly WireBlocker[];
     readonly keyDrop?: readonly WireBlocker[];
@@ -385,7 +425,6 @@ export const WIRE_READINESS_REASONS = {
   stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
-  rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
   noRecord: 'it has no capability record, so what it carries is unknown',
   held: 'the fleet walk holds it, so its record states what was last known, not what it runs: look at it, then release it or push it again',
   unverified: 'the fleet walk found it with no record and could not verify it, so what it carries is unknown',
@@ -416,6 +455,8 @@ export const WIRE_READINESS_REASONS = {
   upCallsUnattributed: 'up-calls arrived on the shared credential naming a scope no script was found serving',
   relayUnprovenNoReader: 'this control plane reads no up-call lines, so the relay calls that arrived with no proven caller are unknown',
   relayUnprovenUnread: 'the counts of relay calls with no proven caller could not be read',
+  relayUnprovenFleetTooLarge: 'the unproven relay calls were not counted: the fleet is larger than one request lists',
+  relayUnprovenFleetUnread: 'the unproven relay calls could not be read: this fleet\'s scripts could not be listed to tell its lines from others\'',
   relayCallerSettingUnread: 'this control plane does not say what its relay caller requirement covers',
   relayUnprovenSampled: 'the unproven relay call counts are estimated from sampled lines, so a route showing none may have had some',
   relayUnprovenIncomplete: 'the unproven relay call counts do not hold every route and app: the log store answered its first page of groups only',
@@ -520,15 +561,26 @@ export async function wireReadinessReport(
      * (`readWireUpCallCounts`), asked once per page; absent, they read as unread, and hold the withdrawal.
      */
     readonly upCalls?: (deploymentRefs: readonly string[]) => Promise<WireUpCallCounts | { readonly unread: string }>;
+    /**
+     * K-78: a script's bindings, names and types only, from the namespace's script-settings endpoint
+     * (`WireSettingsApi.read`). Called once per script of the page, and only when the input asks for it.
+     */
+    readonly readBindings?: (script: string) => Promise<readonly { readonly type: string; readonly name: string }[]>;
   },
-  input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
+  input: {
+    readonly cursor: WireWalkCursor | null;
+    readonly from: string | null;
+    readonly limit: number;
+    readonly keyDrop?: WireKeyDrop;
+    /** K-78: read each script's settings to say whether signals for reads are bound on it. */
+    readonly bindings?: boolean;
+  },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
   const confirmation: WireConfirmation = admin.wireWalkPasses
     ? wireConfirmation(await admin.wireWalkPasses(actor, WIRE_CONFIRM_ROWS_MAX + 1))
     : { status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' };
   const refused = await wireSettingsRefusal(settings);
-  const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);
 
   /** What blocks the credential's withdrawal alone, script by script: the up-calls each can make, or made. */
@@ -561,8 +613,8 @@ export async function wireReadinessReport(
     signedOnly.push(settingsBlocker);
     drop?.push(settingsBlocker);
   } else {
-    // Only while the settings are usable: a refusal hides the rollout state, and is the fix to make first.
-    if ('refused' in rollout || rollout.kind !== 'fleet') signedOnly.push({ kind: 'settings', reason: R.rolloutNotFleet });
+    // Only while the settings are usable: a refusal is the fix to make first. No list at all gives no deployment any.
+    if (!kids) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.listsUnloaded });
     // RFC §6: a standby key listed beside the key in use, before any environment goes signed-only.
     if (kids && kids.router.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noRouterStandby });
     if (kids && kids.platform.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noPlatformStandby });
@@ -717,6 +769,24 @@ export async function wireReadinessReport(
       }
     }
   }
+  // K-78: whether each script's settings hold the read-signals binding, read only when asked, one
+  // settings read per script of the page. A read that fails leaves that script unknown.
+  let readSignals: WireReadinessReport['readSignals'];
+  if (input.bindings && deps.readBindings) {
+    let reads = 0;
+    for (let i = 0; i < scripts.length; i++) {
+      const script = scripts[i]!;
+      reads++;
+      const bindings = await deps.readBindings(script.deploymentRef).catch(() => undefined);
+      if (bindings) scripts[i] = { ...script, readSignalsBound: bindings.some((b) => b.type === 'plain_text' && b.name === READ_SIGNALS_BINDING) };
+    }
+    readSignals = {
+      bound: scripts.filter((s) => s.readSignalsBound === true).length,
+      unbound: scripts.filter((s) => s.readSignalsBound === false).length,
+      unknown: scripts.filter((s) => s.readSignalsBound === undefined).length,
+      reads,
+    };
+  }
   // K-58 step 7 (W3): what arrived on the shared credential, beside what each record says can. The
   // text scan still blocks on its own; the arrivals say which of its families were called, and block a
   // script whose text no longer does. Unread, partial or sampled counts hold the withdrawal.
@@ -795,6 +865,7 @@ export async function wireReadinessReport(
       shared: scripts.filter((s) => s.perDeployment === false).length,
       unknown: scripts.filter((s) => s.perDeployment === undefined).length,
     },
+    ...(readSignals ? { readSignals } : {}),
     blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2, mcpLineCaller: [...version2, ...mcpLineOnly] },
   };
 }

@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { connectionId, platformActorId, scopeId, tenantId, type ConnectionId, type TenantId } from '@substrat-run/contracts';
-import { ulid, type BeforeConnectionsEnd, type ConnectionsEnding, type ScopeHost } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, ulid, type BeforeConnectionsEnd, type ConnectionsEnding, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
 
-/** What the suite hands the host it asks for: the hook, and how long a change waits for it. */
+/** What the suite hands the host it asks for: the hook, and how long a change waits for it (absent: the default). */
 export interface ConnectionsEndingHostOptions {
   beforeConnectionsEnd: BeforeConnectionsEnd;
-  beforeConnectionsEndMs: number;
+  beforeConnectionsEndMs?: number;
 }
 
 /**
@@ -41,7 +41,6 @@ export function connectionsEndingContractSuite(
           seen.push({ ending, credential: open !== undefined, tenantStatus: tenant?.status, scopeStatus: scope?.status });
           await behave(ending, h);
         },
-        beforeConnectionsEndMs: 100,
       });
       host = fixture.host;
     });
@@ -50,7 +49,7 @@ export function connectionsEndingContractSuite(
       await fixture.cleanup();
     });
 
-    const team = async (): Promise<{ t: TenantId; c: ConnectionId }> => {
+    const team = async (host: ScopeHost): Promise<{ t: TenantId; c: ConnectionId }> => {
       const t = tenantId.parse(ulid());
       const c = connectionId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: `ce-${t.slice(-10).toLowerCase()}`, name: 'Ending' });
@@ -58,36 +57,54 @@ export function connectionsEndingContractSuite(
       seen.length = 0;
       return { t, c };
     };
-    const revoked = async (t: TenantId, c: ConnectionId) =>
+    const revoked = async (host: ScopeHost, t: TenantId, c: ConnectionId) =>
       (await host.admin.listConnections(staff, { tenantId: t, includeRevoked: true })).find((r) => r.id === c)?.status;
 
     it('a revoke runs the hook first, with the credential still there, then revokes', async () => {
-      const { t, c } = await team();
+      const { t, c } = await team(host);
       await host.admin.revokeConnection(staff, c, { tenantId: t });
       expect(seen).toEqual([{ ending: { tenantId: t, connectionId: c }, credential: true, tenantStatus: 'active', scopeStatus: undefined }]);
-      expect(await revoked(t, c)).toBe('revoked');
+      expect(await revoked(host, t, c)).toBe('revoked');
       // A revoke of a revoked connection has nothing left to end.
       await host.admin.revokeConnection(staff, c, { tenantId: t });
       expect(seen).toHaveLength(1);
     });
 
-    it.each([
-      ['throws', async () => { throw new Error('the provider refused'); }],
-      ['hangs past its bound', () => new Promise<void>(() => undefined)],
-    ])('a hook that %s does not stop the revoke', async (_, hook) => {
-      behave = hook;
+    it('a hook that throws does not stop the revoke', async () => {
+      behave = async () => { throw new Error('the provider refused'); };
       try {
-        const { t, c } = await team();
+        const { t, c } = await team(host);
         await host.admin.revokeConnection(staff, c, { tenantId: t });
         expect(seen).toHaveLength(1);
-        expect(await revoked(t, c)).toBe('revoked');
+        expect(await revoked(host, t, c)).toBe('revoked');
       } finally {
         behave = async () => undefined;
       }
     });
 
+    // A host of its own: only this hook may meet a short bound. Under one, the other hooks' reads raced it.
+    it('a hook that hangs past its bound does not stop the revoke', async () => {
+      expect(BEFORE_CONNECTIONS_END_MS).toBe(15_000);
+      let ran = 0;
+      const hanging = await makeFixture({
+        beforeConnectionsEnd: () => {
+          ran++;
+          return new Promise<void>(() => undefined);
+        },
+        beforeConnectionsEndMs: 100,
+      });
+      try {
+        const { t, c } = await team(hanging.host);
+        await hanging.host.admin.revokeConnection(staff, c, { tenantId: t });
+        expect(ran).toBe(1);
+        expect(await revoked(hanging.host, t, c)).toBe('revoked');
+      } finally {
+        await hanging.cleanup();
+      }
+    });
+
     it("a team's delete runs it for every connection while the team still opens them, then turns it deleting", async () => {
-      const { t } = await team();
+      const { t } = await team(host);
       behave = async () => { throw new Error('the provider refused'); };
       try {
         await host.admin.setTenantStatus(staff, t, 'deleting');
@@ -99,7 +116,7 @@ export function connectionsEndingContractSuite(
     });
 
     it('a delete or an archive the directory refuses runs nothing: the uploads stay for a team that carries on', async () => {
-      const { t } = await team();
+      const { t } = await team(host);
       const managed = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: managed, slug: `ce-${managed.slice(-10).toLowerCase()}`, name: 'Managed', provisionedByTenant: t });
       await expect(host.admin.setTenantStatus(staff, t, 'deleting')).rejects.toThrow(/manages/);
@@ -114,7 +131,7 @@ export function connectionsEndingContractSuite(
     });
 
     it("an app's archive runs it for that scope and each child archived with it, while they are served, then archives them", async () => {
-      const { t } = await team();
+      const { t } = await team(host);
       // A home scope with a `record` child (#2995), set up as the child-scopes suite sets one up.
       for (const key of ['scope-types', 'scope-type-clinic', 'scope-type-record']) await host.admin.grantEntitlement(staff, t, key);
       for (const key of [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE]) {

@@ -16,6 +16,9 @@ import {
   KIND_WINDOW_OMISSIONS,
   READINESS_EVIDENCE_ROWS,
   READINESS_KIND_ROWS,
+  READINESS_PAGES,
+  READINESS_MAX_SUBREQUESTS,
+  READINESS_OTHER_READS,
   ReadinessNotFound,
   readDeliveryReadiness,
   readinessQueryOf,
@@ -51,6 +54,8 @@ interface World {
   switches?: ReadinessReadDeps['switches'];
   /** Scopes whose any-kind read (no `kind` filter) fails while the `provision-reconcile` read works. */
   kindReadDown?: string[];
+  /** A deployment from before the journal read paged: it answers the newest page whatever `before` says. */
+  ignoresBefore?: boolean;
   /** K-74: the control plane's word on an issuer scope's mail; absent, the dependency is not given. */
   issuerMail?: boolean;
   /** K-74: each issuer scope's own word on its mode; absent, its deployment is from before the read (null). */
@@ -67,7 +72,7 @@ function depsOf(w: World) {
     admin: {
       listVerticals: async () => [{ slug: CRM }, { slug: ISSUER, provides: ['oidc-issuer'] }] as never,
       listScopes: async (_actor, f) =>
-        w.scopes.filter((s) => s.tenantId === f?.tenantId && s.vertical === f?.vertical && s.status === f?.status),
+        w.scopes.filter((s) => s.tenantId === f?.tenantId && s.vertical === f?.vertical && [f?.status].flat().includes(s.status)),
       getScopeRecord: async (_actor, t, s) => w.scopes.find((x) => x.tenantId === t && x.id === s),
       connectionReach: async (_actor, _t, s) => {
         const r = w.reach?.[s] ?? 'none';
@@ -90,7 +95,10 @@ function depsOf(w: World) {
         if (j instanceof Error) throw j;
         if (!f?.kind && w.kindReadDown?.includes(s.id)) throw new Error('vertical 503');
         // As the journal's SQL would: an exact kind, a status. A row whose identity does not decode is handed back as is.
-        return j.filter((r) => isUndecodablePlatformRequest(r) || ((!f?.kind || r.kind === f.kind) && (!f?.status || r.status === f.status)));
+        // Newest first, `before` an exclusive id bound and `limit` a page, unless the world is a deployment that ignores `before`.
+        const rows = j.filter((r) => isUndecodablePlatformRequest(r) || ((!f?.kind || r.kind === f.kind) && (!f?.status || r.status === f.status)));
+        const older = w.ignoresBefore ? rows : rows.filter((r) => !f?.before || (r.id !== null && r.id < f.before));
+        return [...older].sort((x, y) => String(y.id).localeCompare(String(x.id))).slice(0, f?.limit ?? 200);
       },
       issuerDeliveryMode: async (_t, id) => {
         reads.issuerModes.push(id);
@@ -165,18 +173,95 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
 
   it('is bounded: past the scope limit it is incomplete; at the evidence limit only the evidence is', async () => {
     const scopes = [scope({ tenantId: a }), scope({ tenantId: a }), scope({ tenantId: a })];
-    const full = Array.from({ length: READINESS_EVIDENCE_ROWS }, () => settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'drain' }));
+    const full = Array.from({ length: READINESS_EVIDENCE_ROWS * READINESS_PAGES + 1 }, () => settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'drain' }));
     const { deps, reads } = depsOf({ scopes, journals: { [scopes[0]!.id]: full } });
     const limited = await readDeliveryReadiness(deps, { tenantId: a, app: CRM, limit: 2 });
     expect(limited).toMatchObject({ verdict: 'incomplete', coverage: { complete: false, scopesRead: 2, scopesListed: 3 } });
     expect(limited.coverage.configured).toEqual(['scope limit: read 2 of 3 active scopes']);
-    expect(reads.journal).toHaveLength(4);
+    // The busy scope's two windows take every page they may; the quiet one's take one read each.
+    expect(reads.journal).toHaveLength(2 * READINESS_PAGES + 2);
     // One manifest read for the version both scopes run.
     expect(reads.manifest).toEqual(['v-new']);
     const whole = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
     expect(whole).toMatchObject({ verdict: 'broker-configured', coverage: { complete: false, configured: [] } });
     expect(whole.coverage.evidence).toEqual([expect.stringMatching(/evidence limit/)]);
-    expect(whole.scopes.find((s) => s.scopeId === scopes[0]!.id)?.evidence).toMatchObject({ read: READINESS_EVIDENCE_ROWS, drain: READINESS_EVIDENCE_ROWS, limited: true });
+    expect(whole.scopes.find((s) => s.scopeId === scopes[0]!.id)?.evidence).toMatchObject({ read: READINESS_EVIDENCE_ROWS * READINESS_PAGES, drain: READINESS_EVIDENCE_ROWS * READINESS_PAGES, limited: true });
+  });
+
+  it('pages a busy scope back to its older rows, and says so when the journal cannot page', async () => {
+    const rows = (n: number) => Array.from({ length: n }, () => settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'broker-kick' }));
+    // 2.5 pages: three reads, the last short, so the window is whole and nothing is limited.
+    const busy = scope({ tenantId: a });
+    const paged = depsOf({ scopes: [busy], journals: { [busy.id]: rows(READINESS_EVIDENCE_ROWS * 2 + 25) } });
+    const r = await readDeliveryReadiness(paged.deps, { tenantId: a, app: CRM });
+    expect(r.scopes[0]!.evidence).toMatchObject({ read: READINESS_EVIDENCE_ROWS * 2 + 25, brokerKick: READINESS_EVIDENCE_ROWS * 2 + 25, limited: false });
+    expect(paged.reads.filters.filter((f) => (f as { kind?: string }).kind === 'provision-reconcile')).toHaveLength(3);
+    // A deployment that ignores `before` is named, not looped on, and stays limited.
+    const old = scope({ tenantId: a });
+    const stale = depsOf({ scopes: [old], journals: { [old.id]: rows(READINESS_EVIDENCE_ROWS * 2) }, ignoresBefore: true });
+    const s = await readDeliveryReadiness(stale.deps, { tenantId: a, app: CRM });
+    expect(s.scopes[0]!.evidence).toMatchObject({ limited: true });
+    expect(s.coverage.evidence.join(' ')).toMatch(/does not page/);
+  });
+
+  it('names a deployment that does not serve the journal read, rather than a bare status', async () => {
+    const trial = scope({ tenantId: a });
+    const { deps } = depsOf({ scopes: [trial], journals: { [trial.id]: Object.assign(new Error('not implemented: GET /internal/platform-requests/history'), { status: 501 }) } });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    expect(r.coverage.evidence).toEqual([expect.stringMatching(/does not serve the journal read \(answered 501\)/)]);
+  });
+
+  it('is bounded in calls and in time: the worst read stays under its stated subrequest count, and a deadline ends a window as limited with its reason', async () => {
+    const rows = Array.from({ length: READINESS_EVIDENCE_ROWS * READINESS_PAGES + 10 }, () => settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'drain' }));
+    const scopes = Array.from({ length: 25 }, () => scope({ tenantId: a }));
+    const worst = depsOf({ scopes, journals: Object.fromEntries(scopes.map((s) => [s.id, rows])) });
+    await readDeliveryReadiness(worst.deps, { tenantId: a, app: CRM, limit: 25 });
+    // Journal pages only: 2 windows x READINESS_PAGES x 25 scopes; the other reads are READINESS_OTHER_READS per scope and 2 listings.
+    expect(worst.reads.journal).toHaveLength(2 * READINESS_PAGES * 25);
+    expect(worst.reads.journal.length + 25 * READINESS_OTHER_READS + 2).toBeLessThanOrEqual(READINESS_MAX_SUBREQUESTS);
+    // A deadline already passed: no page of any window is asked for, in any scope, and each is named as a gap.
+    const some = [scope({ tenantId: a }), scope({ tenantId: a })];
+    const slow = depsOf({ scopes: some, journals: Object.fromEntries(some.map((s) => [s.id, rows])) });
+    const r = await readDeliveryReadiness({ ...slow.deps, deadlineMs: 0 }, { tenantId: a, app: CRM });
+    expect(slow.reads.journal).toHaveLength(0);
+    expect(r.scopes.every((s) => s.evidence?.limited === true && s.evidence.read === 0)).toBe(true);
+    expect(r.coverage.evidence.join(' ')).toMatch(/the read deadline passed; journal not read/);
+    // Partway: a clock that passes the deadline after the first page ends the window there, with the rows it holds.
+    let t = 0;
+    const one = scope({ tenantId: a });
+    const mid = depsOf({ scopes: [one], journals: { [one.id]: rows } });
+    const m = await readDeliveryReadiness({ ...mid.deps, deadlineMs: 1, now: () => t++ }, { tenantId: a, app: CRM });
+    expect(mid.reads.journal.length).toBeLessThan(2 * READINESS_PAGES);
+    expect(m.scopes[0]!.evidence?.limited).toBe(true);
+  });
+
+  it('reads no evidence of an install recorded with no kernel scope, and sees an error where its scope host answers anyway', async () => {
+    const trial = scope({ tenantId: a });
+    const manifests = { 'v-new': JSON.stringify({ platformBroker: false, platformKernelScope: false }) };
+    // The expected answer of an app with no scope: the journal read is refused.
+    const quiet = depsOf({ scopes: [trial], manifests, journals: { [trial.id]: Object.assign(new Error('not implemented'), { status: 501 }) } });
+    const r = await readDeliveryReadiness(quiet.deps, { tenantId: a, app: CRM });
+    expect(r.scopes[0]).toMatchObject({ configured: { intents: { path: 'none', why: 'no-kernel-scope' } }, evidence: null, evidenceByKind: null, evidenceNotApplicable: expect.stringMatching(/no kernel scope/), errors: [] });
+    expect(r.coverage.evidence).toEqual([]);
+    // A second, independent signal: a scope host that answers the journal read is a kernel scope the upload read missed. An error, never silent.
+    const loud = depsOf({ scopes: [trial], manifests, journals: { [trial.id]: [] } });
+    const wrong = await readDeliveryReadiness(loud.deps, { tenantId: a, app: CRM });
+    expect(wrong.scopes[0]!.errors.join()).toMatch(/recorded as carrying no kernel scope, but its scope host answers/);
+    expect(wrong.coverage.evidence.join()).toMatch(/answers the journal read/);
+  });
+
+  it('names an inactive install: listed and judged by its version, its journal not read, never a copy', async () => {
+    const live = scope({ tenantId: a });
+    const paused = scope({ tenantId: a, status: 'suspended' });
+    const { deps, reads } = depsOf({ scopes: [live, paused] });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    expect(r.coverage.scopesListed).toBe(2);
+    const row = r.scopes.find((x) => x.scopeId === paused.id)!;
+    expect(row).toMatchObject({ primary: true, evidence: null, evidenceNotApplicable: expect.stringMatching(/inactive install/) });
+    expect(row.configured?.intents).not.toMatchObject({ why: 'copy-record-kinds' });
+    expect(reads.journal).not.toContain(paused.id);
+    // Not a gap: its version decides, so a new one leaves the evidence complete.
+    expect(r.coverage.evidence).toEqual([]);
   });
 
   it('says what it could not read: a failed reach or version makes the verdict incomplete, a failed journal only the evidence', async () => {
@@ -220,7 +305,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       primary: false,
       mode: 'off',
       platformBroker: true,
-      configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      configured: { environment: null, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
       evidence: null,
       evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
       evidenceByKind: null,
@@ -434,13 +519,13 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
   it('names what the kind window misses without touching coverage: a failed read, a full window, a scope not read', async () => {
     const [down, busy] = [scope({ tenantId: a }), scope({ tenantId: a })];
     const archive = scope({ tenantId: a, kind: 'archive', forkedFrom: down.id });
-    const full = Array.from({ length: READINESS_KIND_ROWS }, () => settled({ messageId: 'm' }, 'send-email'));
+    const full = Array.from({ length: READINESS_KIND_ROWS * READINESS_PAGES + 1 }, () => settled({ messageId: 'm' }, 'send-email'));
     const { deps } = depsOf({ scopes: [down, busy, archive], journals: { [busy.id]: full }, kindReadDown: [down.id] });
     const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
     const byId = new Map(r.scopes.map((s) => [s.scopeId, s]));
     expect(byId.get(down.id)).toMatchObject({ evidence: { read: 0 }, evidenceByKind: null, errors: [] });
-    expect(byId.get(busy.id)?.evidenceByKind).toMatchObject({ read: READINESS_KIND_ROWS, limited: true });
-    expect(r.evidenceByKind.kinds).toEqual([expect.objectContaining({ kind: 'send-email', settled: READINESS_KIND_ROWS, unattributed: READINESS_KIND_ROWS })]);
+    expect(byId.get(busy.id)?.evidenceByKind).toMatchObject({ read: READINESS_KIND_ROWS * READINESS_PAGES, limited: true });
+    expect(r.evidenceByKind.kinds).toEqual([expect.objectContaining({ kind: 'send-email', settled: READINESS_KIND_ROWS * READINESS_PAGES, unattributed: READINESS_KIND_ROWS * READINESS_PAGES })]);
     expect(new Set(r.evidenceByKind.omitted)).toEqual(
       new Set([
         ...KIND_WINDOW_OMISSIONS,

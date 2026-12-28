@@ -265,9 +265,9 @@ export function peopleOutsideCalls(manifest: Pick<OldSpellingInput, 'dependencie
  */
 export function peopleOutsideCallsText(master: string): string {
   return (
-    `\`substrat.people\` takes this app's people from '${master}', which \`substrat.calls\` does not name. A dependency on it would also call it, ` +
-    `which \`substrat.people\` alone does not, so none is suggested: the CLI refuses this pair at push. Name '${master}' in \`substrat.calls\` first, ` +
-    `then write the dependency.`
+    `\`substrat.people\` takes this app's people from '${master}', which \`substrat.calls\` does not name, so the CLI refuses this pair at push. ` +
+    `A replacement leaves '${master}' out, since an entry on it would also call it, which \`substrat.people\` alone does not: ` +
+    `to push again, add {"app":"${master}","people":{}} to \`substrat.dependencies\`, with the \`ttlSeconds\` \`substrat.people\` sets, if any, and drop \`substrat.people\`.`
   );
 }
 

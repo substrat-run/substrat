@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && vitest run -c vitest.idle-day.config.ts",
     "build:console": "pnpm --filter @substrat-run/console build",
     "dev": "wrangler dev --var ALLOW_DEV_ACTOR:true",
     "cf:deploy": "node ../../tools/wrangler-config.mjs --app control-plane && node ../../tools/preflight-migrations.mjs --config wrangler.generated.jsonc && node ../../tools/preflight-pipelines.mjs --config wrangler.generated.jsonc && pnpm run build:console && node ../../tools/wire-release-gate.mjs --signer control-plane --config wrangler.generated.jsonc && wrangler deploy -c wrangler.generated.jsonc --x-provision=false",

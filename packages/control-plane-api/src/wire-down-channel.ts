@@ -12,8 +12,8 @@
  *
  * - the setting asks for `signed-only` (unset, empty or `dual` asks for nothing; anything else is
  *   refused, and reads as `dual`);
- * - the control plane's own wire settings are usable, its rollout is `fleet`, and each issuer's list
- *   holds a standby key beside the key in use (RFC §6);
+ * - the control plane's own wire settings are usable, both lists are set (every upload is then given
+ *   them), and each issuer's list holds a standby key beside the key in use (RFC §6);
  * - the counts can be used (read, whole and not estimated), and show at least one signed call accepted.
  *
  * Then each script not yet `signed-only`, in every pass, and never again once it is:
@@ -40,7 +40,7 @@
 import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
-import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
+import { wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
 import type { InventoryScript } from './wire-walk.js';
 
 /** What the down-channel setting asks for. */
@@ -95,6 +95,11 @@ export interface WireCountRow {
    */
   readonly fault: string | null;
   readonly legacy: string | null;
+  /**
+   * The endpoint class the entry judged the request as (`route` or `call`), never its path, which an
+   * outside caller chooses. On every line since the first verifier; absent from a reader that groups no kind.
+   */
+  readonly kind?: string | null;
   readonly count: number;
 }
 
@@ -124,6 +129,11 @@ export interface WireCutoverTally {
   readonly noise: number;
   /** Lines whose outcome no entry this reader knows writes: counted against the flip, as a fault is. */
   readonly unknown: number;
+  /**
+   * `legacyAccepted` by the endpoint class the entry judged each as: `route`, `call`, or `unknown` where
+   * the reader grouped no kind. What names a legacy call's caller without its path.
+   */
+  readonly legacyAcceptedByKind: { readonly route: number; readonly call: number; readonly unknown: number };
 }
 
 const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(WIRE_OUTCOMES);
@@ -131,6 +141,7 @@ const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(WIRE_OUTCOMES);
 /** The tally of the groups (RFC §8): each line counts once by its outcome, and once more as a refusal when it carries a reason. */
 export function wireCutoverTally(rows: readonly WireCountRow[]): WireCutoverTally {
   const t = { signedAccepted: 0, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 0, unknown: 0 };
+  const byKind = { route: 0, call: 0, unknown: 0 };
   for (const row of rows) {
     const n = Number.isFinite(row.count) && row.count > 0 ? row.count : 0;
     if (n === 0) continue;
@@ -139,19 +150,21 @@ export function wireCutoverTally(rows: readonly WireCountRow[]): WireCutoverTall
       continue;
     }
     if (row.outcome === 'signed-accepted') t.signedAccepted += n;
-    else if (row.outcome === 'legacy-accepted') t.legacyAccepted += n;
+    else if (row.outcome === 'legacy-accepted') {
+      t.legacyAccepted += n;
+      byKind[row.kind === 'route' || row.kind === 'call' ? row.kind : 'unknown'] += n;
+    }
     else if (row.outcome === 'dual-mismatch') t.dualMismatch += n;
     else if (row.outcome === 'fault') t.fault += n;
     else if (row.outcome === null || !KNOWN_OUTCOMES.has(row.outcome)) t.unknown += n;
     if (row.reason !== null) t.refused += n;
   }
-  return t;
+  return { ...t, legacyAcceptedByKind: byKind };
 }
 
 /** Why the flip is held: fixed sentences, naming at most a setting or a count. */
 export const WIRE_DOWN_CHANNEL_HOLDS = {
-  notFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
-  listsUnloaded: 'the control plane’s key lists do not load',
+  listsUnloaded: 'the control plane’s key lists are unset or do not load, so no deployment is given them',
   noRouterStandby: 'WIRE_ROUTER_PUBLIC_KEYS lists no standby key beside the key in use',
   noPlatformStandby: 'WIRE_PLATFORM_PUBLIC_KEYS lists no standby key beside the key in use',
   noReader: 'this control plane reads no wire counts, so the cutover criterion cannot be judged',
@@ -436,9 +449,7 @@ export async function wireDownChannelFor(deps: {
   if (refused) {
     held.push(`the control plane’s wire settings are refused (${refused.withheld}): ${refused.reason}`);
   } else {
-    const rollout = wireKeysRolloutOf(deps.settings?.rollout);
-    if ('refused' in rollout || rollout.kind !== 'fleet') held.push(H.notFleet);
-    const kids = await listedKidCounts(deps.settings);
+    const kids = deps.settings?.routerKeys?.trim() || deps.settings?.platformKeys?.trim() ? await listedKidCounts(deps.settings) : null;
     if (!kids) held.push(H.listsUnloaded);
     else {
       if (kids.router < 2) held.push(H.noRouterStandby);

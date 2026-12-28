@@ -10,11 +10,12 @@
  * and answers what the drain would settle. Nothing here settles: the receiver settles in the scope with the
  * same compare-and-set the drain's settle uses, so whichever path lands first writes the one outcome.
  *
- * What stays the drain's, so the answer hands the delivery back (`owned: false`) or follows it there:
+ * What stays the drain's, so the answer hands the delivery back (`owned: false`): a scope the directory
+ * does not have, or does not put on the broker (`contextOf` answers null).
  *
- * - a scope the directory does not have, or does not put on the broker (`contextOf` answers null);
- * - a scope or tenant that is held (#1713): `deferred`, as the drain leaves a held scope's intents;
- * - a team paused at its allowance (D-88): `deferred`, nothing spent;
+ * **A held call waits at the broker** (`deferred`), nothing spent: a scope or tenant that is held (#1713),
+ * or a team paused at its allowance (D-88), whose answer says when the pause ends (`until`). **A row that
+ * did not decode** runs the same step, which refuses it exactly as the drain does.
  *
  * **A call that starts a process** (K-77) stays the broker's. Its first delivery is settled pending with
  * the run to follow (`follow`); each later one runs the same step, whose handler reads the run where it
@@ -28,8 +29,8 @@
  * Off by default: nothing tells a hosted scope to hand its peer calls to the broker yet (step 2), and the
  * pure host's broker takes this only when a host wires it.
  */
-import type { ConnectionReach, PlatformRequest, ScopeId, TenantId } from '@substrat-run/contracts';
-import { PEER_INVOKE_KIND, peerProcessFollow } from '@substrat-run/contracts';
+import type { ConnectionReach, PlatformRequestEntry, ScopeId, TenantId } from '@substrat-run/contracts';
+import { isUndecodablePlatformRequest, PEER_INVOKE_KIND, peerProcessFollow } from '@substrat-run/contracts';
 import { isPrimaryScope, lifecycleRefusal, type BrokerMessage, type PeerIntentAnswer } from '@substrat-run/kernel';
 import {
   peerInvokeHandler,
@@ -55,10 +56,12 @@ export function brokerPeerDelivery(
   deps: BrokerPeerDeliveryDeps,
   // Only the message's scope is read, so the control plane's ask, which carries the scope and the intent
   // and nothing else, is a caller as much as the kernel's receiver is.
-): (message: Pick<BrokerMessage, 'tenantId' | 'scopeId'>, request: PlatformRequest) => Promise<PeerIntentAnswer> {
+): (message: Pick<BrokerMessage, 'tenantId' | 'scopeId'>, request: PlatformRequestEntry) => Promise<PeerIntentAnswer> {
   const handler = peerInvokeHandler(deps);
   return async (message, request) => {
-    if (request.kind !== PEER_INVOKE_KIND) return { owned: false };
+    // A row that did not decode runs the step below, which refuses it; any other kind is never the broker's.
+    const undecoded = isUndecodablePlatformRequest(request) || request.decodeError !== undefined;
+    if (!undecoded && request.kind !== PEER_INVOKE_KIND) return { owned: false };
     const ctx = await deps.contextOf(message.tenantId as TenantId, message.scopeId as ScopeId);
     if (ctx === null) return { owned: false };
     const held = lifecycleRefusal(ctx.lifecycle);
@@ -74,10 +77,10 @@ export function brokerPeerDelivery(
       { [PEER_INVOKE_KIND]: handler },
       deps.options?.(ctx),
     );
-    if (step.step === 'paused') return { deferred: true, reason: `the team's background work is paused until ${step.pausedUntil}` };
+    if (step.step === 'paused') return { deferred: true, reason: `the team's background work is paused until ${step.pausedUntil}`, until: step.pausedUntil };
     if (step.step === 'deferred') {
       // A call following the process it started: the run is still going, so the broker asks again later.
-      if (peerProcessFollow.safeParse(request.result).success) return { running: true };
+      if (!undecoded && peerProcessFollow.safeParse(request.result).success) return { running: true };
       return { deferred: true, reason: 'the call waits this attempt' };
     }
     return { settle: step.settle, ...(step.acceptedProcess ? { follow: true as const } : {}) };

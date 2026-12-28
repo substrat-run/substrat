@@ -253,9 +253,12 @@ describe('#2263 — the ownerless reconcile seats the declarations and nothing e
     expect(added.every((r) => r.revoked_at === null)).toBe(true);
     await expect(hostFor().verticalInvokeLocal(caller, t, s, 'peer/list')).resolves.toEqual([]);
 
-    // Idempotent: the second run changes nothing at all.
+    // Idempotent: the second run changes nothing at all. Compared with the scope as that call left it,
+    // since a call's tail stamps its walk for the module consumers in `_substrat_meta`.
+    const settled = await snapshot(s);
+    expect(settled.tuples).toEqual(after.tuples);
     await hostFor().seatScopeLocal({ tenantId: t, scopeId: s, connectionGrants: grants });
-    expect(await snapshot(s)).toEqual(after);
+    expect(await snapshot(s)).toEqual(settled);
   });
 
   /**
