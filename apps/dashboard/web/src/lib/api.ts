@@ -80,10 +80,10 @@ export interface ListPage<T> {
 }
 
 /**
- * One page of the team's audit log. `notRead` (K-70): the entries before `before` are kept in the lake, which was not
- * read for this page, so the list is whole only from `before` on.
+ * One page of the team's audit log. `notRead` (K-70): the entries before `before` could not be read for this page, so
+ * the list is whole only from `before` on.
  */
-export type AuditPage = ListPage<AuditEntry> & { notRead?: { half: string; why: string; before: string } };
+export type AuditPage = ListPage<AuditEntry> & { notRead?: { before: string } };
 
 /** Optional page params for a list read; unset = the server's default page (20). */
 export interface PageOpts {

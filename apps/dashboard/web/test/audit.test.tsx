@@ -202,7 +202,7 @@ describe('Audit page', () => {
 
   it('says from when the log is whole where the entries before it were not read (K-70)', async () => {
     const before = new Date(2026, 9, 1).toISOString();
-    const read = vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [entry('1')], nextCursor: null, notRead: { half: 'lake', why: 'failed', before } });
+    const read = vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [entry('1')], nextCursor: null, notRead: { before } });
     await render();
     expect(container.querySelector('[data-testid="audit-whole-from"]')!.textContent).toBe(
       `Older entries could not be read: this log is whole from ${new Date(before).toLocaleDateString()} on.`,

@@ -315,11 +315,11 @@ export const adminLogRow = adminLogEntry.extend({
 });
 
 /**
- * One page of the admin log. `notRead` (K-70): the rows before `before` are kept in the lake, which was not read for
- * this page (`why`, the plane's word), so the list is whole only from `before` on.
+ * One page of the admin log. `notRead` (K-70): the rows before `before` could not be read for this page, so the list
+ * is whole only from `before` on. Why is the platform's own reason, never answered here.
  */
 const adminLogPageOutput = pageOutput(adminLogRow).extend({
-  notRead: z.object({ half: z.string(), why: z.string(), before: z.string() }).optional(),
+  notRead: z.object({ before: z.string() }).optional(),
 });
 
 /**

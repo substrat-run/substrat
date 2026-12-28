@@ -1225,7 +1225,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/audit` — `dashboard/list-app-audit`
    */
-  listAppAudit(input: { scopeId: string; limit?: number; cursor?: string }): Promise<{ entries: AdminLogEntry[]; nextCursor: string | null; notRead?: { half: string; why: string; before: string } }>;
+  listAppAudit(input: { scopeId: string; limit?: number; cursor?: string }): Promise<{ entries: AdminLogEntry[]; nextCursor: string | null; notRead?: { before: string } }>;
 
   /**
    * The pre-migration rewind points for this app
@@ -1435,7 +1435,7 @@ export interface DashboardClient {
    *
    * `GET /audit` — `dashboard/list-team-audit`
    */
-  listTeamAudit(input: { scopeId?: string; limit?: number; cursor?: string }): Promise<{ entries: AdminLogEntry[]; nextCursor: string | null; notRead?: { half: string; why: string; before: string } }>;
+  listTeamAudit(input: { scopeId?: string; limit?: number; cursor?: string }): Promise<{ entries: AdminLogEntry[]; nextCursor: string | null; notRead?: { before: string } }>;
 
   /**
    * Every first-party provider with this team's connections and the team's apps that can connect it

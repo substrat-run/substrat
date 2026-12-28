@@ -252,8 +252,7 @@ whether `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset, `admin_log` leaves `DIRECTO
 admin log's reads leave `on`, the archive is switched off or the retention no longer covers the window,
 the read believes the directory still holds every row. The console's admin log, the dashboard's audit
 page and the tenant export then answer without the pruned rows, and say nothing. The page's `notRead`
-covers only a window it is told of. Nothing is pruned in any environment today, so nothing is short;
-the rule holds from the first `pruned.admin_log`.
+covers only a window it is told of. The rule holds from the first `pruned.admin_log`.
 
 **To stop.** Today there is no stop that keeps the reads whole. Taking `admin_log` off
 `DIRECTORY_LAKE_PRUNE`, or unsetting `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, ends the prune and, by the rule
