@@ -725,8 +725,12 @@ puts what it chooses into a type's label.
   ```
 
   `comment(text)` resolves to the entry `load` would now give, which goes on top; Ctrl+Enter or
-  Cmd+Enter sends. A 403 says the person may not comment, any other failure that it was not added,
-  and the text stays in the box. To page comments and events as one, have the write store the comment
+  Cmd+Enter sends. Once it resolves the comment counts as saved, and an answer with no string `id` makes
+  the element read again. A 403 says the person may not comment, any other failure that it could not be
+  added, and the text stays in the box. A failed request does not prove that nothing was saved, since
+  the answer can be lost on the way, so have the write tolerate the same comment sent twice. Keep the
+  same `source` object while the record is the same: a new one starts over and empties the box, and
+  `reload()` keeps the text. To page comments and events as one, have the write store the comment
   and emit an event on the record, and have `load` put the text on that event's entry (`readHistory`
   gives the payload that names it). Add `comment` to the declared output, or the parse drops it.
 - **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.

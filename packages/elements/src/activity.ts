@@ -56,7 +56,8 @@
  * event. A type with no label reads "made a change", never the raw type.
  *
  * Comments are stored by the app, not the platform: `comment(text)` saves one and resolves to its
- * entry. Ctrl+Enter or Cmd+Enter sends; a comment that is not saved stays in the box.
+ * entry. Ctrl+Enter or Cmd+Enter sends; a comment whose save fails stays in the box. A new `source`
+ * starts over and empties it, so keep the same one while the record is the same.
  *
  * Words: `labels`, then the registry for `lang` (`registerActivityLabels('sv', {…})`), then English.
  */

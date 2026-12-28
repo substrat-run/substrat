@@ -44,7 +44,9 @@ export interface ActivitySource {
   /**
    * The app's write of one comment on this record, behind its own permission check; resolves to the
    * entry `load` would now give for it. Absent, there is no comment box, so leave it off for a person
-   * who may not comment.
+   * who may not comment. Once it resolves the comment counts as saved; an answer with no string `id`
+   * is not drawn, and the timeline is read again. A rejection keeps the text to send again, though
+   * the save may have happened and only the answer been lost: tolerate the same comment twice.
    */
   comment?(text: string): Promise<ActivityEntry>;
 }
@@ -120,21 +122,29 @@ export class ActivityModel {
     }
   }
 
-  /** Save a comment and put its entry on top. Whether it was saved; a blank one is not sent. */
+  /** Save a comment and show its entry. Whether it was saved; a blank one is not sent. */
   async comment(text: string): Promise<boolean> {
     const body = text.trim();
     if (!this.source.comment || !body || this.state.sending || this.state.phase !== 'ready') return false;
     this.#set({ sending: true, refused: null });
+    let saved: Partial<ActivityEntry> | null | undefined;
     try {
-      const [row] = this.#rowsOf([await this.source.comment(body)]);
-      this.#set({ sending: false, rows: [row!, ...this.state.rows.filter((r) => r.id !== row!.id)] });
-      // A read begun before the save may answer without it, and would take the row away again.
-      if (this.#loading) void this.load();
-      return true;
+      saved = await this.source.comment(body);
     } catch (error) {
       this.#set({ sending: false, refused: statusOf(error) === 403 ? 'forbidden' : 'failed' });
       return false;
     }
+    // The write is done: whatever it answered, saying it failed would have it sent twice.
+    if (typeof saved?.id !== 'string') {
+      this.#set({ sending: false });
+      void this.load();
+      return true;
+    }
+    const [row] = this.#rowsOf([saved as ActivityEntry]);
+    this.#set({ sending: false, rows: [row!, ...this.state.rows.filter((r) => r.id !== row!.id)] });
+    // A read begun before the save may answer without it, and would take the row away again.
+    if (this.#loading) void this.load();
+    return true;
   }
 
   /** Read the next, older page and add it below. A read begun since (a reload) wins. */

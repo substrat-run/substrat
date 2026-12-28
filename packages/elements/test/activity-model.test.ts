@@ -100,6 +100,24 @@ describe('comments', () => {
     expect(m.state.rows[0]).toMatchObject({ kind: 'comment', who: 'Ada', comment: 'Looks right.' });
   });
 
+  it.each([
+    { answer: undefined, named: 'nothing' },
+    { answer: { ok: true }, named: 'something that is no entry' },
+  ])('counts a write that resolves to $named as saved, and reads again', async ({ answer }) => {
+    let entries = [entry('1')];
+    const m = model({
+      load: async () => ({ entries, nextCursor: null }),
+      comment: async (text) => {
+        entries = [said('2', text), ...entries];
+        return answer as unknown as ActivityEntry;
+      },
+    });
+    await m.load();
+    expect(await m.comment('saved')).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(m.state).toMatchObject({ sending: false, refused: null, rows: [{ id: '2', comment: 'saved' }, { id: '1' }] });
+  });
+
   it('keeps the timeline when a comment is refused or fails, and says which', async () => {
     let status = 403;
     const m = model({ load: async () => ({ entries: [entry('1')], nextCursor: null }), comment: () => Promise.reject(new Refusal(status)) });
