@@ -803,7 +803,7 @@ import { platformAccessPairs, type AccessPairs } from './platform-access-pairs.j
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
-import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, DIRECTORY_OBJECT_REWIND_TIME_HELD, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -3243,6 +3243,8 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number; refill: DirectoryRefill }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
+    // Known before anything runs: no audit row and no forgotten comparison for a rewind that cannot happen.
+    if (input.at !== undefined) return { refused: DIRECTORY_OBJECT_REWIND_TIME_HELD };
     if (object.tenantId !== null && !input.force) {
       const flag = cutoverFlagIn(this.sql, object.tenantId);
       if (flag && flag.state !== 'off') {

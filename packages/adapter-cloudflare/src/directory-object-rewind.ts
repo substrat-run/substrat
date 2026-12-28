@@ -33,6 +33,9 @@ import { tableExists } from './table-exists.js';
 
 /** The prefix of a refusal, so the directory can tell a refusal from a failure across the hop. */
 export const DIRECTORY_OBJECT_REWIND_REFUSED = 'directory object rewind refused: ';
+/** Until it is understood how far before a time Cloudflare's bookmark for it can lie, a rewind names a bookmark. */
+export const DIRECTORY_OBJECT_REWIND_TIME_HELD =
+  'a rewind to a time is held: Cloudflare gives a bookmark only approximately at a time, and it can lie earlier. Read the bookmarks with this time, compare, and rewind to a bookmark';
 /** Without `force`: how old a recorded bookmark may be (a scope's rewind keeps the same window). */
 export const DIRECTORY_OBJECT_REWIND_WINDOW_MS = 24 * 3_600_000;
 /** How far back Cloudflare holds a SQLite object's history. */
@@ -241,7 +244,7 @@ export async function rewindDirectoryObjectStorage(
     if (!input.force) refuse('a time is not a bookmark this object recorded: rewinding to one needs force');
     timeOf(input.at, nowMs);
     // Held until it is understood how far before the time Cloudflare's answer can lie (the read shows it).
-    refuse('a rewind to a time is held: Cloudflare gives a bookmark only approximately at a time, and it can lie earlier. Read the bookmarks with this time, compare, and rewind to a bookmark');
+    refuse(DIRECTORY_OBJECT_REWIND_TIME_HELD);
   } else if (!input.force) {
     const row = recorded.find((r) => r.bookmark === bookmark);
     if (!row) refuse('not a bookmark this object recorded before a schema change (force admits any bookmark Cloudflare holds)');

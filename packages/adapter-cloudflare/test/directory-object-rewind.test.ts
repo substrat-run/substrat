@@ -117,6 +117,8 @@ describe('directory object point-in-time restore (D-78)', () => {
         recorded_version INTEGER, tables TEXT)`);
       sql.exec(`INSERT INTO directory_mirror_cutover (tenant_id, state, since_version, changed_at, changed_by) VALUES (?, 'on', 1, ?, 'staff')`, tenantId, NOW);
       expect(await instance.rewindDirectoryObject(tenantId, { bookmark: 'bm' }, 'staff')).toEqual({ refused: expect.stringContaining('is cut over (on)') });
+      // A time is held before anything runs, forced or not: no audit row for a rewind that cannot happen.
+      expect(await instance.rewindDirectoryObject(tenantId, { at: new Date().toISOString(), force: true }, 'staff')).toEqual({ refused: expect.stringContaining('a rewind to a time is held') });
       expect(audits()).toEqual([]);
 
       // Off: audited, then the object judges it (this host has no point-in-time recovery, or no such bookmark).
