@@ -37,7 +37,7 @@ export function oldSpellingWarning(manifest: OldSpellingInput): string | null {
     const replacement = replacementDependenciesOf(manifest);
     parts.push(
       `this version writes ${spelled} (${found.map((s) => s.detail).join('; ')}), ${found.length > 1 ? 'spellings' : 'a spelling'} the one dependency replaces (D-89). ` +
-        `${found.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${found.length > 1 ? 'them' : 'it'}.` +
+        `${found.length > 1 ? 'They keep' : 'It keeps'} working; a later release refuses ${found.length > 1 ? 'them' : 'it'} once no running version writes one.` +
         (replacement.length > 0 && fieldsSuggested.length > 0
           ? `\n  Write instead: "dependencies": ${JSON.stringify(replacement)}, and drop ${fieldsSuggested.map((s) => `\`substrat.${s.spelling}\``).join(' and ')}.`
           : '') +
@@ -48,8 +48,9 @@ export function oldSpellingWarning(manifest: OldSpellingInput): string | null {
   if (actors) {
     parts.push(
       `this version delegates to the apps ${actors.detail} by name (\`delegations[].actor\`), a spelling the one dependency replaces (D-89). ` +
-        `It keeps working; a release announced at least 90 days ahead will refuse it.\n` +
-        `  Write instead: offer a contract from the module (\`offers\`) and let the tenant bind the using install; the delegation then names it as \`delegations: [{ contract, permissions }]\`.`,
+        `It keeps working; a later release refuses it once no running version writes one.\n` +
+        `  Write instead: offer a contract from the module (\`offers: [{ contract, permissions }]\`), which the calling app uses as the person and the tenant binds to this install; ` +
+        `then drop the entry, or keep it on \`channels: ['mcp']\` with exactly the keys the offer opens where it also serves the MCP endpoint.`,
     );
   }
   return parts.length > 0 ? parts.join('\n') : null;
