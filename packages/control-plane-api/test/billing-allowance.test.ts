@@ -203,4 +203,14 @@ describe('GET /tenants/:tenantId/billing/allowance', () => {
     expect(res.status).toBe(status);
     expect(res.headers.get('content-type')).toContain('application/problem+json');
   });
+
+  it('answers 501 as a problem document from a host that keeps no cost rollup', async () => {
+    const admin = new Proxy(host.admin, {
+      get: (target, key) => (key === 'listCostRollupDays' ? undefined : Reflect.get(target, key).bind?.(target) ?? Reflect.get(target, key)),
+    });
+    const bare = createControlPlaneApi({ host: Object.create(host, { admin: { value: admin } }), authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service) });
+    const res = await bare.request(`/tenants/${A}/billing/allowance?month=${MONTH}`, { headers: asTenant });
+    expect(res.status, await res.clone().text()).toBe(501);
+    expect(res.headers.get('content-type')).toContain('application/problem+json');
+  });
 });
