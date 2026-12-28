@@ -1,0 +1,198 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
+import { dataSubjectId, isHeldScopeCopyRefusal, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { ControlPlaneError, createR2BackupStore, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { fakeBucket } from './fake-r2-bucket.js';
+import { heldManifest } from './held-manifest.js';
+
+/**
+ * K-79 for an install a promote passed over because it was suspended or archived: it migrates once it is active
+ * again, or when a person is erased from it, so its data is copied then. `calls` is what reached its app, in order.
+ */
+describe('a held install is copied before its data is migrated', () => {
+  const staff = platformActorId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  /** The one migration every fixture version declares (`heldManifest`). */
+  const LEDGER = [{ moduleId: 'fixture', version: '0001-fixture', appliedAt: null, durationMs: null, rowsChanged: null }];
+  const NOTES: ScopeDumpTable[] = [{ name: 'notes', ddl: 'CREATE TABLE notes(body TEXT)', columns: ['body'], rows: [['kept']] }];
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const backups = createR2BackupStore(fakeBucket().bucket);
+  const calls: string[] = [];
+  const answer = <T>(v: T | Error): T => {
+    if (v instanceof Error) throw v;
+    return v;
+  };
+  /** What the app answers: its ledger, its tables, its dump. Null: no deployment is bound. */
+  let runs: { ledger: typeof LEDGER | Error; tables: string[]; dump: ScopeDumpTable[] | Error } | null;
+  const client = {
+    appliedMigrations: async () => answer(runs!.ledger),
+    listScopeTables: async () => runs!.tables.map((name) => ({ name, rowCount: 1, system: false })),
+    exportScope: async () => (calls.push('copy'), answer(runs!.dump)),
+    exportScopeStamped: async () => (calls.push('copy'), { tables: answer(runs!.dump), loadStamp: null }),
+    readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
+    redactSubject: async () => {
+      calls.push('erase');
+      return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
+    },
+  } as unknown as VerticalClient;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-held-copy-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async () => {},
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
+      resolveVerticalRef: async () => (runs ? client : undefined),
+      resolveVerticalVersion: async () => (runs ? client : undefined),
+      scopeBackups: backups,
+    });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    calls.length = 0;
+    runs = { ledger: LEDGER, tables: ['_substrat_migrations', 'notes'], dump: NOTES };
+  });
+
+  let made: Promise<{ t: ReturnType<typeof tenantId.parse>; slug: string; version: string }> | undefined;
+  const served = () => (made ??= (async () => {
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({
+      version: '0.1.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: 'm', permission: 'p', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] },
+    })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+    const v = (await (await app.request('/verticals/notes-acme/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd })).json()) as { id: string; verticalSlug: string };
+    const promoted = await app.request(`/verticals/${encodeURIComponent(v.verticalSlug)}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: v.id }) });
+    expect(promoted.status, await promoted.text()).toBe(200);
+    return { t, slug: v.verticalSlug, version: v.id };
+  })());
+  const held = async (status: 'suspended' | 'archived') => {
+    const { t, slug, version } = await served();
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindScopeVersion(staff, t, s, version);
+    await host.admin.setScopeServingRef(staff, t, s, stableDeploymentRefFor(slug));
+    await (status === 'suspended' ? host.admin.suspendScope(staff, t, s) : host.admin.archiveScope(staff, t, s));
+    return { t, s };
+  };
+  type Held = Awaited<ReturnType<typeof held>>;
+  const post = (w: Held, action: string, body?: unknown) =>
+    app.request(`/tenants/${w.t}/scopes/${w.s}/${action}`, { method: 'POST', headers: auth, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) });
+  const statusOf = async (w: Held) => (await host.admin.getScopeRecord(staff, w.t, w.s))?.status;
+  const audited = async (w: Held, action: 'unsuspendScope' | 'unarchiveScope' | 'shredSubject') => (await host.admin.auditLog(staff, { tenantId: w.t, scopeId: w.s, action })).at(-1);
+  const copies = (w: Held) => backups.list({ tenantId: w.t, scopeId: w.s as ScopeId });
+
+  const RETURNS = [['suspended', 'unsuspend', 'unsuspendScope'], ['archived', 'unarchive', 'unarchiveScope']] as const;
+
+  it.each(RETURNS)('%s and behind: copied while still held, and the answer and the audit row name the copy', async (status, action, audit) => {
+    const w = await held(status);
+    // A ledger, so it holds its data, but not of what the version declares.
+    runs!.ledger = [{ ...LEDGER[0]!, version: '0000-old' }];
+    let statusAtCopy: string | undefined;
+    const dump = vi.spyOn(client, 'exportScope').mockImplementation(async () => ((statusAtCopy = await statusOf(w)), NOTES));
+    const stamped = vi.spyOn(client, 'exportScopeStamped').mockImplementation(async () => ((statusAtCopy = await statusOf(w)), { tables: NOTES, loadStamp: null }) as never);
+    const res = await post(w, action);
+    dump.mockRestore();
+    stamped.mockRestore();
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(statusAtCopy).toBe(status);
+    const [backup, ...more] = await copies(w);
+    expect(more).toEqual([]);
+    const copy = { kind: 'backup', scopeId: w.s, capturedAt: backup!.capturedAt, expiresAt: backup!.expiresAt };
+    expect(await res.json()).toMatchObject({ id: w.s, status: 'active', copy });
+    expect(await audited(w, audit)).toMatchObject({ before: { status }, after: { status: 'active', copy } });
+  });
+
+  it.each(RETURNS)('%s with nothing owed: not copied, and the audit row says none was needed', async (status, action, audit) => {
+    const w = await held(status);
+    expect(await (await post(w, action)).json()).toMatchObject({ status: 'active', copy: 'not_needed' });
+    expect([calls, await copies(w)]).toEqual([[], []]);
+    expect((await audited(w, audit))?.after).toMatchObject({ copy: 'not_needed' });
+  });
+
+  it.each([
+    ['suspended', 'unsuspend', 'unsuspendScope', 'the copy fails', () => { runs!.dump = new Error('locked at /srv/7'); }],
+    ['archived', 'unarchive', 'unarchiveScope', 'the copy fails', () => { runs!.dump = new Error('locked at /srv/7'); }],
+    ['suspended', 'unsuspend', 'unsuspendScope', 'the copy is empty', () => { runs!.dump = []; }],
+    ['suspended', 'unsuspend', 'unsuspendScope', 'its ledger is not read and the app is gone', () => { runs = null; }],
+  ] as const)('%s and %s where %4$s: 412, still held, until a person goes on without it', async (status, action, audit, _why, breaks) => {
+    const w = await held(status);
+    runs!.ledger = [{ ...LEDGER[0]!, version: '0000-old' }];
+    breaks();
+    const refused = await post(w, action);
+    const text = await refused.text();
+    expect([refused.status, isHeldScopeCopyRefusal(text), text.includes('/srv/7')]).toEqual([412, true, false]);
+    expect(text).toContain(`The scope is still ${status}`);
+    expect([await statusOf(w), await copies(w)]).toEqual([status, []]);
+    // Only the acknowledgement goes on, and a garbled body is none.
+    expect((await post(w, action, '{"acknowledge":')).status).toBe(400);
+    expect((await post(w, action, { acknowledge: {} })).status).toBe(412);
+    expect(await statusOf(w)).toBe(status);
+    expect(await (await post(w, action, { acknowledge: { withoutCopy: true } })).json()).toMatchObject({ status: 'active', copy: 'without_copy' });
+    expect((await audited(w, audit))?.after).toMatchObject({ copy: 'without_copy' });
+  });
+
+  // A deletion that wiped the data and then failed leaves the scope archived over nothing.
+  it.each([
+    ['its storage has no ledger', 409, 'scope_empty', () => { runs!.ledger = []; }],
+    ['its storage has a ledger and only the platform’s tables', 409, 'scope_empty', () => { runs!.tables = ['_substrat_migrations', '_substrat_outbox']; }],
+    ['the app does not hold it', 409, 'scope_not_held', (s: ScopeId) => { runs!.ledger = new ControlPlaneError(409, scopeNotHeldRefusal(s)); }],
+    ['the app refuses otherwise', 503, 'scope_refused', () => { runs!.ledger = new ControlPlaneError(409, 'busy'); }],
+    ['the app does not answer in time', 503, 'scope_no_answer', () => { runs!.ledger = new ControlPlaneError(504, 'no answer'); }],
+    ['no deployment is bound', 503, 'scope_no_deployment', () => { runs = null; }],
+  ] as const)('an archived scope stays archived where %s, with or without the acknowledgement', async (_why, status, reason, breaks) => {
+    const w = await held('archived');
+    breaks(w.s);
+    for (const body of [undefined, { acknowledge: { withoutCopy: true } }]) {
+      const res = await post(w, 'unarchive', body);
+      expect([res.status, ((await res.json()) as { reason?: string }).reason]).toEqual([status, reason]);
+    }
+    expect([await statusOf(w), calls, await copies(w)]).toEqual(['archived', [], []]);
+  });
+
+  it('a scope whose stores were given up is refused by the host first, in its words, and nothing is asked', async () => {
+    const w = await held('archived');
+    await host.admin.markScopeStoresFenced(staff, w.t, w.s);
+    runs!.ledger = [];
+    const res = await post(w, 'unarchive', { acknowledge: { withoutCopy: true } });
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain('had its stores fenced by a reap');
+    expect(await statusOf(w)).toBe('archived');
+  });
+
+  it.each([
+    ['behind', 'copied first', () => { runs!.ledger = []; }, ['copy', 'erase'], { kind: 'backup' }],
+    ['behind and its copy failing', 'erased all the same', () => { runs!.ledger = []; runs!.dump = new Error('locked'); }, ['copy', 'erase'], 'failed'],
+    ['with nothing owed', 'not copied', () => {}, ['erase'], 'not_needed'],
+  ] as const)('an erasure from a held scope %s: %s, on the admin row and not in the receipt', async (_state, _what, set, order, copy) => {
+    const w = await held('suspended');
+    set();
+    const subjectId = dataSubjectId.parse(ulid());
+    const res = await post(w, `subjects/${subjectId}/shred`);
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect(calls).toEqual(order);
+    const receipt = (await res.json()) as object;
+    expect(receipt).toMatchObject({ tombstoned: true });
+    const row = await audited(w, 'shredSubject');
+    expect(row?.before).toMatchObject({ copy: typeof copy === 'string' ? copy : expect.objectContaining(copy) });
+    expect([receipt, row?.after]).toEqual([expect.not.objectContaining({ copy: expect.anything() }), expect.not.objectContaining({ copy: expect.anything() })]);
+    expect(await statusOf(w)).toBe('suspended');
+  });
+});

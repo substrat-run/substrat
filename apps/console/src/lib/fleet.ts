@@ -1,6 +1,6 @@
 import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE } from '@substrat-run/contracts';
 import { SCOPE_MIGRATION_UNKNOWN_REASONS, type ScopeMigrationStatus } from '@substrat-run/control-plane-api/browser';
-import type { EntitlementGrant, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
+import type { EntitlementGrant, HeldScopeCopy, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
 import type { RequestState } from '@substrat-run/ui';
 
 /**
@@ -298,3 +298,9 @@ export function migrationSummary(
     unknown: reading === 'unanswered' ? 'the control plane did not answer' : SCOPE_MIGRATION_UNKNOWN_REASONS[reading.reason],
   };
 }
+
+/** K-79: what was copied before a suspended or archived app migrates, for the toast that says it is active again. */
+export const copyWords = (copy: HeldScopeCopy | undefined): string =>
+  copy === undefined || copy === 'not_needed' ? ''
+  : typeof copy === 'string' ? ' · migrates without a copy'
+  : ` · copied first, kept until ${copy.expiresAt.slice(0, 10)}`;

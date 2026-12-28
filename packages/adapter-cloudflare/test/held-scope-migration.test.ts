@@ -10,7 +10,7 @@ import {
   capabilityId, dataSubjectId, permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type ScopeLifecycle,
 } from '@substrat-run/contracts';
 import { DUE_MODULE_ID, TBOX_PURGE_DAYS } from '@substrat-run/contract-tests';
-import { ulid } from '@substrat-run/kernel';
+import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { purgeDueHost } from './worker.js';
@@ -123,6 +123,28 @@ describe('a held scope runs no pending migration', () => {
     await host.listCapabilitiesLocal(owing);
     expect(await migrated(owing)).toBe(true);
     expect(await storage(owing, ({ storage: { kv } }) => kv.get('owed-erasures'))).toBeUndefined();
+  });
+
+  // What the control plane does with an archived scope before it brings it back: asks what it holds, then copies it.
+  it('its ledger, its tables and a whole copy are read with nothing migrated', async () => {
+    const s = await world();
+    await deliver(s, 'archived');
+    await restart(s);
+    expect((await host.appliedMigrationsLocal(s)).map((m) => m.moduleId)).not.toContain(DUE_MODULE_ID);
+    expect((await host.introspectScopeTables(s)).map((t) => t.name)).toContain('trash_boxes');
+    const copy = scopeId.parse(ulid());
+    await host.snapshotScopeLocal(s, copy, tenant);
+    expect(await boxes(copy)).toBe(1);
+    expect(await migrated(s)).toBe(false);
+  });
+
+  it.each(['warm', 'restarted'] as const)('one whose storage was wiped says it is not held, never that nothing is owed (%s)', async (after) => {
+    const s = await world();
+    await deliver(s, 'archived');
+    await host.deleteScopeLocal(s, tenant);
+    if (after === 'restarted') await restart(s);
+    await expect(host.appliedMigrationsLocal(s)).rejects.toThrow(scopeNotHeldRefusal(s));
+    await expect(host.introspectScopeTables(s)).rejects.toThrow(scopeNotHeldRefusal(s));
   });
 
   it("a suspended team's active scope migrates, since a promote copies it as any other", async () => {

@@ -107,11 +107,13 @@ import {
   principalId as principalIdSchema,
   impersonationStamp,
   promotionAcknowledgement,
+  HELD_SCOPE_COPY_REASON,
   PRE_PROMOTE_COPY_REASON,
   PRE_PROMOTE_COPY_SKIPPED_REASON,
   PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
   type ScopeStatus,
+  type HeldScopeCopy,
   type PromoteSafetyCopy,
   bindAcknowledgement,
   rebindAcknowledgement,
@@ -458,6 +460,7 @@ import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type Preview
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { askWhetherHeld, NOT_HELD } from './scope-held.js';
 import { scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
@@ -2687,6 +2690,16 @@ const snapshotContinuationBody = z.object({ snapshotId: scopeIdSchema.optional()
 // Move a fork's GC deadline (#3314): an instant, or `null` to pin it until deliberately deleted.
 // The key is required, so an empty body is a 400 rather than a silent pin.
 const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: true }).nullable() }).strict();
+
+/** An unsuspend's or unarchive's body: empty, or a person going on without the copy that failed. */
+const heldScopeBody = z.object({ acknowledge: z.object({ withoutCopy: z.boolean().optional() }).optional() });
+const jsonOrUndefined = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
 
 // A reap request (#493). `backup` is deliberately TRI-STATE, not a defaulted boolean:
 //   true      — back up or refuse (the console always sends this, so a control plane
@@ -8566,6 +8579,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     };
   };
 
+  /** Whether this control plane puts new code in front of data that is there, which is what a copy is taken for. */
+  const servesInPlace = options.deployVertical !== undefined && options.fetchVerticalModules !== undefined;
+
   /**
    * K-79: the installs whose data serving `versionId` in place would migrate, and whether each gets a
    * safety copy. What each runs is read from the code (`runningVersionOf`: on the serving script, the
@@ -8591,7 +8607,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     earlierMajor?: number,
   ): Promise<{ copy: Scope[]; uncopied: Scope[]; budgeted?: true }> => {
     const none = { copy: [], uncopied: [] };
-    if (!options.deployVertical || !options.fetchVerticalModules) return none;
+    if (!servesInPlace) return none;
     const actor = c.get('actor');
     const incoming = await c.var.admin.getVersion(actor, versionId, slug);
     if (!incoming?.deploymentRef) return none; // the host refuses the one, and rebinds the other itself
@@ -8682,6 +8698,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { snapId } = await orchestratedSnapshot(c, scope.tenantId, scope, { expiresAt }, deployment);
     return { kind: 'snapshot', scopeId: scope.id, snapshotScopeId: snapId, expiresAt };
   };
+
+  /**
+   * K-79 for a suspended or archived install: its data is not migrated while it is held, so the copy a promote
+   * did not take of it is taken now, before what migrates it (an unsuspend, an unarchive, a person's erasure).
+   * Nothing owed takes none; a migration list or a journal that cannot be read counts as owed. Undefined where
+   * a promote would take no copy either: no app of its own, a copy itself, or nothing served in place here.
+   */
+  const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false): Promise<HeldScopeCopy | undefined> => {
+    if (!scope.vertical || !isPrimaryScope(scope) || !servesInPlace) return undefined;
+    const behind = await deploymentForScope(c, scope)
+      .then((deployment) => scopeMigrationStatus(c.var.admin, c.get('actor'), scope, deployment, options.migrationStatusDeadlineMs))
+      .then((status) => !status.known || status.missing.length > 0, () => true);
+    if (!behind) return 'not_needed';
+    return withoutCopy ? 'without_copy' : copyBeforePromote(c, scope);
+  };
+
+  /** Why a copy failed, only where the sentence is this control plane's own (one read off a response carries its `body`). */
+  const ownCopyFailure = (cause: unknown): string | null =>
+    cause instanceof ControlPlaneError && cause.body === undefined && (cause.status < 500 || cause.status === 501) ? cause.message : null;
 
   /**
    * After a prod in-place serve, own the owned-scope adopt+rebind the host cascade
@@ -11946,9 +11981,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const transitions = {
     activate: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.activateScope(a, t, s),
     suspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.suspendScope(a, t, s),
-    unsuspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.unsuspendScope(a, t, s),
+    unsuspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unsuspendScope(a, t, s, { copy }),
     archive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.archiveScope(a, t, s),
-    unarchive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.unarchiveScope(a, t, s),
+    unarchive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unarchiveScope(a, t, s, { copy }),
   } as const;
 
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
@@ -12000,6 +12035,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, async (c) => {
       const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
       const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+      // K-79: a held scope's pending migrations run once it is active, so what they change is copied while it
+      // is still held, and an archived one is asked first whether its data is there at all. In front of every
+      // other step, so a refusal leaves everything as it was. What the host refuses by itself (another status,
+      // a scope whose stores were given up) it still refuses, with nothing asked and nothing copied.
+      let copy: HeldScopeCopy | undefined;
+      const heldAs = action === 'unsuspend' ? 'suspended' : action === 'unarchive' ? 'archived' : null;
+      if (heldAs) {
+        const text = (await c.req.text()).trim();
+        const body = heldScopeBody.safeParse(text === '' ? {} : jsonOrUndefined(text));
+        if (!body.success) return refuseStatus(c, 400, `the ${action} body is not one: nothing was changed`);
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        if (rec?.status === heldAs && (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) === null) {
+          if (action === 'unarchive' && rec.vertical && servesInPlace) {
+            const answer = await deploymentForScope(c, rec).then((d) => askWhetherHeld(d?.client, scopeId), () => 'no-deployment' as const);
+            if (answer !== 'held') {
+              const { says, retry } = NOT_HELD[answer];
+              return refuse(c, retry ? 'unavailable' : 'conflict',
+                `${action} refused: ${says}. ${retry ? 'Redeploy the app if it is old or gone, then retry' : 'A backup of it, if one was taken, restores into a new scope of the tenant'}; the scope stays as it was`,
+                { reason: `scope_${answer.replace('-', '_')}` });
+            }
+          }
+          try {
+            copy = await copyHeldIfBehind(c, rec, body.data.acknowledge?.withoutCopy);
+          } catch (cause) {
+            const ours = ownCopyFailure(cause);
+            const sentence = (reference: string): string =>
+              `nothing was changed: the app's data waits to be migrated, and the safety copy taken before that failed (${ours ?? `reference ${reference}`}). ` +
+              `The scope is still ${heldAs}. Try again, or ${action} it without a copy (acknowledge.withoutCopy)`;
+            const { reference } = withheldFailure(c, {
+              operation: `scope.${action}`, stage: 'held-copy', tenantId, scopeId,
+              vertical: rec.vertical, version: rec.verticalVersionId, status: 412, message: messageOfThrow(cause),
+            }, cause, sentence);
+            return refuse(c, 'precondition_failed', sentence(reference), { reason: HELD_SCOPE_COPY_REASON, reference });
+          }
+        }
+      }
       // #2005: a copy made before the copy marker existed holds none, and a CP-less host that
       // finds none runs its effects. So a copy is marked BEFORE it comes back to life, and a
       // hosted copy whose marker cannot be written is refused here rather than reactivated.
@@ -12124,7 +12195,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
-      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy);
       if (machine) {
         try {
           await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');
@@ -12159,7 +12230,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
       // #4696: the plan this archive left, read now, so the reap that follows is held to it and not to the one before.
       if (confirmedPlan !== undefined && after) return c.json({ ...after, plan: await retirePlanOf(c.var.admin, c.get('actor'), after) });
-      return c.json(after);
+      return c.json(copy ? { ...after, copy } : after);
     });
   }
 
@@ -13330,6 +13401,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!actors && reach && reach.stores.length > 0) {
       actors = await foundStoreActors(c, scope, currentRef, subjectId);
     }
+    // K-79: an erasure migrates a suspended or archived app, so its data is copied first. A copy that fails
+    // stops no erasure: the admin row says so, and the reason is on an ops-failure row.
+    const copy = scope.status !== 'suspended' && scope.status !== 'archived' ? undefined : await copyHeldIfBehind(c, scope).catch((cause: unknown) => {
+      recordFailure({
+        actor: c.get('actor'), operation: 'subject.erase', stage: 'held-copy', tenantId, scopeId,
+        vertical: scope.vertical, version: scope.verticalVersionId, status: mapError(cause).status, message: messageOfThrow(cause),
+      }, cause);
+      return 'failed' as const;
+    });
     // K-63: the dependents are held as owed here, after every refusal above and before the first
     // destructive call below. Held before the master's erasure commits, so a failure anywhere after
     // this (a door, the outcomes' write, the worker) leaves each one for the scheduled pass rather than
@@ -13360,6 +13440,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: scope.servingRef ?? null,
       epoch: erasureEpoch,
       copyCount: copies.length,
+      ...(copy ? { copy } : {}),
       ...(running.servingPointer !== undefined
         ? { servingPointer: running.servingPointer, earlierMajorVersionId: running.earlierMajorVersionId ?? null }
         : {}),
@@ -20417,11 +20498,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (refusal) return refusal;
             continue;
           }
-          // Why, in the answer only where the sentence is ours: a refusal this control plane wrote (one
-          // read off a response carries its `body`). What a deployment or a store said stays on the
+          // Why, in the answer only where the sentence is ours. What a deployment or a store said stays on the
           // ops-failure row the reference names, for a staff caller too, since the dashboard promotes
           // as one and hands this answer to the team.
-          const ours = cause instanceof ControlPlaneError && cause.body === undefined && (cause.status < 500 || cause.status === 501) ? cause.message : null;
+          const ours = ownCopyFailure(cause);
           const sentence = (reference: string): string =>
             `nothing was changed: the safety copy of install ${scope.id} could not be taken (${ours ?? `reference ${reference}`}). ` +
             'This version changes the database, so the data is copied before it is released, and the version running now still runs. ' +

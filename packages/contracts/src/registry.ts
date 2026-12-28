@@ -853,6 +853,25 @@ export const promoteSafetyCopy = z.discriminatedUnion('kind', [
 export type PromoteSafetyCopy = z.infer<typeof promoteSafetyCopy>;
 
 /**
+ * What stands behind a migration a suspended or archived app was still owed when it was made active, or a
+ * person was erased from it: the copy taken first, `not_needed` with nothing owed, `without_copy` where a
+ * person went on without one, or `failed` where an erasure did.
+ */
+export type HeldScopeCopy = PromoteSafetyCopy | 'not_needed' | 'without_copy' | 'failed';
+
+/**
+ * The `reason` on an unsuspend or unarchive refused because the app's data waits to be migrated and the
+ * copy taken before that failed (`precondition_failed`). The app stays as it was. `acknowledge.withoutCopy`
+ * in the request's body goes on without one.
+ */
+export const HELD_SCOPE_COPY_REASON = 'held_scope_copy_failed' as const;
+
+/** Whether a problem body (a transport's raw text, or parsed) is the refusal above. */
+export function isHeldScopeCopyRefusal(body: unknown): boolean {
+  return reasonIn(body, { copy: HELD_SCOPE_COPY_REASON }) !== undefined;
+}
+
+/**
  * #1756: what a scope bind may acknowledge. Only `exportBreak` — a bind has no digest
  * checkpoint of its own (those are promotion's), but pointing one install at a version that
  * drops an export its tenant's apps import breaks their edges the same way a promote does.
