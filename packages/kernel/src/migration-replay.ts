@@ -32,8 +32,13 @@
  *   are still judged, and it is named in {@link ReplayOutcome.skipped}. Never counted as passed.
  * - One that cannot run on empty tables either (it reads a table that is not there) leaves no
  *   schema to go on from, and stops the replay.
+ *
+ * **An index or a trigger a migration loses** is reported beside all this, and refused by nothing
+ * here ({@link ReplayOutcome.lostObjects}). SQLite drops a table's indexes and triggers with the
+ * table, so a create-copy-drop-rename rebuild that does not make them again keeps every row and
+ * loses a UNIQUE guarantee, or a scan's index. The fence counts rows and values, and cannot see it.
  */
-import { isSubstratError } from '@substrat-run/contracts';
+import { isRuntimeTable, isSubstratError, namesSpineTable } from '@substrat-run/contracts';
 import { fencedTables } from './migration-fence.js';
 import { moduleMigrations } from './module-migrations.js';
 import type { ScopedSql, SqlMigration, SqlValue } from './scope-host.js';
@@ -68,6 +73,18 @@ export interface Unchecked {
   readonly message: string;
 }
 
+/** An index or a trigger of a module's own that a migration removed without naming it. */
+export interface LostObject {
+  /** The migration that removed it, `<module>@<version>`. */
+  readonly key: string;
+  readonly type: 'index' | 'trigger';
+  /** An index that also refused a duplicate. */
+  readonly unique: boolean;
+  readonly name: string;
+  /** The table it was on, which is still there. */
+  readonly table: string;
+}
+
 export interface ReplayOutcome {
   /** Authored migrations across the modules — the ones the fence judges. */
   readonly authored: number;
@@ -85,6 +102,13 @@ export interface ReplayOutcome {
   readonly skipped?: readonly Unchecked[];
   /** Every declared move and discard that passed, with its reason — what a reviewer reads beside the SQL. */
   readonly declared: readonly string[];
+  /**
+   * What the modules' own migrations lost and never made again, judged at the end of the replay; absent
+   * when nothing was, and when the replay stopped before the end, since a later migration may repair it.
+   * `DROP INDEX x` or `DROP TRIGGER x` is how one is removed on purpose, and is not listed: in the
+   * migration itself, or, `IF EXISTS`, in a later one when that migration has shipped.
+   */
+  readonly lostObjects?: readonly LostObject[];
 }
 
 const quote = (n: string): string => `"${n.replace(/"/g, '""')}"`;
@@ -129,6 +153,61 @@ function populate(db: ReplayDatabase, sql: ScopedSql, next: () => number): void 
     }
   }
 }
+
+/** One identifier as SQL spells it: quoted in any of SQLite's four ways, or bare. */
+const IDENT = String.raw`(?:"(?:[^"]|"")*"|\`(?:[^\`]|\`\`)*\`|'(?:[^']|'')*'|\[[^\]]*\]|[^\s.;()]+)`;
+const NAMED_DROP = new RegExp(String.raw`^\s*drop\s+(?:index|trigger)\s+(?:if\s+exists\s+)?(?:${IDENT}\s*\.\s*)?(${IDENT})\s*$`, 'i');
+const CREATE_NAME = new RegExp(String.raw`^\s*create\s+(unique\s+)?(index|trigger)\s+(?:if\s+not\s+exists\s+)?(?:${IDENT}\s*\.\s*)?${IDENT}`, 'i');
+
+/** The name an identifier spells, in the lower case SQLite compares names in. */
+const nameOf = (ident: string): string => {
+  const q = ident[0]!;
+  const bare = q === '[' ? ident.slice(1, -1) : /["'`]/.test(q) ? ident.slice(1, -1).split(q + q).join(q) : ident;
+  return bare.toLowerCase();
+};
+
+/** The indexes and triggers a migration removes by name. */
+const namedDrops = (migration: SqlMigration): Set<string> =>
+  new Set(
+    executableSqlStatements(migration.sql).flatMap((s) => {
+      const dropped = NAMED_DROP.exec(s);
+      return dropped ? [nameOf(dropped[1]!)] : [];
+    }),
+  );
+
+interface Held extends Omit<LostObject, 'key'> {
+  /** What it does, its own name left out: the same index under a new name is the same guarantee. */
+  readonly does: string;
+}
+
+/**
+ * The indexes and triggers the modules wrote, by lowercased name. Left out: SQLite's own (the index
+ * behind a PRIMARY KEY or a UNIQUE in the table, which has no SQL and is the table's), and the
+ * platform's, which `repairDerivedObjects` puts back.
+ */
+function heldObjects(db: ReplayDatabase): Map<string, Held> {
+  const rows = db.query<{ type: 'index' | 'trigger'; name: string; tbl_name: string; sql: string }>(
+    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL",
+  );
+  return new Map(
+    rows
+      .filter((r) => ![r.name, r.tbl_name].some((n) => namesSpineTable(n) || isRuntimeTable(n)))
+      .map((r) => {
+        const unique = Boolean(CREATE_NAME.exec(r.sql)?.[1]);
+        const does = `${unique ? 'unique ' : ''}${r.type} ${r.sql.replace(CREATE_NAME, '').replace(/["`[\]]/g, '').replace(/\s+/g, '').toLowerCase()}`;
+        return [r.name.toLowerCase(), { type: r.type, unique, name: r.name, table: r.tbl_name, does }];
+      }),
+  );
+}
+
+const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** Is `lost` on its table now, under its own name or doing the same under another? */
+const stands = (held: ReadonlyMap<string, Held>, lost: Omit<Held, 'type' | 'unique'>): boolean => {
+  const own = held.get(lost.name.toLowerCase());
+  if (own && sameName(own.table, lost.table)) return true;
+  return [...held.values()].some((h) => sameName(h.table, lost.table) && h.does === lost.does);
+};
 
 /** A made-up text value (`valueFor`), wherever a migration has copied it: never a literal of the vertical's own. */
 const MADE_UP = '*.*#[0-9]*';
@@ -201,8 +280,11 @@ export function replayMigrations(
   const authored = modules.reduce((n, m) => n + (m.migrations?.length ?? 0), 0);
   const declared: string[] = [];
   const skipped: Unchecked[] = [];
+  let lost: (LostObject & Held)[] = [];
   let passed = 0;
   let n = 0;
+  const hasTable = (table: string): boolean =>
+    db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", [table]).length > 0;
   const outcome = (end: Pick<ReplayOutcome, 'refused' | 'failed'> = {}): ReplayOutcome => ({
     authored,
     passed,
@@ -233,6 +315,17 @@ export function replayMigrations(
         }
       };
       const fill = (): void => populate(db, sql, () => ++n);
+      const before = isAuthored ? heldObjects(db) : undefined;
+      /** After the migration ran, on whichever rows: what it does to the schema does not depend on them. */
+      const noteLost = (): void => {
+        if (!before) return;
+        const now = heldObjects(db);
+        const named = namedDrops(migration);
+        lost.push(...[...before].flatMap(([name, held]) => (named.has(name) || stands(now, held) ? [] : [{ key, ...held }])));
+        // A table gone took its own with it, one made again is no longer lost, and a later migration
+        // may say of one already lost that it may go.
+        lost = lost.filter((l) => hasTable(l.table) && !stands(now, l) && !named.has(l.name.toLowerCase()));
+      };
 
       let result = attempt(() => {
         if (isAuthored) fill();
@@ -261,16 +354,21 @@ export function replayMigrations(
         if (onEmpty.refused) return outcome(onEmpty);
         // What stopped it on data is the message worth reading, not what stopped the retry.
         if (onEmpty.failed) return outcome(result);
+        noteLost();
         skipped.push(result.failed);
         opts.onSkipped?.(result.failed);
         continue;
       }
       if (!isAuthored) continue;
+      noteLost();
       passed += 1;
       declared.push(...declarationsOf(key, migration));
     }
   }
-  return outcome();
+  return {
+    ...outcome(),
+    ...(lost.length > 0 ? { lostObjects: lost.map(({ does: _does, ...object }) => object) } : {}),
+  };
 }
 
 /** How one run of a migration ended: neither, when it ran and the fence passed it. */

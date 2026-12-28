@@ -61,6 +61,11 @@ export function replay(label: string, modules: readonly Registration[]): Outcome
     failures: [
       ...skipped.map((s) => `${label}: ${s.key} could not be replayed on synthetic data: ${s.message}`),
       ...(stopped ? [`${label}: ${stopped.message}`] : []),
+      ...(outcome.lostObjects ?? []).map(
+        (o) =>
+          `${label}: ${o.key} loses the ${o.unique ? 'unique ' : ''}${o.type} ${o.name} on ${o.table}, and no later migration makes it again. ` +
+          `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has shipped.`,
+      ),
     ],
     declared: outcome.declared.map((line) => `${label}: ${line}`),
   };
@@ -70,14 +75,19 @@ export function replay(label: string, modules: readonly Registration[]): Outcome
 function selfTest(): string[] {
   const module = (migrations: SqlMigration[]): Registration => ({ manifest: { id: 'fixture' }, migrations }) as Registration;
   const init = { version: '0001', sql: 'CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT);' };
+  const indexed = { ...init, sql: `${init.sql} CREATE INDEX notes_body ON notes (body);` };
+  const rebuild = {
+    version: '0002',
+    sql: 'CREATE TABLE notes_new (id TEXT PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes_new SELECT * FROM notes; DROP TABLE notes; ALTER TABLE notes_new RENAME TO notes;',
+  };
   const cases: [string, SqlMigration[], boolean][] = [
     ['an undeclared drop of a populated table', [init, { version: '0002', sql: 'DROP TABLE notes;' }], true],
     ['the same drop, declared', [init, { version: '0002', sql: 'DROP TABLE notes;', discards: { notes: 'retired' } }], false],
     ['a column lost by rename-as-drop+add', [init, { version: '0002', sql: 'ALTER TABLE notes ADD COLUMN text TEXT; ALTER TABLE notes DROP COLUMN body;' }], true],
-    ['a faithful rebuild', [init, {
-      version: '0002',
-      sql: 'CREATE TABLE notes_new (id TEXT PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes_new SELECT * FROM notes; DROP TABLE notes; ALTER TABLE notes_new RENAME TO notes;',
-    }], false],
+    ['a faithful rebuild', [init, rebuild], false],
+    ['a rebuild that loses an index', [indexed, rebuild], true],
+    ['the same rebuild, making the index again', [indexed, { ...rebuild, sql: `${rebuild.sql} CREATE INDEX notes_body ON notes (body);` }], false],
+    ['the same rebuild, dropping the index by name', [indexed, { ...rebuild, sql: `DROP INDEX notes_body; ${rebuild.sql}` }], false],
   ];
   return cases
     .filter(([, migrations, refused]) => (replay('self-test', [module(migrations)]).failures.length > 0) !== refused)
@@ -99,16 +109,17 @@ async function main(): Promise<void> {
     for (const line of outcome.declared) console.log(`declared  ${line}`);
   }
   if (failures.length > 0) {
-    console.error(`\nmigration-fence: ${failures.length} vertical(s) would lose data a scope holds:\n`);
+    console.error(`\nmigration-fence: ${failures.length} vertical(s) would lose data a scope holds, or an index or a trigger it relies on:\n`);
     for (const f of failures) console.error(`  ${f}\n`);
     console.error(
-      'Each one is refused at apply in any scope that holds that data, which closes the scope. Fix the\n' +
+      'A loss of data is refused at apply in any scope that holds that data, which closes the scope. A lost\n' +
+        'index or trigger is refused only here: a scope applies the migration and runs on without it. Fix the\n' +
         'migration, or declare the loss on it (`moves` / `discards`) for review — see\n' +
         'apps/docs/concepts/deploying.md ("A migration cannot quietly lose data").',
     );
     process.exit(1);
   }
-  console.log(`migration-fence: ${migrations} authored migration(s) replayed against populated scopes; none loses undeclared data.`);
+  console.log(`migration-fence: ${migrations} authored migration(s) replayed against populated scopes; none loses undeclared data, an index or a trigger.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
