@@ -647,7 +647,12 @@ export interface WireFleetLimits {
   readonly ms: number;
   readonly scripts: number;
 }
-export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 5000, ms: 20_000, scripts: 2000 };
+/**
+ * The calls are bound well under the platform's own limit for one request (a Worker invocation gets 1000 subrequests on the
+ * paid plan, and a directory call is one), because the readiness page spends its own beside the list: the log store's counts
+ * (two queries an hour of the window), the faults, the page's scripts. A list allowed to reach the limit would starve them.
+ */
+export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 400, ms: 20_000, scripts: 2000 };
 
 /**
  * The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told
