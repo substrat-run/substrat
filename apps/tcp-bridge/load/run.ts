@@ -9,7 +9,7 @@
  *   tsx load/run.ts takeover [--n 1000] [--mode planned|hard]
  *   tsx load/run.ts limits
  *   tsx load/run.ts cycles   [--n 1000] [--rounds 4]
- *   tsx load/run.ts readers  [--n 1000] [--budget 32] [--msg 1024] [--hold 30] [--rounds 1]   (signed-in clients that never read; --budget 0 = off)
+ *   tsx load/run.ts readers  [--n 1000] [--budget 32] [--msg 1024] [--hold 30] [--rounds 1] [--idle-after 0]   (signed-in clients that never read; --budget 0 = off; --idle-after S keeps the bridge and the healthy clients up S seconds after the last close and reports what it held before and after)
  *
  * Every scenario also takes --max (4000), --min-free (25) and --churn-cap (12000). An unknown or
  * malformed option, or a reading the guards cannot take, stops the run: a brake never reads as off.
@@ -23,7 +23,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { judge, readScope, type RoundFigures } from './rounds.js';
+import { idleSentence, judge, readScope, stretchSlopes, type RoundFigures } from './rounds.js';
 import { Client, pct } from './client.js';
 import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
 import { readHealth } from './health.js';
@@ -51,7 +51,8 @@ const SPECS: Record<string, Record<string, OptionSpec>> = {
     budget: { kind: 'int', min: 0, max: 4096, def: 32 },
     msg: { kind: 'int', min: 256, max: 4096, def: 1024 },
     hold: { kind: 'int', min: 1, max: 600, def: 30 },
-    rounds: { kind: 'int', min: 1, max: 12, def: 1 },
+    rounds: { kind: 'int', min: 1, max: 32, def: 1 },
+    'idle-after': { kind: 'int', min: 0, max: 600, def: 0 },
   },
   cycles: { ...common, n: { kind: 'int', min: 1, max: 2000, def: 1000 }, rounds: { kind: 'int', min: 1, max: 50, def: 4 } },
 };
@@ -698,10 +699,26 @@ async function readers(): Promise<void> {
     record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: openAfter ?? null, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
     figures.push({ round, wave, closed, open: openAfter, keptOpen: healthy.length });
   }
+  // Left alone: what the bridge keeps with nothing happening, beside the 20 that stay (report only; the verdict below does not read it).
+  const idleAfter = opt['idle-after'] as number;
+  let idleLine: string | undefined;
+  if (idleAfter > 0) {
+    const before = readScope(node.pid);
+    const openBefore = (await wide())?.open;
+    for (let left = idleAfter; left > 0; left -= 10) {
+      guard();
+      await sleep(Math.min(10, left) * 1000);
+    }
+    const after = readScope(node.pid);
+    const openAfter = (await wide())?.open;
+    record({ idleAfter: { seconds: idleAfter, before: before ?? 'unreadable', after: after ?? 'unreadable', openBefore: openBefore ?? null, openAfter: openAfter ?? null } });
+    idleLine = idleSentence(idleAfter, before, after, openBefore, openAfter);
+  }
   await closeAll(healthy);
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
   const problems = judge(figures, n);
-  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems });
+  const stretches = stretchSlopes(figures, n).map((x) => `rounds ${x.from}-${x.to}: ${x.bytesPerReaderPerRound} bytes per reader per round`);
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(idleLine ? { idle: idleLine } : {}) });
   if (problems.length > 0) process.exitCode = 1;
 }
 

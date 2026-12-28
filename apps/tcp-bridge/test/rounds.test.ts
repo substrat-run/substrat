@@ -3,7 +3,8 @@
  * and a run that cannot read its scope. And it does not fail on noise at the small limit.
  */
 import { describe, expect, it } from 'vitest';
-import { days, judge, parseStat, slope, type RoundFigures, type Scope } from '../load/rounds.js';
+import { days, idleSentence, judge, parseStat, slope, stretchSlopes, type RoundFigures, type Scope } from '../load/rounds.js';
+import { parseOptions, type OptionSpec } from '../load/guard.js';
 
 const scope = (over: Partial<Scope> = {}): Scope => ({ peakMB: 150, currentMB: 120, maxMB: 256, highMB: 200, others: 0, anonMB: 110, sockMB: 5, kernelMB: 20, ...over });
 const rounds = (anon: (round: number) => number, over: Partial<Scope> = {}, extra: (round: number) => Partial<RoundFigures> = () => ({})): RoundFigures[] =>
@@ -51,5 +52,42 @@ describe('the memory-rounds verdict', () => {
     expect(slope([1, 2, 3, 4], [10, 12, 14, 16])).toBeCloseTo(2);
     expect(days(0, 50)).toBe(Infinity);
     expect(days(1024, 50)).toBeCloseTo((50 * 1048576) / (1024 * 100_000));
+  });
+});
+
+describe('a long run', () => {
+  const long = (anon: (round: number) => number, n = 32): RoundFigures[] =>
+    Array.from({ length: n }, (_, i) => ({ round: i + 1, wave: scope(), closed: scope({ anonMB: anon(i + 1) }), open: 20, keptOpen: 20 }));
+
+  it('gives each stretch its own slope, in bytes per reader per round, and only once it has three rounds', () => {
+    // Flat to round 8, then 2 MB a round over 1,000 readers (2 KB each), then flat again.
+    const f = long((r) => 110 + (r <= 8 ? 0 : r <= 16 ? 2 * (r - 8) : 16));
+    expect(stretchSlopes(f, READERS)).toEqual([
+      { from: 2, to: 8, bytesPerReaderPerRound: 0 },
+      { from: 9, to: 16, bytesPerReaderPerRound: expect.closeTo(2097, -1) },
+      { from: 17, to: 32, bytesPerReaderPerRound: 0 },
+    ]);
+    expect(stretchSlopes(long(() => 110, 8), READERS).map((x) => [x.from, x.to])).toEqual([[2, 8]]);
+    expect(stretchSlopes(long(() => 110, 18), READERS).map((x) => [x.from, x.to])).toEqual([[2, 8], [9, 16]]); // 17 and 18 are two points
+  });
+
+  it('leaves the verdict to its one rule over rounds 2 to 8, whatever the later stretches do', () => {
+    expect(judge(long((r) => 110 + (r <= 8 ? 0 : 5 * r)), READERS)).toEqual([]);
+  });
+
+  it('takes 32 rounds and an idle time up to 600 s, and refuses beyond them', () => {
+    const spec: Record<string, OptionSpec> = { rounds: { kind: 'int', min: 1, max: 32, def: 1 }, 'idle-after': { kind: 'int', min: 0, max: 600, def: 0 } };
+    expect(parseOptions(['--rounds', '32', '--idle-after', '600'], spec)).toEqual({ rounds: 32, 'idle-after': 600 });
+    expect(parseOptions([], spec)).toEqual({ rounds: 1, 'idle-after': 0 });
+    expect(() => parseOptions(['--rounds', '33'], spec)).toThrow();
+    expect(() => parseOptions(['--idle-after', '601'], spec)).toThrow();
+  });
+
+  it('says what an idle bridge held, as a report, and says so when it cannot read', () => {
+    const line = idleSentence(300, scope({ anonMB: 180 }), scope({ anonMB: 178.5, sockMB: 5 }), 20, 20);
+    expect(line).toContain('300 s');
+    expect(line).toContain('anonymous memory -1.5 MB');
+    expect(line).toContain('does not change the verdict');
+    expect(idleSentence(300, undefined, scope(), 20, 20)).toContain('could not be read');
   });
 });

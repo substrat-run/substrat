@@ -105,6 +105,28 @@ export function slope(xs: number[], ys: number[]): number {
   return den === 0 ? 0 : num / den;
 }
 
+/** The settled-anonymous-memory slope of each stretch of a long run, for a reader of the figures. It judges nothing: `judge` keeps its one rule over rounds 2 to 8. */
+export const STRETCHES: ReadonlyArray<readonly [number, number]> = [[2, 8], [9, 16], [17, Infinity]];
+
+/** A stretch is listed once it holds at least three settled readings: two points are not a slope. */
+export function stretchSlopes(rounds: RoundFigures[], readers: number): { from: number; to: number; bytesPerReaderPerRound: number }[] {
+  const out: { from: number; to: number; bytesPerReaderPerRound: number }[] = [];
+  for (const [a, b] of STRETCHES) {
+    const used = rounds.filter((r) => r.round >= a && r.round <= b && r.closed);
+    if (used.length < 3) continue;
+    const perRound = slope(used.map((r) => r.round), used.map((r) => r.closed!.anonMB)) * MB;
+    out.push({ from: used[0]!.round, to: used[used.length - 1]!.round, bytesPerReaderPerRound: Math.round(perRound / Math.max(readers, 1)) });
+  }
+  return out;
+}
+
+/** What the bridge held before and after it was left alone with its healthy clients, for the verdict line. Report only. */
+export function idleSentence(seconds: number, before: Scope | undefined, after: Scope | undefined, openBefore: number | undefined, openAfter: number | undefined): string {
+  if (!before || !after) return `left idle for ${seconds} s: the scope could not be read, so nothing is said of what it kept`;
+  const d = (k: 'anonMB' | 'sockMB' | 'kernelMB') => Math.round((after[k] - before[k]) * 10) / 10;
+  return `left idle for ${seconds} s with ${openBefore ?? '?'} then ${openAfter ?? '?'} connections open: anonymous memory ${d('anonMB') >= 0 ? '+' : ''}${d('anonMB')} MB, socket ${d('sockMB') >= 0 ? '+' : ''}${d('sockMB')} MB, kernel ${d('kernelMB') >= 0 ? '+' : ''}${d('kernelMB')} MB (a report: it does not change the verdict)`;
+}
+
 /** What a slope means: how many days the room between the peak and MemoryMax lasts at it, at the expected closes a day. */
 export function days(bytesPerReaderPerRound: number, roomMB: number): number {
   const perClose = Math.max(bytesPerReaderPerRound, 0);
