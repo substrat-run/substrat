@@ -414,3 +414,25 @@ describe('a clean end gives up on a client that never stops sending', () => {
     }
   });
 });
+
+describe('the flush limit covers the flush, not the reading after it', () => {
+  it('a slow complete delivery to a client that keeps sending is clean, not a cut', { timeout: 20_000 }, async () => {
+    // The flush takes about 500 ms of the 1500 ms limit; the client sends for 2 s more, so the reading outlasts the limit.
+    const w = await appWorld({ ...LIMITS, stallMs: 1500, lingerMs: 4000 }, 'answer');
+    let writer: ReturnType<typeof setInterval> | undefined;
+    try {
+      const x = await w.connect();
+      x.c.pause();
+      setTimeout(() => x.c.resume(), 500);
+      writer = setInterval(() => x.c.write(Buffer.alloc(1024)), 10);
+      setTimeout(() => clearInterval(writer), 2000);
+      for (let i = 0; i < 6; i++) x.app.data(32768);
+      x.app.close();
+      await within(x.ended, 8000, 'the end');
+      expect([x.got(), x.end()]).toEqual([6 * 32768, 'clean']);
+    } finally {
+      clearInterval(writer);
+      await w.stop();
+    }
+  });
+});

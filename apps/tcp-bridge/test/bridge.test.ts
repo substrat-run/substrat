@@ -174,7 +174,11 @@ describe('limits and drain', () => {
     // The tests before close their connections without waiting for the bridge to release them.
     await noneOpen();
     const held = await Promise.all([raw(), raw(), raw()]);
-    for (const h of held) await until(() => h.text().includes('* OK'));
+    // A connection that never greets is told with the bridge's own lines: which was refused, which was late.
+    for (const h of held) await until(() => h.text().includes('* OK')).catch((e) => {
+      console.error(`no greeting; bridge lines:\n${w.logs().map((l) => JSON.stringify(l)).join('\n')}`);
+      throw e;
+    });
     const fourth = await raw();
     await fourth.ended;
     expect(fourth.text()).toBe('');

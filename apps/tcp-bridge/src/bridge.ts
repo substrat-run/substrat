@@ -321,28 +321,27 @@ function pump(
       let discarded = 0;
       let lastIn = start;
       const quiet = Math.max(1, Math.floor(limits.lingerMs / 8));
-      try {
-        while (!settled && discarded < limits.lingerBytes) {
-          const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
-          if (wait <= 0) break;
-          let t: ReturnType<typeof setTimeout> | undefined;
-          const got = await Promise.race([
-            nextRead(),
-            new Promise<null>((r) => (t = setTimeout(() => r(null), wait))),
-          ]).finally(() => {
-            if (t !== undefined) clearTimeout(t);
-          });
-          if (got === null) continue;
-          if (got.done) break;
-          discarded += got.value.byteLength;
-          lastIn = Date.now();
+      while (!settled && discarded < limits.lingerBytes) {
+        const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
+        if (wait <= 0) break;
+        let t: ReturnType<typeof setTimeout> | undefined;
+        let got: ReadableStreamReadResult<Uint8Array> | null;
+        try {
+          got = await Promise.race([nextRead(), new Promise<null>((r) => (t = setTimeout(() => r(null), wait)))]);
+        } catch (e) {
+          // A failed read is the client's end being gone: ordinary, and not logged. A programming error is said, by name.
+          if (e instanceof TypeError) log({ event: 'linger-error', connection: id, error: e.name });
+          return;
+        } finally {
+          if (t !== undefined) clearTimeout(t);
         }
-        if (!settled && (discarded >= limits.lingerBytes || Date.now() - start >= limits.lingerMs))
-          log({ event: 'linger-bound', connection: id, by: discarded >= limits.lingerBytes ? 'bytes' : 'time', discarded });
-      } catch (e) {
-        // The client's end of the connection going away is expected; anything else is said, never hidden.
-        log({ event: 'linger-error', connection: id, error: String(e).slice(0, 200) });
+        if (got === null) continue;
+        if (got.done) break;
+        discarded += got.value.byteLength;
+        lastIn = Date.now();
       }
+      if (!settled && (discarded >= limits.lingerBytes || Date.now() - start >= limits.lingerMs))
+        log({ event: 'linger-bound', connection: id, by: discarded >= limits.lingerBytes ? 'bytes' : 'time', discarded });
     };
     /**
      * Ends the connection. An abrupt end releases the writer at once. Any other end first lets what is queued reach the
@@ -366,16 +365,27 @@ function pump(
       let flushLimit: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
       const stopped = () => cut || evicted || ticket.evicted;
-      const flushed = writes.then(() => (stopped() ? undefined : linger())).then(() => (stopped() ? undefined : writer.close())).then(() => 'flushed' as const);
-      Promise.race([flushed, limit])
+      const cutBy = () => cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
+      // The flush limit covers the flush: a slow but complete delivery is not cut by the reading that follows it.
+      Promise.race([writes.then(() => 'flushed' as const), limit])
         .catch(() => 'flushed' as const)
-        .then((outcome) => {
-          if (settled) return;
-          if (outcome === 'limit' || stopped()) cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
-          else settle(why);
-        })
-        .finally(() => {
+        .then(async (outcome) => {
           if (flushLimit !== undefined) clearTimeout(flushLimit);
+          if (settled) return;
+          if (outcome === 'limit' || stopped()) return cutBy();
+          await linger();
+          if (settled) return;
+          if (stopped()) return cutBy();
+          // Our own end, within a limit of its own: a client that reads nothing never lets a close finish.
+          let closeLimit: ReturnType<typeof setTimeout> | undefined;
+          const closed = await Promise.race([
+            writer.close().then(() => 'closed' as const),
+            new Promise<'limit'>((r) => (closeLimit = setTimeout(() => r('limit'), limits.stallMs))),
+          ]).catch(() => 'closed' as const);
+          if (closeLimit !== undefined) clearTimeout(closeLimit);
+          if (settled) return;
+          if (closed === 'limit' || stopped()) return cutBy();
+          settle(why);
         });
     };
 
