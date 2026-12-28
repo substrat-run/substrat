@@ -10627,7 +10627,7 @@ export default {
     // changed and its storage's bookmark now, and with `?at=` the bookmark Cloudflare gives for that time
     // and the recorded ones it sorts before (restoring nothing); the rewind restores the object's whole storage, audited
     // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
-    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // 24 hours, and never a tenant cut over; with it, any bookmark Cloudflare holds (a time is held). The
     // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
     app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);

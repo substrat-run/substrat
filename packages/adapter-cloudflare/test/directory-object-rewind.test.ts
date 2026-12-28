@@ -60,16 +60,16 @@ describe('directory object point-in-time restore (D-78)', () => {
 
       expect(await rewind({ bookmark: 'bm-new' })).toEqual({ rewindingTo: 'bm-new', recordedAt: new Date(now - HOUR).toISOString(), undo: 'bm-undo' });
       expect(await rewind({ bookmark: 'bm-old', force: true })).toEqual({ rewindingTo: 'bm-old', recordedAt: new Date(now - 25 * HOUR).toISOString(), undo: 'bm-undo' });
-      // A time before every recording: nothing says where Cloudflare's answer lies, and nothing is claimed.
-      expect(await rewind({ at: new Date(now - 26 * HOUR).toISOString(), force: true })).toEqual({ rewindingTo: `bm-at-${now - 26 * HOUR}`, recordedAt: null, undo: 'bm-undo' });
-      expect(pitr.restored).toEqual(['bm-new', 'bm-old', `bm-at-${now - 26 * HOUR}`]);
+      // A rewind to a time is held, forced or not: the read for the time shows the bookmark to name instead.
+      await expect(rewind({ at: new Date(now - 26 * HOUR).toISOString(), force: true })).rejects.toThrow('a rewind to a time is held');
+      expect(pitr.restored).toEqual(['bm-new', 'bm-old']);
       // The restore completes on the restart the rewind schedules after answering.
       await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(pitr.aborted()).toBe(3);
+      expect(pitr.aborted()).toBe(2);
     });
   });
 
-  it('a time whose bookmark sorts before one recorded at or before it is shown by the read and refused by the rewind', async () => {
+  it('a time whose bookmark sorts before one recorded at or before it is shown by the read, and the rewind to a time is held', async () => {
     const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global');
     await runInDurableObject(stub, async (instance, state) => {
       const pitr = emulatePitr(state);
@@ -84,18 +84,17 @@ describe('directory object point-in-time restore (D-78)', () => {
         current: 'bm-now',
         forTime: { at, bookmark: `bm-at-${now - 2 * HOUR}`, earlierThanRecorded: [{ bookmark: 'bm-z', takenAt, reason: 'schema' }] },
       });
-      await expect(rewindDirectoryObjectStorage(state, { at, force: true }, now)).rejects.toThrow(`sorts before bm-z, which this object recorded at ${takenAt}`);
+      await expect(rewindDirectoryObjectStorage(state, { at, force: true }, now)).rejects.toThrow('a rewind to a time is held');
       expect(pitr.restored).toEqual([]);
     });
   });
 
-  it('workerd carries the point-in-time calls and throws from them: the read for a time and the rewind refuse', async () => {
+  it('workerd carries the point-in-time calls and throws from them: the read for a time and the rewind to a bookmark refuse', async () => {
     const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global');
     await runInDurableObject(stub, async (instance, state) => {
       const at = new Date(Date.now() - HOUR).toISOString();
       await expect(instance.bookmarks(at)).rejects.toThrow('point-in-time recovery is not available on this host');
       await expect(rewindDirectoryObjectStorage(state, { bookmark: 'bm', force: true }, Date.now())).rejects.toThrow('point-in-time recovery is not available on this host');
-      await expect(rewindDirectoryObjectStorage(state, { at, force: true }, Date.now())).rejects.toThrow('point-in-time recovery is not available on this host');
     });
   });
 
