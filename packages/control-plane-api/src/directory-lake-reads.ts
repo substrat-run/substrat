@@ -38,6 +38,7 @@ import {
   type OpsFailureFilter,
   type SweepRunFilter,
 } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { LakeQueryEngine } from './lake-gateway.js';
 
 /**
@@ -438,6 +439,40 @@ export interface DirectoryHistorySpec<E, F extends DirectoryHistoryFilter> {
 export interface DirectoryHistoryPage<E> {
   entries: E[];
   resume: string | null;
+  /**
+   * Set when the read reached before the window, the directory no longer holds those rows, and the lake was not
+   * read for them: the page answers only rows from `before` on. Absent: no half the answer needed was left out.
+   */
+  notRead?: DirectoryHistoryNotRead;
+}
+
+/**
+ * K-68, K-70: the half of a history read that was not read, and why. Only the lake half can be: the directory half
+ * fails the whole read when it fails. `switch`: the reads switch does not read the lake for this data set (`off`, or
+ * `compare` on a data set pruned to its own window); `unbound`: this control plane has no lake to ask; `cannot`: the
+ * filter reads a column the lake row does not hold; `failed`: the lake was asked and did not answer, which a read
+ * reports only where its caller asked for the window alone (`DirectoryHistoryOptions.windowOnLakeFailure`).
+ *
+ * It covers a window the read is TOLD of (`windows`, from the prune settings), and nothing more. The worker derives
+ * the admin log's window from settings that allow its prune only while its reads are `on`, so a read whose reads
+ * were turned to `off` or `compare` after a prune is handed no window, believes the directory holds every row, and
+ * answers short without saying so. Closing that needs the directory to keep a stored "pruned before" fact, which is
+ * not built; until then the admin log's reads are not turned away from `on` once it has been pruned.
+ */
+export interface DirectoryHistoryNotRead {
+  half: 'lake';
+  why: 'switch' | 'unbound' | 'cannot' | 'failed';
+  /** The window's start: the page holds no row from before it. */
+  before: string;
+}
+
+/** How one history read answers when its lake half fails. */
+export interface DirectoryHistoryOptions {
+  /**
+   * A lake that fails answers the window's rows with `notRead`, instead of failing the read. Only for a page a
+   * person reads: a sum or a whole walk must fail rather than count a part (`model-usage-history.ts`, the export).
+   */
+  windowOnLakeFailure?: boolean;
 }
 
 /**
@@ -526,6 +561,7 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   spec: DirectoryHistorySpec<E, F>,
   filter: F,
   read: (filter: F) => Promise<E[]>,
+  options: DirectoryHistoryOptions = {},
 ): Promise<DirectoryHistoryPage<E>> {
   const { lake } = deps;
   // #3481: a projected data set's lake row is not the whole row (`DIRECTORY_LAKE_PROJECTED`), so the
@@ -535,11 +571,33 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset) && own === undefined;
   const wanted = directoryLakeReadsFor(deps.mode, spec.dataset);
   const mode = wanted === 'on' && projected ? 'compare' : wanted;
-  const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
-  if (mode === 'off' || !lake || spec.lakeCannot?.(filter)) return whole();
   const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs, own);
+  // K-68, K-70: whether the directory still holds the rows before the window. It does not once the data set is pruned
+  // to a window of its own (`windows`, the admin log's), nor where `on` reads a data set that is not projected, which
+  // the prune may have cut. Where it does not and the read reaches before the window, a lake not read is said.
+  const directoryHolds = own === undefined && (wanted !== 'on' || projected);
+  const notRead = (why: DirectoryHistoryNotRead['why']): { notRead?: DirectoryHistoryNotRead } =>
+    directoryHolds || (filter.since !== undefined && filter.since >= ws) ? {} : { notRead: { half: 'lake', why, before: ws } };
+  const whole = async (why?: DirectoryHistoryNotRead['why']): Promise<DirectoryHistoryPage<E>> => ({
+    entries: await read(filter),
+    resume: null,
+    ...(why ? notRead(why) : {}),
+  });
+  if (mode === 'off') return whole('switch');
+  if (!lake) return whole('unbound');
+  if (spec.lakeCannot?.(filter)) return whole('cannot');
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
+  // The lake half, or with `windowOnLakeFailure` nothing where it fails, which the page then says.
+  const lakeHalf = async (need: number): Promise<DirectoryHistoryPage<E> | null> => {
+    try {
+      return await lakeSegment(deps, lake, spec, filter, ws, need, filter.cursor, false);
+    } catch (err) {
+      if (!options.windowOnLakeFailure) throw err;
+      deps.report?.({ lakeFailed: spec.dataset, error: (err as Error).message });
+      return null;
+    }
+  };
 
   if (mode === 'compare') {
     const answer = await read(filter);
@@ -562,18 +620,20 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
         deps.report?.({ compare: spec.dataset, error: (err as Error).message, first });
       }
     }
-    return { entries: answer, resume: null };
+    // `compare` on a data set pruned to its own window: the directory no longer holds what the lake would answer.
+    return { entries: answer, resume: null, ...notRead('switch') };
   }
 
   // `on`: the window from the directory, the rest from the lake. The two are split by a row's own time and
   // paged by its id, and the two orders differ: a row recorded late has a newer id than rows that happened
   // after it. So both are read from the page's own cursor and merged by id, never one after the other.
-  if (filter.until !== undefined && filter.until <= ws) return lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  if (filter.until !== undefined && filter.until <= ws) return (await lakeHalf(filter.limit)) ?? { entries: [], resume: null, ...notRead('failed') };
   const inWindow = await read({ ...filter, since: later(filter.since, ws) });
   const last = inWindow.at(-1);
   const lowest = order === 'asc' ? filter.cursor : inWindow.length >= filter.limit && last ? spec.idOf(last) : undefined;
   if (lowest !== undefined && lowest >= ulidFloor(Date.parse(ws) + DIRECTORY_LAKE_LATE_MS)) return { entries: inWindow, resume: null };
-  const held = await lakeSegment(deps, lake, spec, filter, ws, filter.limit, filter.cursor, false);
+  const held = await lakeHalf(filter.limit);
+  if (held === null) return { entries: inWindow.slice(0, filter.limit), resume: null, ...notRead('failed') };
   const { resume } = held;
   const follows = (a: string, b: string): boolean => (order === 'asc' ? a > b : a < b);
   // Past where a bounded scan stopped, the lake may hold rows this page has not seen: the next page reads on.
@@ -585,9 +645,10 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
 }
 
 /** A history page as the list routes answer it: `pageOf`'s cursor, or `resume` on a short page. */
-export function historyPageOf<E>(page: DirectoryHistoryPage<E>, limit: number, idOf: (e: E) => string): Page<E> {
+export function historyPageOf<E>(page: DirectoryHistoryPage<E>, limit: number, idOf: (e: E) => string): Page<E> & { notRead?: DirectoryHistoryNotRead } {
   const out = pageOf(page.entries, limit, idOf);
-  return out.nextCursor === null && page.resume !== null ? { ...out, nextCursor: page.resume } : out;
+  const paged = out.nextCursor === null && page.resume !== null ? { ...out, nextCursor: page.resume } : out;
+  return page.notRead ? { ...paged, notRead: page.notRead } : paged;
 }
 
 // -- the data sets read this way ----------------------------------------------------------------
@@ -728,24 +789,49 @@ export const MODEL_USAGE_HISTORY: DirectoryHistorySpec<ModelUsageEntry, ModelUsa
 export async function readAdminLogHistoryPage(
   deps: DirectoryHistoryDeps,
   filter: AuditLogFilter & { limit: number },
+  options?: DirectoryHistoryOptions,
 ): Promise<DirectoryHistoryPage<AdminLogEntry>> {
-  return readDirectoryHistory(deps, ADMIN_LOG_HISTORY, filter, (f) => deps.admin.auditLog(deps.actor, f));
+  return readDirectoryHistory(deps, ADMIN_LOG_HISTORY, filter, (f) => deps.admin.auditLog(deps.actor, f), options);
 }
 
-/** `readAdminLogHistoryPage`'s entries alone, the shape #3405 shipped. */
+/** What has to change before the admin log's rows from before the window can be read again. */
+const NOT_READ_UNTIL: Record<DirectoryHistoryNotRead['why'], string> = {
+  switch: 'until DIRECTORY_LAKE_READS reads the admin log as on',
+  unbound: 'until a lake is bound to this control plane',
+  cannot: 'for a filter the lake row cannot answer',
+  failed: 'until the lake answers; try again',
+};
+
+/** The refusal of a read that must be whole and was handed a page with a half left out. */
+function adminLogNotReadRefusal(notRead: DirectoryHistoryNotRead, what: string): ControlPlaneError {
+  return new ControlPlaneError(
+    503,
+    `the admin log before ${notRead.before} is kept in the lake, which was not read (${notRead.why}): ${what} is not given ${NOT_READ_UNTIL[notRead.why]}`,
+  );
+}
+
+/**
+ * `readAdminLogHistoryPage`'s entries alone, the shape #3405 shipped. A bare list cannot say a half was left out, so a
+ * page that left one out (`notRead`) is refused instead of handed on short.
+ */
 export async function readAdminLogHistory(deps: DirectoryHistoryDeps, filter: AuditLogFilter & { limit: number }): Promise<AdminLogEntry[]> {
-  return (await readAdminLogHistoryPage(deps, filter)).entries;
+  const page = await readAdminLogHistoryPage(deps, filter);
+  if (page.notRead) throw adminLogNotReadRefusal(page.notRead, 'the list');
+  return page.entries;
 }
 
 /** How many rows one page of a whole-history walk asks for. */
 const HISTORY_WALK_PAGE = 1_000;
 
 /**
- * A tenant's whole admin log (the export), across the window and the lake. Off, or with no lake,
- * it is the one directory read it always was; otherwise it pages the history read to its end.
+ * A tenant's whole admin log (the export), across the window and the lake. Off, or with no lake, while the
+ * directory still holds every row, it is the one directory read it always was; otherwise it pages the history
+ * read to its end. A page that left out the rows before the window (`notRead`) refuses the export, retryable:
+ * an export is whole or it is not given.
  */
 export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: AuditLogFilter): Promise<AdminLogEntry[]> {
-  if (directoryLakeReadsFor(deps.mode, 'admin_log') === 'off' || !deps.lake) return deps.admin.auditLog(deps.actor, filter);
+  const windowed = deps.windows?.admin_log !== undefined;
+  if (!windowed && (directoryLakeReadsFor(deps.mode, 'admin_log') === 'off' || !deps.lake)) return deps.admin.auditLog(deps.actor, filter);
   const out: AdminLogEntry[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -755,6 +841,7 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
       limit: HISTORY_WALK_PAGE,
       ...(cursor !== undefined ? { cursor } : {}),
     });
+    if (page.notRead) throw adminLogNotReadRefusal(page.notRead, 'the export');
     out.push(...page.entries);
     const next = historyPageOf(page, HISTORY_WALK_PAGE, (e) => e.id).nextCursor;
     if (next === null) return out;
