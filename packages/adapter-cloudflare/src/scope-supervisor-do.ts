@@ -183,8 +183,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
   /**
-   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound in TEST
-   * only. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
+   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound on
+   * an app's script by default. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -594,8 +594,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     this.#pinned('a drain kick', body?.tenantId, body?.scopeId);
     const ask = scopePromptOf(this.#pins.env);
     if (!ask) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
-    const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    const answer = await kickControlPlane(ask, body, signal);
+    const answer = await kickControlPlane(ask, body, typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : undefined);
     // The environment pin (#3466): the scope's broker environment comes from the control plane's own
     // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
@@ -1754,7 +1753,7 @@ export function defineScopeSupervisorDO(
 
     // -- signals for reads (#4361 row 9, RFC live-client §9) ----------------------------------
 
-    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
+    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. */
     #readsOn(): boolean {
       return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
     }

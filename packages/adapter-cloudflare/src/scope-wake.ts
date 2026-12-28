@@ -1,6 +1,6 @@
 import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryModeOf, type DeliveryMode } from '@substrat-run/kernel';
-import type { ScopePrompt } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, type ScopePrompt } from './scope-prompt.js';
 
 /**
  * A scope that has work for the platform wakes itself (K-69, no scheduled walk over tenants;
@@ -120,6 +120,8 @@ export interface WakeAnswer {
    * `peer-invoke` intent handed off live is owed the peer receiver. Taken only with `broker: 'live'`.
    */
   brokerPeer?: true;
+  /** K-74: the control plane's answer to a scope's ask for its outbox prune. Absent: a control plane that does not know the ask. */
+  pruneHandOff?: { granted: { versionId: string; retentionDays: number; acknowledged?: { at: string; upTo: number } } } | { refused: string };
 }
 
 /** The body a scope's kick carries — the router kick's, with `events` and its source. */
@@ -140,6 +142,12 @@ export interface WakeKick {
    * to ask for, and a scope that has only just heard that it is live told no broker of the ones it holds.
    */
   broker?: true;
+  /**
+   * K-74: the scope's ask for its outbox prune, over the app's door only: `cannot` says why it will not delete itself (the
+   * pass then keeps it), else its version and what its alarm has deleted and not had acknowledged. Sent with
+   * `platformRequests: false, events: false`, written out.
+   */
+  prune?: { cannot: string } | { versionId: string; report?: { count: number; through: string; at: string; upTo: number } };
 }
 
 /** What a scope keeps between its wakes, in its own storage (`SCOPE_WAKE_KEY`). */
@@ -346,9 +354,14 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 export async function kickControlPlane(
   ask: ScopePrompt,
   body: WakeKick,
-  signal?: AbortSignal,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
 ): Promise<WakeAnswer | null> {
-  const res = await ask(body, signal);
+  // The scope's alarm awaits this before its retries, its purge and its prune, so a control plane that never answers
+  // would hold all of them for the runtime's own limit.
+  return boundedCall(timeoutMs, async (signal) => kickAnswerOf(await ask(body, signal)));
+}
+
+async function kickAnswerOf(res: Response): Promise<WakeAnswer | null> {
   if (!res.ok) {
     await res.body?.cancel();
     return null;
@@ -363,19 +376,23 @@ export async function kickControlPlane(
       brokerRelay?: unknown;
       brokerPeer?: unknown;
     };
+    pruneHandOff?: unknown;
   };
+  const pruneHandOff = pruneHandOffOf(answer.pruneHandOff);
   const ownerOf = (v: unknown): WakeOwner | undefined => (v === 'scope' || v === 'pass' ? v : undefined);
   const wake = answer.wake ?? {};
   const platformRequests = ownerOf(wake.platformRequests);
   const events = ownerOf(wake.events);
+  const pruneOnly = pruneHandOff ? { pruneHandOff } : {};
   const broker = deliveryModeOf(wake.broker);
   // #3639: an environment's name, never production's; anything else is not a name, and a mode it
   // came with is not taken either, so a malformed answer never sends to production's broker instead.
   const named = wake.brokerEnvironment === undefined ? undefined : environmentName.safeParse(wake.brokerEnvironment);
   if (named && !named.success) {
-    return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}) };
+    return { ...(platformRequests ? { platformRequests } : {}), ...(events ? { events } : {}), ...pruneOnly };
   }
   return {
+    ...pruneOnly,
     ...(platformRequests ? { platformRequests } : {}),
     ...(events ? { events } : {}),
     ...(broker ? { broker } : {}),
@@ -387,4 +404,16 @@ export async function kickControlPlane(
     // D-90 (§5): the same for the broker's own peer delivery — anything else leaves peer calls to the drain.
     ...(broker === 'live' && wake.brokerPeer === true ? { brokerPeer: true as const } : {}),
   };
+}
+
+/** K-74: the answer to a scope's prune ask, taken only in its exact shape; anything else is no answer. */
+function pruneHandOffOf(v: unknown): WakeAnswer['pruneHandOff'] | undefined {
+  if (typeof v !== 'object' || v === null) return undefined;
+  const o = v as { granted?: unknown; refused?: unknown };
+  if (typeof o.refused === 'string') return { refused: o.refused.slice(0, 300) };
+  const g = o.granted as { versionId?: unknown; retentionDays?: unknown; acknowledged?: unknown } | undefined;
+  if (!g || typeof g.versionId !== 'string' || !Number.isInteger(g.retentionDays) || (g.retentionDays as number) < 1) return undefined;
+  const a = g.acknowledged as { at?: unknown; upTo?: unknown } | undefined;
+  const acknowledged = a && typeof a.at === 'string' && Number.isInteger(a.upTo) ? { at: a.at, upTo: a.upTo as number } : undefined;
+  return { granted: { versionId: g.versionId, retentionDays: g.retentionDays as number, ...(acknowledged ? { acknowledged } : {}) } };
 }

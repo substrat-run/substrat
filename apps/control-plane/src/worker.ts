@@ -30,6 +30,7 @@ import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
 import { pruneReviews } from './review-store.js';
+import { answerPruneAsk, pruneAskRefusal } from './prune-ask.js';
 import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
@@ -117,6 +118,8 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
+import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
+import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -187,6 +190,7 @@ import {
   outboxPruneHour,
   type OutboxAlarmPruned,
   type ServingPointer,
+  OUTBOX_RETENTION_DAYS,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -623,8 +627,11 @@ import {
   PASS_SUMMARY_PREFIX,
   claimScheduledPass,
   passSummaryKeeper,
+  reportUnclosedPass,
   type PassSummaryStore,
   decideScheduledPass,
+  releaseScheduledPassState,
+  type ScheduledPassAnswer,
   type ScheduledPassClaim,
   type ScheduledPassClaims,
   type ScheduledPassState,
@@ -967,17 +974,19 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
    * #4189: the scheduled pass and each regional deploy use separately named instances
    * that drain nothing. No other call is delivered between the read and the write.
    */
-  async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
+  async claimScheduledPass(holder: string, slot: number | null, detailed?: boolean): Promise<ScheduledPassClaim | ScheduledPassAnswer> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
-    const { claim, state } = decideScheduledPass(held, { holder, slot, now: Date.now() });
+    const { claim, state, unclosedSince } = decideScheduledPass(held, { holder, slot, now: Date.now() });
     if (claim === 'claimed') await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, state);
-    return claim;
+    // The string is what a caller on the other version of the code, at a deploy or a rollback, reads.
+    return detailed ? { claim, unclosedSince: unclosedSince === null ? null : new Date(unclosedSince).toISOString() } : claim;
   }
 
   /** Ends the claim, if `holder` still has it: one that ran past its claim must not end the next pass's. */
   async releaseScheduledPass(holder: string): Promise<void> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
-    if (held?.running?.holder === holder) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, { ...held, running: null });
+    const next = releaseScheduledPassState(held, holder);
+    if (JSON.stringify(next) !== JSON.stringify(held)) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, next);
   }
 
   /** K-73: the running pass's access summary, kept beside its claim until its row is written. */
@@ -2592,10 +2601,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
-   * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
-   * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
-   * Unset ⇒ none: the socket answers `501` and pages poll. Takes effect at the app's next upload or
-   * serve. Only TEST's wrangler config sets it.
+   * K-78 (RFC live-client §14): which pushed apps' scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes
+   * open the signal socket of `GET /api/reads`. Unset ⇒ every app. `off` ⇒ none: the socket answers `501`
+   * and pages poll. `all`, or exact registry app IDs, comma-separated. Takes effect at the app's next
+   * upload or serve. No wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
   /**
@@ -2913,7 +2922,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
-    // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
+    // K-78: every app unless set; `off` is the stop button.
     ...readSignalsUploadOptions(env),
     // K-69: no app unless named; no wrangler config sets either.
     ...alarmNetUploadOptions(env),
@@ -3041,14 +3050,14 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
 
 let readSignalsRefusalLogged = false;
 
-/** #4361 row 6: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`; a refused setting names none, once logged. */
-function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<string> | 'all' } {
+/** K-78: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`: every app unless set; `off` and a refused setting name none, a refusal once logged. */
+function readSignalsUploadOptions(env: Env): { readSignalsApps: ReadonlySet<string> | 'all' } {
   const selection = readSignalsApps(env.VERTICAL_READ_SIGNALS);
   if (selection.state === 'refused' && !readSignalsRefusalLogged) {
     readSignalsRefusalLogged = true;
     console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
   }
-  return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
+  return { readSignalsApps: selection.state === 'selected' ? selection.apps : new Set() };
 }
 
 let executorFirstDueRefusalLogged = false;
@@ -4613,16 +4622,6 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
 
-/** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
-function directoryLakeAdminArchiveOf(env: Env, log = true): boolean {
-  const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
-  if (value === 'on') return true;
-  if (log && value !== undefined && value !== '' && value !== 'off') {
-    console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
-  }
-  return false;
-}
-
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
 function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
@@ -5593,15 +5592,7 @@ function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
  * over. The kinds still switched are the ones not yet on for every tenant.
  */
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
-  if (!env.TENANT_DUE_WORK) return false;
-  const reach = !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge' || kind === 'erasures') return reach;
-  if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'reconcile') return reconcileOwnedByTenant(env);
-  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
-  if (kind === 'meter') return env.METER_ON_WAKE === 'on';
-  return true;
+  return dueWorkOwner(env, kind).owner === 'tenant';
 }
 
 /**
@@ -7097,6 +7088,28 @@ async function deliverBrokerPeerIntent(
 }
 
 /**
+ * K-74: a scope's ask for its outbox prune, judged by the pass's own rule: `LAKE_PASS_NET=on` selecting the app, the
+ * lake the broker's by its version's census verdict, and the version recorded at push as one whose scopes ask.
+ */
+function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
+  const host = hostFor(env);
+  return answerPruneAsk(
+    {
+      selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
+      lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
+      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
+      behind: async (r) => {
+        await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });
+      },
+      retentionDays: OUTBOX_RETENTION_DAYS,
+    },
+    rec,
+    prune,
+  );
+}
+
+/**
  * K-58 step 6 (#3374; owner decision 2026-12-11): the door a script's Durable Objects ask for a drain
  * through (`SCOPE_PROMPTS_BINDING`), instead of the credential every app shares. The app is the
  * binding's props, which only an upload sets; the tenant and the scope are the script's claim, and are
@@ -7110,7 +7123,12 @@ export class ScopePrompts extends WorkerEntrypoint<Env> {
       {
         props: this.ctx.props,
         record: (t, s) => hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
-        drain: (ask, rec) => drainScopeAnswer(this.env, ask, rec),
+        pruneRefusal: () => pruneAskRefusal(this.env.LAKE_PASS_NET, this.env.LAKE_PASS_NET_COMPARED_SINCE),
+        drain: async (ask, rec, prune) => {
+          const answered = await drainScopeAnswer(this.env, ask, rec);
+          if (prune === undefined || !answered.ok) return answered;
+          return Response.json({ ...(await answered.json<Record<string, unknown>>()), pruneHandOff: await pruneAnswerFor(this.env, rec, prune) });
+        },
       },
       request,
     );
@@ -8092,7 +8110,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // The console's assistant: absent while its switch is off, and its routes say so.
     assistant: assistantFor(env),
     // D-66: off until set. `WAITED_DEPLOYS=refuse` refuses a deploy whose client does not ask to have the build accepted.
-    ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
+    ...(waitedDeploysOf(env.WAITED_DEPLOYS).refuse ? { waitedDeploys: 'refuse' as const } : {}),
     // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
     // edge reads `unavailable`.
     crossVertical: crossVerticalFor(env, apiHost),
@@ -8535,6 +8553,38 @@ export default {
     // so is every other host the pass builds from this `env`. A pass killed before it ends leaves the
     // copy `passEnvOf`'s keeper holds, and a later pass writes its row.
     await host.admin.summarizeAccess?.(SWEEP_ACTOR);
+    // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep: a drained batch this
+    // pass lands carries its vertical's own pass time, and read afterwards it would pose as the previous
+    // pass and hide failures nobody mailed. Skipped entirely when nobody has opted in.
+    let digestSince = env.STAFF_ALERT_EMAIL
+      ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
+      : undefined;
+    // A pass that spends its calls cannot say so itself, and the digest is the last phase, the one it
+    // loses first. The claim knows a pass started and never released, so this one says it, now, while
+    // its own calls are there: one row and one mail a day at most (`reportUnclosedPass`). Never throws.
+    // That mail is the digest for the window so far, so when it went the last one starts after it and
+    // does not name the row again; when it did not, the last digest is the retry and keeps it.
+    if (pass.unclosedSince) {
+      const told = await reportUnclosedPass({
+        unclosedSince: pass.unclosedSince,
+        admin: host.admin,
+        actor: SWEEP_ACTOR,
+        mail: async () =>
+          digestSince === undefined
+            ? { status: 'skipped' }
+            : sendFailureDigest({
+                admin: host.admin,
+                actor: SWEEP_ACTOR,
+                transport: countedTransport(env, transportFor(env), async () => 'kept'),
+                from: senderFor(env, 'Substrat alerts'),
+                recipients: env.STAFF_ALERT_EMAIL,
+                since: digestSince,
+                reportErrors: [],
+                consoleUrl: env.PLATFORM_CP_URL,
+              }),
+      });
+      if (told.mailed) digestSince = new Date().toISOString();
+    }
     try {
       const resolveVersion = resolveVerticalVersionFor(env);
       const resolveRef = resolveVerticalRefFor(env);
@@ -8573,13 +8623,6 @@ export default {
       } catch (err) {
         console.error('owed erasures: retry failed', err);
       }
-      // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep:
-      // a drained batch this pass lands carries its vertical's own pass time, and read
-      // afterwards it would pose as the previous pass and hide failures nobody mailed.
-      // Skipped entirely when nobody has opted in — no read, no ledger row.
-      const digestSince = env.STAFF_ALERT_EMAIL
-        ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
-        : undefined;
       const crossVertical = crossVerticalFor(env, host);
       const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef);
       // K-69 (#3540): with ORPHAN_ATTACHMENT_OWNER, the window's visits are made on the tenants' alarms.
@@ -10634,6 +10677,10 @@ export default {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      // What the switches say here, from the environment alone and never as values: who owns each kind of due work, and
+      // the settings the target document waits on. `?only=switches` answers with these and walks no directory.
+      const switchState = { dueWorkOwners: dueWorkOwners(c.env), switches: switchesInForce(c.env) };
+      if (c.req.query('only') === 'switches') return c.json(switchState);
       const host = hostFor(c.env);
       const admin = host.admin;
       const scopes = await admin.listScopes(actor, { status: 'active' });
@@ -10655,7 +10702,7 @@ export default {
       });
       const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
       console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
-      return c.json(result);
+      return c.json({ ...switchState, ...result });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

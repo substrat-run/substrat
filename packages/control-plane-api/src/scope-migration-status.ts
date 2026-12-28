@@ -26,6 +26,37 @@ function modulesOfType(manifestJson: string | null, type: string): ReadonlySet<s
   return declared ? new Set(declared.modules) : null;
 }
 
+type MigrationScope = Pick<Scope, 'id' | 'vertical' | 'verticalVersionId' | 'servingRef' | 'scopeType'>;
+
+/** The migrations the version a scope runs has for it, from the stored list alone, or why they are not known. The app is not asked. */
+async function owedMigrations(
+  admin: Pick<HostAdmin, 'verticalServing' | 'versionMigrations' | 'versionManifest'>,
+  actor: PlatformActorId,
+  scope: MigrationScope,
+  deployment: ScopeDeployment | undefined,
+): Promise<{ reason: Extract<ScopeMigrationStatus, { known: false }>['reason'] } | { vertical: string; versionId: string; owed: { moduleId: string; version: string }[] }> {
+  if (!scope.vertical || !deployment) return { reason: 'no-deployment' };
+  const versionId =
+    deployment.via === 'serving-script' ? (await runningVersionOf(admin, actor, scope)).versionId
+    : deployment.via === 'bound-version' ? scope.verticalVersionId
+    : null;
+  if (!versionId) return { reason: 'version-unnamed' };
+  const declared = await admin.versionMigrations(actor, scope.vertical, versionId);
+  if (!declared) return { reason: 'no-migration-list' };
+  // A scope runs only its type's modules, so the rest of the version's list is not owed to it.
+  const runs = modulesOfType(
+    await admin.versionManifest(actor, scope.vertical, versionId),
+    scope.scopeType ?? HOME_SCOPE_TYPE,
+  );
+  return { vertical: scope.vertical, versionId, owed: runs ? declared.filter((m) => runs.has(m.moduleId)) : declared };
+}
+
+/** Whether the version a scope runs is known to have no migration for it, so an empty ledger is all it ever had. */
+export async function hasNoMigrations(...of: Parameters<typeof owedMigrations>): Promise<boolean> {
+  const list = await owedMigrations(...of);
+  return 'owed' in list && list.owed.length === 0;
+}
+
 /**
  * One scope's migrations, measured now: the app's journal against the list stored for the version
  * the scope runs. Nothing is stored, and nothing here runs a migration — the journal read reaches
@@ -39,18 +70,14 @@ function modulesOfType(manifestJson: string | null, type: string): ReadonlySet<s
 export async function scopeMigrationStatus(
   admin: Pick<HostAdmin, 'verticalServing' | 'versionMigrations' | 'versionManifest' | 'getVersion'>,
   actor: PlatformActorId,
-  scope: Pick<Scope, 'id' | 'vertical' | 'verticalVersionId' | 'servingRef' | 'scopeType'>,
+  scope: MigrationScope,
   deployment: ScopeDeployment | undefined,
   deadlineMs: number = MIGRATION_STATUS_DEADLINE_MS,
 ): Promise<ScopeMigrationStatus> {
-  if (!scope.vertical || !deployment) return { known: false, reason: 'no-deployment' };
-  const versionId =
-    deployment.via === 'serving-script' ? (await runningVersionOf(admin, actor, scope)).versionId
-    : deployment.via === 'bound-version' ? scope.verticalVersionId
-    : null;
-  if (!versionId) return { known: false, reason: 'version-unnamed' };
-  const declared = await admin.versionMigrations(actor, scope.vertical, versionId);
-  if (!declared) return { known: false, reason: 'no-migration-list' };
+  if (!deployment) return { known: false, reason: 'no-deployment' };
+  const list = await owedMigrations(admin, actor, scope, deployment);
+  if (!('owed' in list)) return { known: false, reason: list.reason };
+  const { vertical, versionId, owed } = list;
 
   let journal: { moduleId: string; version: string }[];
   try {
@@ -63,16 +90,10 @@ export async function scopeMigrationStatus(
 
   const key = (m: { moduleId: string; version: string }) => JSON.stringify([m.moduleId, m.version]);
   const recorded = new Set(journal.map(key));
-  // A scope runs only its type's modules, so the rest of the version's list is not owed to it.
-  const runs = modulesOfType(
-    await admin.versionManifest(actor, scope.vertical, versionId),
-    scope.scopeType ?? HOME_SCOPE_TYPE,
-  );
-  const owed = runs ? declared.filter((m) => runs.has(m.moduleId)) : declared;
   const missing = owed
     .filter((m) => !recorded.has(key(m)))
     .map((m) => ({ moduleId: m.moduleId, version: m.version }));
-  const version = await admin.getVersion(actor, versionId, scope.vertical);
+  const version = await admin.getVersion(actor, versionId, vertical);
   return {
     known: true,
     versionId,
