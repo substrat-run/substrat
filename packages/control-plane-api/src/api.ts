@@ -748,6 +748,7 @@ import {
   PEER_CALL_PARTS_PER_REQUEST,
   PEER_CALL_READ_BUDGET_MS,
   PEER_CALL_READ_HOURS_MAX,
+  type PeerCallCounts,
 } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldCostAnomalies } from './cost-anomalies.js';
@@ -21310,23 +21311,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .refine((v) => (v.since === undefined) === (v.until === undefined), 'name both since and until, or neither')
       .parse({ hours: c.req.query('hours'), since: c.req.query('since'), until: c.req.query('until') });
     const now = Date.now();
-    const window =
+    let window =
       q.since !== undefined && q.until !== undefined
         ? { since: new Date(q.since).toISOString(), until: new Date(q.until).toISOString() }
         : { since: new Date(now - q.hours * 3_600_000).toISOString(), until: new Date(now).toISOString() };
-    const from = Date.parse(window.since);
+    const kept = now - PEER_CALL_READ_HOURS_MAX * 3_600_000;
     const to = Date.parse(window.until);
-    if (!(from < to) || to > now || from < now - PEER_CALL_READ_HOURS_MAX * 3_600_000) {
-      throw new ControlPlaneError(400, `the window must end by now and start after what the log store keeps (${PEER_CALL_READ_HOURS_MAX} hours)`);
+    if (!(Date.parse(window.since) < to) || to > now || to <= kept) {
+      throw new ControlPlaneError(
+        400,
+        `the window must end by now, after its start, and after the oldest the log store keeps (${PEER_CALL_READ_HOURS_MAX} hours); start a chain inside that, so a continuation is still kept`,
+      );
     }
+    // A continuation that has aged past what the log store keeps (a chain begun at its edge whose first
+    // part failed) is read from the edge on. What is gone cannot be read, so the answer is not whole and
+    // says where it was cut (`clamped`): never clear, and never a refusal that leaves the chain stuck.
+    const clamped = Date.parse(window.since) < kept ? { asked: window.since, readFrom: new Date(kept).toISOString() } : null;
+    if (clamped) window = { since: clamped.readFrom, until: window.until };
+    const from = Date.parse(window.since);
+    const cut = (counts: PeerCallCounts): PeerCallCounts => (clamped ? { ...counts, complete: false } : counts);
     const read = options.observability.peerCallCounts.bind(options.observability);
     const partMs = PEER_CALL_PART_HOURS * 3_600_000;
     // A window of one part is read as one call, and its failure is the answer, as it always was.
-    if (to - from <= partMs) return c.json(peerCallReport(await read(window)));
+    if (to - from <= partMs) return c.json({ ...peerCallReport(cut(await read(window))), ...(clamped ? { clamped } : {}) });
     // Wider: one part after another, added into one answer. A part that fails is named with its cause
     // and leaves the answer unclear, with `next` the window to ask for to go on from it.
     const inParts = await readPeerCallsInParts(read, window, { partMs, maxParts: PEER_CALL_PARTS_PER_REQUEST, budgetMs: PEER_CALL_READ_BUDGET_MS });
-    return c.json({ ...peerCallReport(inParts.counts), parts: inParts.parts, next: inParts.next });
+    return c.json({ ...peerCallReport(cut(inParts.counts)), parts: inParts.parts, next: inParts.next, ...(clamped ? { clamped } : {}) });
   });
 
   app.get('/observability/logs', async (c) => {

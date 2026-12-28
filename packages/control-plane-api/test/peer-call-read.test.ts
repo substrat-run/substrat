@@ -202,8 +202,19 @@ describe('GET /observability/peer-calls', () => {
     expect(windows.at(-1)!.until).toBe(until);
     // Both or neither; a window outside what the log store keeps, or ending after now, is refused.
     expect((await app.request(`/observability/peer-calls?since=${since}`, { headers: asStaff })).status).toBe(400);
+    // A continuation older than what the log store keeps is read from the edge on, and is never clear.
+    windows.length = 0;
     const old = new Date(Date.now() - 170 * 3_600_000).toISOString();
-    expect((await app.request(`/observability/peer-calls?since=${old}&until=${until}`, { headers: asStaff })).status).toBe(400);
+    const aged = (await (await app.request(`/observability/peer-calls?since=${old}&until=${until}`, { headers: asStaff })).json()) as Record<string, unknown>;
+    expect(aged).toMatchObject({ complete: false, clear: false, clamped: { asked: old } });
+    const edge = Date.parse((aged.clamped as { readFrom: string }).readFrom);
+    expect(Math.abs(edge - (Date.now() - 168 * 3_600_000))).toBeLessThan(60_000);
+    expect(windows[0]!.since).toBe((aged.clamped as { readFrom: string }).readFrom);
+    // A window wholly older than that has nothing left to read, and is refused with what to do.
+    const older = new Date(Date.now() - 169 * 3_600_000).toISOString();
+    const gone = await app.request(`/observability/peer-calls?since=${old}&until=${older}`, { headers: asStaff });
+    expect(gone.status).toBe(400);
+    expect(JSON.stringify(await gone.json())).toMatch(/start a chain inside that/);
     const later = new Date(Date.now() + 3_600_000).toISOString();
     expect((await app.request(`/observability/peer-calls?since=${since}&until=${later}`, { headers: asStaff })).status).toBe(400);
   });
