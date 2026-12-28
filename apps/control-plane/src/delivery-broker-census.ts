@@ -14,8 +14,8 @@
  * Read-only: it reads the directory's scope list and each running version's stored manifest once per
  * (app, serving reference, bound version), never a scope's own storage. It writes nothing. What it
  * cannot see: which driver ran an intent (the per-app readiness read counts the journal's receipts),
- * and whether a running script was uploaded after `VERTICAL_INTENT_CAPS_BROKER` named its app, since
- * the uploader binds `SUBSTRAT_INTENT_CAPS` at upload and records nothing.
+ * and whether a running script carries `SUBSTRAT_INTENT_CAPS`, which the uploader binds at every
+ * upload and records nothing of: a script uploaded before it did keeps the caps until its next upload.
  */
 import type { BrokerRetirementVerdict } from '@substrat-run/adapter-cloudflare';
 import { isPrimaryScope } from '@substrat-run/kernel';
@@ -42,10 +42,8 @@ export type PairStatus = 'exempt' | 'owed' | 'held' | 'ready' | 'retired';
  * - `not-named`: every version leaves, and `DELIVERY_DRAIN_RETIRED` does not name the pair.
  * - `lake-backstop`: the pair's lake is not its broker's (`DELIVERY_BROKER_LAKE`), so the pass still
  *   ships its events after the hold. Only where this deployment ships a lake from the drain object.
- * - `caps-not-selected`: `VERTICAL_INTENT_CAPS_BROKER` does not name the app, so its scopes refuse at the
- *   pending-intent caps and the pass still runs a crowded scope's intents.
  */
-export type PairBlocker = 'push-owed' | 'unreadable' | 'not-named' | 'lake-backstop' | 'caps-not-selected';
+export type PairBlocker = 'push-owed' | 'unreadable' | 'not-named' | 'lake-backstop';
 
 export interface PairReadiness {
   tenantId: string;
@@ -59,8 +57,6 @@ export interface PairReadiness {
   drainRetiredNamed: boolean;
   /** `DELIVERY_BROKER_LAKE` names the pair. */
   lakeNamed: boolean;
-  /** `VERTICAL_INTENT_CAPS_BROKER` names the app. Lifted only in a script uploaded after it did. */
-  capsSelected: boolean;
   blockers: PairBlocker[];
   /** The next step, or null when nothing is left for this pair until the fleet's drain is removed. */
   next: { step: string; by: 'app owner' | 'platform staff' } | null;
@@ -87,13 +83,12 @@ export interface BrokerRetirementCensus {
 export interface CensusSwitches {
   drainRetiredFor(tenantId: string, app: string): boolean;
   lakeFor(tenantId: string, app: string): boolean;
-  capsSelected(app: string): boolean;
   /** This deployment ships a scope's lake from its drain object, so a lake not the broker's has a backstop. */
   shipsLakeFromDrainObject: boolean;
 }
 
 /** Nothing named: the row an older caller, or a test of the counts alone, gets. */
-const UNSWITCHED: CensusSwitches = { drainRetiredFor: () => false, lakeFor: () => false, capsSelected: () => false, shipsLakeFromDrainObject: false };
+const UNSWITCHED: CensusSwitches = { drainRetiredFor: () => false, lakeFor: () => false, shipsLakeFromDrainObject: false };
 
 const VERDICTS: readonly BrokerRetirementVerdict[] = ['exempt', 'unreadable', 'withoutBroker', 'withoutSweepHandOff', 'leaves'];
 const OWED: readonly Owed[] = ['withoutBroker', 'withoutSweepHandOff', 'unreadable'];
@@ -148,8 +143,7 @@ export function pairReadiness(
   for (const v of versions) scopes[v.verdict] = (scopes[v.verdict] ?? 0) + v.scopes;
   const drainRetiredNamed = switches.drainRetiredFor(tenantId, app);
   const lakeNamed = switches.lakeFor(tenantId, app);
-  const capsSelected = switches.capsSelected(app);
-  const row = { tenantId, app, scopes, versions, drainRetiredNamed, lakeNamed, capsSelected };
+  const row = { tenantId, app, scopes, versions, drainRetiredNamed, lakeNamed };
   // An issuer's verdict is its app's, so every scope of the pair is exempt or none is.
   if (versions.every((v) => v.verdict === 'exempt')) return { ...row, status: 'exempt', blockers: [], next: null };
 
@@ -161,7 +155,6 @@ export function pairReadiness(
   const leaves = !pushOwed && !unreadable;
   if (leaves && !drainRetiredNamed) blockers.push('not-named');
   if (switches.shipsLakeFromDrainObject && !lakeNamed) blockers.push('lake-backstop');
-  if (!capsSelected) blockers.push('caps-not-selected');
 
   const status: PairStatus = !leaves ? (drainRetiredNamed ? 'held' : 'owed') : drainRetiredNamed ? 'retired' : 'ready';
   const pair = `${tenantId}:${app}`;
@@ -174,8 +167,6 @@ export function pairReadiness(
         ? { step: `read GET /api/delivery-broker/retirement-readiness for ${pair}, then add ${pair} to DELIVERY_DRAIN_RETIRED`, by: 'platform staff' }
         : blockers.includes('lake-backstop')
           ? { step: `add ${pair} to DELIVERY_BROKER_LAKE, so the lake's backstop retires with the drain`, by: 'platform staff' }
-          : blockers.includes('caps-not-selected')
-            ? { step: `add ${app} to VERTICAL_INTENT_CAPS_BROKER, and upload its running version again`, by: 'platform staff' }
-            : null;
+          : null;
   return { ...row, status, blockers, next };
 }
