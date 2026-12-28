@@ -450,8 +450,10 @@ blanked (`erasure: { subjects }`, `erasable`; see [Events & audit](/concepts/eve
   again, and where a plugin
   takes its people from an app, the erasure follows into the plugin's scope
   ([Identity](/concepts/identity)).
-- **Access** reads what erasure would write over, through the same plan, one page at a time, and
-  changes nothing. It also says what it did not search and what it holds but does not show, such
+- **Access** reads the rows and events that erasure's declared plan reaches, through the same plan,
+  one page at a time, and changes nothing. An entity whose erasure is code of the module's own
+  (`onSubjectErased`) is not read, since access runs no module code: it is named in the package
+  (`hookEntities`) and its rows are absent from the pages. It also says what it did not search and what it holds but does not show, such
   as a link that would sign someone in, which the person assembling the package must not see.
 
 Both are driven by the platform on behalf of staff; module code never calls them.
