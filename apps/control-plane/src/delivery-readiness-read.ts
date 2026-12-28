@@ -449,13 +449,16 @@ async function platformBrokerOf(
 }
 
 /**
- * A journal read that answers 501 or 404 names the deployment, not the route (K-74): every build of the platform
- * host and of a vertical's host mounts `/internal/platform-requests/history`, so the app version running there is
- * from before it, or is not a host that serves it. The report shows that, as an evidence gap, and not a bare status.
+ * A journal read that answers 501 or 404 names the deployment, not the route (K-74). `mountPlatformSurface` serves
+ * `/internal/platform-requests/history` (since 12 August 2026, #618), so an app answering 501 either pins a
+ * `@substrat-run/vertical-host` from before that, or runs an entry that never mounts the platform surface (its own
+ * entry, or a fixture) and ends in the `/internal/*` catch-all. An app made after the route is the second kind, and
+ * pushing its version again would not change that. The code cannot tell the two apart from the answer, so the report
+ * names both and gives the status; it stays an evidence gap.
  */
 const journalReason = (e: unknown) => {
   const status = (e as { status?: unknown } | null)?.status;
-  return status === 501 || status === 404 ? `this deployment does not serve the journal read (answered ${status}); push the app's current version` : reason(e);
+  return status === 501 || status === 404 ? `this deployment does not serve the journal read (answered ${status}): its vertical-host is from before the route, or its entry does not mount the platform surface at all` : reason(e);
 };
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
