@@ -445,7 +445,7 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/auth-server')).toEqual([]);
   });
 
-  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+  it('binds the read-signals switch on every app by default, and only on an app the setting names when it names some (K-78)', async () => {
     const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
@@ -457,7 +457,9 @@ describe('createWfpUploader — version identity (#1242)', () => {
     const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
     expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
     expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
+    // Unset is every app; the setting `off` reaches the uploader as an empty set.
+    expect(await switched('acme/todo')).toEqual(on);
+    expect(await switched('acme/todo', new Set())).toEqual([]);
     expect(await switched('other/todo', 'all')).toEqual(on);
     expect(await switched(undefined, 'all')).toEqual([]);
   });
