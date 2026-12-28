@@ -11,7 +11,10 @@
  * **Only this fleet's scripts are counted.** The log store groups by script over the whole account, so a
  * line may come from a script that is not one of this environment's own. Those are counted apart, under
  * their own name (`notThisFleet`), and never in the rows or the totals; a line naming no script is among
- * them. When the fleet cannot be listed, the faults are unread, not counted.
+ * them. This fleet is the scripts the wire walk reaches (`wireInventory`), listed when the report is read
+ * and kept a few minutes with the counts: a script created since, or one retired inside the window, is counted
+ * apart too. When the fleet cannot be listed, or has more scripts than the listing is bounded to, the faults
+ * are unread, not counted.
  *
  * **Unread is never zero.** A window that was not read, whatever the reason, answers `unread` and no
  * number at all. Read-only, and advisory: no gate reads it.

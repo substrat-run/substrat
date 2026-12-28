@@ -640,9 +640,18 @@ export async function runWireWalk(
   return { apply: input.apply, from: input.cursor ? cursorText(input.cursor.vertical, input.cursor.after) : null, next, scripts };
 }
 
-/** The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told apart from. */
-export async function wireFleetScriptNames(admin: HostAdmin, actor: PlatformActorId): Promise<ReadonlySet<string>> {
+/** The most scripts the fleet's names are listed for: the listing walks the whole directory, so a fleet past this is not listed. */
+export const WIRE_FLEET_SCRIPTS_MAX = 1000;
+
+/**
+ * The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told
+ * apart from. Past `max` scripts it rejects, and what is judged on the fleet reads as unread.
+ */
+export async function wireFleetScriptNames(admin: HostAdmin, actor: PlatformActorId, max: number = WIRE_FLEET_SCRIPTS_MAX): Promise<ReadonlySet<string>> {
   const names = new Set<string>();
-  for await (const script of wireInventory(admin, actor, null)) names.add(script.deploymentRef);
+  for await (const script of wireInventory(admin, actor, null)) {
+    names.add(script.deploymentRef);
+    if (names.size > max) throw new Error(`the fleet has more than ${max} scripts`);
+  }
   return names;
 }
