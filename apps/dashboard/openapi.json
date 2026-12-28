@@ -8042,7 +8042,7 @@
     "/api/teams/{teamId}/apps/{scopeId}/environments/{name}/settings/{key}": {
       "delete": {
         "operationId": "dashboard-delete-app-environment-setting",
-        "summary": "Stop delivering a named environment's own value for one setting, and remove it from the running app. For a key the app carries from production, production's value arrives at the next serve",
+        "summary": "Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed",
         "parameters": [
           {
             "name": "teamId",
@@ -8095,6 +8095,9 @@
                       "type": "boolean"
                     },
                     "removedFromApp": {
+                      "type": "boolean"
+                    },
+                    "fromProduction": {
                       "type": "boolean"
                     },
                     "note": {

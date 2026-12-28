@@ -2184,6 +2184,14 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
       expect(removed).toEqual([['SMTP_PASSWORD']]);
     });
 
+    it('names only the keys the hook says it removed', async () => {
+      const res = await configure({
+        onConfigure: async () => {},
+        onUnconfigure: async () => ['API_TOKEN'],
+      }, { entries: [], remove: ['SMTP_PASSWORD', 'API_TOKEN'] });
+      expect(await res.json()).toMatchObject({ removed: ['API_TOKEN'] });
+    });
+
     it('names nothing removed where the app has no removal hook, so the platform never reports one', async () => {
       const res = await configure({ onConfigure: async () => {} }, { entries: [], remove: ['SMTP_PASSWORD'] });
       expect(res.status).toBe(200);

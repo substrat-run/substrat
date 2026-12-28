@@ -82,14 +82,13 @@ it('saves an environment’s own value, and follows production again', async () 
   expect(row('EMAIL_FROM').textContent).toContain('own value');
   expect(kept).toHaveBeenLastCalledWith('EMAIL_FROM', 'staging@acme.com');
 
-  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true, removedFromApp: true });
+  client.deleteAppEnvironmentSetting.mockResolvedValue({ key: 'PUBLIC_ORIGIN', changed: true, removedFromApp: true, fromProduction: true });
   await act(async () => button('Follow production', row('PUBLIC_ORIGIN'))!.click());
   expect(client.deleteAppEnvironmentSetting).toHaveBeenCalledWith({ scopeId: 'prod-scope', name: 'staging', key: 'PUBLIC_ORIGIN' });
   expect(row('PUBLIC_ORIGIN').textContent).toContain('follows production');
   expect(kept).toHaveBeenLastCalledWith('PUBLIC_ORIGIN', null);
-  // Removal stops the delivery and removes it from the running app; a key carried from production gets
-  // production's value at the next serve.
-  expect(container.textContent).toContain('own PUBLIC_ORIGIN here and from the running app. If the app carries PUBLIC_ORIGIN from production, production’s value arrives at the next serve.');
+  // Removal stops the delivery; a key carried from production gets production's value in the running app at once.
+  expect(container.textContent).toContain('own PUBLIC_ORIGIN; the running app now has production’s value.');
 
   client.setAppEnvironmentSetting.mockRejectedValue(new Error('PUBLIC_ORIGIN is not declared by the version staging serves'));
   await act(async () => type(row('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://x.acme.com'));

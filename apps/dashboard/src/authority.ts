@@ -2219,7 +2219,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     name: string,
     key: string,
     value: string | null,
-  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; removedFromApp?: boolean; note?: string }> {
+  ): Promise<{ name: string; key: string; set: boolean; changed: boolean; secret?: boolean; delivered?: boolean; removedFromApp?: boolean; fromProduction?: boolean; note?: string }> {
     const path = `/verticals/${encodeURIComponent(verticalSlug)}/environments/${encodeURIComponent(name)}/settings/${encodeURIComponent(key)}`;
     return value === null
       ? this.call(path, { method: 'DELETE' })

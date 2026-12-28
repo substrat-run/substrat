@@ -3634,6 +3634,15 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
       predecessor,
     );
     delivered = true;
+    // A value removed here while this save was delivering it is taken off the app again, so the app
+    // never holds a value the tab does not list.
+    const stored = new Set((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).map((entry) => entry.key));
+    const gone = authored.filter((entry) => entry.value !== '' && !stored.has(entry.key)).map((entry) => entry.key);
+    if (gone.length > 0) {
+      const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, gone);
+      const kept = gone.filter((key) => !taken.removed.includes(key));
+      if (kept.length > 0) note = `${kept.join(', ')} was removed while it was being saved, and the running app may still hold it. Save it again to replace it.`;
+    }
   } catch (e) {
     const cause = e instanceof Error ? e.message : String(e);
     note =
@@ -3647,33 +3656,32 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
 }
 
 /**
- * Remove one env value here and from the running app, as a save delivers one. Only a value this app held
- * is removed from the app, so the removal never reaches a setting the platform did not deliver. The answer
- * says whether the app confirmed it; an app that did not still holds the value, and saving a new one
- * replaces it there at once. Never a value in the answer.
+ * Remove one env value here and from the running app, as a save delivers one. Asked of the app on every
+ * call, so a removal it did not confirm the first time is tried again; only an app setting's name reaches
+ * it. The answer says whether the app confirmed it: an app that did not still holds the value, and saving
+ * a new one replaces it there at once. Never a value in the answer.
  */
 async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string) {
-  const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
-  const held = (await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).some((entry) => entry.key === key);
   await dash.invoke('dashboard/delete-app-env', { appScopeId: appRow.app_scope_id, key });
-  if (!held) return { deleted: key, removedFromApp: false };
   // An install that did not finish is retried under a new scope, built from the values held here.
   if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
-  let removedFromApp = false;
-  let cause: string | undefined;
-  try {
-    const { removed } = await controlPlaneFor(c.env, node.tenantId, node.principal).unconfigureInstance(scopeId.parse(appRow.app_scope_id), [key]);
-    removedFromApp = removed.includes(key);
-  } catch (e) {
-    cause = e instanceof Error ? e.message : String(e);
-  }
-  if (removedFromApp) return { deleted: key, removedFromApp };
+  const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
+  if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
   return {
-    deleted: key, removedFromApp,
-    note: `Removed here, but the running app still holds the value it was last given${cause ? ` (${cause})` : ''}. ` +
+    deleted: key, removedFromApp: false,
+    note: `Removed here, but the running app still holds the value it was last given${taken.cause ? ` (${taken.cause})` : ''}. ` +
       'Save a new value to replace it in the app now.',
   };
+}
+
+/** Remove settings from an app's running scope; the keys it confirmed, or none and why. Never throws. */
+async function takeAppEnvOff({ c, node }: TeamContext, appScopeId: string, keys: string[]): Promise<{ removed: string[]; cause?: string }> {
+  try {
+    return await controlPlaneFor(c.env, node.tenantId, node.principal).unconfigureInstance(scopeId.parse(appScopeId), keys);
+  } catch (e) {
+    return { removed: [], cause: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** The Previews tab's archive forks; create and delete retain the scope's app-management gate. */
@@ -8039,7 +8047,10 @@ const routeHandlers = {
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed, ...(r.removedFromApp !== undefined ? { removedFromApp: r.removedFromApp } : {}), ...(r.note ? { note: r.note } : {}) };
+    return {
+      key: r.key, changed: r.changed, ...(r.removedFromApp !== undefined ? { removedFromApp: r.removedFromApp } : {}),
+      ...(r.fromProduction ? { fromProduction: true } : {}), ...(r.note ? { note: r.note } : {}),
+    };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),

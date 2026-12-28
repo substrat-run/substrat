@@ -263,6 +263,30 @@ it('removes a deleted env value from the running app and says when the app did n
     const failed = await remove('COLOR');
     expect(failed.status).toBe(200);
     expect(failed.body).toMatchObject({ deleted: 'COLOR', removedFromApp: false, note: expect.stringContaining('no deployment') });
+    // Asked again, the app is asked again, though nothing is held here any more.
+    answer = () => Response.json({ applied: 0, enforces: [], removed: ['COLOR'] });
+    sent.length = 0;
+    expect(await remove('COLOR')).toEqual({ status: 200, body: { deleted: 'COLOR', removedFromApp: true } });
+    expect(sent).toEqual([{ entries: [], remove: ['COLOR'] }]);
+
+    // Removed while a save is delivering it: the save takes it off the app again.
+    sent.length = 0;
+    answer = () => Response.json({ applied: 1, enforces: [], removed: ['COLOR'] });
+    const saving = env.CONTROL_PLANE_SVC.fetch;
+    env.CONTROL_PLANE_SVC.fetch = async (url: string, init: RequestInit) => {
+      if (url.endsWith('/configure') && JSON.parse(String(init.body)).entries.length > 0) {
+        await dash.invoke('dashboard/delete-app-env', { appScopeId: appScope, key: 'COLOR' });
+      }
+      return saving(url, init);
+    };
+    const saved = await app.request(`/api/teams/${team}/apps/${appScope}/env`, {
+      method: 'PUT', headers: { cookie: `sb_session=${sub}; sb_team=${team}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ entries: [{ key: 'COLOR', value: 'value-of-COLOR', secret: true }] }),
+    }, env);
+    expect(saved.status).toBe(200);
+    expect(await saved.text()).not.toContain('value-of-');
+    expect(sent).toMatchObject([{ entries: [{ key: 'COLOR' }] }, { entries: [], remove: ['COLOR'] }]);
+    expect(await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appScope })).toEqual([]);
   } finally {
     await host.close();
     rmSync(dir, { recursive: true, force: true });

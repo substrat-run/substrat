@@ -2257,9 +2257,9 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
-    summary: "Stop delivering a named environment's own value for one setting, and remove it from the running app. For a key the app carries from production, production's value arrives at the next serve",
+    summary: "Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ key: z.string(), changed: z.boolean(), removedFromApp: z.boolean().optional(), note: z.string().optional() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), removedFromApp: z.boolean().optional(), fromProduction: z.boolean().optional(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   // #3530 step 6: the connections a named environment's own scope holds, read-only. Never the team's,

@@ -2474,6 +2474,23 @@ export function environmentSettingKind(manifestJson: string | null, key: string,
   return spec.secret ? 'secret' : 'plain';
 }
 
+/**
+ * The settings a version lets a preview carry from its source: declared `previewCarry`, never a secret or
+ * a model choice. A missing or unreadable declaration allows none. A key is carried only when both the
+ * source's version and the preview's allow it.
+ */
+function previewCarryKeys(manifestJson: string | null): Set<string> {
+  if (!manifestJson) return new Set();
+  try {
+    const declared = (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec;
+    const specs = z.array(envVarSpec).safeParse(declared);
+    if (!specs.success) return new Set();
+    return new Set(specs.data.filter((spec) => spec.previewCarry && !spec.secret && spec.kind !== 'model').map((spec) => spec.key));
+  } catch {
+    return new Set();
+  }
+}
+
 const configureInstanceBody = z.object({
   installer: principalIdSchema.optional(),
   predecessor: principalIdSchema.optional(),
@@ -22754,17 +22771,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // these keys; the control plane never copies its whole config store.
     const carrySettings = async (previewId: ScopeId, parent: Scope | null): Promise<void> => {
       if (!parent) return;
-      const eligibleKeys = (json: string | null): Set<string> => {
-        if (!json) return new Set();
-        try {
-          const declared = (JSON.parse(json) as { envSpec?: unknown }).envSpec;
-          const specs = z.array(envVarSpec).safeParse(declared);
-          if (!specs.success) return new Set();
-          return new Set(specs.data.filter((spec) => spec.previewCarry && !spec.secret && spec.kind !== 'model').map((spec) => spec.key));
-        } catch {
-          return new Set();
-        }
-      };
+      const eligibleKeys = previewCarryKeys;
       const sourceJson = parent.verticalVersionId
         ? await c.var.admin.versionManifest(actor, slug, parent.verticalVersionId)
         : null;
@@ -22847,8 +22854,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // version declares secret: it was never sealed, so it waits to be set again. A sealed secret whose key
     // is declared plain is delivered. A secret that does not open fails the serve's delivery, naming it.
     const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
-      const own = Object.entries(environment?.settings ?? {});
-      const secretKeys = environment?.secrets ?? [];
+      if (!environment) return;
+      // Read when delivered, not when the serve began, so a setting removed meanwhile is not delivered again.
+      const current = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
+      const own = Object.entries(current?.settings ?? {});
+      const secretKeys = current?.secrets ?? [];
       if (own.length === 0 && secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
       const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
@@ -24301,6 +24311,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json({ name, target, pair: null, changed: out.changed, before: out.before });
   });
 
+  /**
+   * Take a named environment's own value for one setting off its running app (#3530): production's value in
+   * its place for a key both versions let it carry (`previewCarryKeys`, as a serve carries it), a removal
+   * otherwise. Only an app setting's name. Answers whether the app holds what it should now, never a value.
+   */
+  const takeEnvironmentSettingOff = async (
+    c: ReqCtx, tenantId: TenantId, slug: string, name: string, key: string,
+  ): Promise<{ removedFromApp: boolean; fromProduction?: true; cause?: string }> => {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) return { removedFromApp: false };
+    const actor = c.get('actor');
+    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
+    if (!scope?.verticalVersionId) return { removedFromApp: false, cause: `the environment '${name}' serves no version` };
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return { removedFromApp: false, cause: await diagnoseUnboundScope(c.var.admin, actor, scope) };
+    try {
+      const parent = scope.forkedFrom ? await c.var.admin.getScopeRecord(actor, tenantId, scope.forkedFrom) : undefined;
+      const carried = parent?.verticalVersionId
+        && previewCarryKeys(await c.var.admin.versionManifest(actor, slug, parent.verticalVersionId)).has(key)
+        && previewCarryKeys(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId)).has(key);
+      if (parent && carried) {
+        const source = await verticalForScope(c, parent);
+        if (!source) return { removedFromApp: false, cause: 'production cannot be read for the value it carries' };
+        const value = (await source.readPreviewConfig({ tenantId, scopeId: parent.id, keys: [key] })).find((e) => e.key === key)?.value;
+        if (value !== undefined) {
+          await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [{ key, value }] });
+          return { removedFromApp: true, fromProduction: true };
+        }
+      }
+      const answer = await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [], remove: [key] });
+      return { removedFromApp: removedOf(answer?.removed, [key]).length === 1 };
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError)) throw e;
+      return { removedFromApp: false, cause: e.message };
+    }
+  };
+
   // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
   // Judged against the version the environment serves (declared, not a model choice), held on its row, or
   // sealed beside it when that version declares the key secret (`setEnvironmentSecret`), audited without
@@ -24349,12 +24396,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
       }
     }
+    // Removed while it was being delivered: taken off the app again, so the app holds nothing the
+    // environment does not list.
+    const now = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
+    if (delivered && now && !(key in (now.settings ?? {})) && !(now.secrets ?? []).includes(key)) {
+      const taken = await takeEnvironmentSettingOff(c, tenantId, slug, name, key);
+      delivered = false;
+      note = taken.removedFromApp ? 'removed while it was being saved, and taken off the running app again'
+        : `removed while it was being saved; the running app may still hold it${taken.cause ? ` (${taken.cause})` : ''}: set it again to replace it`;
+    }
     return c.json({ name, key, set: true, changed: out.changed, ...(secret ? { secret: true } : {}), delivered, ...(note ? { note } : {}) });
   });
-  // Stops delivering the environment's own value, and removes it from the running app at once, as a save
-  // delivers one. For a key the app carries from production, production's value arrives at the next serve.
-  // A removal the app does not confirm (a version built before removals, or none reachable) is said, with
-  // what to do: saving a new value replaces the old one in the app at once.
+  // Stops delivering the environment's own value and takes it off the running app at once, as a save
+  // delivers one. For a key the app carries from production, production's value is delivered in its place,
+  // by the serve's own rules; any other key is removed. Tried again on a repeated call, so an app that did
+  // not confirm it the first time is asked again. An app that does not confirm it is said to still hold
+  // the value, with what to do: setting a new value replaces it there at once.
   app.delete('/verticals/:slug/environments/:name/settings/:key', async (c) => {
     const gate = await builderEnvironmentGate(c);
     if ('error' in gate) return refuse(c, gate.refused, gate.error);
@@ -24364,25 +24421,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, null);
     const secret = out.hadSecret ? { secret: true as const } : {};
-    if (!out.changed) return c.json({ name, key, set: false, changed: false, ...secret });
-    let removedFromApp = false;
-    let cause: string | undefined;
-    const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
-    const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
-    const vertical = scope && /^[A-Z][A-Z0-9_]*$/.test(key) ? await verticalForScope(c, scope) : undefined;
-    if (scope && vertical) {
-      try {
-        const answer = await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [], remove: [key] });
-        removedFromApp = removedOf(answer?.removed, [key]).length === 1;
-      } catch (e) {
-        if (!(e instanceof ControlPlaneError)) throw e;
-        cause = e.message;
-      }
-    }
-    const note = removedFromApp ? undefined
-      : `removed here, but the running app still holds the '${key}' it was last given${cause ? ` (${cause})` : ''}: ` +
+    const taken = await takeEnvironmentSettingOff(c, tenantId, slug, name, key);
+    const note = taken.removedFromApp ? undefined
+      : `removed here, but the running app still holds the '${key}' it was last given${taken.cause ? ` (${taken.cause})` : ''}: ` +
         (out.hadSecret ? 'set a new value to replace it now, or revoke it at its provider' : 'set a new value to replace it now');
-    return c.json({ name, key, set: false, changed: true, ...secret, removedFromApp, ...(note ? { note } : {}) });
+    return c.json({
+      name, key, set: false, changed: out.changed, ...secret, removedFromApp: taken.removedFromApp,
+      ...(taken.fromProduction ? { fromProduction: true } : {}), ...(note ? { note } : {}),
+    });
   });
 
   // #3530 step 4: serve a version on the environment's own script, in place. The first serve starts

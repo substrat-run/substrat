@@ -568,13 +568,35 @@ it("delivers a named environment's own settings at once and on every serve, over
   expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('API_KEY');
   expect(deployments.stores.get(sourceVersion)?.get(prod)).toEqual({ THEME: 'dark', REGION: 'north' });
 
-  // Taken away, it is removed from the running environment at once, and the carried key takes
-  // production's value again at the next serve.
-  expect(await (await app.request(`${base}/staging/settings/THEME`, { method: 'DELETE', headers: asStaff })).json())
-    .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true, removedFromApp: true });
-  expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('THEME');
+  const remove = async (key: string) =>
+    (await app.request(`${base}/staging/settings/${key}`, { method: 'DELETE', headers: asStaff })).json() as Promise<Record<string, unknown>>;
+  // Taken away, a key the app carries from production gets production's value at once.
+  expect(await remove('THEME')).toEqual({ name: 'staging', key: 'THEME', set: false, changed: true, removedFromApp: true, fromProduction: true });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)?.THEME).toBe('dark');
+
+  // Any other key is removed. A delivery that fails is said, and asking again tries the app again.
+  const v2Client = deployments.client(v2) as unknown as { configureInstance: (i: unknown) => Promise<unknown> };
+  const delivering = v2Client.configureInstance;
+  v2Client.configureInstance = async () => { throw new ControlPlaneError(503, 'deployment unavailable'); };
+  expect(await remove('REGION')).toMatchObject({ changed: true, removedFromApp: false, note: expect.stringContaining('still holds') });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)?.REGION).toBe('south');
+  v2Client.configureInstance = delivering;
+  expect(await remove('REGION')).toEqual({ name: 'staging', key: 'REGION', set: false, changed: false, removedFromApp: true });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('REGION');
+
+  // Removed while a serve is delivering: the serve does not deliver it again.
+  expect((await put('REGION', 'east')).status).toBe(200);
+  let removing: Promise<unknown> | null = null;
+  deployments.duringDelivery = async (version) => {
+    if (version !== v3 || removing) return;
+    removing = remove('REGION');
+    await removing;
+  };
   await created({ tag: 'staging', versionId: v3, ttlHours: null });
-  expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark', REGION: 'south' }));
+  deployments.duringDelivery = null;
+  expect(removing).not.toBeNull();
+  expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark' }));
+  expect(deployments.stores.get(v3)?.get(env.scopeId)).not.toHaveProperty('REGION');
 });
 
 it("seals a named environment's own secret, delivers it at once and on every serve, and answers it to nobody (D-83, #3530)", async () => {

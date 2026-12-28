@@ -836,11 +836,11 @@ export interface DashboardClient {
   deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string; removedFromApp: boolean; note?: string }>;
 
   /**
-   * Stop delivering a named environment's own value for one setting, and remove it from the running app. For a key the app carries from production, production's value arrives at the next serve
+   * Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */
-  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; removedFromApp?: boolean; note?: string }>;
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; removedFromApp?: boolean; fromProduction?: boolean; note?: string }>;
 
   /**
    * Delete one archive fork belonging to this app

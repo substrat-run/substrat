@@ -42,6 +42,15 @@ it('sends a removal and believes only the keys the instance names removed, of th
   expect(sent[0]).toMatchObject({ entries: [], remove: ['SMTP_PASSWORD', 'API_TOKEN'] });
 });
 
+it("reads an older instance's refusal of a removal as nothing removed, and still throws any other failure", async () => {
+  const answering = (status: number) => new VerticalClient({
+    fetch: async () => Response.json({ detail: 'refused' }, { status }),
+    platformSecret: 'secret',
+  }).configureInstance({ tenantId: t, scopeId: s, entries: [], remove: ['SMTP_PASSWORD'] });
+  await expect(answering(400)).resolves.toEqual({ enforces: [], removed: [] });
+  await expect(answering(500)).rejects.toThrow();
+});
+
 /**
  * #2010: the answers a deployment that HAS a route can give and then lose part of — a 200
  * whose body is truncated JSON, or whose stream fails mid-read. And two HTML pages no client

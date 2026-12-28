@@ -456,10 +456,12 @@ substrat environment unset test SUPPORT_EMAIL                # no longer deliver
 It is never production's value, and production never sees it. On every serve the environment gets
 it after anything your app carries from production (`previewCarry`), so its own value wins. A key
 the version being served does not declare is kept but not delivered, and `substrat environment ls`
-lists the keys an environment holds. Unsetting stops the delivery and removes the value from the
-running app at once; for a key your app carries from production, production's value arrives at the
-next serve. If the running version cannot confirm the removal, the answer says the app still holds
-the value, and setting a new one replaces it there at once.
+lists the keys an environment holds. Unsetting stops the delivery and takes the value off the
+running app at once: a key your app carries from production gets production's value, any other key
+is removed. If the running version cannot confirm the removal, the answer says the app still holds
+the value; unsetting again asks it again, and setting a new value replaces it there at once. The
+confirmation covers the settings the app reads through `door.settings`: an app that keeps its own
+copy in memory has the old value until it restarts.
 
 A setting your app declares **secret** is given without `=value`, so it stays out of your shell's
 history; written as `API_TOKEN=…` it is refused and nothing is stored. It is stored encrypted and no
@@ -470,7 +472,7 @@ old one at its provider.
 
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
-and **Follow production** stops delivering it and removes it from the running app, as unsetting does.
+and **Follow production** stops delivering it and gives the running app production's value, as unsetting does.
 A secret is shown as set or not set, with a field that replaces it and **Remove**, which removes it
 here and from the running app. The page says when the app did not confirm a removal.
 

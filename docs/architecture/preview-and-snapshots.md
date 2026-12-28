@@ -771,9 +771,13 @@ choice (`environmentSettingKind`), which is priced. The admin row names the key,
 at once through `/internal/configure` to the environment's scope, and again on every serve, after
 the carry above, so the environment's own value wins over production's for a carried key. A key the
 version being served does not declare is held and not delivered. `DELETE` on the same path stops the
-delivery and sends the removal through `/internal/configure` (`remove`), so the running app reads the
-key as unset until a serve delivers production's value for a carried key. The answer says
-`removedFromApp` only when the app confirms it; an app built before removals confirms nothing.
+delivery and takes the value off the running app: for a key both versions let it carry
+(`previewCarryKeys`, the serve's rule), production's value is delivered in its place
+(`fromProduction`); any other key is removed through `/internal/configure` (`remove`). A repeated
+call asks the app again. The answer says `removedFromApp` only when the app confirms it; an app built
+before removals confirms nothing. A serve reads the environment's own plain settings when it delivers
+them, and a save checks the setting is still held after delivering it, so a removal racing either is
+not undone.
 
 A key the served version declares **secret** goes through the same door and is held apart, in
 `environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
