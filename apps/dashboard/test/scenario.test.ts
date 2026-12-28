@@ -668,6 +668,42 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(values.some((v) => v.key === 'OPTIONAL_UNTOUCHED')).toBe(false);
   });
 
+  it('takes a setting removed while the install ran off the app once its provision has answered', async () => {
+    const acme = await bootstrap('acme-install-removed');
+    const appScope = scopeId.parse(ulid());
+    const dash = await host.getScope(acme.principal, acme.tenantId, acme.scopeId);
+    const unconfigured: string[][] = [];
+    const cp = {
+      tenantId: acme.tenantId,
+      ensureTenant: async () => {},
+      grantEntitlement: async () => {},
+      provisionScope: async () => {},
+      // The Env tab removes THEME while the provision, which carries it, is in flight.
+      provisionInstance: async () => {
+        await dash.invoke('dashboard/delete-app-env', { appScopeId: appScope, key: 'THEME' });
+        return {};
+      },
+      activateScope: async () => {},
+      listChannels: async () => [],
+      bindHostname: async () => {},
+      setHostnameStatus: async () => {},
+      configureInstance: async () => {},
+      unconfigureInstance: async (_scope: string, keys: string[]) => {
+        unconfigured.push(keys);
+        return { removed: keys };
+      },
+    } as unknown as Parameters<typeof createApp>[1]['controlPlane'];
+
+    const app = await createApp(host, {
+      node: acme, appScopeId: appScope, verticalSlug: 'meridian', name: 'Install',
+      appEntitlements: ['absence'], appOwnerGrants: [ABSENCE_PERM.read] as PermissionKey[],
+      controlPlane: cp,
+      appConfig: [{ key: 'THEME', value: 'dark', secret: false }, { key: 'REGION', value: 'north', secret: false }],
+    });
+    expect(app.status).toBe('active');
+    expect(unconfigured).toEqual([['THEME']]);
+  });
+
   describe('#3723: the owner seat is reserved for the installer\'s address', () => {
     const planeAnswering = (tenantId: Awaited<ReturnType<typeof bootstrap>>['tenantId'], answer: (input: { ownerEmail?: string }) => Promise<unknown>) => {
       const calls: Array<{ ownerEmail?: string }> = [];

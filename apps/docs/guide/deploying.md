@@ -640,6 +640,15 @@ of either that changes the database is refused until a person acknowledges how m
 many teams, go without a copy (`--no-copy <installs>:<teams>`). The refusal gives counts only and names
 no team, and it asks again if either count has grown.
 
+If other teams have installs of your private app, those that run the version you replace are copied
+too, after your own. The release tells you how many, and never which. If they are too many to copy in
+one release, or you release without a copy, they are acknowledged in the same counts.
+
+**A release does not copy suspended and archived installs.** It says how many there are: your own by
+status, and those of other teams as one number. Each is copied before it is made active again. An app
+built with `@substrat-run/adapter-cloudflare` 0.308.0 or later migrates such an install only after that.
+One built with an older version may migrate it sooner, without a copy.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must

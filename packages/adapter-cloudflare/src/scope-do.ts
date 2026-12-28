@@ -85,6 +85,7 @@ import {
   countedPageOf,
   requestFingerprint,
   substratError,
+  SCOPE_GATE_REASONS,
   errorCodeOf,
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
@@ -906,12 +907,15 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
+  OUTBOX_PRUNE_ASK_LEASE_MS,
   OUTBOX_PRUNE_HANDOFF_KEY,
+  SCOPE_SERVED_DIGEST_KEY,
   OUTBOX_PRUNE_LAP_KEY,
   OUTBOX_PRUNE_REPORT_KEY,
   outboxPruneAlarmStateOf,
@@ -2197,6 +2201,8 @@ const hasRowid = (table: { ddl: string; columns: readonly string[] }): boolean =
 export const STAGED_LOAD_PIECE_ROWS = 5_000;
 const FOREIGN_KEYS_OFF_REFUSAL =
   'foreign keys are not on again yet after a piece of a load into this store; nothing ran, make the call again';
+/** What a held scope's refusal adds where a migration is pending (`migrateUnlessHeld`). */
+const HELD_BEHIND = '; its data waits to be migrated to this version until the scope is active again';
 const STAGED_LOAD_REFUSAL =
   'a load into this store is not finished (a scope move loads it in pieces); it serves nothing until the load ' +
   'finishes, or the copy is wiped';
@@ -3500,7 +3506,7 @@ function scopeClass(
     private set applied(next: Map<string, string | null>) {
       this.appliedMap = next;
     }
-    private migrationPromise?: Promise<boolean>;
+    private migrationPromise?: Promise<boolean | 'held'>;
     /** Latch: the applied count is reported to the directory once per DO instance. */
     private schemaVersionReported = false;
     /** The migration that failed on this instance, read back by `migrationFailure`. */
@@ -4023,9 +4029,13 @@ function scopeClass(
      * may apply. Reporting on each of the cached ones would bill a control-plane
      * RPC per stub mint to store a number that has not moved — hence the
      * once-per-instance latch.
+     *
+     * The host makes this call in front of the platform's reads and settles too, which a held scope still
+     * answers, so a held scope with a migration pending goes on without it (`migrateUnlessHeld`). What needs
+     * the app's own tables asks for the migration again itself, and is refused there.
      */
     async migrate(): Promise<number | null> {
-      const applied = await this.ensureMigrations();
+      const applied = await this.ensureMigrations('skip');
       await this.armDueFacetMove();
       if (!applied || this.schemaVersionReported) return null;
       this.schemaVersionReported = true;
@@ -4273,7 +4283,7 @@ function scopeClass(
 
     /** #1705: what this deployment imports, and this scope's watermark per producer. */
     async importStateRead(): Promise<ImportState> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       const consumes = this.crossVertical.consumes();
       if (consumes.length === 0) return { consumes: [], cursors: [] };
       const cursors = this.sql
@@ -5229,11 +5239,68 @@ function scopeClass(
     }
 
     /**
+     * K-74 ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}): the alarm run that is about to delete asks the control plane for the
+     * prune, over the app's door only. Everything it can know without an answer is checked first; if any check fails it sends
+     * `cannot` with the reason (the platform then keeps visiting the scope), else its version and the report of what it deleted
+     * and has not had acknowledged. A grant it gets is written as the one-run record the delete's own transaction checks and
+     * removes. No door, no answer, an error, an old control plane or a refusal: nothing is written, nothing is deleted.
+     */
+    private async askOutboxPrune(alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
+      try {
+        const door = (this.env as ScopePromptEnv)[SCOPE_PROMPTS_BINDING];
+        if (!door || runtime === 'facet') return;
+        const ask = scopePromptOf(this.env);
+        const ids = scopeIdOf.safeParse(this.ctx.id.name);
+        const tenant = this.provisionedFor();
+        if (!ask || !ids.success || !tenant) return;
+        // A hand-over the pass granted that still holds is used as it is.
+        const held = this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY);
+        if (held && !held.oneRun && outboxPruneHandOffRefusal(held, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: 'digest' in alarmIn ? alarmIn.digest : null, nowMs: now }) === null) return;
+        const note = this.ctx.storage.kv.get<{ versionId: string | null; digest: string }>(SCOPE_SERVED_DIGEST_KEY);
+        const version = this.env.SUBSTRAT_VERSION_ID ?? null;
+        const cannot =
+          'unavailable' in alarmIn ? alarmIn.unavailable
+          : this.carriedAwayCopy ? 'this copy of the scope was carried away'
+          : version === null ? 'this script names no version'
+          : !note ? "the app's host has noted no digest of its subscribers"
+          : note.versionId !== version ? "the app's host noted its subscribers for another version"
+          : note.digest !== alarmIn.digest ? "the app's host and the alarm name different subscribers"
+          : lifecycleRefusal(readLifecycle(this.switchSql()));
+        const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+        const prune: NonNullable<WakeKick['prune']> =
+          cannot !== null
+            ? { cannot: cannot.slice(0, 300) }
+            : { versionId: version!, ...(report && report.count > 0 ? { report: { count: report.count, through: report.through, at: report.at, upTo: report.upTo } } : {}) };
+        // `kickControlPlane` bounds the call and clears its timer on every way out, so none is pending after the answer: a
+        // pending timer would keep this object from hibernating (and from being evicted) until it fires. A time-out throws, to the catch below.
+        const answer = await kickControlPlane(ask, { tenantId: tenant, scopeId: ids.data, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true, prune } as WakeKick, 15_000);
+        const granted = answer?.pruneHandOff && 'granted' in answer.pruneHandOff ? answer.pruneHandOff.granted : undefined;
+        if (cannot !== null || !granted || 'unavailable' in alarmIn || granted.versionId !== version) {
+          if (answer?.pruneHandOff && 'refused' in answer.pruneHandOff) console.warn('substrat: the control plane refused the scope its own prune', { scopeId: ids.data, reason: answer.pruneHandOff.refused });
+          return;
+        }
+        // The answer can lengthen the retention window, never shorten it (a redrain depends on it).
+        this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, {
+          versionId: version!,
+          digest: alarmIn.digest,
+          leaseUntil: now + OUTBOX_PRUNE_ASK_LEASE_MS,
+          grantedAt: now,
+          retentionDays: Math.max(granted.retentionDays, OUTBOX_RETENTION_DAYS),
+          oneRun: true,
+          ...(granted.acknowledged ? { acknowledged: granted.acknowledged } : {}),
+        } satisfies OutboxPruneHandOff);
+      } catch (err) {
+        console.warn('substrat: the scope could not ask for its prune', err);
+      }
+    }
+
+    /**
      * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
      * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
-     * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
-     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction;
-     * then it deletes by the retention the pass handed over, and keeps what it deleted for the next visit to answer.
+     * next compare visit. It deletes nothing, unless it holds a grant (the pass's hand-over, `LAKE_PASS_NET=on`, see
+     * `takeOutboxPruneHandOff`, or the one-run grant its own ask got, `askOutboxPrune`) and every check of that grant holds in
+     * the delete's own transaction; then it deletes by the retention the grant carries, and keeps what it deleted until the
+     * control plane acknowledges it.
      * Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
@@ -5248,8 +5315,11 @@ function scopeClass(
           await this.armOutboxPrune(state.armedFor);
           return;
         }
-        await this.ensureMigrations();
+        if (await this.heldBehind()) return;
         const alarmIn = await this.alarmPruneSubscribers();
+        // K-74: asks for the prune where the version carries the ask (the mark is this very method), then reads the boundary
+        // just before the delete's transaction: the mark only moves forward, so an earlier read can only delete fewer rows.
+        await this.askOutboxPrune(alarmIn, now);
         const handedOffThrough = await this.pruneHandedOffThrough();
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
@@ -5278,6 +5348,13 @@ function scopeClass(
                   digest: alarmIn.digest,
                   nowMs: now,
                 });
+              // K-74: a grant the scope asked for is for this run only, whatever the run decides; and what the control plane
+              // recorded of the report comes off it BEFORE the delete, so a crash between them counts no row twice.
+              if (handOff?.oneRun) this.ctx.storage.kv.delete(OUTBOX_PRUNE_HANDOFF_KEY);
+              if (refused === null && handOff?.acknowledged) {
+                const held = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+                if (held && held.at === handOff.acknowledged.at) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, outboxPruneReportAcknowledged(held, handOff.acknowledged.upTo));
+              }
               const used =
                 refused === null && handOff?.retentionDays !== undefined
                   ? { ...input, drainedBefore: new Date(now - handOff.retentionDays * 86_400_000).toISOString() }
@@ -5285,7 +5362,7 @@ function scopeClass(
               const ids = prunableOutbox(sql, used);
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
               const deleted = pruneDrainedOutbox(sql, used);
-              // Recorded here, with the delete, for the next visit of the pass to answer: no call or wake is made for it.
+              // Recorded here, with the delete, to be told with the next ask (or answered by the pass's next visit): no wake is made for it.
               if (deleted > 0) {
                 this.ctx.storage.kv.put(
                   OUTBOX_PRUNE_REPORT_KEY,
@@ -7516,6 +7593,11 @@ function scopeClass(
       await this.armAlarmBy(Date.parse(earliest));
     }
 
+    /** Whether no alarm is set: a facet's is its supervisor's, as it stood before this call. */
+    private async alarmUnset(): Promise<boolean> {
+      return runtime === 'facet' ? (this.#currentPlatformCall()?.alarmAt ?? null) === null : (await this.ctx.storage.getAlarm()) === null;
+    }
+
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
     /**
      * K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`);
@@ -7627,6 +7709,8 @@ function scopeClass(
           }
           await this.runScopeWake();
           await this.retryHandoff();
+          // A held scope with a migration pending does nothing of the two below (`heldBehind`): what they were armed
+          // for stays recorded, and `setLifecycle` arms the alarm again when the scope is active.
           await this.runPurgeAlarm();
           // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
           await this.runOutboxPruneAlarm();
@@ -8388,7 +8472,8 @@ function scopeClass(
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       if (!scope.success) return;
       try {
-        await this.ensureMigrations();
+        // Nothing to arm for yet: `setLifecycle` arms it once the scope is active.
+        if (await this.heldBehind()) return;
         if (!this.dueAlarmApplies() || this.isCopyRead()) return;
         if (!(await this.sweeperLeavesDueWork())) return;
         const cadenceAt = this.cadenceDueAtNow(Date.now(), true);
@@ -8406,13 +8491,23 @@ function scopeClass(
      * for a reaped scope, one a facet serves, or one provisioned for another tenant or for none. Then
      * arms the scope's alarm as a provision does, since with the switch on it waited for this word.
      */
-    async noteServed(tenantId: string): Promise<{ noted: boolean }> {
+    async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }> {
       if (runtime === 'facet' || (await this.isReaped())) return { noted: false };
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       if (this.provisionedFor() !== tenant) return { noted: false };
       this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
+      // K-74: the app's own fetch-path host names its executors here: the digest of those and this scope's own
+      // consumers, for the version that is running, is the second source the alarm's own digest is compared with.
+      if (executors !== undefined) {
+        try {
+          const digest = await outboxSubscriberDigest([...outboxSubscribersOf(this.modulesRun(), []), ...executors]);
+          this.ctx.storage.kv.put(SCOPE_SERVED_DIGEST_KEY, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest });
+        } catch (err) {
+          console.error('substrat: the served digest could not be noted', err);
+        }
+      }
       await this.armDueAtProjection(tenant);
       return { noted: true };
     }
@@ -8529,7 +8624,7 @@ function scopeClass(
           await this.ctx.storage.delete(PURGE_ALARM_KEY);
           return;
         }
-        await this.ensureMigrations();
+        if (await this.heldBehind()) return;
         const schedules = state.schedules === true;
         // K-69: dropped when this run has no host to drain the retries with, so the pass takes them back.
         let retriesKept = state.retries === true;
@@ -8737,7 +8832,7 @@ function scopeClass(
       }
       const ask = scopePromptOf(this.env);
       if (!ask) return null;
-      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
+      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs);
     }
 
     /**
@@ -11222,7 +11317,8 @@ function scopeClass(
       /** K-82: as `assignScopeRoleBoundedFor`'s. */
       writer?: ScopeRoleWriter,
     ): Promise<{ coverage: Coverage; revoked: string[] }> {
-      await this.ensureMigrations();
+      // The platform's own tables alone, and a person's access is taken away whatever holds the scope.
+      await this.ensureMigrations('skip');
       return this.queue.enqueue(() =>
         revokeScopeRoles(
           this.switchSql(), scopeId, principal, new Date().toISOString(), this.roleBound(caller, tenantId, scopeId),
@@ -11241,7 +11337,8 @@ function scopeClass(
      * are not its own answers `notOwn` and writes nothing, whatever the coordinator believed.
      */
     async applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
-      await this.ensureMigrations();
+      // A removal needs the platform's own tables alone, and is made whatever holds the scope. An add waits.
+      await this.ensureMigrations(change.op === 'remove' ? 'skip' : 'refuse');
       return this.queue.enqueue(async (): Promise<ScopeMembershipResult> => {
         if (!this.ownsRoles()) return { applied: false, notOwn: true };
         return applyScopeMembershipIn(
@@ -11848,7 +11945,10 @@ function scopeClass(
       caller: PrincipalId,
       entity: EntityRef,
     ): Promise<BoundedUnbind> {
-      await this.ensureMigrations();
+      // The one withdrawal that writes the app's own table (the record's column), so it waits for the scope.
+      if (await this.heldBehind()) {
+        throw substratError('conflict', `${this.heldRefusal() ?? 'scope not active'}; nothing was unbound: ask again once the scope is active, since it writes the app's own data`, { reason: SCOPE_GATE_REASONS.notActive });
+      }
       const by = principalId.parse(caller);
       return await this.queue.enqueue(async (): Promise<BoundedUnbind> => {
         const liveSince = this.liveHighWaterMark();
@@ -11905,7 +12005,7 @@ function scopeClass(
      * link, with `by` recorded as the revoker. False for any other capability.
      */
     async revokeBecomeCapabilityFor(tenantId: TenantId, scopeId: ScopeId, id: string, by: PrincipalId): Promise<BoundedBecomeRevoke> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       return await this.queue.enqueue(() =>
         revokeBecomeCapabilityAsPrincipal(
           { sql: doSpineSql(this.sql), checker: this.checker, node: { tenantId, scopeId }, now: instant.parse(new Date().toISOString()) },
@@ -11942,7 +12042,7 @@ function scopeClass(
       id: string,
       actor: PlatformActorId,
     ): Promise<CapabilityRecord | null> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       return await this.queue.enqueue(
         () =>
           this.revision.transactionSync(() =>
@@ -11957,7 +12057,7 @@ function scopeClass(
      * Authorization and the K-3 cross-check happen on the coordinator first.
      */
     async listCapabilities(filter?: CapabilityFilter): Promise<CapabilityPage> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       return readCapabilityPage(doSpineSql(this.sql), filter);
     }
 
@@ -12816,13 +12916,51 @@ function scopeClass(
      * done (`holdWhileOwed` holds every other entry the same way): a pass that throws refuses the
      * caller, and the next call tries again.
      */
-    private ensureMigrations(): Promise<boolean> {
-      const migrated = this.migrateOnce();
+    private ensureMigrations(whenHeld: 'refuse' | 'skip' | 'migrate' = 'refuse'): Promise<boolean> {
+      const migrated = whenHeld === 'migrate' ? this.migrateOnce() : this.migrateUnlessHeld(whenHeld);
       if (!this.owedErasures) return migrated;
       return migrated.then((applied) => {
         this.finishOwedErasures();
         return applied;
       });
+    }
+
+    /**
+     * `migrateOnce`, unless the scope is held and has a migration pending: refused then, in the words of the
+     * lifecycle gate, with nothing run and nothing remembered, so the first call after the scope is active again
+     * migrates it. The platform copies a held scope before it makes it active, and a migration that ran while
+     * it was held would have changed the data before that copy. With nothing pending a held scope answers as it did.
+     * `skip`, for a call that needs the platform's own tables alone (a revoke, a settle, an operator's list), goes
+     * on unmigrated instead. Three callers migrate a held scope all the same: a person's erasure and a person's
+     * access (`migrate`), before which the platform takes the copy, and a load's owed erasures, which run on data
+     * just loaded from a copy.
+     */
+    private async migrateUnlessHeld(whenHeld: 'refuse' | 'skip'): Promise<boolean> {
+      if (this.owedErasures) return this.migrateOnce();
+      const applied = await this.migrationPass('stop');
+      if (applied !== 'held') return applied;
+      if (whenHeld === 'skip') return false;
+      const refusal = this.heldRefusal();
+      // Active since the pass looked: asked again, and migrated.
+      if (refusal === null) return this.migrateUnlessHeld(whenHeld);
+      throw substratError('conflict', `${refusal}${HELD_BEHIND}`, { reason: SCOPE_GATE_REASONS.notActive });
+    }
+
+    /** `ensureMigrations`, for work the scope does by itself: true, and nothing run, where the scope is held with a migration pending. */
+    private async heldBehind(): Promise<boolean> {
+      if (!this.owedErasures && (await this.migrationPass('stop')) === 'held') return true;
+      await this.ensureMigrations();
+      return false;
+    }
+
+    /**
+     * Why the scope is held itself (suspended, or archived or on its way there), or null. Not its tenant: a
+     * promote copies a suspended team's active scopes as it copies any other.
+     */
+    private heldRefusal(): string | null {
+      const state = readLifecycle(this.switchSql());
+      if (state === null || state.scope === 'active' || state.scope === 'provisioning') return null;
+      return lifecycleRefusal({ scope: state.scope, tenant: 'active' });
     }
 
     /**
@@ -13067,7 +13205,19 @@ function scopeClass(
       }
     }
 
-    private migrateOnce(): Promise<boolean> {
+    /** The scope's pass, held or not. A pass begun by a caller that stops at a held scope ran nothing: this begins its own. */
+    private async migrateOnce(): Promise<boolean> {
+      for (;;) {
+        const applied = await this.migrationPass('migrate');
+        if (applied !== 'held') return applied;
+      }
+    }
+
+    /**
+     * The pass this instance runs once, shared by everyone who asks while it runs and after it. `held` where it
+     * found something to run on a held scope and was not to (`stop`): then nothing ran, and nothing is remembered.
+     */
+    private migrationPass(whenHeld: 'stop' | 'migrate'): Promise<boolean | 'held'> {
       // Track B: a store holding part of a load serves nothing, and runs no migration over it.
       if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
       // Nor does one whose foreign keys did not read back on after a load piece: no module code or erasure runs without them.
@@ -13078,16 +13228,22 @@ function scopeClass(
         // #3316: counted as the migration it is, not as whichever entry woke it — the first
         // operation after a promote runs the whole pass.
         const pass = this.scopeWork
-          ? this.scopeWork.apart('migration-pass', 'migration', () => this.applyPendingMigrations())
-          : this.applyPendingMigrations();
+          ? this.scopeWork.apart('migration-pass', 'migration', () => this.applyPendingMigrations(whenHeld))
+          : this.applyPendingMigrations(whenHeld);
         // K-69: only after the pass SUCCEEDED — a scope failing closed asks for nothing, and the
         // rejection passes through untouched.
-        this.migrationPromise = pass.then(async (applied) => {
+        const mine: Promise<boolean | 'held'> = pass.then(async (applied) => {
+          if (applied === 'held') {
+            // Not a later one's place: a load or a retry may have forgotten this pass already.
+            if (this.migrationPromise === mine) this.migrationPromise = undefined;
+            return applied;
+          }
           // B18: before the first intent this object writes, so a cap it lifts is lifted from the start.
           await this.loadDeliveryModeSeen();
           if (this.askReconcileOnWake(upgrade)) await this.wakeForPlatformIntent('reconcile-on-wake');
           return applied;
         });
+        this.migrationPromise = mine;
       }
       return this.migrationPromise;
     }
@@ -13373,8 +13529,8 @@ function scopeClass(
       }
     }
 
-    /** Resolves true if this call applied at least one migration. */
-    private async applyPendingMigrations(): Promise<boolean> {
+    /** Resolves true if this call applied at least one migration, and `held` where it was to stop at a held scope and one is pending. */
+    private async applyPendingMigrations(whenHeld: 'stop' | 'migrate'): Promise<boolean | 'held'> {
       // A stamp from a pass that found nothing to migrate or repair, still standing for this script and
       // this journal: nothing to read, plan or repair (`migration-proof.ts`).
       const proof = await this.migrationProofState();
@@ -13394,6 +13550,8 @@ function scopeClass(
         this.writeMigrationProof(proof.fp);
         return false;
       }
+      // Read here and not before the pass, so a scope with nothing pending, nearly every wake, pays no read for it.
+      if (whenHeld === 'stop' && this.heldRefusal() !== null) return 'held';
       // #2349: before the bookmark and before any SQL, the registered set is held to the one
       // stored for the version this script serves. Only here, so a scope with nothing pending
       // never computes it.
@@ -13692,15 +13850,19 @@ function scopeClass(
     /**
      * Store a lifecycle the platform delivered (#1713, `writeLifecycle`): kept only when it is not
      * older than the one held. Bookkeeping, like the copy marker: it changes what runs here, not
-     * the scope's data, so it does not advance the write revision a carry fences on.
+     * the scope's data, so it does not advance the write revision a carry fences on. A delivery that
+     * leaves the scope active arms its alarm for now if it was held before, and if no alarm is set: then one
+     * that stored the lifecycle and could not arm it (it throws, so the platform delivers again) is made good
+     * by any later delivery of the same lifecycle.
      */
-    setLifecycle(
+    async setLifecycle(
       next: ScopeLifecycle,
       /** #2016: the tenant the directory delivered this lifecycle for. A scope it is foreign to
        *  (`tenantVerdict`) refuses the delivery untouched; one provisioned before the receipt
        *  existed, whose role rows name this tenant, records it — the back-fill. */
       tenantId?: TenantId,
-    ): LifecycleDelivery | { refused: 'tenant'; message: string } {
+    ): Promise<LifecycleDelivery | { refused: 'tenant'; message: string }> {
+      const wasHeld = this.heldRefusal() !== null;
       const { verdict, held } = tenantId === undefined ? { verdict: null, held: null } : this.tenantVerdict(tenantId);
       if (verdict === 'foreign') {
         return { refused: 'tenant', message: `lifecycle delivery ${foreignTenant(held, tenantId!)}` };
@@ -13717,6 +13879,8 @@ function scopeClass(
         }
         out = { ...this.revision.bookkeeping(() => writeLifecycle(this.switchSql(), next)), tenantRecorded: this.provisionedFor() !== null };
       });
+      // Its alarm may have stood still while it was held (`alarm`): what that left due is looked at now.
+      if (readLifecycle(this.switchSql())?.scope === 'active' && !this.carriedAwayCopy && (wasHeld || (await this.alarmUnset()))) await this.armAlarmBy(Date.now());
       return out;
     }
 
@@ -19160,8 +19324,9 @@ function scopeClass(
 
     /** `redactSubject` once a move left nothing of the scope outside this object, under its claim. */
     private async redactSubjectHeld(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
-      // #2068: the module half reaches the scope's own tables, so they have to exist.
-      await this.ensureMigrations();
+      // #2068: the module half reaches the scope's own tables, so they have to exist. On a held scope too: an
+      // erasure waits for no lifecycle.
+      await this.ensureMigrations('migrate');
       // One instant for the whole erasure — the intent tombstones must not disagree with
       // each other about when a person was erased.
       const at = new Date().toISOString();
@@ -19238,7 +19403,8 @@ function scopeClass(
     async readSubject(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
       try {
         // Inside the envelope: a migration refusal is an answer too, and keeps its code across the RPC.
-        await this.ensureMigrations();
+        // On a held scope too, as an erasure: a person's access waits for no lifecycle.
+        await this.ensureMigrations('migrate');
         return readSubjectPage({ sql: doSpineSql(this.sql), plans: this.erasurePlansRun(), subjectId, scanRows: subjectScanRows, ...(page ? { page } : {}) });
       } catch (err) {
         return { failure: toWireFailure(err) };

@@ -498,13 +498,14 @@ function Chevron() {
 }
 
 /** A small square icon button for the top bar, with an optional unread dot. */
-export const IconTile = forwardRef<HTMLButtonElement, { label: string; onClick?: () => void; children: ReactNode; size?: number; badge?: boolean }>(
-  function IconTile({ label, onClick, children, size = 24, badge }, ref) {
+export const IconTile = forwardRef<HTMLButtonElement, { label: string; onClick?: () => void; children: ReactNode; size?: number; badge?: boolean; slot?: string }>(
+  function IconTile({ label, onClick, children, size = 24, badge, slot }, ref) {
     const [hover, setHover] = useState(false);
     return (
       <button
         ref={ref}
         type="button"
+        slot={slot}
         aria-label={label}
         title={label}
         onClick={onClick}
