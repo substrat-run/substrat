@@ -3,6 +3,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, SCOPE_WAKE_LAKE_HOLD_MS } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
+import { noteLakeRefusedOnly } from '../src/lake-refused-only.js';
+import { LAKE_REFUSED_ONLY_KEY } from '../src/scope-wake.js';
 import { BROKER_LIVE_HOLD_MS } from '../src/delivery-broker-switch.js';
 import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
 import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
@@ -324,4 +326,27 @@ it("records what a scope's alarm deleted as its own admin row and acknowledges i
 
 it("the scope waits for its oldest event to reach the hold the broker's own kick leaves young events for", () => {
   expect(SCOPE_WAKE_LAKE_HOLD_MS).toBe(BROKER_LIVE_HOLD_MS);
+});
+
+it("the drain object keeps the refused-only key while a lake run finds only refused rows, and removes it when one ships, holds or throws", async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const s = scopes.handOut;
+  const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`refused-only-${s}`));
+  const refused = { shipped: 0, skipped: { count: 1, eventIds: ['e1'] } };
+  const has = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined);
+  const run = (outcome: Parameters<typeof noteLakeRefusedOnly>[2]) => runInDurableObject(stub, async (_i, state) => noteLakeRefusedOnly(state.storage, s, outcome));
+  await run(refused);
+  expect(await has()).toBe(true);
+  expect(warn).toHaveBeenCalledTimes(1);
+  await run(refused); // still only refused: kept, and not logged again
+  expect(await has()).toBe(true);
+  expect(warn).toHaveBeenCalledTimes(1);
+  await run({ ...refused, shipped: 1 });
+  expect(await has()).toBe(false);
+  await run(refused);
+  await run({ ...refused, held: 2 });
+  expect(await has()).toBe(false);
+  await run(refused);
+  await run('threw');
+  expect(await has()).toBe(false);
 });

@@ -527,6 +527,7 @@ import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
+import { noteLakeRefusedOnly } from './lake-refused-only.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -1233,19 +1234,13 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
     ...hold,
+  }).catch(async (err: unknown) => {
+    if (storage) await noteLakeRefusedOnly(storage, s, 'threw').catch(() => undefined);
+    throw err;
   });
   // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
   if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
-  // #3540 (c): a run that found only rows the lake refuses (nothing shipped, nothing held) says so, once, and the
-  // scope's own ask is answered `pass` until a run ships or holds something: asking again would read them again.
-  if (storage) {
-    const only = shipped === 0 && (held ?? 0) === 0 && (skipped?.count ?? 0) > 0;
-    const was = (await storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined;
-    if (only && !was) {
-      await storage.put(LAKE_REFUSED_ONLY_KEY, true);
-      console.warn('lake drain: only rows the lake refuses are left; the scope is not asked again until something new', { scopeId: s, refused: skipped!.count, eventIds: skipped!.eventIds });
-    } else if (!only && was) await storage.delete(LAKE_REFUSED_ONLY_KEY);
-  }
+  if (storage) await noteLakeRefusedOnly(storage, s, { shipped, held, skipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
   return left !== undefined && stamped !== 0;
 }
