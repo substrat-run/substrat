@@ -27076,6 +27076,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // Advisory and read-only: it reads the registry, the capability records and the walk's rows, and
   // nothing else; its record reads leave their access-log rows. A staff sign-in, never a service token.
   // Bounded and resumable like the walk: at most `limit` scripts, from `cursor`, answering `next`.
+  // K-78: with `bindings: true` it also reads each script's settings, one call per script of the page,
+  // and says whether signals for reads are bound there, by the binding's name, never its value.
   // K-67 (W5b): one page of an app's active and suspended scopes, and which have a recorded sign-in. An
   // app is listed in VERTICAL_STORE_CALL_PERSON only once every page names none missing. Reads only;
   // each record read leaves its access-log row. A staff sign-in, never a service token.
@@ -27145,6 +27147,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           .object({ issuer: z.enum(['router', 'platform']), kid: z.string().min(1).max(256), since: z.unknown().optional() })
           .strict()
           .optional(),
+        bindings: z.boolean().optional(),
         faults: z
           .object({ hours: z.number().int().min(1).max(WIRE_FAULT_WINDOW_HOURS_MAX).optional(), until: z.unknown().optional() })
           .strict()
@@ -27157,13 +27160,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
-      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
+      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
       return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
+    // K-78: a script's bindings are read only when asked, one settings read per script of the page.
+    const wireSettings = options.wireSettings;
+    if (body.bindings && !wireSettings) throw new ControlPlaneError(501, 'this control plane reads no script settings, so it cannot say which bindings a script holds');
     let keyDrop: { issuer: 'router' | 'platform'; kid: string; since: string } | undefined;
     if (body.keyDrop) {
       const since = wireKeyDropSince(body.keyDrop.since, new Date());
@@ -27190,8 +27196,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           cachedWireCounts(options, ['upCalls', hours, refs], () =>
             readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
           ),
+        ...(wireSettings ? { readBindings: (script: string) => wireSettings.read(script) } : {}),
       },
-      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
+      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
