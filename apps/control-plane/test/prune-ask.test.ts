@@ -44,7 +44,7 @@ describe('a scope’s ask for its outbox prune', () => {
   it.each<[string, Partial<PruneAskDeps>, unknown, string]>([
     ['the switch does not select the app', { selected: () => false }, { versionId: 'v1', report }, 'not selected'],
     ['the lake is not the broker’s', { lakeOwned: async () => false }, { versionId: 'v1', report }, 'not owned'],
-    ['the lake is not the broker’s, even for a cannot', { lakeOwned: async () => false }, { cannot: 'facet' }, 'not owned'],
+    ['the lake is not the broker’s, even for a cannot', { lakeOwned: async () => false }, { cannot: 'this bundle registers no scope host that names its executors' }, 'not owned'],
   ])('is refused without a trace where %s: the behind set only takes a scope the pass would have left', async (_, over, ask, why) => {
     const { d, behind, recordReport } = deps(over);
     expect(await answerPruneAsk(d, rec, ask)).toEqual({ refused: why });
@@ -62,7 +62,7 @@ describe('the door', () => {
     ).then(() => drain);
   };
   it('takes a prune ask off the route’s own body and hands it on beside it', async () => {
-    const drain = await ask({ events: false, prune: { cannot: 'facet' } });
-    expect(drain.mock.calls).toEqual([[{ tenantId: rec.tenantId, scopeId: rec.id, events: false }, rec, { cannot: 'facet' }]]);
+    const drain = await ask({ events: false, prune: { cannot: 'this bundle registers no scope host that names its executors' } });
+    expect(drain.mock.calls).toEqual([[{ tenantId: rec.tenantId, scopeId: rec.id, events: false }, rec, { cannot: 'this bundle registers no scope host that names its executors' }]]);
   });
 });

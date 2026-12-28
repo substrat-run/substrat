@@ -18724,10 +18724,11 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /**
    * K-74: the admin row for what a scope's own alarm deleted, reported over its app's door (`ScopePrompts`), which proves the
-   * app and not the scope: the row says so (`by: 'scope-door-claim'`) and nothing reads it back to decide anything. By `at`
-   * and `upTo`, as the pass's visit does: the same `at` and `upTo` as a row is a repeat (acknowledge, write nothing); an `at`
-   * later than the last such row and not later than `nowMs` is written; otherwise neither. At most one row a UTC day.
-   * A lower `upTo` alone refuses nothing (a restored scope).
+   * app and not the scope: the row says so (`by: 'scope-door-claim'`). What it decides is only whether a row is written, never
+   * a grant. By `at` and `upTo`, as the pass's visit does: the same `at` and `upTo` as a row is a repeat (acknowledge, write
+   * nothing); an `at` later than the last such row and not later than `nowMs` is written; otherwise neither. At most one such
+   * row for each UTC day it is WRITTEN (the row's own time, not the report's `at`): a second delete of a day is told the next
+   * day, and a scope with nothing more to delete still gets that row. A lower `upTo` alone refuses nothing (a restored scope).
    */
   async recordScopeReport(
     actor: PlatformActorId,
@@ -18736,21 +18737,26 @@ export class CloudflareScopeHost implements ScopeHost {
     report: { count: number; through: string; at: string; upTo: number },
     nowMs: number,
   ): Promise<'written' | 'repeat' | 'refused'> {
-    const rows = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 12 })).map((row) => row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null);
-    const ours = rows.filter((a) => a?.by === SCOPE_DOOR_CLAIM || a?.by === 'scope-alarm');
-    if (ours.some((a) => a?.at === report.at && a?.upTo === report.upTo)) return 'repeat';
+    const rows = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 12 })).map((row) => ({
+      recorded: row.at,
+      after: row.after as { by?: unknown; at?: unknown; upTo?: unknown; day?: unknown } | null,
+    }));
+    const ours = rows.filter((r) => r.after?.by === SCOPE_DOOR_CLAIM || r.after?.by === 'scope-alarm');
+    if (ours.some((r) => r.after?.at === report.at && r.after?.upTo === report.upTo)) return 'repeat';
     const at = Date.parse(report.at);
     if (!Number.isFinite(at) || at > nowMs || !Number.isInteger(report.count) || report.count < 1) return 'refused';
-    const lastAt = ours.map((a) => (typeof a?.at === 'string' ? Date.parse(a.at) : NaN)).find((t) => Number.isFinite(t));
+    const lastAt = ours.map((r) => (typeof r.after?.at === 'string' ? Date.parse(r.after.at) : NaN)).find((t) => Number.isFinite(t));
     if (lastAt !== undefined && !(at > lastAt)) return 'refused';
-    const sameDay = ours.some((a) => a?.by === SCOPE_DOOR_CLAIM && typeof a.at === 'string' && a.at.slice(0, 10) === report.at.slice(0, 10));
-    if (sameDay) return 'refused';
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    // The day a row was written is the one it carries (`day`, from the `nowMs` it was told at), else the row's own time.
+    if (ours.some((r) => r.after?.by === SCOPE_DOOR_CLAIM && (typeof r.after.day === 'string' ? r.after.day : String(r.recorded).slice(0, 10)) === today)) return 'refused';
     await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
       pruned: report.count,
       drainedBefore: report.through,
       by: SCOPE_DOOR_CLAIM,
       at: report.at,
       upTo: report.upTo,
+      day: today,
     });
     return 'written';
   }

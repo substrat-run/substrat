@@ -5193,14 +5193,6 @@ function scopeClass(
     }
 
     /**
-     * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
-     * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
-     * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
-     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction;
-     * then it deletes by the retention the pass handed over, and keeps what it deleted for the next visit to answer.
-     * Then it arms its next hour, a day on.
-     */
-    /**
      * K-74 ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}): the alarm run that is about to delete asks the control plane for the
      * prune, over the app's door only. Everything it can know without an answer is checked first; if any check fails it sends
      * `cannot` with the reason (the platform then keeps visiting the scope), else its version and the report of what it deleted
@@ -5254,6 +5246,15 @@ function scopeClass(
       }
     }
 
+    /**
+     * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
+     * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
+     * next compare visit. It deletes nothing, unless it holds a grant (the pass's hand-over, `LAKE_PASS_NET=on`, see
+     * `takeOutboxPruneHandOff`, or the one-run grant its own ask got, `askOutboxPrune`) and every check of that grant holds in
+     * the delete's own transaction; then it deletes by the retention the grant carries, and keeps what it deleted until the
+     * control plane acknowledges it.
+     * Then it arms its next hour, a day on.
+     */
     private async runOutboxPruneAlarm(): Promise<void> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       let armed = false;
@@ -5313,7 +5314,7 @@ function scopeClass(
               const ids = prunableOutbox(sql, used);
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
               const deleted = pruneDrainedOutbox(sql, used);
-              // Recorded here, with the delete, for the next visit of the pass to answer: no call or wake is made for it.
+              // Recorded here, with the delete, to be told with the next ask (or answered by the pass's next visit): no wake is made for it.
               if (deleted > 0) {
                 this.ctx.storage.kv.put(
                   OUTBOX_PRUNE_REPORT_KEY,

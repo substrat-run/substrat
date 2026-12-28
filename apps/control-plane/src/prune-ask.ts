@@ -2,7 +2,8 @@
  * K-74: the control plane's answer to a scope's ask for its own outbox prune, which arrives over the app's door
  * (`ScopePrompts`) and nowhere else. The tenant, the scope and the version are read off the directory's record, never
  * the ask; the ask says only what the scope reports (`cannot`, or the version it runs and what its last run deleted).
- * Every refusal, and every `cannot`, puts the scope in the day's behind set, where the pass visits it as it did before.
+ * A refusal or a `cannot` puts the scope in the day's behind set, where the pass visits it as it did before, unless the pass
+ * would have left it out anyway ("not selected", "not owned"): those leave no trace.
  */
 import type { Scope } from '@substrat-run/contracts';
 
