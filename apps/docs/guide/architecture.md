@@ -120,7 +120,7 @@ bundles:
   relations, an entitlement key, and optional UI contributions. A module that reads the files a
   connection keeps at the customer's own storage, or uploads to it, also declares which permission
   key does each, on which of the app's entities (`sourceReads`, `sourceWrites`). Both are behind a
-  platform switch that is off;
+  platform switch;
 - **migrations** — plain SQL, journaled per module, applied lazily per scope inside the
   scope's serialization domain;
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
@@ -129,9 +129,8 @@ bundles:
   rather than by a cron the module holds. A schedule may also declare that it is due by an
   event (`due: 'event'`). The operation that creates its work then writes when it is due
   (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
-  switch, off by default, and until it is on the schedule's cadence decides. A second switch, also
-  off by default, runs a schedule with a fixed cadence from that same alarm, its cadence after its
-  last run;
+  switch, and without it the schedule's cadence decides. A second switch runs a schedule with a
+  fixed cadence from that same alarm, its cadence after its last run;
 - **jobs** — work longer than one operation, such as an import or an encode. A module declares
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
@@ -140,8 +139,8 @@ bundles:
   it (`then`): a run that ends done starts the next one's run for the same instance, with its result
   as the payload, in the write that ended it. The host drives the run's passes under a lease, and
   seats the keys a job declares before its first pass. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
-  the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
-  on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
+  the sweeper the platform supplies does not set that option. With the due-by-event switch above
+  and a sweeper bound, a Durable Object scope's own alarm drives them too (K-69). The run's
   end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
   platform supplies. See
   [Heavy work in a container](/concepts/platform#container-passes).
@@ -149,7 +148,7 @@ bundles:
   provider's items and on which entity type (`sourceReads`). An operation checks that key as the
   person and mints a single-use proof for one item (`ctx.sourceItems.mintRead`). The platform redeems
   it for a short-lived browser link or a `process` call on the app's server, and the bytes never pass
-  through the platform. Behind a platform switch that is off. See
+  through the platform. Behind a platform switch. See
   [Files at the customer's storage](/concepts/files-at-source);
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
@@ -168,7 +167,9 @@ Some effects are not the scope's to make: giving someone a tenant-wide role writ
 directory state, outside any one scope's transaction. A module **asks** for
 those with an event, committed with its own write, and an **executor** effects them out of
 band, as host code that holds the authority module code never does. It runs inline after
-the commit, with the outbox as its retry backstop, and can refuse a request outright. The
+the commit, with the outbox as its retry backstop: a later drain looks at the last day's events for
+a request never tried, walks every kept event once a day to be sure none was missed, and finds a
+retry that is due through the delivery journal. It can refuse a request outright. The
 kernel ships one such executor, for membership: it assigns the role an accepted invite
 names, or takes it away on a removal, only within the authority of whoever asked. See
 [the connector seam](/concepts/events#membership-executor).
@@ -211,8 +212,8 @@ system beside the kernel. Instead, the platform says which app is calling:
   [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
   target app, never its production instance, and it makes no outside effects there. If the target
   app has no instance in that environment, the call is refused. The queued leg does the same only
-  behind a platform switch, off by default; until then a named environment's queued call is settled
-  without being delivered.
+  behind a platform switch; without it a named environment's queued call is settled without being
+  delivered.
 - **Revocation takes effect on the next call.** A tenant can switch a peer off on a scope. That
   removes everything the peer held there, and no re-provision gives it back. The switch is
   recorded outside the scope too, so a restore or a point-in-time rewind to before it does not
@@ -433,6 +434,28 @@ binding and config file; it never falls through to an outbound fetch. An old tar
 the status/switch routes requires a redeploy. These are deployment steps, not actions an app
 author performs by adding a `substrat.dependencies` entry.
 
+## Personal data: erasure and access
+
+A person's data is not only the rows a module owns: it is also the events, files and stored
+requests that name them, in every scope and copy of the app that holds some. The kernel therefore
+treats the person as a **subject**, and a model marks which columns name one and which fields may be
+blanked (`erasure: { subjects }`, `erasable`; see [Events & audit](/concepts/events)).
+
+- **Erasure** blanks or deletes what the model declares for that person, shreds the key that reads
+  their event payloads, and answers with a receipt that also says what it kept (an event's envelope
+  stays, so history still has its shape). An erasure that cannot finish when asked for, because a
+  copy is being moved or a store is out of reach, is recorded as owed before anything is erased, and
+  the platform's scheduled passes and the scope's own alarm try it again later. It reaches the
+  scope's forked copies, a rewind across an erasure is refused, a restore runs recorded erasures
+  again, and where a plugin
+  takes its people from an app, the erasure follows into the plugin's scope
+  ([Identity](/concepts/identity)).
+- **Access** reads what erasure would write over, through the same plan, one page at a time, and
+  changes nothing. It also says what it did not search and what it holds but does not show, such
+  as a link that would sign someone in, which the person assembling the package must not see.
+
+Both are driven by the platform on behalf of staff; module code never calls them.
+
 ## Composition: star topology
 
 Published modules talk to the kernel, **never to each other**. No published module imports or calls a
@@ -442,8 +465,8 @@ sibling. Composition happens through three kernel-mediated channels:
    knowing what the entity is.
 2. **Events** — a published module reacts to another's schema-versioned events. A contract, not a
    call: the [invoicing module](/engines/invoicing/) consumes `workorder.completed` *and*
-   `commerce.order-placed` — events from two different domains — without importing a single
-   type from either producer.
+   `commerce.order-placed`, an event an app's own order module emits — events from two different
+   domains — without importing a single type from either producer.
 3. **App-owned orchestration** — synchronous flows that need two published modules are wired
    in the app, where the glue is visible and editable.
 
