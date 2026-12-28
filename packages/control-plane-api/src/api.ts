@@ -1429,12 +1429,6 @@ export interface ControlPlaneApiOptions {
    */
   managedTenantUsage?: 'on';
   /**
-   * D-88 (#3186): whether a team's month against its free allowance is read
-   * (`GET /tenants/:tenantId/billing/allowance`), at the platform's price. Absent ⇒ the route answers
-   * 501 (the default), and Billing shows no allowance.
-   */
-  billingAllowance?: 'on';
-  /**
    * D-88 (#3186): whether a team past its month's free allowance with no card on file (the
    * `payment-method` entitlement) is refused changes: a push, a deploy, a promote, a preview, an
    * environment, an install (`POST /scopes` with `install: true`) or a new site (`POST
@@ -5920,9 +5914,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
   // usage (the fold above) plus its model calls so far (the ledger, as `/model-usage/summary` prices
   // them, a zero-rated review at nothing), both at the platform's price. `?month=YYYY-MM`, default the
-  // current UTC month, back `ALLOWANCE_MONTHS_BACK` months. Price only. Behind `billingAllowance`.
+  // current UTC month, back `ALLOWANCE_MONTHS_BACK` months. Price only.
   app.get('/tenants/:tenantId/billing/allowance', async (c) => {
-    if (options.billingAllowance !== 'on') return refuseStatus(c, 501, 'a team\u2019s monthly allowance is not switched on');
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     const now = new Date();
