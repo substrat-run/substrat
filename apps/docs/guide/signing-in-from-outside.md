@@ -8,6 +8,9 @@ This page is for an app that signs in with its team's [auth server](/concepts/id
 issuer you configured by hand (Auth0, Supabase, …), register your client there and set the app's
 connection **audience**, as [Identity](/concepts/identity#bearer-tokens-whose-token-it-is) describes.
 
+The app has to be built with `@substrat-run/vertical-auth` 0.55.0 or later. An older build answers
+these tokens with `401`.
+
 You need two addresses:
 
 - **The app's API**, `https://<host>/api`, for example `https://desk.example/api`. It is also the
@@ -34,14 +37,14 @@ own domain. Its address is your client id, so there is nothing to register and n
 
 - The address is `https`, on a public host, with a path and no fragment. `client_id` in the
   document is that same address.
-- The auth server reads it as JSON, up to 5120 bytes, within 5 seconds, and follows no redirect.
-- Keep `refresh_token` in `grant_types`, or you get no refresh token.
+- It answers `200` with a JSON content type, such as `application/json`. The auth server reads up
+  to 5120 bytes, waits 5 seconds and follows no redirect.
 
 **An app with no public address** (local development, or behind a firewall) is registered by hand
 instead. An administrator of the auth server chooses **Applications → Create application** there,
-with your redirect URIs. A `native` application is public and uses PKCE alone, and may redirect to
-a loopback address. A `web` application keeps a client secret on your server, and sends it to the
-token endpoint with HTTP Basic.
+with your redirect URIs. Both types, `web` and `native`, get a client secret, shown once. Your app
+sends it to the token endpoint with HTTP Basic, along with PKCE. Only a `native` application may
+redirect to a loopback address.
 
 ## 2. Get on the app's list
 
@@ -72,9 +75,9 @@ Send the person to the `authorization_endpoint`:
   &resource=https://desk.example/api
 ```
 
-(URL-encode the values.) They sign in, and are asked whether your app may have this API. They come
-back to your `redirect_uri` with `code` and `state`. Check the `state`, then redeem the code at the
-`token_endpoint`:
+(URL-encode the values.) They sign in and, the first time, are asked whether your app may have this
+API. They come back to your `redirect_uri` with `code` and `state`. Check the `state`, then redeem
+the code at the `token_endpoint`:
 
 ```bash
 curl "$TOKEN_ENDPOINT" \
@@ -86,8 +89,12 @@ curl "$TOKEN_ENDPOINT" \
   --data-urlencode resource=https://desk.example/api
 ```
 
-Send `resource` here too: it is what makes the access token one for this API. The answer carries
-`access_token`, `expires_in` and, with `offline_access`, a `refresh_token`.
+The `resource` in the first request is what makes the token one for this API. Here you may repeat
+it, and then it must be the same. The answer carries `access_token`, `expires_in` and, with the
+`offline_access` scope, a `refresh_token`.
+
+An application registered by hand adds `-u "$CLIENT_ID:$CLIENT_SECRET"` to both token requests, in
+place of `client_id`.
 
 When the access token expires, refresh it. Each refresh answers with a new refresh token that
 replaces the one you sent, so store it:
@@ -125,14 +132,18 @@ const api = createClient({
 });
 ```
 
-An app that declares no `substrat.client` answers `404` there; its `openapi.json` still works.
+The app serves the client when it declares `substrat.client` and is built with
+`@substrat-run/vertical-host` 0.288.0 and `@substrat-run/model-emit` 0.37.0 or later; the command
+needs `@substrat-run/cli` 0.105.0 or later. Otherwise the address answers `404`, and `openapi.json`
+still works.
 
 ## When it is refused
 
 | You see | It means |
 |---|---|
-| `error=invalid_target` on your redirect URI, or from the token endpoint | Your client id is not on the app's list, `resource` is not the app's API spelled exactly, or the person has not agreed to your app having it. |
-| `401` from the API | The token was not accepted: it expired, or it was asked for without `resource`. |
+| `error=access_denied` on your redirect URI | The person chose to deny your app. |
+| `error=invalid_target` on your redirect URI, or from the token endpoint | Your client id is not on the app's list, `resource` is not the app's API spelled exactly, you sent `resource` to the token endpoint but not in the first request, or the person's consent was withdrawn. |
+| `401` from the API | The token was not accepted: it expired, the first request carried no `resource`, or the app is built with an older release. |
 | `403` from the API | The person who signed in may not do this. |
 
 Taking your app off the list stops it getting new tokens, refreshes included. A token it already
