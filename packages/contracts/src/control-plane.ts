@@ -870,16 +870,16 @@ export const subjectShredStillOwed = z.object({
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
-/**
- * The opening of a `done-here` status's `note`: that this scope is done, that the erasure is not finished, and what is
- * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
- * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
- */
 /** An `erased` status's note when something is still open: the opening (`shredStillOwedNoteOf`), then `SHRED_STATUS_ERASED_NOTE`. */
 export function shredErasedNoteOf(open: string): string {
   return `${open} Here, ${SHRED_STATUS_ERASED_NOTE}.`;
 }
 
+/**
+ * The opening of a `done-here` status's `note`: that this scope is done, that the erasure is not finished, and what is
+ * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
+ * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
+ */
 export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   const slugs = (lines: readonly { vertical: string }[]) => [...new Set(lines.map((l) => l.vertical))].join(', ');
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
