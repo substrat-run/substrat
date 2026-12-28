@@ -245,9 +245,10 @@ it('shows the install review of the newer major, and only when it is the review 
   expect(await shown.json()).toEqual({
     review: {
       version: '2.0.0', major: 2, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
-      roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
+      // The permission half is `PERMISSIONS.md`'s own table (`review-permissions.test.ts`).
+      permissionsMd: expect.stringContaining('| `member` | `note:read`, `note:write` |'), ownerGrants: ['note:read'],
       outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar) — asks for URL'], publicReadMaxBytes: null, apps: ['todo (calls)'], migrations: 0,
-      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [], permissionDefs: [],
+      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [],
     },
   });
   // A review of another version is not shown as this one's.

@@ -1,4 +1,4 @@
-import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice } from '@substrat-run/control-plane-api';
+import { CONNECTOR_OAUTH_LAPSED_REASON, LOGS_INCOMPLETE_HEADER, observabilityBucketMinutes, resolveObservabilityWindow, TENANT_METRICS_LIMIT, type ContractBindingChoice, type InstallReview } from '@substrat-run/control-plane-api';
 import { installChoiceIn, installChoicesOn } from '@substrat-run/control-plane-api/app-install';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 /**
@@ -64,6 +64,7 @@ import { createModelHost, type ModelHost, type ModelTool } from '@substrat-run/v
 import { answeredTurn, cleanText, endedTurn, fitToolOutput, readFailed, rowsOf, shapeForModel, type AskRead } from '@substrat-run/contracts/assistant-turn';
 import { ASK_MAX_STEPS, ASK_SYSTEM, READ_FAILED, REFUSED, askSummary, exposedReads, toolNameOf } from './ask.js';
 import { conceptPage } from './concept.js';
+import { permissionsMdOfRegistry } from './review-permissions.js';
 import {
   DEFAULT_EXPLANATION_MODEL,
   EXPLANATION_SENT,
@@ -3340,41 +3341,50 @@ const connectorLine = (c: unknown): string => {
   return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
 };
 
-/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
-async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
-  const review = await moveReviewRead(ctx, appScopeId);
-  if (!review) return { review: null };
-  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
-    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
-  };
-  const registry = Object.entries(otherRegistry)
-    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+/** A plane's review as the install form and the move dialog draw it: every fact it has, in lines (#3614). */
+function reviewView(review: InstallReview) {
+  const registryRows = (review.permissions ?? {}) as Record<string, unknown>;
+  const registry = Object.entries(registryRows)
+    // The permission half is `permissionsMd`; each other declaration is a line per row.
+    .filter(([name, rows]) => !['permissions', 'roles', 'entityGrants'].includes(name) && Array.isArray(rows) && rows.length > 0)
     .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
   const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
     name,
     rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
   }));
   return {
-    review: {
-      versionId: review.version.versionId,
-      version: review.version.version,
-      major: review.version.major,
-      digest: review.review.digest,
-      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
-      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
-      registry,
-      ownerGrants: [...(review.ownerGrants ?? [])],
-      outbound: [...(review.outbound ?? [])],
-      connectors: (review.connectors ?? []).map(connectorLine),
-      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
-      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
-      dependencies: (review.dependencies ?? []).map(lineOf),
-      contracts,
-      // null is "not available", never "none" (InstallReviewFacts).
-      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
-      unreadable: [...review.unreadable],
-    },
+    versionId: review.version.versionId,
+    version: review.version.version,
+    major: review.version.major,
+    digest: review.review.digest,
+    permissionsMd: review.permissions ? permissionsMdOfRegistry(review.permissions) : null,
+    registry,
+    ownerGrants: [...(review.ownerGrants ?? [])],
+    outbound: [...(review.outbound ?? [])],
+    connectors: (review.connectors ?? []).map(connectorLine),
+    publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+    apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
+    dependencies: (review.dependencies ?? []).map(lineOf),
+    contracts,
+    // null is "not available", never "none" (InstallReviewFacts).
+    migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+    unreadable: [...review.unreadable],
   };
+}
+
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  return { review: review ? reviewView(review) : null };
+}
+
+/**
+ * D-84 (#3614, plugin-listing.md §5): the review of the version a new install of `verticalSlug` would
+ * bind, for the install form. The plane decides whether the team may read the app. Null only when
+ * the plane predates the read; a refusal or an outage is thrown, never "no review".
+ */
+async function installReviewIn({ c, node }: TeamContext, verticalSlug: string) {
+  const review = await controlPlaneFor(c.env, node.tenantId, node.principal).installReview(verticalSlug);
+  return { review: review ? reviewView(review) : null };
 }
 
 /**
@@ -8003,6 +8013,7 @@ const routeHandlers = {
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
   'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
+  'dashboard/install-review': async (ctx, { verticalSlug }) => installReviewIn(ctx, verticalSlug),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),

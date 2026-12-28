@@ -106,6 +106,8 @@
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/engine-absence": "workspace:^",
+    "@substrat-run/model-emit": "workspace:^",
+    "@substrat-run/model-view": "workspace:^",
     "@types/node": "catalog:",
     "esbuild": "^0.28.2",
     "miniflare": "^4.20260310.0",

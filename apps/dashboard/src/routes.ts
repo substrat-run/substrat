@@ -1089,21 +1089,19 @@ export const appReleaseNoticeView = z.object({
 });
 
 /**
- * D-84 (#3614): the install review of the version a move between majors goes to, shown again before
- * the team moves (plugin-listing.md §6). A reading of the plane's review, not the review: the
- * permission half as roles with their keys, what the install grants its admin, the hosts and
- * connectors it declares and the apps it names, and the review's digest. Null when there is no newer
- * major, or the review the plane holds is not of that version.
+ * The install review of one version, as the install form and the move to a newer major draw it
+ * (D-84, #3614, plugin-listing.md §5/§6): a reading of the plane's review, every fact it has, and
+ * the review's digest. Null when there is no version to review, or the plane reviews another one.
  */
-export const appMoveReviewView = z.object({
+export const installReviewView = z.object({
   review: z
     .object({
       versionId: z.string(), version: z.string(), major: z.number().nullable(), digest: z.string(),
-      // Every permission key the version declares, with its description and whether it is held by the system.
-      permissionDefs: z.array(z.object({ key: z.string(), description: z.string(), system: z.boolean() })),
-      roles: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
-      // The registry beyond its roles: entity-grant shapes, exports, imports, delegations, connection
-      // landings, connectors' grants, stores, scope types, issuer scopes, each row as one line.
+      // The permission half as `PERMISSIONS.md` writes it: keys, roles, coverage, entity-grant shapes
+      // (`review-permissions.ts`). Null when the version records no readable permission registry.
+      permissionsMd: z.string().nullable(),
+      // The registry beyond that: exports, imports, delegations, connection landings, connectors'
+      // grants, stores, scope types, issuer scopes, each row as one line.
       registry: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
       ownerGrants: z.array(z.string()),
       outbound: z.array(z.string()),
@@ -1805,7 +1803,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/get-app-move-review': {
     summary: 'The install review of the newer major this app may move to, shown again before the move',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: appMoveReviewView,
+    output: installReviewView,
     http: { method: 'GET', path: '/apps/{scopeId}/move-review' },
   },
   'dashboard/move-installed-app-major': {
@@ -2533,6 +2531,14 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ verticalSlug: z.string().min(1) }),
     output: contractChoices,
     http: { method: 'GET', path: '/install/contracts' },
+  },
+  // D-84 (#3614): what the version an install would bind asks of the team, shown before installing
+  // somebody else's app. It gates nothing: an approved listing is no consent step.
+  'dashboard/install-review': {
+    summary: 'What a new install of an app would ask of the team: permissions, hosts, connectors, contracts and migrations',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: installReviewView,
+    http: { method: 'GET', path: '/install/review' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.

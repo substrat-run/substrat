@@ -1,5 +1,5 @@
 import { SIGN_IN_SETUP_REMEDY } from '@substrat-run/contracts';
-import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
+import type { AppHealthRow, AppMetricsView, BusinessVolumesView, AppOverlays, BoundScopesView, AppHostnamesView, AppEnvironmentRow, AppModelView, AppPermissionsView, AppRow, CatalogEntry, DeployFailureRow, DeploymentVersion, FailureGroupRow, ReleasesView, TrafficSeries, TeamTrafficSeries, AppMigrationsView, AppDeployments, GitReposResult, Me, Member, InstallReview, TenantMetricsRow, SnapshotRow, VerticalPreview , AppSchedulesView } from './api';
 
 /**
  * Dev-preview mode — the Dashboard's analogue of the console's `VITE_DEV_ACTOR`
@@ -43,6 +43,52 @@ export const MOCK_CATALOG: CatalogEntry[] = [
   },
   { slug: 'acme/reports', name: 'Reports', owned: true, listed: false, source: 'cli', installable: false },
 ];
+
+/** What the dev preview's install form shows for a listed app (#3614). */
+export const MOCK_INSTALL_REVIEW: InstallReview = {
+  versionId: 'mock-v', version: '1.4.0', major: 1, digest: '0'.repeat(64),
+  permissionsMd: [
+    '## 1. Registry — every key a registered manifest declares',
+    '',
+    '| Key | Description | Declared by |',
+    '| --- | --- | --- |',
+    '| `protocol:read` | Read protocols and their entries | `@substrat-run/engine-protocol` |',
+    '| `protocol:sign` | Sign a protocol | `@substrat-run/engine-protocol` |',
+    '| `protocol:write` | Create protocols and add entries | `@substrat-run/engine-protocol` |',
+    '',
+    '## 2. Roles — as defined by this app\'s provisioning code',
+    '',
+    '| Role | Permissions |',
+    '| --- | --- |',
+    '| `owner` | `protocol:read`, `protocol:sign`, `protocol:write` |',
+    '| `member` | `protocol:read`, `protocol:write` |',
+    '',
+    '## 3. Coverage — which roles hold each key',
+    '',
+    '| Key | Held by |',
+    '| --- | --- |',
+    '| `protocol:read` | `member`, `owner` |',
+    '| `protocol:sign` | `owner` |',
+    '| `protocol:write` | `member`, `owner` |',
+    '',
+    '## 4. Entity-narrowed grant shapes',
+    '',
+    '| Entity type | Permissions granted per entity |',
+    '| --- | --- |',
+    '| `protocol` | `protocol:read` |',
+    '',
+  ].join('\n'),
+  registry: [],
+  ownerGrants: ['protocol:sign'],
+  outbound: ['files.example.com'],
+  connectors: ['Calendar (acme.calendar) — asks for URL'],
+  publicReadMaxBytes: null,
+  apps: [],
+  dependencies: [],
+  contracts: [],
+  migrations: 3,
+  unreadable: [],
+};
 
 // A connected GitHub account so the dev-preview shows the live Git-import card shape
 // (the real flow redirects to GitHub, which a mock can't do).
