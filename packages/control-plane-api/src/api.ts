@@ -3101,6 +3101,16 @@ async function ledgerStoreBindings(admin: HostAdmin, actor: PlatformActorId, slu
   );
 }
 
+/** What a copy says of the objects it left out: a copy for trying runs without them, the source keeps them. */
+const skippedObjectsNote = (names: readonly string[]): string =>
+  `the copy runs without ${names.join(', ')}: a trigger that writes is not put back in a copy; the source keeps it`;
+
+/** The objects a load's answer says it did not put back (`moduleObjects.skipped`), none when it does not say. */
+const loadSkippedObjects = (answer: unknown): string[] => {
+  const skipped = (answer as { moduleObjects?: { skipped?: unknown } } | null | undefined)?.moduleObjects?.skipped;
+  return Array.isArray(skipped) ? skipped.filter((n): n is string => typeof n === 'string') : [];
+};
+
 const auditLogQuery = z.object({
   tenantId: tenantIdSchema.optional(),
   scopeId: scopeIdSchema.optional(),
@@ -12530,10 +12540,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     return { snapId, replay, ...(skippedObjects ? { skippedObjects } : {}) };
   };
-
-  /** What a copy says of the objects it left out: a copy for trying runs without them, the source keeps them. */
-  const skippedObjectsNote = (names: readonly string[]): string =>
-    `the copy runs without ${names.join(', ')}: a trigger that writes is not put back in a copy; the source keeps it`;
 
   /** The 202 a snapshot handed to a job answers (#2854): the fork it is making, and how far it got. */
   const snapshotJobAnswer = (job: StoreMoveJobRecord) => ({
@@ -23879,9 +23885,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // route answers a ControlPlaneError directly (its own catch, never the app-level
     // recorder), and only this frame knows the preview's scopeId (`intoId`) — the key that lets
     // the console explain the stranded `provisioning` row this throw leaves behind.
-    const restoreOrRecord = async (fn: () => Promise<unknown>, intoId: ScopeId): Promise<void> => {
+    const restoreOrRecord = async (fn: () => Promise<unknown>, intoId: ScopeId): Promise<unknown> => {
       try {
-        await retryTransient(fn);
+        return await retryTransient(fn);
       } catch (e) {
         if (e instanceof ControlPlaneError && e.status >= 500 && e.status !== 501) {
           recordFailure({
@@ -23937,6 +23943,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       fork: { moveId: string } | null;
       targetRef: string | null;
       load: (() => Promise<unknown>) | null;
+      /** The app's triggers the load did not put back (one that writes is never put back in a copy), set once it has landed. */
+      skippedObjects?: readonly string[];
     };
     const completeFork = async (p: ForkLanding) => {
       await landFork(p);
@@ -23945,7 +23953,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     /** A fork's data loaded, its row activated and the version bound: the fork has landed. */
     const landFork = async (p: ForkLanding): Promise<void> => {
       try {
-        if (p.load) await restoreOrRecord(p.load, p.previewId);
+        if (p.load) {
+          const skipped = loadSkippedObjects(await restoreOrRecord(p.load, p.previewId));
+          if (skipped.length > 0) p.skippedObjects = skipped;
+        }
         await c.var.admin.activateScope(actor, tenantId, p.previewId);
         // Bind the PR version. A private vertical's push self-admitted, so this is accepted; a
         // preview scope also admits a pending version (#513), which is what a clean-room rehearsal
@@ -23977,7 +23988,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         versionId: opts.versionId,
         reused: false as const,
         auth,
-        notes: notesFor(p.parent),
+        notes: [...notesFor(p.parent), ...(p.skippedObjects ? [skippedObjectsNote(p.skippedObjects)] : [])],
       };
     };
     /**
