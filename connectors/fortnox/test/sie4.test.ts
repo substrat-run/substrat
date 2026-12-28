@@ -350,7 +350,8 @@ describe('a file read without its export stamp', () => {
     const books = sieWithoutExportStamp();
     return pieces.map((piece) => books.push(piece)).join('') + books.end();
   };
-  const long = `#GEN ${'x'.repeat(SIE_STAMP_MAX_CHARS)}`;
+  const longest = '#GEN '.padEnd(SIE_STAMP_MAX_CHARS, 'x');
+  const long = `${longest}x`;
 
   it.each([
     ['CRLF', '#FORMAT PC8\r\n#GEN 20260101 "Åsa"\r\n#SIETYP 4\r\n', '#FORMAT PC8\r\n\r\n#SIETYP 4\r\n'],
@@ -358,9 +359,17 @@ describe('a file read without its export stamp', () => {
     ['both checksum lines, the last without a line break', '#KSUMMA\r\n#GEN 1\r\n#KSUMMA -12', '\r\n\r\n'],
     ['no record, and lines that only begin like one', '#G\n#GENX 1\n#KSUMMAN 2\n#KSU', '#G\n#GENX 1\n#KSUMMAN 2\n#KSU'],
     ['a label inside a line', '#VER A 1 20260101 "#GEN 1"\n #KSUMMA 2\n', '#VER A 1 20260101 "#GEN 1"\n #KSUMMA 2\n'],
+    ['the longest line that is a record', `a\n${longest}\nb`, 'a\n\nb'],
     ['a line too long to be a record, and a record after it', `a\n${long}\n#KSUMMA 1\n`, `a\n${long}\n\n`],
   ])('%s, however it is cut', (_case, text, books) => {
-    for (let at = 0; at <= text.length; at += 1) expect(read([text.slice(0, at), text.slice(at)]), `cut at ${at}`).toBe(books);
+    // Three pieces, so one that starts mid-line can also end inside a record.
+    const wrong: string[] = [];
+    for (let from = 0; from <= text.length; from += 1) {
+      for (let to = from; to <= text.length; to += 1) {
+        if (read([text.slice(0, from), text.slice(from, to), text.slice(to)]) !== books) wrong.push(`${from}, ${to}`);
+      }
+    }
+    expect(wrong).toEqual([]);
     expect(read([...text])).toBe(books);
   });
 
