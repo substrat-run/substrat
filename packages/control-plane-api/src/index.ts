@@ -549,7 +549,6 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
-export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
@@ -558,6 +557,8 @@ export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_COMPARE_DAYS,
+  LAKE_PASS_NET_COMPARED_SINCE_SETTING,
   LAKE_PASS_NET_SETTING,
   LakePassNetTally,
   lakePassNetOf,
@@ -565,6 +566,7 @@ export {
   lakePassWouldSkip,
   lakePruneDifference,
   type LakePassNet,
+  type LakeBehindVisit,
   type LakePassNetVisit,
   type LakePruneDifference,
 } from './lake-pass-net.js';
@@ -627,6 +629,11 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformKernelScopeDecision,
+  kernelScopeRunning,
+  kernelFreeMoveRefusal,
+  versionsNotKnownKernelFree,
+  platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
@@ -871,6 +878,7 @@ export {
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
+  type DirectoryHistoryNotRead,
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
@@ -901,7 +909,19 @@ export { createPseudonymizer, kindOf, kindUnder } from './pseudonymize.js';
 export type { PiiKind, Pseudonymizer } from './pseudonymize.js';
 
 // D-90: the read of which deployed apps make a synchronous call that is not a query.
-export { peerCallReport, peerCallVerdict, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
+export {
+  addPeerCallCounts,
+  peerCallFailureOf,
+  peerCallParts,
+  peerCallReport,
+  peerCallVerdict,
+  readPeerCallsInParts,
+  PEER_CALL_PART_HOURS,
+  PEER_CALL_PARTS_PER_REQUEST,
+  PEER_CALL_READ_BUDGET_MS,
+  PEER_CALL_READ_HOURS_MAX,
+} from './peer-call-read.js';
+export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';

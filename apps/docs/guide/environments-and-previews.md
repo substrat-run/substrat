@@ -196,6 +196,10 @@ other app's `test`. The call is served there as an environment, so it causes no 
 of its own. When the other app has no environment of that name, the call is refused rather than
 sent to production. Any other preview still makes no peer calls.
 
+A **queued** peer call, the kind an operation or a schedule asks the platform to deliver, goes the
+same way: the platform delivers it to the same environment of the other app, never to its
+production. A queued call from any other preview is settled without being delivered.
+
 When your app uses a contract another app offers, an environment is bound for it the way your
 installed app is, to that environment of the other app and never to its production. It is bound only
 for the contracts your installed app is bound for, and never takes more personal data, or acts for a
@@ -219,9 +223,6 @@ A connection the environment stores itself, such as a Scrive account, takes effe
 Some of what an environment can do is being switched on in stages, and each part starts off for
 every app:
 
-- **Queued peer calls**, the kind an operation or a schedule asks the platform to deliver. Until
-  this is on, such a call is settled without being delivered. A synchronous call already
-  reaches its pair, as described above.
 - **Connector calls answered from a recording.** Give the environment a scrubbed recording of a
   connector's calls, and its connections answer from it instead of the provider:
 
@@ -250,7 +251,7 @@ every app:
   A call the recording does not hold is refused, and nothing is ever sent to the other app's
   production. The scrub removes credential fields and e-mail addresses only, so read the file
   before you send it. Until this is on, such a call is refused as described above. A queued
-  call is answered from the recording too, once queued peer calls (above) are on as well.
+  call is answered from the recording too.
 - **Pairing with an environment of another name.** Your environment can call another
   environment of the other app, whatever it is named, in place of the one with the same name:
 

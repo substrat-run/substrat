@@ -143,7 +143,7 @@ export {
   type LiveReadSurface,
   type LiveUpgradeRequest,
 } from './live-read.js';
-export { GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
+export { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
 export {
   callReservedStoreOperation,
   storesFencedRefusal,
@@ -264,6 +264,9 @@ export {
   scopeScriptCopyOf,
   isLiveCopyState,
   STRANDED_COPY_STATE,
+  STRANDED_MOVE_ID,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {
@@ -429,6 +432,7 @@ export {
   memberAddedAudit,
   orgChangeBound,
   reachesWithin,
+  relationPrefixRange,
   tenantCoverage,
 } from './permission-eval.js';
 export type {
@@ -778,6 +782,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
+export { consumerWalks } from './consumer-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,
@@ -981,7 +986,9 @@ export {
   OUTBOX_PRUNED_DDL,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  outboxAlarmPruned,
   outboxPruneAlarmAnswer,
+  outboxPruneHandOffAnswer,
   outboxPruneSummary,
   outboxPruneSummaryOf,
   outboxSubscriberDigest,
@@ -993,7 +1000,9 @@ export {
   outboxPruneLapOpen,
   pruneInputOf,
   WatermarkPruned,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type OutboxPruneSummary,
   type OutboxPruneInput,
   type OutboxSubscriber,
@@ -1087,7 +1096,7 @@ export type {
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
 // D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
-export { PEER_DELIVERY_POLICY, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export { PEER_DELIVERY_POLICY, PEER_FOLLOW_WAIT_MS, PEER_HELD_WAIT_MS, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
 export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
@@ -1634,7 +1643,7 @@ export {
 // #37: a rewind across a subject erasure is refused, at the control plane and at the scope.
 export { REWIND_ERASURE_MARGIN_MS, rewindCrossesErasure, rewindErasureRefusal, rewindErasureRefusalText } from './rewind-erasure.js';
 // #37: an erasure reaches the copies forked from its scope.
-export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
+export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';

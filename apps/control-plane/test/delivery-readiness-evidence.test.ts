@@ -17,6 +17,7 @@ const CRM = 'acme/crm';
 const BOOKS = 'acme/books';
 const AT = '2026-12-05T10:00:00.000Z';
 
+import type { ConfiguredPath } from '../src/delivery-retirement-readiness.js';
 const broker = { path: 'broker' } as const;
 const scope = (over: Partial<ScopeReadiness> = {}): ScopeReadiness => ({
   scopeId: 'scope-1',
@@ -68,6 +69,65 @@ const inventory = (apps: string[], complete = true): RetirementInventory => ({
 });
 
 describe('one report, judged on its own (#3473)', () => {
+  it('does not hold a pair unproven for a kind a person settles on a consent page: no drain or broker kick delivers it, so no path can ever be recorded', () => {
+    const credential = kind({ kind: 'connect-credential', attribution: 'consent-page', settled: 1, brokerKick: 0, unattributed: 1, why: 'settled by the consent page a person visits, never by a drain or a broker kick' });
+    const p = pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), credential], omitted: [] } })));
+    expect(p.intents.verdict).toBe('consistent');
+    expect(p.limits.join()).toMatch(/connect-credential: 1 settled row exempt/);
+    // Only the two names: a report calling another kind consent-page is not believed.
+    const other = kind({ kind: 'some-kind', attribution: 'consent-page', settled: 1, brokerKick: 0, unattributed: 1, why: 'x' });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), other], omitted: [] } }))).intents.verdict).toBe('unproven');
+    // A kind whose writer records no path at all stays unproven: that is a gap in the evidence, not a rule.
+    const none = kind({ kind: 'some-kind', attribution: 'none', settled: 2, brokerKick: 0, unattributed: 2, why: 'this kind\'s receipt records no delivery path' });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), none], omitted: [] } }))).intents.verdict).toBe('unproven');
+  });
+
+  it("counts a copy's record kinds as a requirement of its own: no outward effect, but only the drain handles model-usage and sweep-runs (#2005)", () => {
+    const copy = scope({
+      scopeId: 'scope-copy',
+      kind: 'preview',
+      primary: false,
+      mode: 'off',
+      configured: { environment: null, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      evidence: null,
+      evidenceNotApplicable: 'a copy',
+      evidenceByKind: null,
+    });
+    const p = pairEvidenceOf(file(report(CRM, {}, [scope(), copy])));
+    expect(p.intents.verdict).toBe('blocked');
+    expect(p.intents.reasons.join()).toMatch(/drain:copy-record-kinds/);
+    expect(p.limits.join()).toMatch(/model-usage and sweep-runs records still need the old path or its replacement/);
+    expect(p.coverage.copies).toBe(1);
+  });
+
+  it('does not hold a pair for an inactive install on a version with the hand-off, and does on an older one', () => {
+    const paused = (intents: ConfiguredPath) => scope({ scopeId: 'scope-paused', status: 'suspended', evidence: null, evidenceNotApplicable: 'an inactive install: its journal is not read', evidenceByKind: null, configured: { environment: 'production', intents, lake: broker } });
+    expect(pairEvidenceOf(file(report(CRM, {}, [scope(), paused(broker)]))).intents.verdict).toBe('consistent');
+    const old = pairEvidenceOf(file(report(CRM, {}, [scope(), paused({ path: 'drain', why: 'inactive-needs-old-path' })])));
+    expect(old.intents.verdict).toBe('blocked');
+    expect(old.intents.reasons.join()).toMatch(/inactive-needs-old-path/);
+    expect(old.limits.join()).toMatch(/inactive, needs the old path when it resumes/);
+  });
+
+  it('refuses a report hiding an active install, or one with no status, behind "not applicable"', () => {
+    const hidden = { evidence: null, evidenceNotApplicable: 'an inactive install: its journal is not read', evidenceByKind: null };
+    for (const row of [scope({ ...hidden }), { ...scope({ ...hidden, status: 'suspended' }), status: undefined } as never, scope({ ...hidden, status: 'actve' })]) {
+      expect(pairEvidenceOf(file(report(CRM, {}, [row])))).toMatchObject({ report: 'unreadable' });
+    }
+    expect(pairEvidenceOf(file(report(CRM, {}, [scope({ ...hidden, status: 'archived' })]))).report).toBe('read');
+  });
+
+  it('does not hold a pair for a version with no kernel scope, and holds it when the scope host answered anyway', () => {
+    const none = { path: 'none', why: 'no-kernel-scope' } as unknown as ConfiguredPath;
+    const exempt = (over = {}) => scope({ scopeId: 'scope-trial', evidence: null, evidenceNotApplicable: 'no kernel scope (recorded by the platform from the upload)', evidenceByKind: null, configured: { environment: 'production', intents: none, lake: none }, ...over });
+    const p = pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [], omitted: [] } }, [exempt()])));
+    expect(p.intents.verdict).not.toBe('blocked');
+    expect(p.intents.reasons.join()).not.toMatch(/off the broker|unknown configured path/);
+    expect(p.limits.join()).toMatch(/1 scope with no kernel scope .*nothing to deliver/);
+    const wrong = pairEvidenceOf(file(report(CRM, {}, [exempt({ errors: ['recorded as carrying no kernel scope, but its scope host answers the journal read'] })])));
+    expect(wrong.intents.verdict).toBe('unproven');
+  });
+
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {
     const p = pairEvidenceOf(file(report(CRM)));
     expect(p.intents).toMatchObject({ verdict: 'consistent', reasons: [], configured: { broker: 1 }, receipts: { brokerKick: 3, drain: 0 } });

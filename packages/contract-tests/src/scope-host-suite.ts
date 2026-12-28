@@ -84,6 +84,7 @@ import {
   rebindReviewRefusalOf,
   createUlid,
   ulid,
+  STRANDED_MOVE_ID,
   PRE_PROMOTE_SNAPSHOT_TTL_MS,
   WIRE_AUTH_FILTER_TEXT_MAX,
   type AuditLogFilter,
@@ -998,6 +999,9 @@ export function scopeHostContractSuite(
       const rows = whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check' }));
       expect(rows.map((r) => r.id)).toEqual([second, first]);
       expect((whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', limit: 1 })))[0]!.id).toBe(second);
+      // `before` is the next page: only rows older than the id, still newest first.
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: second })).map((r) => r.id)).toEqual([first]);
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: first }))).toEqual([]);
     });
 
     it('a vertical reads the outcome of its OWN intents in scope — ctx.platformRequests (#618)', async () => {
@@ -7206,6 +7210,30 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const [tracked, routed] = [`version-${ulid().toLowerCase()}`, `version-${ulid().toLowerCase()}`];
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t1, s, tracked, move);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, tracked, move, 'stranded', undefined, { strandedClass: 'ScopeDO' })).toBe(true);
+      // A script no entry names: written under the fixed move id, once; another move id writes nothing.
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, STRANDED_MOVE_ID, 'stranded', undefined, { strandedClass: null })).toBe(true);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, STRANDED_MOVE_ID, 'stranded', undefined, { strandedClass: 'Late' })).toBe(false);
+      expect(await host.admin.settleScopeScriptCopy(staff, t1, s, routed, ulid(), 'stranded')).toBe(false);
+      for (const to of ['done', 'eligible', 'retained', 'kept'] as const) {
+        expect(await host.admin.settleScopeScriptCopy(staff, t1, s, tracked, move, to)).toBe(false);
+      }
+      expect((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
+        .map(({ scriptRef, moveId, state, strandedClass }) => ({ scriptRef, moveId, state, strandedClass }))
+        .sort((a, b) => a.scriptRef.localeCompare(b.scriptRef)))
+        .toEqual([
+          { scriptRef: tracked, moveId: move, state: 'stranded', strandedClass: 'ScopeDO' },
+          { scriptRef: routed, moveId: STRANDED_MOVE_ID, state: 'stranded', strandedClass: undefined },
+        ].sort((a, b) => a.scriptRef.localeCompare(b.scriptRef)));
+      expect(await host.admin.listScopeScriptCopies(staff, { state: 'stranded', tenantId: t1, scopeId: s })).toHaveLength(2);
     });
 
     it('a GC reap claim judges the expiry in its own write, and a pin cannot land once a reap holds the fork (#3314)', async () => {

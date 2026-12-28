@@ -143,6 +143,9 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_MOVE_RENEW_SQL',
   'COPY_ORIGIN_DDL',
   'COPY_RESTORE_FENCE_LAPSED',
+  // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
+  'COPY_SETTLE_GUARD_SQL',
+  'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
   'COST_ROLLUP_LIMIT_MAX',
@@ -233,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'EXECUTOR_FIRST_DUE_BINDING',
   'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
+  // The index on the tuples that expire; both scope hosts build it.
+  'EXPIRING_TUPLES_INDEX_DDL',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
@@ -428,6 +433,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_BINDINGS_DDL',
   // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
   'PEER_DELIVERY_POLICY',
+  'PEER_FOLLOW_WAIT_MS',
+  'PEER_HELD_WAIT_MS',
   'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -598,6 +605,7 @@ export const INDEX_VALUE_EXPORTS = [
   'STORE_SCRIPT_QUIET_DAYS',
   // #5537: a copy-ledger entry whose storage could not be deleted, and the live test every reader shares.
   'STRANDED_COPY_STATE',
+  'STRANDED_MOVE_ID',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -944,6 +952,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeOrphanSweepLicence',
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
+  // The bound on what a call's tail reads for its module consumers; both adapters dispatch through it.
+  'consumerWalks',
   'consumersFor',
   'containerPassRegistration',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
@@ -1174,6 +1184,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #37: the walk from an erased scope to its forks, through a deleted copy between.
   'forkNotesOf',
   'forkedFromOfRows',
+  // #5537: every parent a scope's rows name, for the walk from a stranded copy.
+  'forkedFromsOfRows',
   'forksReaching',
   'frozenClock',
   'generateSealingKeyPair',
@@ -1458,8 +1470,10 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
-  // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
+  // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
+  'outboxAlarmPruned',
   'outboxPruneAlarmAnswer',
+  'outboxPruneHandOffAnswer',
   'outboxPruneHour',
   'outboxPruneHourStart',
   'outboxPruneLapOpen',
@@ -1754,6 +1768,8 @@ export const INDEX_VALUE_EXPORTS = [
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
   'registryReservations',
+  // The range a prefix of a tuple's relation is read by; both adapters' checkers seek with it.
+  'relationPrefixRange',
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',

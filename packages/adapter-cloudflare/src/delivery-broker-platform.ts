@@ -64,7 +64,7 @@ import {
   scopeId as scopeIdOf,
   SUPERVISOR_RELAY_BINDING,
   tenantId as tenantIdOf,
-  type PlatformRequest,
+  type PlatformRequestEntry,
   type PlatformRequestId,
   type ScopeId,
   type TenantId,
@@ -236,7 +236,7 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
      * D-90 (§5): the platform's delivery of one queued peer call, for a test script; the control plane's
      * (`askControlPlaneToDeliverPeer`) otherwise.
      */
-    peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequest) => Promise<PeerIntentAnswer>;
+    peerDeliver?: (env: Env, m: BrokerMessage, request: PlatformRequestEntry) => Promise<PeerIntentAnswer>;
   } = {},
 ): DeliveryBrokerDOClass<Env> {
   const live = (env: Env) =>

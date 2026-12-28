@@ -223,6 +223,7 @@ import {
   streamPosition,
   rowSequencesOf,
   outboxSubscribersOf,
+  outboxAlarmPruned,
   pruneDrainedOutbox,
   prunableOutbox,
   outboxPruneHourStart,
@@ -231,7 +232,9 @@ import {
   outboxSubscriberDigest,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type SwitchedOff,
   type PeerGrantsRow,
   type SystemGrantsEntry,
@@ -325,6 +328,7 @@ import {
   isWireNonceWrite,
   type WireNonceClaim,
   type WireNonceMemo,
+  consumerWalks,
   executorWalks,
   readDueExecutorRows,
   clearOrphanSweepLicence,
@@ -905,11 +909,29 @@ import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
-import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
+import {
+  OUTBOX_PRUNE_ALARM_KEY,
+  OUTBOX_PRUNE_HANDOFF_KEY,
+  OUTBOX_PRUNE_LAP_KEY,
+  OUTBOX_PRUNE_REPORT_KEY,
+  outboxPruneAlarmStateOf,
+  outboxPruneHandOffRefusal,
+  outboxPruneLapDays,
+  outboxPruneLateDays,
+  outboxPruneLeaseUntil,
+  outboxPruneNextHour,
+  outboxPruneReportAfter,
+  outboxPruneReportAcknowledged,
+  liveOutboxPruneState,
+  outboxPruneWakeWanted,
+  type OutboxPruneAlarmState,
+  type OutboxPruneHandOff,
+  type OutboxPruneReport,
+} from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
-import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
-import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
   anyRequirementQuery,
@@ -1036,8 +1058,8 @@ export interface ScopeDoEnv {
    * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
    * refusing while its intents are its broker's: the broker bound and the scope told `live` for
    * production (`intentCapsLifted`). Unset (the default), the caps refuse as they always did. The
-   * uploader binds it for the apps the control plane's `VERTICAL_INTENT_CAPS_BROKER` names
-   * (`INTENT_CAPS_BINDING`).
+   * uploader binds it on every app's script but the issuer whose mail the broker carries
+   * (`INTENT_CAPS_BINDING`); a script uploaded before it did is unset until its next upload.
    */
   SUBSTRAT_INTENT_CAPS?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
@@ -1691,6 +1713,7 @@ const KERNEL_DDL = `
   );
   ${GRANT_CHILDREN_INDEX_DDL};
   ${SHAPE_MARKER_INDEX_DDL};
+  ${EXPIRING_TUPLES_INDEX_DDL};
   CREATE TABLE IF NOT EXISTS _substrat_deliveries (
     event_id TEXT NOT NULL,
     consumer_module TEXT NOT NULL,
@@ -4848,10 +4871,36 @@ function scopeClass(
       executors: readonly OutboxSubscriber[],
       due = true,
     ): Promise<number> {
+      return (await this.pruneDrainedEventsReporting(drainedBefore, limit, executors, due)).pruned;
+    }
+
+    /**
+     * `pruneDrainedEvents`, with what this scope's alarm deleted since a visit last answered it (#3540 (c)): a plain
+     * visit forgets the alarm prune's state, so what that state's run deleted is answered here first.
+     *
+     * The one read that says this scope ever took part in the alarm prune is the state's own key, which a plain prune
+     * has always read; a scope with none holds no hand-over, no lap key and no report, and is pruned by exactly what
+     * pruned it before the alarm prune existed: nothing more is read, nothing is written or deleted beyond the prune.
+     */
+    async pruneDrainedEventsReporting(
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+    ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
       const handedOffThrough = await this.pruneHandedOffThrough();
-      const pruned = await this.queue.enqueue(() =>
-        this.revision.transactionSync(() =>
-          pruneDrainedOutbox(this.switchSql(), {
+      const held = (await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined;
+      const done = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          // (c): a pass that prunes here holds the prune itself: a hand-over, a lap's start and the report go in the same transaction.
+          let alarmPruned: OutboxAlarmPruned | undefined;
+          if (held) {
+            this.dropOutboxPruneHandOff();
+            if (runtime !== 'facet') this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
+            alarmPruned = this.peekOutboxPruneReport();
+          }
+          const sql = this.switchSql();
+          const n = pruneDrainedOutbox(sql, {
             drainedBefore,
             limit,
             due,
@@ -4859,13 +4908,52 @@ function scopeClass(
             // Executors run on the coordinator, which names them; the consumers are this DO's own.
             subscribers: [...outboxSubscribersOf(this.modulesRun(), []), ...executors],
             exportTypes: this.crossVertical.exportTypes(),
-          }),
-        ),
+          });
+          return { n, alarmPruned };
+        }),
       );
-      if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
-        await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      // What its alarm deleted stays until the pass acknowledges it: the state is kept as a marker that a visit has it to answer.
+      if (held) {
+        if (done.alarmPruned === undefined) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+        else await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 0, stopped: true } satisfies OutboxPruneAlarmState);
       }
-      return pruned;
+      return { pruned: done.n, ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }) };
+    }
+
+    /**
+     * (c): what this scope's alarm deleted that the pass has not acknowledged, read inside the caller's transaction and
+     * left where it is: it goes only when the pass acknowledges what it recorded (`acknowledgeOutboxPruneReport`), so
+     * a visit whose answer was lost, or read by a control plane too old to record it, answers it again. A facet holds none.
+     */
+    private peekOutboxPruneReport(): OutboxAlarmPruned | undefined {
+      if (runtime === 'facet') return undefined;
+      const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+      if (report === undefined || report.count < 1) return undefined;
+      // A value that does not parse is dropped, never answered: the rows are in the lake either way.
+      const parsed = outboxAlarmPruned.safeParse(report);
+      return parsed.success ? parsed.data : undefined;
+    }
+
+    /**
+     * (c): the pass has written its row for the report it was answered, up to `upTo` rows deleted in all. Only that part
+     * is removed; what the alarm deleted since stays for the next visit, and an acknowledgement already applied changes
+     * nothing. A plain visit's marker goes with the last of it.
+     */
+    async acknowledgeOutboxPruneReport(upTo: number): Promise<void> {
+      if (runtime === 'facet' || !Number.isInteger(upTo) || upTo < 1) return;
+      const left = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+          if (report === undefined) return undefined;
+          const after = outboxPruneReportAcknowledged(report, upTo);
+          if (after !== report) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, after);
+          return after.count < 1 ? undefined : after;
+        }),
+      );
+      if (left === undefined) {
+        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        if (state?.stopped) await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      }
     }
 
     /**
@@ -4912,7 +5000,8 @@ function scopeClass(
      * #3540: the pass's prune, as `pruneDrainedEvents`, with this scope's alarm prune set beside it. A
      * compare visit arms the alarm prune where nothing has, and in the same transaction, over the same rows,
      * judges what the alarm's own inputs (its retention cutoff, its hour, its subscribers) would take next to
-     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing.
+     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing. It also
+     * answers what the alarm deleted under an earlier hand-over (`alarmPruned`), once, and drops that hand-over.
      */
     async pruneDrainedEventsCompared(
       drainedBefore: string,
@@ -4925,9 +5014,10 @@ function scopeClass(
       const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
       const alarmIn = await this.alarmPruneSubscribers();
       const now = Date.now();
-      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      let state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
       const passDigest = await outboxSubscriberDigest(passSubscribers);
       const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
+      if (answer.state === 'overdue' && state) answer.lateDays = outboxPruneLateDays(state, now);
       // Unknown is never agreement: a visit that cannot name the executors, and a last run that could not.
       if ('unavailable' in alarmIn) answer.unavailable = alarmIn.unavailable;
       else if (state?.unavailable !== undefined) answer.unavailable = `its last run: ${state.unavailable}`.slice(0, 300);
@@ -4976,23 +5066,144 @@ function scopeClass(
               ...(due !== alarmDue ? { dueDiffers: true } : {}),
             };
           }
-          return { pruned: pruneDrainedOutbox(sql, passInput), compare };
+          this.dropOutboxPruneHandOff();
+          const alarmPruned = this.peekOutboxPruneReport();
+          const pruned = pruneDrainedOutbox(sql, passInput);
+          return { pruned, compare, lapDays: this.noteOutboxPruneLap(sql, now), alarmPruned };
         }),
       );
       if (done.compare) answer.compare = done.compare;
+      if (done.alarmPruned !== undefined) answer.alarmPruned = done.alarmPruned;
+      if (done.lapDays !== undefined) answer.lapDays = done.lapDays;
       return { pruned: done.pruned, alarm: answer };
+    }
+
+    /**
+     * (c): keep when the open prune lap began, inside the prune's transaction, and answer the whole days it
+     * has run; undefined when no lap is open, which forgets the start. A facet keeps none.
+     */
+    private noteOutboxPruneLap(sql: SwitchSql, now: number): number | undefined {
+      if (runtime === 'facet') return undefined;
+      const openedAt = this.ctx.storage.kv.get<number>(OUTBOX_PRUNE_LAP_KEY);
+      if (!outboxPruneLapOpen(sql)) {
+        if (openedAt !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
+        return undefined;
+      }
+      if (openedAt === undefined || !(openedAt <= now)) {
+        // First seen open, or a start the clock now reads ahead of: from now, never further back.
+        this.ctx.storage.kv.put(OUTBOX_PRUNE_LAP_KEY, now);
+        return 0;
+      }
+      return outboxPruneLapDays(openedAt, now);
+    }
+
+    /** (c): forget a hand-over, inside the caller's transaction. A facet never holds one. */
+    private dropOutboxPruneHandOff(): void {
+      if (runtime !== 'facet' && this.ctx.storage.kv.get(OUTBOX_PRUNE_HANDOFF_KEY) !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_HANDOFF_KEY);
+    }
+
+    /**
+     * #3540 (c), {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}: the pass hands this scope its outbox prune
+     * (`LAKE_PASS_NET=on`). The scope takes it only where it runs the version the pass saw (`versionId`),
+     * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
+     * `leaseMs` from now and its alarm prunes. It deletes here only where the alarm has not yet deleted in
+     * this hour, so the day the hand-over starts again is not a day without a prune. Anything else and the same call drops
+     * any hand-over and prunes as the pass would, so one of the two prunes at a time, never neither (in the renewal hour a take before that hour's alarm run and the run itself may each delete one batch that day, in one object and by one rule).
+     */
+    async takeOutboxPruneHandOff(
+      versionId: string,
+      leaseMs: number,
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+      retentionDays?: number,
+    ): Promise<OutboxPruneHandOffAnswer> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
+      const passDigest = await outboxSubscriberDigest(passSubscribers);
+      const alarmIn = await this.alarmPruneSubscribers();
+      const now = Date.now();
+      let state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
+      const hourStart = scope.success ? outboxPruneHourStart(scope.data, now) : 0;
+      // The lease the scope grants is its own clock's, capped by its next hour (`outboxPruneLeaseUntil`).
+      const leaseUntil = outboxPruneLeaseUntil(hourStart, now, leaseMs);
+      const refusal =
+        runtime === 'facet' ? "a facet's alarm cannot prune"
+        : this.carriedAwayCopy ? 'this copy of the scope was carried away'
+        : !scope.success ? 'the scope id does not parse'
+        : !Number.isFinite(leaseMs) || leaseMs <= 0 || leaseMs > 7 * 86_400_000 ? 'the lease is out of range'
+        // Granted and renewed in the scope's own prune hour only, so no other visit, and no clock but its own, extends it.
+        : now - hourStart >= 3_600_000 ? "not this scope's prune hour by its own clock"
+        : 'unavailable' in alarmIn ? alarmIn.unavailable
+        : outboxPruneAlarmStateOf(state, now) === 'overdue' ? 'its alarm prune is overdue'
+        : outboxPruneHandOffRefusal(
+            { versionId, digest: passDigest, leaseUntil, grantedAt: now, ...(retentionDays === undefined ? {} : { retentionDays }) },
+            { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now },
+          );
+      const exportTypes = this.crossVertical.exportTypes();
+      const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
+      const alarmDeletedThisHour = state?.deleted !== undefined && state.ranAt !== undefined && state.ranAt >= hourStart;
+      const done = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          const sql = this.switchSql();
+          // A scope that is not active (suspended, archiving, archived) is pruned by nobody's alarm: read here, with the write.
+          const inactive = lifecycleRefusal(readLifecycle(sql));
+          // The lake's side, for the pass's line: how long its oldest unshipped event has waited, by the drain's own index.
+          const oldest = sql.all(`SELECT occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)[0] as
+            | { occurred_at: string }
+            | undefined;
+          const waited = oldest ? Math.floor((now - Date.parse(oldest.occurred_at)) / 3_600_000) : 0;
+          const undrainedHours = Number.isFinite(waited) && waited >= 1 ? waited : undefined;
+          if (refusal === null && inactive === null && !('unavailable' in alarmIn)) {
+            // Unless its alarm has already deleted in this hour (under the hand-over a day ago), this call prunes
+            // today's batch as a plain visit would: on a first hand-over, or one after a day of plain visits,
+            // the alarm has run this hour without one, or is armed a day on, and would cost the scope a day.
+            const pruned = alarmDeletedThisHour
+              ? 0
+              : pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
+            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now, retentionDays } satisfies OutboxPruneHandOff);
+            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned: this.peekOutboxPruneReport() };
+          }
+          this.dropOutboxPruneHandOff();
+          const alarmPruned = this.peekOutboxPruneReport();
+          const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
+          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive, alarmPruned };
+        }),
+      );
+      const refused = refusal ?? done.inactive;
+      const lap = {
+        ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
+        ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
+        ...(done.alarmPruned === undefined ? {} : { alarmPruned: done.alarmPruned }),
+      };
+      if (refused !== null) {
+        const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
+        return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late };
+      }
+      // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
+      if (!state && scope.success) {
+        state = { armedFor: hourStart + 86_400_000 };
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+      }
+      if (state) await this.armOutboxPrune(state.armedFor);
+      return { pruned: done.pruned, handedOver: true, ...lap };
     }
 
     /**
      * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
      * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
-     * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
+     * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
+     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction;
+     * then it deletes by the retention the pass handed over, and keeps what it deleted for the next visit to answer.
+     * Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       let armed = false;
       try {
-        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        const state = liveOutboxPruneState(await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
         if (!state || !scope.success) return;
         armed = true;
         const now = Date.now();
@@ -5006,17 +5217,54 @@ function scopeClass(
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
         else {
-          const ids = await this.queue.enqueue(() =>
-            prunableOutbox(this.switchSql(), {
-              drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
-              limit: OUTBOX_PRUNE_BATCH,
-              due: true,
-              ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
-              subscribers: alarmIn.subscribers,
-              exportTypes: this.crossVertical.exportTypes(),
+          const input = {
+            drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
+            limit: OUTBOX_PRUNE_BATCH,
+            due: true,
+            ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
+            subscribers: alarmIn.subscribers,
+            exportTypes: this.crossVertical.exportTypes(),
+          };
+          const judged = await this.queue.enqueue(() =>
+            this.revision.transactionSync(() => {
+              const sql = this.switchSql();
+              // (c): it deletes only under the pass's hand-over, every check of it made here, in the delete's
+              // own transaction, and by the retention the pass handed over with it (`retentionDays`), never a
+              // shorter one. Without a hand-over it judges by the default retention, and the pass prunes.
+              // A copy carried away, and a scope that is not active, delete nothing, whatever hand-over they hold.
+              const handOff = this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY);
+              const refused =
+                (this.carriedAwayCopy ? 'this copy of the scope was carried away' : null) ??
+                lifecycleRefusal(readLifecycle(sql)) ??
+                outboxPruneHandOffRefusal(handOff, {
+                  versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
+                  digest: alarmIn.digest,
+                  nowMs: now,
+                });
+              const used =
+                refused === null && handOff?.retentionDays !== undefined
+                  ? { ...input, drainedBefore: new Date(now - handOff.retentionDays * 86_400_000).toISOString() }
+                  : input;
+              const ids = prunableOutbox(sql, used);
+              if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
+              const deleted = pruneDrainedOutbox(sql, used);
+              // Recorded here, with the delete, for the next visit of the pass to answer: no call or wake is made for it.
+              if (deleted > 0) {
+                this.ctx.storage.kv.put(
+                  OUTBOX_PRUNE_REPORT_KEY,
+                  outboxPruneReportAfter(this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY), deleted, used.drainedBefore, new Date(now).toISOString()),
+                );
+              }
+              this.noteOutboxPruneLap(sql, now);
+              return { ids, deleted, lapOpen: outboxPruneLapOpen(sql) };
             }),
           );
-          next.last = outboxPruneSummaryOf(ids, alarmIn.digest);
+          next.last = outboxPruneSummaryOf(judged.ids, alarmIn.digest);
+          if (judged.deleted !== undefined) {
+            next.deleted = judged.deleted;
+            // A lap its cap stopped continues at the next wake that comes, the next whole hour at the earliest.
+            if (judged.lapOpen) next.armedFor = outboxPruneNextHour(now);
+          }
         }
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
         await this.armOutboxPrune(next.armedFor);
@@ -8470,11 +8718,20 @@ function scopeClass(
     }
 
     /** K-69: at the alarm, also whether any intent is still pending, by `_substrat_platform_requests_pending`. */
-    private wakeWork(): WakeWork {
+    private wakeWork(lakeOwned = false): WakeWork {
       const pending = this.sql
         .exec(`SELECT 1 AS one FROM _substrat_platform_requests WHERE status = 'pending' LIMIT 1`)
         .toArray();
-      return { ...this.commitWork(), pendingIntents: pending.length > 0 };
+      const work: WakeWork = { ...this.commitWork(), pendingIntents: pending.length > 0, lakeOwned };
+      if (lakeOwned && work.undrainedEvents) {
+        // K-74: where the broker owns the lake, how long its oldest undrained event has waited, by the drain's own index.
+        const oldest = this.sql
+          .exec(`SELECT id, occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)
+          .toArray()[0] as { id: string; occurred_at: string } | undefined;
+        const at = oldest ? Date.parse(oldest.occurred_at) : NaN;
+        if (oldest && Number.isFinite(at)) work.lake = { oldest: oldest.id, youngUntil: at + SCOPE_WAKE_LAKE_HOLD_MS };
+      }
+      return work;
     }
 
     /**
@@ -8527,7 +8784,16 @@ function scopeClass(
         let answeredRelay = false;
         let answeredPeer = false;
         step = 'kick';
-        const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
+        // K-74: whether the broker owns this scope's lake, as the control plane last told it. Read only when it
+        // can change what the wake does: its events are due and either one waits undrained (`work.lake`) or a
+        // last lake ask is kept (`lakeAsked`). Any other wake, an empty one first of all, reads no such key.
+        const now = Date.now();
+        const eventsDue = state.due.events !== undefined && state.due.events <= now;
+        const lakeOwned =
+          eventsDue && (state.lakeAsked !== undefined || this.commitWork().undrainedEvents)
+            ? ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true
+            : false;
+        const ran = await runWake(state, now, () => this.wakeWork(lakeOwned), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
           answered = deliveryModeOf(answer?.broker);
@@ -15164,7 +15430,7 @@ function scopeClass(
      */
     private ensureRefusalsAdmitGuards(): void {
       // The rebuild is what adds `guard`, so a table with the column is current.
-      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD, (cols) => cols.has('guard'));
+      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD, 'guard', () => true);
     }
 
     /**
@@ -15177,7 +15443,7 @@ function scopeClass(
      * once the column probe below has not already shown `kind` first in the key.
      */
     private ensureScheduleStateKind(): void {
-      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD, (cols) => cols.get('kind') === 1);
+      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD, 'kind', (pk) => pk === 1);
     }
 
     /**
@@ -15185,22 +15451,22 @@ function scopeClass(
      * `isCurrent` — the one shape `ensureScheduleStateKind` and `ensureRefusalsAdmitGuards`
      * share, so the pure adapter's twin rebuilds byte-identically.
      *
-     * Every wake asks, so `columnsCurrent` answers first from the table's columns (name → its
-     * place in the primary key, 0 when none): a lookup by name, reading a row a column. The
-     * stored DDL is read only when that does not show the table current, because `sqlite_master`
-     * has no index and reading it reads every object in the schema (`table-exists.ts`).
+     * Every wake asks, so one `column` (lower case) answers first: `columnCurrent` is handed its place
+     * in the primary key, 0 when it has none. That lookup reads the table's columns up to that one. The
+     * stored DDL is read only when it does not show the table current, because `sqlite_master` has no
+     * index and reading it reads every object in the schema (`table-exists.ts`).
      */
     private rebuildIfStale(
       table: string,
       isCurrent: (tableSql: string) => boolean,
       script: string,
-      columnsCurrent: (columns: ReadonlyMap<string, number>) => boolean,
+      column: string,
+      columnCurrent: (pk: number) => boolean,
     ): void {
-      const columns = new Map(
-        (this.sql.exec(`SELECT name, pk FROM pragma_table_info(?, 'main')`, table).toArray() as { name: string; pk: number }[])
-          .map((c) => [c.name.toLowerCase(), Number(c.pk)]),
-      );
-      if (columns.size > 0 && columnsCurrent(columns)) return;
+      const held = this.sql
+        .exec(`SELECT pk FROM pragma_table_info(?, 'main') WHERE lower(name) = ? LIMIT 1`, table, column)
+        .toArray()[0] as { pk: number } | undefined;
+      if (held && columnCurrent(Number(held.pk))) return;
       const row = this.sql
         .exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table)
         .toArray()[0] as { sql: string } | undefined;
@@ -15656,6 +15922,10 @@ function scopeClass(
       // #1713: a return keeps the newer of this store's lifecycle and the dump's, so a backup
       // from before a suspension does not lift it; a copy keeps only its own.
       settleLifecycleAfterLoad(this.switchSql(), lifecycleBefore, markCopy === true || isCopyLoad(destScopeId, sourceScopeId));
+      // #3540 (c): a load (a restore, a copy, a move's landing) starts with no hand-over and no lap record:
+      // the pass grants it again in the scope's next hour, for the store it holds then.
+      this.dropOutboxPruneHandOff();
+      if (runtime !== 'facet' && this.ctx.storage.kv.get(OUTBOX_PRUNE_LAP_KEY) !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
       reconcileAttachmentText(doSpineSql(this.sql), ulid, now, { queue: carriesAttachmentText !== true });
       // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
@@ -15720,6 +15990,8 @@ function scopeClass(
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      // The loaded outbox has not been looked through for what the module consumers are owed.
+      this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
       this.captureIdleAt = undefined;
       // #1335 / #1686: the outbox arrived with the dump, so this DO's event ids resume above it,
@@ -19066,30 +19338,42 @@ function scopeClass(
       }
     }
 
+    /**
+     * The write revision at which this object last looked for undelivered events and found none, or null:
+     * since it woke it has not, or it stopped partway. While the revision stands there, no event has been
+     * emitted, so a call that wrote nothing has nothing to look for. In memory, on purpose: an event whose
+     * tail was lost with its isolate is looked for by the next call, on an object that holds null.
+     */
+    private consumersSettledAt: number | null = null;
+
     private async dispatchRounds(
       tenantId: TenantId,
       scopeId: ScopeId,
       invocationId: string | null,
       lines: AsyncLinePass,
     ): Promise<void> {
+      // #2993 part 3: a module this scope's type does not run consumes nothing here.
+      const modules = this.modulesRun().filter((m) => m.consumers.length > 0);
+      if (modules.length === 0) return;
+      if (this.consumersSettledAt !== null && this.consumersSettledAt === this.revision.revisionNow()) return;
+      this.consumersSettledAt = null;
+      const pass = consumerWalks.pass(
+        executorWalks.inMeta(doSpineSql(this.sql)),
+        modules.flatMap((m) => m.consumers.map((c) => ({ moduleId: m.id, eventType: c.eventType }))),
+        Date.now(),
+      );
       for (let round = 0; round < 50; round++) {
         let deliveredAny = false;
-        // #2993 part 3: a module this scope's type does not run consumes nothing here.
-        for (const mod of this.modulesRun()) {
+        let owedAny = false;
+        for (const mod of modules) {
           for (const consumer of mod.consumers) {
             const rows = this.sql
-              .exec(
-                `SELECT * FROM _substrat_outbox o
-                 WHERE o.type = ? AND ${emittedHere('o.')}
-                   AND NOT EXISTS (
-                     SELECT 1 FROM _substrat_deliveries d
-                     WHERE d.event_id = o.id AND d.consumer_module = ?
-                   )
-                 ORDER BY o.id`,
-                consumer.eventType,
-                mod.id,
-              )
+              .exec(consumerWalks.owedSql, consumer.eventType, pass.after(round), mod.id)
               .toArray() as unknown as OutboxRow[];
+            if (rows.length > 0) {
+              owedAny = true;
+              pass.found(rows[0]!.id);
+            }
             for (const row of rows) {
               // #1901: this delivery's line — the call's id when it runs in one, else its own.
               const unit = {
@@ -19171,7 +19455,13 @@ function scopeClass(
             }
           }
         }
-        if (!deliveredAny) return;
+        if (!deliveredAny) {
+          // The stamp is bookkeeping, as an executor drain's is.
+          this.revision.bookkeeping(() => pass.ended());
+          // Only a round that ran no handler: a write can land while one runs, after its type was read.
+          if (!owedAny) this.consumersSettledAt = this.revision.revisionNow();
+          return;
+        }
       }
     }
 

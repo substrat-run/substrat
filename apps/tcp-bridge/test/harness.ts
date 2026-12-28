@@ -59,8 +59,8 @@ async function waitForPort(port: number, ms = 10_000): Promise<void> {
   }
 }
 
-function run(capnp: string, out: string[]): ChildProcess {
-  const p = spawn(WORKERD, ['serve', capnp, '--verbose'], { cwd: dirname(capnp), stdio: ['ignore', 'pipe', 'pipe'] });
+function run(capnp: string, out: string[], extra: string[] = []): ChildProcess {
+  const p = spawn(WORKERD, ['serve', ...extra, capnp, '--verbose'], { cwd: dirname(capnp), stdio: ['ignore', 'pipe', 'pipe'] });
   const take = (b: Buffer) => out.push(...b.toString().split('\n').filter(Boolean));
   p.stdout!.on('data', take);
   p.stderr!.on('data', take);
@@ -75,6 +75,8 @@ export interface BootOptions {
   literalMs?: number;
   /** The listener's setting; the default is the bridge's (`required`). */
   signInSignal?: 'required' | 'none';
+  /** Serves the bridge's V8 inspector on this port, for a test that counts objects in the isolate. */
+  inspectorPort?: number;
 }
 
 export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {}): Promise<World> {
@@ -134,6 +136,7 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
       },
     }),
     lines,
+    opts.inspectorPort ? [`--inspector-addr=127.0.0.1:${opts.inspectorPort}`] : [],
   );
   const kill = async () => {
     for (const p of [bridge, backend]) {

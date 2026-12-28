@@ -395,6 +395,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/mark-copy': ['markCopyPlatform'],
   '/internal/clear-copy-mark': ['clearCopyMarkPlatform'],
   '/internal/mark-drained': ['markEventsDrainedPlatform'],
+  '/internal/prune-report-ack': ['acknowledgeOutboxPruneReport'],
   '/internal/redrain-events': ['redrainEventsPlatform'],
   '/internal/platform-requests/retry': ['retryPlatformRequestPlatform'],
   '/internal/executor-deliveries/retry': ['retryExecutorDeliveryPlatform'],
@@ -918,6 +919,8 @@ export function signedArguments(
       return held(body.expect === undefined || body.expect === null ? args.length === 0 : args.length === 1 && same(args[0], body.expect));
     case 'markEventsDrainedPlatform':
       return held(args.length === 2 && Array.isArray(body.eventIds) && same(args[0], body.eventIds) && args[1] === body.drainedAt);
+    case 'acknowledgeOutboxPruneReport':
+      return held(args.length === 1 && typeof body.upTo === 'number' && args[0] === body.upTo);
     case 'redrainEventsPlatform':
       return held(args.length === 1 && typeof body.drainedBefore === 'string' && args[0] === body.drainedBefore);
     case 'retryPlatformRequestPlatform':

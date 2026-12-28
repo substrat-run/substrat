@@ -3,6 +3,7 @@ import { BUILT_FOR_SCOPE_HEADER, scopeId, tenantId, verticalSlug } from '@substr
 import { ControlPlaneError } from '@substrat-run/control-plane-api';
 import { PLACE_OFFERS_CHARS_MAX, placeContext, scopeProjectSlug, scopeStudio, type ScopeStudioDeps, type StudioPlace } from '../src/scope-studio.js';
 import { resetStandingCache } from '../src/billing-standing.js';
+import { checkedDependencies } from '@substrat-run/cli/dist/push.js';
 import type { TenantPerson } from '../src/tenant-sign-in.js';
 
 /**
@@ -149,7 +150,7 @@ describe('the studio of a person building for one scope (D-94)', () => {
 describe('what a turn is told about the place (D-94)', () => {
 	it('names the app whole and the contracts with their shapes, without the shapes past the bound, and says when there are none', () => {
 		const told = placeContext(place);
-		expect(told).toContain('`["acme/shop"]`');
+		expect(told).toContain('`[{ "app": "acme/shop" }]`');
 		expect(told).toContain("peerClient('acme/shop')");
 		// D-90: a write in the app is queued from module code, and the direct call is for reads.
 		expect(told).toContain("ctx.requestPlatform({ kind: PEER_INVOKE_KIND, payload: { vertical: 'acme/shop'");
@@ -160,5 +161,15 @@ describe('what a turn is told about the place (D-94)', () => {
 		expect(bounded.length).toBeLessThan(PLACE_OFFERS_CHARS_MAX);
 		expect(bounded).toContain('onOrder');
 		expect(placeContext({ ...place, offers: {} })).toContain('offers no contract a plugin may use');
+	});
+
+	// D-89: the build runner pushes through the CLI's `buildRelease`, so what the studio tells the model to
+	// write is what that push takes, as the dependency alone, with or without its people, and nothing warned.
+	it('tells the model a declaration the push takes as written', () => {
+		const written = JSON.parse(/`substrat\.dependencies` in package\.json is `(\[.*?\])`/.exec(placeContext(place))![1]!);
+		const warn = vi.fn();
+		expect(checkedDependencies({ dependencies: written }, warn)).toMatchObject({ calls: ['acme/shop'], people: undefined });
+		expect(checkedDependencies({ dependencies: [{ ...written[0], people: {} }] }, warn)).toMatchObject({ calls: ['acme/shop'], people: { master: 'acme/shop' } });
+		expect(warn).not.toHaveBeenCalled();
 	});
 });

@@ -10,8 +10,10 @@ import { wireUploadFor, wireUploadGiven } from '../src/wire-upload.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
+  KERNEL_SCOPE_MARK,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
@@ -70,7 +72,12 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformKernelScopeDecision,
+  kernelScopeRunning,
+  kernelFreeMoveRefusal,
+  brokerHandOffRefusal,
   platformBrokerFacetDecision,
+  brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
   platformHostDecision,
@@ -626,6 +633,32 @@ describe('the platform ships a supervised broker\'s facet (#3466, scope-facets.m
     });
   });
 
+  it('refuses an upload without it only onto a script whose current version recorded it (brokerFacetDropRefusal)', () => {
+    const next = { versionId: 'v2', supply: false };
+    // Nothing runs there yet (a fresh script, a new major's), or what runs recorded none (absent reads false).
+    expect(brokerFacetDropRefusal(null, next, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: false }, next, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, { versionId: 'v2', supply: true }, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, next, 'desk')).toMatch(
+      /^cannot upload version v2 to 'desk': version v1, which it runs now, serves its delivery brokers through the supervisor[^]*one-way step for the app/,
+    );
+    // A version's own script uploaded again: its own record against its own bundle.
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, { versionId: 'v1', supply: false }, 'desk-v1')).toMatch(/version v1, which it runs now/);
+  });
+
+  it('ships it beside both scope classes only from an adapter that keeps the broker objects holding rows (step A)', () => {
+    const keeps = js('worker.js', `globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; Symbol.for("${PLATFORM_BROKER_TWO_FORMS_KEY}"); export default {}`);
+    expect(platformBrokerFacetDecision(bundle([keeps, facet]), yes, yes, true)).toEqual({ supply: true });
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, yes, true)).toEqual({
+      refuse: expect.stringMatching(/runs both scope classes, so the brokers that already hold rows must stay objects/),
+    });
+    // The facet's own text naming the key is not the vertical's adapter saying it.
+    const marked = { ...facet, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_BROKER_FACET_KEY}") Symbol.for("${PLATFORM_BROKER_TWO_FORMS_KEY}")`) };
+    expect(platformBrokerFacetDecision(bundle([current, marked]), yes, yes, true)).toHaveProperty('refuse');
+    // Every scope behind the supervisor: no broker object to keep.
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, yes, false)).toEqual({ supply: true });
+  });
+
   it('imports the facet as text and publishes it under the key, beside the supplied broker and the scope facet', () => {
     const both = withPlatformEntry({
       ...bundle([current, { ...facet, contentType: 'application/javascript+module' }]),
@@ -987,5 +1020,101 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
     expect(uploaded.entry).toBe(PLATFORM_ENTRY_MODULE);
     expect(textOf(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_MODULE)!)).toContain(`"./${PLATFORM_HOST_MODULE}"`);
     expect(uploaded.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE)?.contentType).toBe(TEXT_MODULE);
+  });
+});
+
+describe('the delivery-broker gate and a version with no kernel scope (K-74)', () => {
+  const yes = { supply: true };
+  const no = { supply: false };
+  const kernel = { kernelScope: true } as const;
+  it('says the right thing in each case: an old kernel, a broker of its own, a version it could not read; and nothing for one with no scope or an issuer', () => {
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, kernel)).toMatch(/predates the broker/);
+    const own = [{ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: 'MyBroker' }] as never;
+    expect(brokerHandOffRefusal(true, { bindings: own }, no, no, kernel)).toMatch(/binds a broker of its own/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, yes, no, kernel)).toMatch(/do not hand a sweeper's report/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, { kernelScope: 'unknown', why: 'm.wasm is not text the platform can read' })).toMatch(/could not tell.*m\.wasm/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, { kernelScope: false })).toBeUndefined();
+    expect(brokerHandOffRefusal(true, { provides: ['oidc-issuer'] }, no, no, { kernelScope: 'unknown', why: 'x' })).toBeUndefined();
+    expect(brokerHandOffRefusal(false, { bindings: [] }, no, no, kernel)).toBeUndefined();
+    // An absent decision is a kernel scope: a caller that does not know is careful.
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no)).toMatch(/predates the broker/);
+  });
+
+  it('reads the mark off an upload the platform wraps, leaving its own modules out', () => {
+    const app = js('worker.js', 'export default {}');
+    expect(platformKernelScopeDecision(bundle([app]))).toEqual({ kernelScope: false });
+    expect(platformKernelScopeDecision(bundle([app, js(PLATFORM_BROKER_MODULE, KERNEL_SCOPE_MARK)]))).toEqual({ kernelScope: false });
+    expect(platformKernelScopeDecision(bundle([app, js('chunk.js', KERNEL_SCOPE_MARK)]))).toEqual({ kernelScope: true });
+  });
+
+  it('refuses a kernel-free version while any install runs a version not known to have none, and never passes on a cut list', async () => {
+    const actor = 'a' as never;
+    const scopeless = { name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode('export default {}') };
+    const kernel = { ...scopeless, content: new TextEncoder().encode(KERNEL_SCOPE_MARK) };
+    const world = (rows: { v: string | null; kind?: string; forkedFrom?: string | null }[], manifests: Record<string, string | null>, refs: Record<string, string | null> = {}) => ({
+      listScopes: async () => rows.map((r) => ({ vertical: 'app', verticalVersionId: r.v, servingRef: null, kind: r.kind ?? 'scope', forkedFrom: r.forkedFrom ?? null })),
+      verticalServing: async () => undefined,
+      versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+      getVersion: async (_a: never, id: string) => ({ deploymentRef: id in refs ? refs[id]! : `ref-${id}` }),
+    });
+    const bundles: Record<string, typeof scopeless[]> = { 'ref-old': [scopeless], 'ref-kernel': [kernel] };
+    const fetchModules = async (ref: string) => {
+      if (ref === 'ref-gone') throw new Error('no such script');
+      return (bundles[ref] ?? []) as never;
+    };
+    const exempt = JSON.stringify({ platformKernelScope: false });
+    const run = (w: ReturnType<typeof world>) => kernelScopeRunning(w, actor, 'app', fetchModules);
+    // Known to have none: the record, or a stored bundle that reads as having none (pushed before the key existed).
+    expect(await run(world([{ v: 'v1' }], { v1: exempt }))).toBeUndefined();
+    expect(await run(world([{ v: 'old' }], { old: JSON.stringify({ platformBroker: false }) }))).toBeUndefined();
+    expect(await run(world([], {}))).toBeUndefined();
+    // A kernel scope, or one it cannot tell: refused. A copy counts too: its records still need the old path.
+    expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: true }) }))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: false }) }))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'kernel', forkedFrom: 'x' }], {}))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'old', forkedFrom: 'x' }], {}))).toBeUndefined();
+    // Missing or unreadable bundle, an install on no version, and a cut list are in doubt.
+    expect(await run(world([{ v: 'gone' }], {}, { gone: 'ref-gone' }))).toMatch(/could not be read/);
+    expect(await run(world([{ v: 'nobundle' }], {}, { nobundle: null }))).toMatch(/no stored bundle/);
+    expect(await run(world([{ v: null }], {}))).toMatch(/no recorded version/);
+    expect(await run(world(Array.from({ length: 200 }, () => ({ v: 'v1' })), { v1: exempt }))).toMatch(/200 or more installs/);
+  });
+
+  it('judges, before anything moves, what a scope RUNS against a version recorded as having no kernel scope (K-74)', async () => {
+    const actor = 'a' as never;
+    const text = (t: string) => ({ name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode(t) });
+    const exempt = JSON.stringify({ platformKernelScope: false });
+    const manifests: Record<string, string | null> = { v4: exempt, v2: exempt, v3: JSON.stringify({ platformBroker: true }), old: JSON.stringify({}) };
+    const bundles: Record<string, ReturnType<typeof text>[]> = { 'ref-v3': [text(KERNEL_SCOPE_MARK)], 'ref-old': [text('export default {}')] };
+    const world = (pointer: { ref: string; versionId: string; earlier?: { ref: string; versionId: string }[] } | undefined) => ({
+      listScopes: async () => [],
+      versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+      getVersion: async (_a: never, id: string) => ({ deploymentRef: `ref-${id}`, verticalSlug: 'app' }),
+      verticalServing: async () => pointer,
+    });
+    const run = (w: ReturnType<typeof world>, sc: { verticalVersionId: string | null; servingRef: string | null }[], to = 'v4') =>
+      kernelFreeMoveRefusal(w as never, actor, { slug: 'app', versionId: to }, sc.map((s) => ({ vertical: 'app', ...s })), async (ref) => (bundles[ref] ?? []) as never);
+    // Bound to a kernel version: refused. From a recorded or stored-bundle kernel-free one, free. A target not recorded as kernel-free is never judged.
+    expect(await run(world(undefined), [{ verticalVersionId: 'v3', servingRef: null }])).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded and nothing moved/);
+    expect(await run(world(undefined), [{ verticalVersionId: 'v2', servingRef: null }, { verticalVersionId: 'old', servingRef: null }])).toBeUndefined();
+    expect(await run(world(undefined), [{ verticalVersionId: 'v3', servingRef: null }], 'v3')).toBeUndefined();
+    // G2: bound to exempt v2, but on the serving script whose pointer is on kernel v3: v3 is what RUNS.
+    expect(await run(world({ ref: 'serving', versionId: 'v3' }), [{ verticalVersionId: 'v2', servingRef: 'serving' }])).toMatch(/carries a kernel scope/);
+    // On an earlier major's script it is that major's version that runs.
+    expect(await run(world({ ref: 'serving', versionId: 'v2', earlier: [{ ref: 'major1', versionId: 'v3' }] }), [{ verticalVersionId: 'v2', servingRef: 'major1' }])).toMatch(/carries a kernel scope/);
+    // A scope already running the target is no move, and an unreadable pointer is in doubt (it refuses, as the read does).
+    expect(await run(world({ ref: 'serving', versionId: 'v4' }), [{ verticalVersionId: 'v3', servingRef: 'serving' }])).toBeUndefined();
+    // H3: a scope on a named environment's own script runs what that environment serves; a script none names stays in doubt.
+    const onEnv = (env: { serving: { ref: string; versionId: string } | null; earlierMajors?: { ref: string; versionId: string }[] }[]) => ({
+      ...world(undefined),
+      listEnvironments: async () => env,
+    });
+    const envScope = (ref: string) => [{ tenantId: 'tn' as never, verticalVersionId: 'v2', servingRef: ref }];
+    const runEnv = (w: ReturnType<typeof onEnv>, ref: string) =>
+      kernelFreeMoveRefusal(w as never, actor, { slug: 'app', versionId: 'v4' }, envScope(ref).map((s) => ({ vertical: 'app', ...s })), async (r) => (bundles[r] ?? []) as never);
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-a', versionId: 'v2' } }]), 'env-a')).toBeUndefined();
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-a', versionId: 'v3' } }]), 'env-a')).toMatch(/carries a kernel scope/);
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-b', versionId: 'v2' }, earlierMajors: [{ ref: 'env-a', versionId: 'v2' }] }]), 'env-a')).toBeUndefined();
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-b', versionId: 'v2' } }]), 'env-a')).toMatch(/no recorded version/);
   });
 });

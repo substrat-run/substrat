@@ -269,6 +269,7 @@ import {
   deploymentWireAuth,
   callsOfManifestJson,
   outboundOfManifestJson,
+  kernelScopeOfManifestJson,
   listLimitOf,
   pageOf,
   countedPageOf,
@@ -1142,6 +1143,7 @@ import {
   ATTACHMENT_SWEEP_LICENCE_DDL,
   ATTACHMENT_SWEEP_LICENCE_TABLE,
   clearOrphanSweepLicence,
+  consumerWalks,
   readDueExecutorRows,
   type ExecutorWalkStamps,
   condemnLicensedOrphanAttachments,
@@ -1486,10 +1488,10 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
-import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
   anyRequirementQuery,
@@ -2328,6 +2330,7 @@ const KERNEL_DDL = `
   );
   ${GRANT_CHILDREN_INDEX_DDL};
   ${SHAPE_MARKER_INDEX_DDL};
+  ${EXPIRING_TUPLES_INDEX_DDL};
   CREATE TABLE IF NOT EXISTS _substrat_deliveries (
     event_id TEXT NOT NULL,
     consumer_module TEXT NOT NULL,
@@ -11391,21 +11394,20 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   private async dispatchRounds(rt: ScopeRuntime, invocationId: string | null, lines: AsyncLinePass): Promise<void> {
+    const modules = [...this.modulesOf(rt.scopeId)].filter((m) => m.consumers.length > 0);
+    if (modules.length === 0) return;
+    // The last hours' events, walking them all once a day (`consumerWalks`), as the Durable Object does.
+    const pass = consumerWalks.pass(
+      walkStampsOf(rt),
+      modules.flatMap((m) => m.consumers.map((c) => ({ moduleId: m.id, eventType: c.eventType }))),
+      Date.parse(this.clock()),
+    );
     for (let round = 0; round < 50; round++) {
       let deliveredAny = false;
-      for (const mod of this.modulesOf(rt.scopeId)) {
+      for (const mod of modules) {
         for (const consumer of mod.consumers) {
-          const rows = rt.db
-            .prepare(
-              `SELECT * FROM _substrat_outbox o
-               WHERE o.type = ? AND ${emittedHere('o.')}
-                 AND NOT EXISTS (
-                   SELECT 1 FROM _substrat_deliveries d
-                   WHERE d.event_id = o.id AND d.consumer_module = ?
-                 )
-               ORDER BY o.id`,
-            )
-            .all(consumer.eventType, mod.id) as OutboxRow[];
+          const rows = rt.db.prepare(consumerWalks.owedSql).all(consumer.eventType, pass.after(round), mod.id) as OutboxRow[];
+          if (rows.length > 0) pass.found(rows[0]!.id);
           for (const row of rows) {
             // #1901: this delivery's line — the call's id when it runs in one, else its own.
             const unit = {
@@ -11479,7 +11481,10 @@ export class SqliteScopeHost implements ScopeHost {
           }
         }
       }
-      if (!deliveredAny) return;
+      if (!deliveredAny) {
+        pass.ended();
+        return;
+      }
     }
   }
 
@@ -12264,6 +12269,7 @@ export class SqliteScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound: outboundOfManifestJson(r.manifest_json),
         calls: callsOfManifestJson(r.manifest_json),
+        kernelScope: kernelScopeOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
         bundlePrunedAt: r.bundle_pruned_at ?? null,
@@ -15011,15 +15017,22 @@ export class SqliteScopeHost implements ScopeHost {
       },
       settleScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, state, marker, opts) =>
         this.directory.transaction(() => {
+          // #5537: a stranded entry never settles; a settle to `stranded` records the script's storage class.
+          const strandedClass = state === 'stranded' ? (opts?.strandedClass ?? null) : null;
           const settled = this.directory.prepare(
             `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+               stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-               AND (state <> 'done' OR ? = 'done')
+               AND ${COPY_SETTLE_GUARD_SQL}
                ${opts?.claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, tenantId, scopeId, scriptRef, moveId, state,
+          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, state, strandedClass, tenantId, scopeId, scriptRef, moveId, state,
             ...(opts?.claimedBy === undefined ? [] : [opts.claimedBy])).changes > 0;
           if (settled && state === 'done') this.directory.prepare(COPY_BACKFILL_SUPERSEDE_SQL).run(tenantId, scopeId);
+          // Under the fixed move id, a script no move named: the entry is written when none is there.
+          if (!settled && state === 'stranded' && moveId === STRANDED_MOVE_ID) {
+            return this.directory.prepare(COPY_STRAND_INSERT_SQL).run(tenantId, scopeId, scriptRef, strandedClass).changes > 0;
+          }
           return settled;
         })(),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) => {
@@ -16889,8 +16902,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         const now = new Date().toISOString();
+        // Due at the first retry's rung, not now: the request asks each door itself straight after.
+        const nextAt = nextDependentErasureAt(now, 1);
         this.directory.transaction(() => {
-          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, now, now);
+          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, nextAt, now);
         })();
       },
       recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
@@ -19362,6 +19377,8 @@ export class SqliteScopeHost implements ScopeHost {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it. Nothing here rewrites a row: the people-binding backfill records them.
     this.ensureColumn(this.directory, 'peer_bindings', 'people', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in; NULL on every other row and where unknown.
+    this.ensureColumn(this.directory, 'scope_script_copies', 'stranded_class', 'stranded_class TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

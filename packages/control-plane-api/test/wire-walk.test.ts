@@ -146,8 +146,9 @@ describe('the fleet walk', () => {
       ...(wireUpload ? { wireUpload } : {}),
       ...over,
     });
-  const fleet = (): WireUploadSettings => ({ rollout: 'fleet', routerKeys, platformKeys });
-  const off = (): WireUploadSettings => ({ rollout: 'off', routerKeys, platformKeys });
+  const fleet = (): WireUploadSettings => ({ routerKeys, platformKeys });
+  /** The control plane holding no list: no upload or pass gives any. */
+  const off = (): WireUploadSettings => ({});
 
   const tenantIds = new Map<string, TenantId>();
   const tenantOf = async (slug: string) => {
@@ -243,14 +244,14 @@ describe('the fleet walk', () => {
   };
   const walkRows = async () => host.admin.auditLog(person, { action: 'walkWireAuth' });
 
-  it('in an environment the rollout never reached, a pass makes no call to the runtime, dry or applied', async () => {
+  it('in an environment whose control plane holds no list, a pass makes no call to the runtime, dry or applied', async () => {
     const plain = appWith(null);
     const a = await vertical(plain, await tenantOf('walk-never-a'));
     const b = await vertical(plain, await tenantOf('walk-never-b'));
     const before = new Map([...scripts].map(([k, v]) => [k, JSON.stringify(v)]));
     // The promotes read their versions' modules back; the walk is what is counted from here.
     moduleFetches.length = 0;
-    for (const settings of [null, off(), { routerKeys, platformKeys }]) {
+    for (const settings of [null, off(), { routerKeys: ' ', platformKeys: '' }]) {
       for (const apply of [false, true]) {
         const walked = await walkAll(appWith(settings), { apply, limit: 2 });
         expect(walked.map((s) => s.deploymentRef).sort()).toEqual([...a.scripts, ...b.scripts].sort());
@@ -329,7 +330,7 @@ describe('the fleet walk', () => {
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10 })).map((s) => s.action)).toEqual(['current', 'current', 'current']);
     expect(calls).toEqual([]);
 
-    // A key withdrawn (the rollout set back to off) reaches every script, the version scripts included.
+    // A key withdrawn (both lists deleted) reaches every script, the version scripts included.
     const back = await walkAll(appWith(off()), { apply: true, limit: 10 });
     expect(back.map((s) => s.action)).toEqual(['updated', 'updated', 'updated']);
     for (const s of v.scripts) expect(wireOf(s), s).toEqual({});
@@ -558,7 +559,7 @@ describe('the fleet walk', () => {
       [servedOwn, 'would-reupload', true],
       [version, 'would-reupload', true],
     ]);
-    // Where the script could not hold new values (no key lists while the rollout is off), it is not given the shared ones.
+    // Where the script could not hold new values (the control plane holding no list), it is not given the shared ones.
     const bindingsBefore = structuredClone(scripts.get(servedOwn));
     const unheld = await reupload({ apply: true, scripts: [servedOwn] }, appWith(off(), { deployVertical, wireCredentialWithdraw: 'fleet' }));
     expect(unheld.scripts).toEqual([expect.objectContaining({ deploymentRef: servedOwn, action: 'failed', reason: expect.stringContaining('cannot hold values of its own') })]);
@@ -810,7 +811,7 @@ describe('the fleet walk', () => {
     // A promote lands before the walk's write of the serving script lands (its upload records, and the
     // serve moves to another version): the walk's write may have replaced what the promote wrote, so
     // the script is held, on the promote's record, under the promote's version.
-    const fresh = { envelope: 1 as const, entrySkipped: null, state: 'legacy-only' as const, audience: null, routerKids: [], platformKids: [], withheld: 'not-in-rollout' as const };
+    const fresh = { envelope: 1 as const, entrySkipped: null, state: 'legacy-only' as const, audience: null, routerKids: [], platformKids: [], withheld: 'unconfigured' as const };
     writeHook = async (script, next) => {
       if (script !== serving) return next;
       writeHook = null;
@@ -1012,7 +1013,7 @@ describe('the fleet walk', () => {
     expect(await walkRows()).toEqual([]);
   });
 
-  it('refuses a pass, dry or applied, before it walks anything, while the rollout or the lists are refused', async () => {
+  it('refuses a pass, dry or applied, before it walks anything, while the lists are refused', async () => {
     const tenant = await tenantOf('walk-refused');
     const v = await vertical(appWith(fleet()), tenant);
     const before = new Map([...scripts].map(([k, b]) => [k, JSON.stringify(b)]));
@@ -1020,9 +1021,8 @@ describe('the fleet walk', () => {
     calls.length = 0;
     moduleFetches.length = 0;
     for (const [settings, withheld] of [
-      [{ rollout: 'canary:a/crm,b/crm', routerKeys, platformKeys }, 'rollout-refused'],
-      [{ rollout: 'fleet', routerKeys: `${routerKeys},not-a-key`, platformKeys }, 'lists-refused'],
-      [{ rollout: 'fleet', routerKeys }, 'lists-refused'],
+      [{ routerKeys: `${routerKeys},not-a-key`, platformKeys }, 'lists-refused'],
+      [{ routerKeys }, 'lists-refused'],
     ] as const) {
       for (const apply of [false, true]) {
         const res = await walk(appWith(settings), { apply, limit: 10 });
@@ -1038,23 +1038,8 @@ describe('the fleet walk', () => {
     expect(moduleFetches).toEqual([]);
     expect(new Map([...scripts].map(([k, b]) => [k, JSON.stringify(b)]))).toEqual(before);
     expect(await recordsOf(v.slug)).toEqual(records);
-    // Its positive twin: `off` is a withdrawal, not a refusal.
+    // Its positive twin: no list at all is a withdrawal, not a refusal.
     expect((await walk(appWith(off()), { limit: 10 })).status).toBe(200);
-  });
-
-  it('a valid canary is not refused: the canary’s vertical is walked current, one outside it is withdrawn', async () => {
-    const inside = await vertical(appWith(fleet()), await tenantOf('walk-canary-in'));
-    const outside = await vertical(appWith(fleet()), await tenantOf('walk-canary-out'));
-    const canary = { rollout: `canary:${inside.slug}`, routerKeys, platformKeys };
-    const res = await walk(appWith(canary), { apply: true, limit: 10 });
-    expect(res.status, await res.clone().text()).toBe(200);
-    const walked = ((await res.json()) as WireWalkPass).scripts;
-    expect(walked.filter((s) => inside.scripts.includes(s.deploymentRef)).map((s) => s.action)).toEqual(['current', 'current', 'current']);
-    expect(walked.filter((s) => outside.scripts.includes(s.deploymentRef)).map((s) => s.action)).toEqual(['updated', 'updated', 'updated']);
-    expect(walked.some((s) => s.reason === 'settings-refused')).toBe(false);
-    for (const s of inside.scripts) expect(wireOf(s)[WIRE_STATE_VAR], s).toBe('dual');
-    for (const s of outside.scripts) expect(wireOf(s), s).toEqual({});
-    expect(Object.values(await recordsOf(outside.slug)).map((r) => r.record.withheld)).toEqual(['not-in-rollout', 'not-in-rollout', 'not-in-rollout']);
   });
 
   it('walks live scripts only: not a version nobody is bound to, nor an archived scope’s; a named environment’s and an earlier major’s at the version each serves', async () => {
