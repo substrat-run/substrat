@@ -123,8 +123,10 @@ export const DEPENDENT_ERASURE_OWE_SQL = DEPENDENT_SQL.owe;
 
 /**
  * Hold an erasure as owed before anything is erased, so it is found by the scheduled pass whatever
- * happens after: tenant, subject, scope, vertical, next_at (now), first_at (now). Zero attempts. A
- * row already owed keeps its attempts and its next try.
+ * happens after: tenant, subject, scope, vertical, next_at, first_at (now). Zero attempts. A row
+ * already owed keeps its attempts and its next try. `next_at` is the first retry's rung
+ * (`nextDependentErasureAt(now, 1)`), not now: the request asks the door itself straight after, and a
+ * row due at once would let the pass or the tenant's alarm claim it and ask the same door beside it.
  */
 export const DEPENDENT_ERASURE_HOLD_SQL = DEPENDENT_SQL.hold;
 

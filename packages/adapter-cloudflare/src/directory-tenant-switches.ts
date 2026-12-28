@@ -142,7 +142,7 @@ export function recordDependentErasuresIn(store: SwitchStore, tenantId: string, 
 /** Hold each dependent as owed, before the master's erasure runs. A row already owed is kept. */
 export function holdDependentErasuresIn(store: SwitchStore, tenantId: string, subjectId: string, dependents: readonly { vertical: string; scopeId: string }[], now: string): void {
   for (const d of dependents) {
-    store.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, now, now);
+    store.sql.exec(DEPENDENT_ERASURE_HOLD_SQL, tenantId, subjectId, d.scopeId, d.vertical, nextDependentErasureAt(now, 1), now);
     store.touched?.(DEPENDENT_ERASURES, [tenantId, subjectId, d.scopeId]);
   }
 }
