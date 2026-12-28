@@ -4,7 +4,8 @@
  * the objects): how many rows the directory holds before the cut that the lake does not. It walks
  * `GET /api/directory-lake/census` page by page (`packages/control-plane-api/src/directory-lake-census.ts`)
  * and prints a table of counts. It sends nothing but GETs: the control plane writes the access rows
- * of each page and nothing else, and nothing is pruned.
+ * of each page and nothing else, and nothing is pruned. A data set that captures nothing is not
+ * walked.
  *
  * Usage and options: `--help`.
  */
@@ -13,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { lakeArgsOrExit } from './lake/args.mjs';
 import { directoryLakeDatasetNames } from './lake/directory-datasets.mjs';
+import { parseEnvText } from './secrets.mjs';
 import {
   CENSUS_PAGE_MAX,
   censusComplete,
@@ -28,7 +30,8 @@ const NEWEST_CUT_MS = 3_600_000;
 
 const HELP = `node scripts/directory-lake-census.mjs [options]
 
-Counts, for every directory data set, the rows before the cut that the lake does not hold.
+Counts, for every directory data set that captures, the rows before the cut that the lake does
+not hold. One lake query a page of rows; none for a data set that does not capture.
 Reads only; prints counts. A run that was stopped goes on where it left off.
 
   --file <env file> --cp <url>   the environment, both or neither (default: PROD)
@@ -36,11 +39,12 @@ Reads only; prints counts. A run that was stopped goes on where it left off.
   --before <ISO instant>         cut there instead of at each data set's window start
                                  (at least an hour ago)
   --limit <1-${CENSUS_PAGE_MAX}>                rows a page checks (default ${CENSUS_PAGE_MAX})
-  --max-pages <n>                stop after this many pages; run again to go on
+  --max-pages <n>                stop after this many pages of rows; run again to go on
   --state <file>                 where progress is kept (default: .directory-lake-census.json)
   --fresh                        forget the kept progress and count from the start
 
-Exit 0: every walk reached its end (whatever it counted). 1: one did not. 2: bad command.
+Exit 0: every data set was walked to its end or does not capture, whatever was counted.
+1: one was not. 2: bad command.
 SERVICE_TOKEN is read from the env file, never from the command line.`;
 
 const { on, value } = lakeArgsOrExit(
@@ -82,27 +86,13 @@ if (before !== null && !(Date.parse(before) <= Date.now() - NEWEST_CUT_MS)) {
   refuse('--before is at least an hour ago: newer rows may still be on their way to the lake');
 }
 
-/** Same flat-env parse as scripts/secrets.mjs — KEY=VALUE, `#` comments, optional quotes. */
-function readSecret(key) {
-  let text;
-  try {
-    text = readFileSync(resolve(ROOT, secretsFile), 'utf8');
-  } catch {
-    refuse(`secrets file not found: ${secretsFile}`);
-  }
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
-    if (eq < 0 || line.slice(0, eq).trim() !== key) continue;
-    let v = line.slice(eq + 1).trim();
-    if (v.startsWith('"') && v.endsWith('"') && v.length >= 2) v = v.slice(1, -1);
-    return v === '' ? undefined : v;
-  }
-  return undefined;
+let env;
+try {
+  env = parseEnvText(readFileSync(resolve(ROOT, secretsFile), 'utf8'));
+} catch {
+  refuse(`secrets file not found: ${secretsFile}`);
 }
-
-const token = readSecret('SERVICE_TOKEN');
+const token = env.SERVICE_TOKEN;
 if (!token) refuse(`SERVICE_TOKEN blank in ${secretsFile}`);
 
 const statePath = resolve(value.state ?? join(ROOT, '.directory-lake-census.json'));
@@ -127,6 +117,8 @@ async function fetchPage(query) {
   try {
     const res = await fetch(url, { headers: { 'x-service-token': token }, signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) });
     const body = await res.json().catch(() => null);
+    // What the plane says is printed, so an answer that quoted the request never shows the credential.
+    if (typeof body?.detail === 'string') body.detail = body.detail.replaceAll(token, '[credential]');
     return { status: res.status, body };
   } catch {
     return { status: null, body: null };

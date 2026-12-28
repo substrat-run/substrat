@@ -7,12 +7,14 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { censusComplete, censusReport, censusStateMismatch, newCensusState, runCensus } from './directory-census.mjs';
+import {
+  CENSUS_PROBE_AFTER, censusComplete, censusReport, censusStateMismatch, newCensusState, runCensus,
+} from './directory-census.mjs';
 
 const CUT = '2026-11-23T10:00:00.000Z';
 
 /** A control plane answering each data set's census from `rows`: `[{ key, missing?, unproven? }]`. */
-function planeOf(rows, { cuts = {}, fail = () => null } = {}) {
+function planeOf(rows, { cuts = {}, fail = () => null, off = [] } = {}) {
   const asked = [];
   const fetchPage = async (query) => {
     asked.push(query);
@@ -24,7 +26,9 @@ function planeOf(rows, { cuts = {}, fail = () => null } = {}) {
       status: 200,
       body: {
         dataset: query.dataset,
-        verdict: { cut: cuts[query.dataset] ?? CUT, capturing: true, backfilledAt: CUT, refused: null },
+        verdict: off.includes(query.dataset)
+          ? { cut: cuts[query.dataset] ?? CUT, capturing: false, backfilledAt: null, refused: 'not-capturing' }
+          : { cut: cuts[query.dataset] ?? CUT, capturing: true, backfilledAt: CUT, refused: null },
         checked: page.length,
         missing: page.filter((r) => r.missing).map((r) => ({ rowKey: r.key, at: CUT })),
         ...(query.dataset === 'admin_log'
@@ -58,14 +62,16 @@ test('every data set is walked to done at one cut, counted, and no key is kept o
   assert.equal(censusComplete(state, datasets), true);
   assert.deepEqual([state.datasets.access_log.checked, state.datasets.access_log.missing], [5, 2]);
   assert.deepEqual(state.datasets.admin_log.unproven, { 'no-archive': 2 });
-  // The first page of a data set takes the plane's window start; every later one is pinned to it.
+  // The probe takes the plane's window start and every page of rows is pinned to it.
   const access = plane.asked.filter((q) => q.dataset === 'access_log');
-  assert.deepEqual(access.map((q) => [q.before, q.after]), [[undefined, 0], [CUT, 2], [CUT, 4]]);
+  assert.deepEqual(access.map((q) => [q.before, q.after]), [[undefined, CENSUS_PROBE_AFTER], [CUT, 0], [CUT, 2], [CUT, 4]]);
+  assert.equal(state.datasets.access_log.lakeQueries, 3);
   assert.equal(state.datasets.cost_days.cut, '2026-11-23T00:00:00.000Z');
   const printed = `${censusReport(state, datasets)}\n${JSON.stringify(state)}`;
   assert.doesNotMatch(printed, /KEY-/);
-  assert.match(printed, /access_log +done +yes +yes +allows +5 +2 +-/);
-  assert.match(printed, /cost_days +done, no rows +yes +yes +allows +0 +0/);
+  assert.match(printed, /access_log +done +yes +yes +allows +5 +2 +- +3/);
+  assert.match(printed, /cost_days +done, no rows +yes +yes +allows +0 +0 +- +0/);
+  assert.match(printed, /lake queries answered: 5\./);
   assert.ok(printed.includes(`counted since ${state.startedAt}`));
 });
 
@@ -82,8 +88,31 @@ test('a bounded run goes on where it stopped, and asks nothing of a data set alr
   const again = planeOf({ access_log: keys(1), ops_failures: keys(5) });
   await run(resumed, datasets, again, { limit: 2 });
   assert.deepEqual(again.asked.map((q) => [q.dataset, q.after, q.before]), [['ops_failures', 2, CUT], ['ops_failures', 4, CUT]]);
+  assert.equal(resumed.datasets.ops_failures.lakeQueries, 3);
   assert.equal(resumed.datasets.ops_failures.checked, 5);
   assert.equal(censusComplete(resumed, datasets), true);
+});
+
+test('a data set that captures nothing is asked once, without a lake query, and counted once it captures', async () => {
+  const off = planeOf({ ops_failures: keys(3, () => ({ missing: true })), access_log: keys(1) }, { off: ['ops_failures'] });
+  const datasets = ['ops_failures', 'access_log'];
+  const state = newCensusState('http://plane', null);
+  await run(state, datasets, off);
+  assert.deepEqual(off.asked.filter((q) => q.dataset === 'ops_failures').map((q) => q.after), [CENSUS_PROBE_AFTER]);
+  assert.match(censusReport(state, datasets), /ops_failures +not capturing +NO +NO +not-capturing +- +- +- +0\n/);
+  assert.equal(censusComplete(state, datasets), true);
+
+  await run(state, datasets, planeOf({ ops_failures: keys(3, () => ({ missing: true })) }));
+  assert.equal(state.datasets.ops_failures.missing, 3);
+});
+
+test('a capture switched off during a walk drops what was counted of it', async () => {
+  const rows = { ops_failures: keys(4, () => ({ missing: true })) };
+  const state = newCensusState('http://plane', null);
+  await run(state, ['ops_failures'], planeOf(rows), { limit: 2, maxPages: 1 });
+  assert.equal(state.datasets.ops_failures.missing, 2);
+  await run(state, ['ops_failures'], planeOf(rows, { off: ['ops_failures'] }), { limit: 2 });
+  assert.deepEqual([state.datasets.ops_failures.capturing, state.datasets.ops_failures.missing, state.datasets.ops_failures.pages], [false, 0, 0]);
 });
 
 test('a refused page is halved until the row at fault, that data set stops, and the next is walked', async () => {
@@ -109,7 +138,8 @@ test('a transient failure is asked again; one that lasts stops the data set, and
   const state = newCensusState('http://plane', null);
   await run(state, ['access_log'], flaky);
   assert.equal(state.datasets.access_log.done, true);
-  assert.equal(flaky.asked.length, 3);
+  // The probe three times over, then the page.
+  assert.equal(flaky.asked.length, 4);
 
   const down = planeOf({}, { fail: () => ({ status: null, body: null }) });
   const stopped = newCensusState('http://plane', null);
@@ -150,6 +180,11 @@ test('the command sends only GETs with the env file token, keeps progress, and r
     const url = new URL(req.url, 'http://x');
     seen.push([req.method, url.pathname, req.headers['x-service-token']]);
     const q = Object.fromEntries(url.searchParams);
+    // A plane that quotes the request back at its caller.
+    if (q.dataset === 'ops_failures') {
+      res.writeHead(400).end(JSON.stringify({ detail: `bad header ${req.headers['x-service-token']}` }));
+      return;
+    }
     const { status, body } = await plane.fetchPage({ ...q, after: Number(q.after), limit: Number(q.limit) });
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
@@ -164,15 +199,18 @@ test('the command sends only GETs with the env file token, keeps progress, and r
     const first = await cli(...args);
     assert.match(first.stdout, /access_log +done +yes +yes +allows +2 +0/);
     assert.doesNotMatch(first.stdout, /not-a-real-token|KEY-/);
-    assert.deepEqual(seen, [['GET', '/api/directory-lake/census', 'not-a-real-token']]);
+    const get = ['GET', '/api/directory-lake/census', 'not-a-real-token'];
+    assert.deepEqual(seen, [get, get]);
     // Run again: the kept progress answers, and nothing is asked.
     await cli(...args);
-    assert.equal(seen.length, 1);
+    assert.equal(seen.length, 2);
 
     await assert.rejects(cli('--cp', 'http://127.0.0.1:1'), (e) => e.code === 2 && /together or not at all/.test(e.stderr));
     await assert.rejects(cli(...args, '--before', '2026-01-01T00:00:00.000Z'), (e) => e.code === 2 && /cuts at/.test(e.stderr));
     await assert.rejects(cli(...args, '--before', new Date().toISOString()), (e) => e.code === 2 && /an hour ago/.test(e.stderr));
-    assert.equal(seen.length, 1);
+    assert.equal(seen.length, 2);
+    await assert.rejects(cli(...args.slice(0, 4), '--state', join(dir, 'q.json'), '--dataset', 'ops_failures'),
+      (e) => e.code === 1 && /bad header \[credential\]/.test(e.stdout) && !/not-a-real-token/.test(e.stdout + e.stderr));
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
