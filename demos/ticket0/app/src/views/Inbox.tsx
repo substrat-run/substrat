@@ -45,12 +45,10 @@ import {
 } from '../api.js';
 import { agentName, agents, assignableStaff } from '../agents.js';
 import { contacts, isAnonymous, nameOf } from '../contacts.js';
-import { LIVE_MODE } from '../live-mode.js';
 import { SEARCH_MIN, SEARCH_TOO_LONG_HINT, searchRequestFor, searchTermFits } from '../search.js';
 import { slaMissedLabel } from '../sla.js';
 import { Avatar, Empty, OwnerPicker, Priority, StateBadge, Unassigned, ago } from '../ui.js';
 import { useInboxData, type Filters } from './inbox-data.js';
-import { useLegacyInboxData } from './legacy/inbox-data.js';
 
 // Owner is 150px rather than the 44px an avatar needed: since #1079 the cell is a
 // control, and a picker crushed to an avatar's width is one nobody can read.
@@ -60,9 +58,6 @@ const COLUMNS = '220px 1fr 84px 96px 150px 72px 56px';
 const SEARCH_DEBOUNCE_MS = 200;
 
 const EMPTY: Filters = { state: '', assignee: '', channel: '', priority: '', contact_id: '' };
-
-/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
-const useInbox = LIVE_MODE === 'feed' ? useLegacyInboxData : useInboxData;
 
 const OPTIONS: { key: keyof Filters; label: string; values: [string, string][] }[] = [
   {
@@ -144,7 +139,7 @@ export function Inbox({
   // What this screen shows, named (#4361 row 8). A different question moves the cursor to the top;
   // a re-read of the same one leaves it where the agent put it.
   const toTop = useCallback(() => setCursor(0), []);
-  const { page, error, more, loadingMore, moreError, vocabulary, soon, soonError, after } = useInbox({
+  const { page, error, more, loadingMore, moreError, vocabulary, soon, soonError, after } = useInboxData({
     filters, term, tag, inbox: caps?.inbox === true, soonWindow, onNewList: toTop,
   });
   const [people, setPeople] = useState<Map<string, Contact>>(new Map());
