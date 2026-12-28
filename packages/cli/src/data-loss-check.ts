@@ -30,7 +30,12 @@
  *   the replay could skip stops at both.)
  * - SKIPPED — nothing could be replayed: no `node:sqlite` (Node before 22.13), or a kernel with
  *   no replay this CLI knows how to call.
- * The last two do not refuse by default — promote is the hard gate, and the fence still refuses
+ *
+ * An index or a trigger the migrations lose is a WARNING beside any of these: a rebuild that does
+ * not make a table's index again keeps every row, so the fence passes it and the scope runs on
+ * without it.
+ *
+ * SKIPPED and INCOMPLETE do not refuse by default — promote is the hard gate, and the fence still refuses
  * there — unless the caller asks for the guarantee (`--require-data-loss-check`).
  */
 import { spawn } from 'node:child_process';
@@ -59,8 +64,17 @@ export interface ReplayInputs {
   readonly spineDdl: () => Promise<string | undefined>;
 }
 
+/** An index or a trigger a migration removes without naming it, that no later one makes again. */
+export interface LostObject {
+  readonly key: string;
+  readonly type: 'index' | 'trigger';
+  readonly unique: boolean;
+  readonly name: string;
+  readonly table: string;
+}
+
 export type DataLossCheck =
-  | { readonly status: 'passed'; readonly authored: number }
+  | { readonly status: 'passed'; readonly authored: number; readonly lostObjects?: readonly LostObject[] }
   | { readonly status: 'skipped'; readonly why: string }
   | {
       readonly status: 'incomplete';
@@ -74,6 +88,7 @@ export type DataLossCheck =
        * before the field reports a hosted build's check.
        */
       readonly skipped?: readonly Unchecked[];
+      readonly lostObjects?: readonly LostObject[];
     };
 
 interface Unchecked {
@@ -93,7 +108,17 @@ interface ReplayOutcome {
   readonly failed?: Unchecked;
   readonly skipped?: readonly Unchecked[];
   readonly declared: readonly string[];
+  /** Unchecked, as a later kernel may list what this CLI does not know. Absent from one older than the field. */
+  readonly lostObjects?: unknown;
 }
+
+const isLostObject = (o: unknown): o is LostObject => {
+  const l = o as LostObject | null;
+  return (
+    typeof l === 'object' && l !== null && [l.key, l.name, l.table].every((s) => typeof s === 'string') &&
+    (l.type === 'index' || l.type === 'trigger') && typeof l.unique === 'boolean'
+  );
+};
 
 const isOutcome = (o: unknown): o is ReplayOutcome => {
   const r = o as ReplayOutcome | null;
@@ -219,6 +244,7 @@ export function replayInChild(
 }
 
 const DOCS = 'see https://substrat.net/concepts/deploying ("A migration cannot quietly lose data")';
+const LOST_OBJECT_DOCS = 'https://substrat.net/concepts/deploying ("Indexes and triggers go with their table")';
 
 const TRUTHY = /^(1|true|yes)$/i;
 const FALSY = /^(0|false|no)?$/i;
@@ -269,6 +295,20 @@ export function formatDataLossCheck(check: DataLossCheck): string {
   }
 }
 
+/** One warning per index or trigger the migrations lose, with both ways to answer it. */
+export function lostObjectWarnings(check: DataLossCheck): string[] {
+  const lost = check.status === 'skipped' ? [] : (check.lostObjects ?? []);
+  return lost.map(
+    (o) =>
+      `⚠ ${o.key} loses the ${o.unique ? 'unique ' : ''}${o.type} ${o.name} on ${o.table}, and no later migration makes it again. ` +
+      `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has been promoted.` +
+      (o.unique
+        ? ' If it has been promoted, scopes may hold duplicates by now: look for them and settle them first in that new migration, or the index fails there and closes the scope.'
+        : '') +
+      ` See ${LOST_OBJECT_DOCS}.`,
+  );
+}
+
 /**
  * Replay the vertical's migrations through its own kernel's fence. Throws when the fence would
  * refuse one, and — with `require` — when the check was skipped or incomplete. Otherwise returns
@@ -291,6 +331,7 @@ export async function checkMigrationDataLoss(
   const warn = opts.warn ?? console.error;
   const check = await replay(inputs, opts, log);
   const line = formatDataLossCheck(check);
+  for (const warning of lostObjectWarnings(check)) warn(warning);
   if (check.status === 'passed') {
     log(line);
     return check;
@@ -374,6 +415,9 @@ async function replay(
         `declare the loss on it (\`moves\` / \`discards\`, with its reason) for review — ${DOCS}.`,
     );
   }
+  // Only a warning, so an entry this CLI cannot read costs that entry and never the answer above.
+  const readable = Array.isArray(outcome.lostObjects) ? outcome.lostObjects.filter(isLostObject) : [];
+  const lost = readable.length > 0 ? { lostObjects: readable } : {};
   const skipped = outcome.skipped ?? [];
   const unchecked = outcome.failed ?? skipped[0];
   if (unchecked) {
@@ -384,7 +428,8 @@ async function replay(
       key: unchecked.key,
       message: unchecked.message,
       skipped,
+      ...lost,
     };
   }
-  return { status: 'passed', authored: outcome.authored };
+  return { status: 'passed', authored: outcome.authored, ...lost };
 }

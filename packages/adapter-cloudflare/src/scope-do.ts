@@ -2116,6 +2116,20 @@ const STAGE_IN_PROGRESS = 'a different staged load is in progress; retry after i
 // two-lease finish claim. At the default lease, the stage is reclaimable after 7.5 hours, when
 // no job can still load it.
 const STAGE_MAX_AGE_MS = 6 * 3_600_000 + 3 * SCOPE_COPY_LEASE_MS;
+/**
+ * How long a stage opened with no transition fence (a restore's, a copy's) may take no part before a
+ * new load may replace it. A live stager takes its parts back to back, and a copy job steps without
+ * pause under its lease, so a stage this quiet is one whose stager stopped. Replaced, every later part,
+ * commit or discard naming it meets `STAGE_GONE`: nothing of it is mixed into the new one.
+ */
+export const STAGE_IDLE_MS = 10 * 60_000;
+/**
+ * When the stage last took a part (`stagePage`, `stageChanges`), beside the stage it names. Key-value
+ * storage, so no table changes; dropped with the stage. A stage staged before it was kept has none,
+ * and keeps the age-out rule (`STAGE_MAX_AGE_MS`), since nothing says it went quiet.
+ */
+const STAGE_TOUCHED_KEY = 'substrat:stage-touched';
+type StageTouched = { stageId: string; at: number };
 
 /** A table a load replays (#2450): its schema, and its rows, read when the load reaches them. */
 type LoadTable = { name: string; ddl: string; columns: string[]; objects?: ScopeDumpObject[]; rows: () => Iterable<unknown[]> };
@@ -16333,17 +16347,7 @@ function scopeClass(
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
-            if (held && !this.supersededStage(held.stageId, transitionFence)) {
-              // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a
-              // non-ULID ID cannot prove it has expired, so only its owner may discard it.
-              let openedAt: number;
-              try {
-                openedAt = ulidTime(held.stageId);
-              } catch {
-                throw substratError('conflict', STAGE_IN_PROGRESS);
-              }
-              if (Date.now() - openedAt <= STAGE_MAX_AGE_MS) throw substratError('conflict', STAGE_IN_PROGRESS);
-            }
+            if (held && !this.supersededStage(held.stageId, transitionFence)) this.refuseUnlessReplaceable(held.stageId);
             this.dropStage();
             for (const ddl of STAGE_TABLES_DDL) this.sql.exec(ddl);
             this.sql.exec(`INSERT INTO _substrat_stage (stage_id, next_seq) VALUES (?, 0)`, stageId);
@@ -16360,6 +16364,7 @@ function scopeClass(
           if (seq > head.nextSeq) {
             throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
           }
+          this.touchStage(stageId);
           // A stage opened before objects were staged takes their table now: its earlier pages
           // staged none, so a later page that carries them reads as the table having changed.
           this.sql.exec(STAGE_OBJECTS_DDL);
@@ -16466,6 +16471,7 @@ function scopeClass(
             throw substratError('precondition_failed', STAGE_LOADING);
           }
           if (seq > head.nextSeq) throw substratError('precondition_failed', `stage page ${seq} arrived before page ${head.nextSeq}`);
+          this.touchStage(stageId);
           for (const t of tables) {
             const held = this.sql
               .exec(`SELECT ord, ddl, columns FROM _substrat_stage_tables WHERE name = ?`, t.name)
@@ -17039,9 +17045,40 @@ function scopeClass(
       return kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== stageId;
     }
 
+    /** Records that the stage `stageId` took a part now. Inside the caller's transaction, so a refused part records nothing. */
+    private touchStage(stageId: string): void {
+      this.ctx.storage.kv.put(STAGE_TOUCHED_KEY, { stageId, at: Date.now() } satisfies StageTouched);
+    }
+
+    /**
+     * A page 0 under another stage id meets the stage `held`: refused, unless that stage may be replaced.
+     * One opened with no transition fence, whose load has not begun, may be once it has taken no part for
+     * `STAGE_IDLE_MS`; any may be once it is older than `STAGE_MAX_AGE_MS` (a backstop for a lost job). A
+     * refusal says how long the stage has been quiet and from when it may be replaced.
+     */
+    private refuseUnlessReplaceable(held: string): void {
+      const kv = this.ctx.storage.kv;
+      const now = Date.now();
+      // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a non-ULID ID cannot
+      // prove its age, so only its owner may discard it.
+      let openedAt: number;
+      try {
+        openedAt = ulidTime(held);
+      } catch {
+        throw substratError('conflict', STAGE_IN_PROGRESS);
+      }
+      const touched = kv.get<StageTouched>(STAGE_TOUCHED_KEY);
+      const idleRule = touched?.stageId === held && kv.get(STAGE_FENCE_KEY) === undefined && kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== held;
+      const replaceableAt = Math.min(openedAt + STAGE_MAX_AGE_MS, idleRule ? touched.at + STAGE_IDLE_MS : Infinity);
+      if (now > replaceableAt) return;
+      const quiet = idleRule ? `; it last took a part ${Math.max(0, Math.round((now - touched.at) / 1000))} s ago` : '';
+      throw substratError('conflict', `${STAGE_IN_PROGRESS}${quiet}; a new load may replace it from ${new Date(replaceableAt + 1).toISOString()}`);
+    }
+
     /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
       this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
+      this.ctx.storage.kv.delete(STAGE_TOUCHED_KEY);
       this.ctx.storage.kv.delete(STAGE_REVISION_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
