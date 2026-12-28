@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import {
+  CONNECT_LINK_SEND_KIND,
   EMAIL_DEAD_LETTERED,
   dataSubjectId,
   EMAIL_REFUSED,
@@ -27,12 +28,16 @@ import {
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
+  MAIL_FAILURE_WITHHELD,
   assertAllowed,
+  liveIntentReceiver,
+  messagesOf,
   requestEmail,
   ulid,
   webCryptoSecretBox,
   type ConsumerHandler,
   type OperationHandler,
+  type OpsFailureInput,
   undeclaredOperations
 } from '@substrat-run/kernel';
 import {
@@ -46,6 +51,7 @@ import {
   VerticalClient,
   type SendEmailDeps,
 } from '../src/index.js';
+import { withoutRecipient } from '../src/email-intent.js';
 
 /**
  * #2102 end to end: an operation requests mail, the drain sends it, and the outcome comes back
@@ -169,10 +175,11 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     });
 
     const sent: Sent[] = [];
+    const filed: Omit<OpsFailureInput, 'actor'>[] = [];
     let clock = options.aligned ? new Date() : new Date('2026-10-07T12:00:00.000Z');
     const hooks: { beforeSend?: () => void } = {};
     const senders = {
-      platform: async (): Promise<{ messageId?: string }> => ({ messageId: `cf-${sent.length}` }),
+      platform: async (_mail: { to: string; subject: string; html: string; text: string }): Promise<{ messageId?: string }> => ({ messageId: `cf-${sent.length}` }),
       tenant: async (): Promise<{ messageId?: string }> => ({}),
     };
     const deps: SendEmailDeps = {
@@ -181,7 +188,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
         return vertical === 'mailer';
       },
       sendAsPlatform: async (mail) => {
-        const out = await senders.platform();
+        const out = await senders.platform(mail);
         sent.push({ as: 'platform', to: mail.to });
         return out;
       },
@@ -205,6 +212,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
         },
         // A fresh handler per pass, as the control plane builds one per drain.
         { [SEND_EMAIL_KIND]: sendEmailHandler(deps) },
+        { recordFailure: (entry) => void filed.push(entry) },
       );
     // #3530 step 6: the same scope drained as a named environment's given connections of its own,
     // whose mail the drain lets through only when the control plane says so (`ownConnectionKind`).
@@ -244,6 +252,7 @@ describe('send-email as a transactional platform intent (#2102)', () => {
       drain,
       drainEnvironment,
       sent,
+      filed,
       senders,
       deliveries,
       intent,
@@ -622,6 +631,72 @@ describe('send-email as a transactional platform intent (#2102)', () => {
       status,
       lastError: 'no mailbox [recipient], see https://provider.example/why?to=[recipient]',
     });
+  });
+
+  it.each([
+    ['any case, plain or in a URL', 'ADA@example.com and ada%40Example.com', '[recipient] and [recipient]'],
+    ['any other address, but not the sending one', 'cc eve@other.example, eve%40other.example from Desk@acme.example', 'cc [address], [address] from Desk@acme.example'],
+    ['the part before the @ where it stands for the address', 'mailbox ada is full; user "ada" <ada>', 'mailbox [recipient] is full; user "[recipient]" <[recipient]>'],
+    ['not the same letters as a word', 'ada is not a parameter; account adapter', 'ada is not a parameter; account adapter'],
+  ])('takes out of what a sender said: %s', (_what, said, kept) => {
+    for (const kind of [SEND_EMAIL_KIND, CONNECT_LINK_SEND_KIND]) {
+      expect(withoutRecipient(kind, { to: 'ada@example.com', from: 'desk@acme.example' }, said)).toBe(kept);
+    }
+    expect(withoutRecipient('connector:test', { to: 'ada@example.com' }, said)).toBe(said);
+  });
+
+  it('reads a sender\'s answer of any length without slowing down on it', () => {
+    const said = 'a'.repeat(200_000);
+    expect(withoutRecipient(SEND_EMAIL_KIND, { to: 'ada@example.com' }, said)).toBe(said);
+  });
+
+  it('a failure record says the code and the stage, and that the answer is on the request', async () => {
+    const w = await world();
+    w.senders.platform = async () => {
+      throw Object.assign(new Error('no mailbox for Ada Lovelace'), { status: 400 });
+    };
+    const id = await w.stub.invoke<string>('mailer/send', MAIL);
+    await w.drain();
+    expect((await w.intent(id)).lastError).toContain('Ada Lovelace');
+    expect(w.filed).toHaveLength(1);
+    expect(JSON.stringify(w.filed)).not.toContain('Ada');
+    expect(w.filed[0]).toMatchObject({ operation: `intent.${SEND_EMAIL_KIND}`, stage: 'terminal' });
+    expect(JSON.stringify(w.filed)).toContain(MAIL_FAILURE_WITHHELD);
+  });
+
+  it('a mail handed to the broker is sent whole from its own row, after a failed attempt and a redelivery too', async () => {
+    const w = await world();
+    const got: unknown[] = [];
+    w.senders.platform = async (mail) => {
+      if (got.push({ subject: mail.subject, html: mail.html, text: mail.text, to: mail.to }) === 1) throw providerError(503);
+      return { messageId: 'm' };
+    };
+    const id = await w.stub.invoke<string>('mailer/send', MAIL);
+    const intent = await w.intent(id);
+    const [message] = messagesOf(
+      'intent',
+      [{ id, kind: SEND_EMAIL_KIND, payload: JSON.stringify(intent.payload), requested_by: '{}', impersonation: null, requested_at: intent.requestedAt }],
+      { tenantId: w.t, scopeId: w.s },
+    );
+    expect(message!.body).not.toMatch(/Tack|ada@/);
+    const receiver = liveIntentReceiver({
+      state: async (m) => ((await w.intent(m.id)).status === 'pending' ? 'pending' : 'settled'),
+      drive: async () => {
+        w.advance(24 * 60 * 60_000);
+        await w.drain('broker-kick');
+        return 'driven';
+      },
+      settleWaitsMs: [0],
+      sleep: async () => {},
+    });
+    await expect(receiver.deliver(message!)).rejects.toThrow(/still pending/);
+    expect((await w.intent(id)).payload).toMatchObject(MAIL);
+    await receiver.deliver(message!);
+    expect(got).toEqual([MAIL, MAIL]);
+    expect((await w.intent(id)).status).toBe('done');
+    // Settled, a late copy of the message asks for nothing.
+    await receiver.deliver(message!);
+    expect(got).toHaveLength(2);
   });
 
   it('module code is refused a malformed mail inside the operation, not at drain time', async () => {

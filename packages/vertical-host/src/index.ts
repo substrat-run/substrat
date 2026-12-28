@@ -58,6 +58,7 @@ import {
   brokerName,
   loadedFromScopeNote,
   OWED_ERASURE_STAGE_MAX,
+  type StoredMailMode,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -716,7 +717,14 @@ export interface VerticalScopeHost {
    */
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
   /** #3540 (c): the same prune, also answering what the scope's own alarm deleted since a visit last answered it. */
-  pruneDrainedEventsReportingLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: unknown }>;
+  pruneDrainedEventsReportingLocal?(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+    /** What the visit does with stored mail (`clearSettledMail`), answered as `settledMail`; a host older than it answers none. */
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: unknown; settledMail?: unknown }>;
   /** (c): the pass recorded what the scope's alarm deleted, up to `upTo` rows in all; only that part is removed. */
   acknowledgeOutboxPruneReportLocal?(scopeId: ScopeId, upTo: number): Promise<void>;
   /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
@@ -725,7 +733,8 @@ export interface VerticalScopeHost {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarm: unknown }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm: unknown; settledMail?: unknown }>;
   /** #3540 (c): the same prune handed to the scope's own alarm (`handOff`), or done here where the scope refuses it. */
   takeOutboxPruneHandOffLocal?(
     scopeId: ScopeId,
@@ -733,7 +742,8 @@ export interface VerticalScopeHost {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; handedOver: boolean; reason?: string; alarmPruned?: unknown }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; handedOver: boolean; reason?: string; alarmPruned?: unknown; settledMail?: unknown }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -2863,14 +2873,14 @@ export function mountPlatformSurface<Env extends object>(
     if (handOff !== undefined && host.takeOutboxPruneHandOffLocal) {
       const parsed = z.object({ versionId: z.string().min(1).max(64), leaseMs: z.number().int().positive().max(7 * 86_400_000), retentionDays: z.number().int().min(1).max(3650).optional() }).strict().safeParse(handOff);
       if (!parsed.success) return refuseStatus(c, 400, 'handOff: expected { versionId, leaseMs }');
-      return c.json(await host.takeOutboxPruneHandOffLocal(scope, parsed.data, body.drainedBefore, body.limit, body.due));
+      return c.json(await host.takeOutboxPruneHandOffLocal(scope, parsed.data, body.drainedBefore, body.limit, body.due, body.storedMail));
     }
     if ((raw as { alarmCompare?: unknown }).alarmCompare === true && host.pruneDrainedEventsComparedLocal) {
-      const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
-      return c.json({ pruned, alarm });
+      const { pruned, alarm, settledMail } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due, body.storedMail);
+      return c.json({ pruned, alarm, ...(settledMail === undefined ? {} : { settledMail }) });
     }
     // (c): a visit that forgets the alarm prune's state answers what that alarm deleted, so the pass can record it.
-    if (host.pruneDrainedEventsReportingLocal) return c.json(await host.pruneDrainedEventsReportingLocal(scope, body.drainedBefore, body.limit, body.due));
+    if (host.pruneDrainedEventsReportingLocal) return c.json(await host.pruneDrainedEventsReportingLocal(scope, body.drainedBefore, body.limit, body.due, body.storedMail));
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
   });
   // (c): the pass's acknowledgement of what a scope's alarm deleted, sent after it wrote its row. Its own path, so a

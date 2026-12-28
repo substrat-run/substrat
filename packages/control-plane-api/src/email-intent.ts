@@ -310,17 +310,30 @@ export function withoutMailText(error: string, mail: Pick<SendEmailRequest, 'to'
   return error.replace(/[A-Za-z0-9_-]{4,}/g, (w) => (said.has(w) && !shown.has(w) && (/\d/.test(w) || w.length >= 16) ? '[redacted]' : w));
 }
 
+/** Anything shaped like a mail address, plain or as a URL carries it. Bounded, since a sender's answer is any length. */
+const ADDRESS = /[\p{L}\p{N}._+%~!#$'*^{|}-]{1,64}(?:@|%40)(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}[\p{L}\p{N}-]{1,62}/giu;
+
 /**
- * A mail intent's error without the recipient's address, plain or as a URL carries it, in any case. The
- * row keeps the address for a while beside the error; the failure record and the digest that mails it
- * have no use for it. Every other kind's error, and a payload that names no recipient, is left as it is.
+ * A mail intent's error without the recipient, in any case and also as a URL carries it, and without any
+ * other address but the sending one, which is the app's own. The part before the @ goes on its own only where
+ * it stands for the address: in quotes or brackets, or after the word that says so. The row keeps the address
+ * for a while beside the error; nothing else that reads the error has a use for it. Every other kind's error
+ * is left as it is.
  */
 export function withoutRecipient(kind: string, payload: unknown, error: string): string {
   if (kind !== SEND_EMAIL_KIND && kind !== CONNECT_LINK_SEND_KIND) return error;
-  const to = typeof payload === 'object' && payload !== null ? (payload as { to?: unknown }).to : undefined;
-  if (typeof to !== 'string' || !to.includes('@')) return error;
-  const forms = [to, encodeURIComponent(to)].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return error.replace(new RegExp(forms.join('|'), 'gi'), '[recipient]');
+  const { to, from } = typeof payload === 'object' && payload !== null ? (payload as { to?: unknown; from?: unknown }) : {};
+  const formsOf = (s: string) => [...new Set([s, encodeURIComponent(s)])].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  let said = error;
+  if (typeof to === 'string' && to.includes('@')) {
+    const local = formsOf(to.slice(0, to.lastIndexOf('@')));
+    said = said
+      .replace(new RegExp(formsOf(to), 'gi'), '[recipient]')
+      .replace(new RegExp(`(["'\`<(\\[])(?:${local})(?=["'\`>)\\]])`, 'gi'), '$1[recipient]')
+      .replace(new RegExp(`\\b(mailbox|user|recipient|account)(:?\\s+)(?:${local})(?![\\w@%+-]|\\.\\w)`, 'gi'), '$1$2[recipient]');
+  }
+  const own = typeof from === 'string' ? from.toLowerCase() : null;
+  return said.replace(ADDRESS, (a) => (own !== null && a.toLowerCase().replace('%40', '@') === own ? a : '[address]'));
 }
 
 /** A terminal outcome and the event that says so. */

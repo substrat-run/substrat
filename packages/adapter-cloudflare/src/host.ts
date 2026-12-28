@@ -514,6 +514,8 @@ import {
   type AuditedOperationRow,
   type IssueFilter,
   type TelemetryPruneReport,
+  type SettledMailAnswer,
+  type StoredMailMode,
   type AppliedMigration,
   type SweepRunFilter,
   type SweepRunInput,
@@ -1879,7 +1881,7 @@ export interface ControlPlaneStub {
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
-  pruneTelemetry(limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry(limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   pruneFindings(limit: number, audit: AdminEntry): Promise<FindingPruneReport>;
   // #1748 — findings; audited here, as every directory mutation is.
   listFindings(filter: FindingFilter): Promise<FindingEntry[]>;
@@ -3130,14 +3132,15 @@ interface ScopeStubRpc {
   undrainedEventsRead(limit: number, offset?: number): Promise<UndrainedRead>;
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
-  pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean, storedMail?: StoredMailMode): Promise<number>;
   /** #3540 (c): the same prune, answering also what the scope's alarm deleted since a visit last answered it. */
   pruneDrainedEventsReporting(
     drainedBefore: string,
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
-  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }>;
   /** #3540 (c): the pass has recorded what the alarm deleted up to `upTo` rows in all; only that part is removed. */
   acknowledgeOutboxPruneReport(upTo: number): Promise<void>;
   /** #3540 (c): the prune handed to the scope's own alarm, or done here where the scope refuses it. */
@@ -3149,13 +3152,15 @@ interface ScopeStubRpc {
     executors: readonly OutboxSubscriber[],
     due?: boolean,
     retentionDays?: number,
-  ): Promise<OutboxPruneHandOffAnswer>;
+    storedMail?: StoredMailMode,
+  ): Promise<OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }>;
   pruneDrainedEventsCompared(
     drainedBefore: string,
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
-  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }>;
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer; settledMail?: SettledMailAnswer }>;
   /** #1705: the producer's release, decided by the DO's own registered exports. */
   /** #2029: `door`, the consumer peer's door — pinned to its gate's instance, or held off. */
   exportedEventsRead(
@@ -3754,6 +3759,8 @@ export interface EventDrainDelegation {
     due?: boolean;
     /** The retention `drainedBefore` was cut with (`outboxRetentionDays`), for a scope that is handed its prune. */
     retentionDays?: number;
+    /** What a due visit does with stored mail (`clearSettledMail`). */
+    storedMail?: StoredMailMode;
   }): Promise<number | null | { pruned: number; alarmPruned?: OutboxAlarmPruned }>;
   /**
    * #3540 (c): the pass has written its row for what the scope's alarm deleted, up to `upTo` rows in all. Optional: a
@@ -6772,8 +6779,14 @@ export class CloudflareScopeHost implements ScopeHost {
    * #3540 (c): `pruneDrainedEventsLocal`, answering also what the scope's own alarm deleted since a visit of the pass
    * last answered it (`alarmPruned`), for the pass to record: the plain visit forgets the alarm prune's state.
    */
-  async pruneDrainedEventsReportingLocal(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned }> {
-    return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due);
+  async pruneDrainedEventsReportingLocal(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarmPruned?: OutboxAlarmPruned; settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsReporting(drainedBefore, limit, this.executorSubscribers(), due, storedMail);
   }
 
   /** #3540 (c): `acknowledgeOutboxPruneReport` through the stub, for the deployment that holds the scope. */
@@ -6786,8 +6799,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * taken, the scope's alarm prunes by that retention (and this call only the day's batch, where the alarm has not
    * deleted this hour); refused, this prunes as `pruneDrainedEventsLocal` does. Without a retention it is refused.
    */
-  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number; retentionDays?: number }, drainedBefore: string, limit: number, due?: boolean): Promise<OutboxPruneHandOffAnswer> {
-    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due, handOff.retentionDays);
+  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number; retentionDays?: number }, drainedBefore: string, limit: number, due?: boolean, storedMail?: StoredMailMode): Promise<OutboxPruneHandOffAnswer & { settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due, handOff.retentionDays, storedMail);
   }
 
   /**
@@ -6799,8 +6812,9 @@ export class CloudflareScopeHost implements ScopeHost {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
-    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due);
+    storedMail?: StoredMailMode,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer; settledMail?: SettledMailAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due, storedMail);
   }
 
   /** The executors an outbox row waits on before it may be pruned (#1334); the DO adds its consumers. */
@@ -13360,8 +13374,9 @@ export class CloudflareScopeHost implements ScopeHost {
                 limit: input.limit,
                 ...(input.due === undefined ? {} : { due: input.due }),
                 ...(input.retentionDays === undefined ? {} : { retentionDays: input.retentionDays }),
+                ...(input.storedMail === undefined ? {} : { storedMail: input.storedMail }),
               })) ?? null)
-            : await this.scopeStub(scopeId).pruneDrainedEvents(input.drainedBefore, input.limit, this.executorSubscribers(), input.due);
+            : await this.scopeStub(scopeId).pruneDrainedEvents(input.drainedBefore, input.limit, this.executorSubscribers(), input.due, input.storedMail);
         const pruned = answered === null || typeof answered === 'number' ? answered : answered.pruned;
         const byAlarm = answered !== null && typeof answered === 'object' ? answered.alarmPruned : undefined;
         // Deleting a tenant's events is a mutation, so it is audited, and only when something went.
@@ -15072,8 +15087,8 @@ export class CloudflareScopeHost implements ScopeHost {
         return rows.map((r) => sweepRunEntry.parse(r));
       },
       // Checked here as well as in the directory, so the refusal keeps its code across the hop.
-      pruneTelemetry: async (_actor, limit: number): Promise<TelemetryPruneReport> =>
-        this.cp.pruneTelemetry(assertRowLimit('limit', limit)),
+      pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> =>
+        this.cp.pruneTelemetry(assertRowLimit('limit', limit), mailText),
       // #1748: the DO writes each stale resolution's audit row in the same unit, from this one.
       pruneFindings: async (actor, limit: number): Promise<FindingPruneReport> =>
         this.cp.pruneFindings(

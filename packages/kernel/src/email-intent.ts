@@ -13,6 +13,7 @@ import {
   substratError,
   platformOutcomeEvent,
   sendEmailRequest,
+  z,
   type PlatformOutcomeEvent,
   type PlatformRequestFailure,
   type PlatformRequestId,
@@ -23,7 +24,7 @@ import {
 } from '@substrat-run/contracts';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
 import type { OperationContext } from './scope-host.js';
-import { isRedactedPayload } from './subject-redaction.js';
+import { REDACTED_INTENT_MARKER, isRedactedPayload } from './subject-redaction.js';
 import type { SwitchSql } from './system-switch.js';
 
 /**
@@ -175,6 +176,18 @@ const MAIL_FIELDS = {
 type MailKind = keyof typeof MAIL_FIELDS;
 const isMailKind = (kind: unknown): kind is MailKind => kind === SEND_EMAIL_KIND || kind === CONNECT_LINK_SEND_KIND;
 
+/** A stored mail payload, or why it is none: not a JSON object, or what a subject erasure left. */
+function mailPayloadOf(payload: string): Record<string, unknown> | 'unreadable' | 'erased' {
+  let mail: unknown;
+  try {
+    mail = JSON.parse(payload);
+  } catch {
+    return 'unreadable';
+  }
+  if (!isRecord(mail)) return 'unreadable';
+  return isRedactedPayload(mail) ? 'erased' : mail;
+}
+
 /**
  * A mail intent's payload without its message, or null when there is nothing left to clear or it is not
  * a payload this can read. `person` takes the recipient and the other fields that name someone as well.
@@ -185,13 +198,8 @@ const isMailKind = (kind: unknown): kind is MailKind => kind === SEND_EMAIL_KIND
  * can send a cleared row. A row an erasure already redacted is left as it is.
  */
 function clearedMail(kind: MailKind, payload: string, at: string, reason: EmailClearReason, person: boolean): string | null {
-  let mail: unknown;
-  try {
-    mail = JSON.parse(payload);
-  } catch {
-    return null;
-  }
-  if (!isRecord(mail) || isRedactedPayload(mail)) return null;
+  const mail = mailPayloadOf(payload);
+  if (mail === 'unreadable' || mail === 'erased') return null;
   const known = MAIL_FIELDS[kind];
   const also = kind === SEND_EMAIL_KIND && Array.isArray(mail.clearAlso) ? mail.clearAlso : [];
   const stays = new Set<string>([...known.kept, ...(person ? [] : known.person)].filter((f) => !also.includes(f)));
@@ -216,22 +224,11 @@ export function clearedEmailPayload(payload: string, at: string, reason: EmailCl
 }
 
 /**
- * Clear one settled send-email intent's message (#3568). Run it in the transaction
- * that settled the row. A pending row is never touched: the platform still has to read it to send.
- * Idempotent: a cleared row stays as it is. Answers whether it wrote. The settles run
- * `clearSettledIntentIn`, which clears this and every other kind that clears once settled.
+ * Clear one settled send-email intent (#3568): `clearSettledIntentIn`, for that kind alone. A pending
+ * row is never touched: the platform still has to read it to send. Answers whether it wrote.
  */
 export function clearSettledEmailIn(db: SwitchSql, id: string, at: string): boolean {
-  const row = db.all(
-    `SELECT payload FROM _substrat_platform_requests WHERE id = ? AND kind = ? AND status != 'pending'`,
-    id,
-    SEND_EMAIL_KIND,
-  )[0];
-  if (typeof row?.payload !== 'string') return false;
-  const cleared = clearedEmailPayload(row.payload, at);
-  if (cleared === null) return false;
-  db.run('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', cleared, id);
-  return true;
+  return clearSettledOf([SEND_EMAIL_KIND], db, id, at);
 }
 
 /**
@@ -289,22 +286,208 @@ export function clearedIntentPayload(kind: unknown, payload: string, at: string,
 }
 
 /**
- * Clear one settled intent of a kind that clears (`clearedIntentPayload`). Run it in the transaction
- * that settled the row. A pending row is never touched: the platform still has to read it to act.
+ * Clear one settled intent of a kind that clears (`clearedIntentPayload`), and mark a mail's next step
+ * (`SETTLED_MAIL_INDEX_DDL`). Run it in the transaction that settled the row. A pending row is never touched: the platform still has to read it to act.
  * Idempotent: a cleared row stays as it is. Answers whether it wrote.
  */
 export function clearSettledIntentIn(db: SwitchSql, id: string, at: string): boolean {
+  return clearSettledOf(CLEARED_KINDS, db, id, at);
+}
+
+function clearSettledOf(kinds: readonly string[], db: SwitchSql, id: string, at: string): boolean {
   const row = db.all(
-    `SELECT kind, payload FROM _substrat_platform_requests
-      WHERE id = ? AND kind IN (${CLEARED_KINDS.map(() => '?').join(', ')}) AND status != 'pending'`,
+    `SELECT ${MAIL_ROW_COLUMNS} FROM _substrat_platform_requests
+      WHERE id = ? AND kind IN (${kinds.map(() => '?').join(', ')}) AND status != 'pending'`,
     id,
-    ...CLEARED_KINDS,
-  )[0];
+    ...kinds,
+  )[0] as unknown as MailRow | undefined;
   if (typeof row?.payload !== 'string') return false;
+  if (isMailKind(row.kind)) {
+    if (row.mail_due !== null) return false;
+    const wrote = clearMailRow(db, row, at) === 'cleared';
+    // A scope that settles mail faster than its daily visit clears it would fall behind for ever. Each
+    // settle takes more than it adds, so it cannot.
+    clearDueMail(db, at, DUE_MAIL_PER_SETTLE);
+    return wrote;
+  }
   const cleared = clearedIntentPayload(row.kind, row.payload, at);
   if (cleared === null) return false;
-  db.run('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', cleared, id);
+  db.run(`UPDATE _substrat_platform_requests SET payload = ? WHERE id = ? AND status != 'pending'`, cleared, id);
   return true;
+}
+
+// -- settled mail: who it was to, and mail from before every settle cleared --------------------
+
+/** How long a settled mail's row still says who it was to, and why it was not sent. */
+export const MAIL_PERSON_DAYS = 14;
+const MAIL_PERSON_MS = MAIL_PERSON_DAYS * 86_400_000;
+
+/** What `last_error` says once the reason is cleared. A mail that had none keeps none. */
+export const MAIL_ERROR_CLEARED_NOTE = `the reason was cleared ${MAIL_PERSON_DAYS} days after the mail was settled`;
+
+/**
+ * The settled mail that still has a step to come, by when. `mail_due` on `_substrat_platform_requests`:
+ *
+ * - NULL: no step taken. A row settled by code older than the column, on this scope or in a dump.
+ * - an instant: the message is gone; who it was to goes then.
+ * - `done`: nothing left to clear. `unreadable`: its payload does not parse, so it is left whole.
+ *
+ * The mark is on the row, so it travels with it: a load, a copy or a rollback leaves nothing stale. An
+ * instant sorts below both words, so a finished row is not in the index. The WHERE is repeated in each
+ * read, which is how SQLite proves the index holds every row the read may answer.
+ */
+const OPEN_MAIL = `kind IN ('${SEND_EMAIL_KIND}', '${CONNECT_LINK_SEND_KIND}') AND status != 'pending' AND COALESCE(mail_due, '') < 'a'`;
+export const SETTLED_MAIL_INDEX_DDL =
+  `CREATE INDEX IF NOT EXISTS _substrat_platform_requests_mail ON _substrat_platform_requests (mail_due) WHERE ${OPEN_MAIL}`;
+
+/** Due rows one settle clears beside its own. More than one, so a backlog shrinks with every mail. */
+const DUE_MAIL_PER_SETTLE = 2;
+/** Due rows one visit clears at most. A row holds no message any more, so each is a small write. */
+export const DUE_MAIL_PER_VISIT = 1000;
+/** Rows from before the column one visit clears at most. */
+export const STORED_MAIL_PER_VISIT = 200;
+/** Rows from before the column one visit counts at most. */
+export const STORED_MAIL_COUNTED = 2000;
+
+const MAIL_ROW_COLUMNS = 'id, kind, payload, last_error, result, settled_at, mail_due';
+interface MailRow {
+  id: string;
+  kind: string;
+  payload: string;
+  last_error: string | null;
+  result: string | null;
+  settled_at: string | null;
+  mail_due: string | null;
+}
+
+/** What a mail's result keeps: how it ended, never what a sender said about it. */
+const MAIL_RESULT_KEPT = ['sent', 'sender', 'own', 'messageId', 'deliveryPath', 'waitsFor', 'retryAt', 'linkId', 'expiresAt'];
+
+function keptMailResult(result: string | null): string | null {
+  if (result === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(result);
+    if (!isRecord(parsed)) return null;
+    return JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([k]) => MAIL_RESULT_KEPT.includes(k))));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One settled mail's next step, whatever its last: the message goes if it is still there, and who it was
+ * to once `MAIL_PERSON_DAYS` have passed since the settle. A row with no settle time counts from now, and
+ * that start is kept in `mail_due` alone, since history shows `settled_at` as what happened. An erased row
+ * keeps what the erasure wrote; it and an unreadable one are only marked. Every UPDATE judges `status` itself.
+ */
+function clearMailRow(db: SwitchSql, row: MailRow, now: string): 'cleared' | 'erased' | 'unreadable' {
+  const mail = mailPayloadOf(row.payload);
+  if (mail === 'erased' || mail === 'unreadable') {
+    db.run(`UPDATE _substrat_platform_requests SET mail_due = ? WHERE id = ? AND status != 'pending'`, mail === 'erased' ? 'done' : mail, row.id);
+    return mail;
+  }
+  const settled = Date.parse(row.settled_at ?? now);
+  const due = row.mail_due ?? new Date((Number.isNaN(settled) ? Date.parse(now) : settled) + MAIL_PERSON_MS).toISOString();
+  if (due > now) {
+    const payload = clearedMail(row.kind as MailKind, row.payload, now, 'settled', false) ?? row.payload;
+    db.run(`UPDATE _substrat_platform_requests SET payload = ?, mail_due = ? WHERE id = ? AND status != 'pending'`, payload, due, row.id);
+    return 'cleared';
+  }
+  const left = settledMailWithoutPerson(row, now);
+  db.run(
+    `UPDATE _substrat_platform_requests SET payload = ?, last_error = ?, result = ?, mail_due = 'done' WHERE id = ? AND status != 'pending'`,
+    left.payload,
+    left.last_error,
+    left.result,
+    row.id,
+  );
+  return 'cleared';
+}
+
+/**
+ * What a settled mail's row holds once its days are over: neither its message nor who it was to, nor what a
+ * sender said. For a readable mail that is not pending; the row's owner decides which those are and when. An
+ * issuer keeps its mail in a table of its own and writes the same.
+ */
+export function settledMailWithoutPerson(
+  row: { kind: string; payload: string; last_error: string | null; result: string | null },
+  at: string,
+): { payload: string; last_error: string | null; result: string | null } {
+  return {
+    payload: (isMailKind(row.kind) ? clearedMail(row.kind, row.payload, at, 'settled', true) : null) ?? row.payload,
+    last_error: row.last_error === null ? null : MAIL_ERROR_CLEARED_NOTE,
+    result: keptMailResult(row.result),
+  };
+}
+
+/** The rows whose time has come, the longest due first. Answers how many it took. */
+function clearDueMail(db: SwitchSql, now: string, limit: number): number {
+  const rows = db.all(
+    `SELECT ${MAIL_ROW_COLUMNS} FROM _substrat_platform_requests WHERE ${OPEN_MAIL} AND mail_due <= ? ORDER BY mail_due LIMIT ?`,
+    now,
+    limit,
+  ) as unknown as MailRow[];
+  for (const row of rows) clearMailRow(db, row, now);
+  return rows.length;
+}
+
+/** What a visit does with mail settled before every settle cleared it: say how much there is, or clear it. */
+export const storedMailMode = z.enum(['count', 'clear']);
+export type StoredMailMode = z.infer<typeof storedMailMode>;
+
+/** What a visit answers about settled mail (`clearSettledMail`): figures alone, never a row. */
+export const settledMailAnswer = z.object({
+  /** Mails whose recipient and error reason this visit cleared, and whether it stopped at its limit. */
+  due: z.number().int().nonnegative(),
+  dueMore: z.boolean(),
+  /** Mail settled by older code, counted or cleared. Absent when the visit asked for neither. */
+  stored: z
+    .object({
+      mode: storedMailMode,
+      /** Mails with something to clear. Erased and unreadable ones are not among them. */
+      mails: z.number().int().nonnegative(),
+      erased: z.number().int().nonnegative(),
+      unreadable: z.number().int().nonnegative(),
+      /** When the oldest it looked at was settled. */
+      oldest: z.string().nullable(),
+      /** It stopped at its limit, so the figures are at least this. */
+      more: z.boolean(),
+    })
+    .optional(),
+});
+export type SettledMailAnswer = z.infer<typeof settledMailAnswer>;
+
+/**
+ * A scope's settled mail, one bounded turn of it. Run it in a transaction. The caller says when it is, what to
+ * do with stored mail, and may lower the limits; whoever calls it (the control plane's daily visit, today)
+ * decides nothing else.
+ *
+ * What is due comes first and has a limit of its own, so stored mail never holds it up. `stored` unset does
+ * only that. No row is visited twice for the same step, so none can hold up the ones behind it.
+ */
+export function clearSettledMail(
+  db: SwitchSql,
+  input: { now: string; stored?: StoredMailMode | undefined; limits?: { due?: number; stored?: number; counted?: number } },
+): SettledMailAnswer {
+  const limits = { due: DUE_MAIL_PER_VISIT, stored: STORED_MAIL_PER_VISIT, counted: STORED_MAIL_COUNTED, ...input.limits };
+  const due = clearDueMail(db, input.now, limits.due);
+  const answer: SettledMailAnswer = { due, dueMore: due === limits.due };
+  if (input.stored === undefined) return answer;
+  const limit = input.stored === 'clear' ? limits.stored : limits.counted;
+  const rows = db.all(
+    `SELECT ${input.stored === 'clear' ? MAIL_ROW_COLUMNS : `settled_at, CASE WHEN NOT json_valid(payload) OR json_type(payload) != 'object' THEN 'unreadable'
+        WHEN instr(payload, '{"${REDACTED_INTENT_MARKER}":') = 1 THEN 'erased' ELSE 'cleared' END AS is_a`}
+       FROM _substrat_platform_requests WHERE ${OPEN_MAIL} AND mail_due IS NULL LIMIT ?`,
+    limit,
+  );
+  const n = { cleared: 0, erased: 0, unreadable: 0 };
+  let oldest: string | null = null;
+  for (const row of rows) {
+    n[input.stored === 'clear' ? clearMailRow(db, row as unknown as MailRow, input.now) : (row.is_a as keyof typeof n)] += 1;
+    if (typeof row.settled_at === 'string' && (oldest === null || row.settled_at < oldest)) oldest = row.settled_at;
+  }
+  answer.stored = { mode: input.stored, mails: n.cleared, erased: n.erased, unreadable: n.unreadable, oldest, more: rows.length === limit };
+  return answer;
 }
 
 /**

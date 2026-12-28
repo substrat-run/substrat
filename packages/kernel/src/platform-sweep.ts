@@ -75,6 +75,7 @@ import {
 import type { CloudflareUsageDay } from '@substrat-run/contracts';
 import { backoffAt, fetchLikeOf, type FetchLike } from './connector-transport.js';
 import { budgetedFetch, budgetSpentIn, CONNECTOR_SWEEP_MAX_BYTES, CONNECTOR_SWEEP_MAX_MS } from './sweep-budget.js';
+import type { StoredMailMode } from './email-intent.js';
 import { assertRowLimit, TELEMETRY_PRUNE_BATCH, type TelemetryPruneReport } from './retention.js';
 import { MIGRATION_FLAG_THRESHOLD, migrationFleet, migrationProgress, scopeMigrationState } from './migration-progress.js';
 import { UNDRAINED_SCAN_FACTOR, UNDRAINED_SKIPPED_IDS, type UndrainedSkipped } from './outbox-event.js';
@@ -628,6 +629,12 @@ export interface PlatformSweepOptions {
    * `OUTBOX_RETENTION_DAYS` (90). Only with `eventSink`: a scope that never drains is never pruned.
    */
   outboxRetentionDays?: number;
+  /**
+   * What the pass does with mail settled before every settle cleared it, in the visit it makes in each scope's
+   * prune hour and, once a day, in the platform's failure records. Absent: neither counted nor cleared. Mail
+   * settled since is cleared on that same visit whatever this says.
+   */
+  storedMail?: StoredMailMode;
   /**
    * Deliver cross-vertical events (#1705). For every active primary scope whose running code
    * imports from another vertical, resolve that vertical's instance in the SAME tenant, read
@@ -1637,6 +1644,9 @@ export interface EventDrainReport {
    */
   pruneUnsupported?: number;
 }
+
+/** The day's one pass that looks at the text of old mail failures (`clearMailFailureText`): the first quarter past 03 UTC. */
+const isMailFailurePass = (now: Date): boolean => now.getUTCHours() === 3 && now.getUTCMinutes() < 15;
 
 /** One scope's share of `EventDrainReport.skipped`. */
 export interface EventDrainSkipped {
@@ -2835,6 +2845,7 @@ async function runPlatformSweepPass(
             due,
             // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
             retentionDays,
+            ...(due && options.storedMail ? { storedMail: options.storedMail } : {}),
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;
@@ -2862,6 +2873,8 @@ async function runPlatformSweepPass(
       report.telemetry = await host.admin.pruneTelemetry(
         options.actor,
         options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH,
+        // On one pass a day: it reads the failure records by age, which no other pass has to.
+        isMailFailurePass(new Date()) ? options.storedMail : undefined,
       );
     } catch (err) {
       report.errors.push({ kind: 'telemetry', id: 'telemetry', error: message(err) });

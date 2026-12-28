@@ -19,6 +19,7 @@ import {
   type PlatformRequestSettle,
   type ProvisionScopeInput,
   type ScopeHost,
+  MAIL_FAILURE_WITHHELD,
 } from '@substrat-run/kernel';
 import { isTerminalDispatchFailure, providerErrorStatus } from './provider-error.js';
 import {
@@ -52,6 +53,7 @@ import {
   type ModelUsageLine,
   MODEL_USAGE_KIND,
   DELIVER_LOGOUT_KIND,
+  CONNECT_LINK_SEND_KIND,
   SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
   isUndecodablePlatformRequest,
@@ -616,6 +618,13 @@ function intentFailure(
   );
 }
 
+/**
+ * An intent's error as the failure record keeps it. A mail's stays on the request alone, which clears it after
+ * `MAIL_PERSON_DAYS`; the record is kept far longer, so it says where to read it.
+ */
+const filedError = (kind: string, error: string | null | undefined): string =>
+  kind === SEND_EMAIL_KIND || kind === CONNECT_LINK_SEND_KIND ? MAIL_FAILURE_WITHHELD : (error ?? 'unknown');
+
 /** The stage of staff's row for a withheld failure on a pass that left the intent pending (#2556). */
 const WITHHELD_TRANSIENT_STAGE = 'transient';
 
@@ -702,7 +711,7 @@ async function withheldTransientReference(
   opts?.recordFailure?.(
     withheldStaffFailure(
       { ...entry, stage: WITHHELD_TRANSIENT_STAGE },
-      outcome.error ?? 'unknown',
+      filedError(kind, outcome.error),
       reference,
       opening,
     ),
@@ -842,7 +851,7 @@ export async function runIntentStep(
         kind,
         'attempt-ceiling',
         outcome,
-        platformIntentFailureMessage(id, outcome.error ?? 'unknown'),
+        platformIntentFailureMessage(id, filedError(kind, outcome.error)),
         (r) => platformIntentFailureMessage(id, `${gaveUp} (reference ${r})`),
         reference,
       ),
@@ -863,7 +872,7 @@ export async function runIntentStep(
         kind,
         'terminal',
         outcome,
-        platformIntentFailureMessage(id, `failed: ${outcome.error ?? 'unknown'}`),
+        platformIntentFailureMessage(id, `failed: ${filedError(kind, outcome.error)}`),
         (r) => platformIntentFailureMessage(id, `failed (reference ${r})`),
         reference,
       ),
