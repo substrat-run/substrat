@@ -262,9 +262,42 @@ describe('replayMigrations', () => {
       expect(out).not.toHaveProperty('lostObjects');
     });
 
-    it('is still a loss when the name comes back on another table, or without its UNIQUE', () => {
+    it('is still a loss when the name comes back on another table, or another name without its UNIQUE', () => {
       expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} CREATE TABLE other (body TEXT); CREATE UNIQUE INDEX notes_body ON other (body);`).lostObjects).toEqual([lostIndex]);
       expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} CREATE INDEX notes_text ON notes (body);`).lostObjects).toEqual([lostIndex]);
+    });
+
+    it.each([
+      ['is not UNIQUE any more', 'CREATE INDEX notes_body ON notes (body);'],
+      ['is UNIQUE on another column', 'CREATE UNIQUE INDEX notes_body ON notes (slug);'],
+    ])('is still a loss when the index made again under its name %s', (_, index) => {
+      expect(lostBy(`${COPY} ${SWAP} ${TRIGGER} ${index}`).lostObjects).toEqual([lostIndex]);
+      expect(lostBy(`DROP INDEX notes_body; ${COPY} ${SWAP} ${TRIGGER} ${index}`)).not.toHaveProperty('lostObjects');
+    });
+
+    it('is listed when dropped by name and made again on the old table, before the rebuild drops it', () => {
+      expect(lostBy(`DROP INDEX notes_body; ${INDEX} ${COPY} ${SWAP} ${TRIGGER}`).lostObjects).toEqual([lostIndex]);
+    });
+
+    it('is listed when the rebuild is split over two migrations, by the one that dropped the table', () => {
+      const split = (second: string) =>
+        replay([
+          HELD,
+          { version: '0002', sql: `${COPY} DROP TABLE notes;`, moves: { notes: 'notes_new' } },
+          { version: '0003', sql: `ALTER TABLE notes_new RENAME TO notes; ${TRIGGER} ${second}` },
+        ]);
+      expect(split('')).toMatchObject({ passed: 3, lostObjects: [lostIndex] });
+      expect(split(INDEX)).not.toHaveProperty('lostObjects');
+    });
+
+    it('is not owed by a later table of the same name, once its own was discarded', () => {
+      const out = replay([
+        HELD,
+        { version: '0002', sql: 'DROP TABLE notes;', discards: { notes: 'retired' } },
+        { version: '0003', sql: 'CREATE TABLE notes (id TEXT PRIMARY KEY);' },
+      ]);
+      expect(out.passed).toBe(3);
+      expect(out).not.toHaveProperty('lostObjects');
     });
 
     it('is listed for a migration that was skipped, and not at all by a replay that stopped', () => {

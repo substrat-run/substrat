@@ -64,7 +64,9 @@ export function replay(label: string, modules: readonly Registration[]): Outcome
       ...(outcome.lostObjects ?? []).map(
         (o) =>
           `${label}: ${o.key} loses the ${o.unique ? 'unique ' : ''}${o.type} ${o.name} on ${o.table}, and no later migration makes it again. ` +
-          `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has shipped.`,
+          `Make it again, or say it may go with DROP ${o.type.toUpperCase()} IF EXISTS ${o.name}: in that migration, or in a new one once it has shipped.` +
+          // A made-up scope holds one row a table, so no replay can see this.
+          (o.unique ? ' Once it has shipped, scopes may hold duplicates: settle them first in that new migration, or the index fails there and closes the scope.' : ''),
       ),
     ],
     declared: outcome.declared.map((line) => `${label}: ${line}`),

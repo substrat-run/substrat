@@ -107,6 +107,11 @@ export interface ReplayOutcome {
    * when nothing was, and when the replay stopped before the end, since a later migration may repair it.
    * `DROP INDEX x` or `DROP TRIGGER x` is how one is removed on purpose, and is not listed: in the
    * migration itself, or, `IF EXISTS`, in a later one when that migration has shipped.
+   *
+   * Made again means the same thing on the same table, under any name; under its own name an index that
+   * was not UNIQUE, or a trigger, may do something else. Not seen: one whose table was made again under a
+   * new name (`moves` to a table that keeps it), and a UNIQUE written inside the table that is left out of
+   * the new one. Listed although the guarantee holds: a unique index that became a UNIQUE in the table.
    */
   readonly lostObjects?: readonly LostObject[];
 }
@@ -166,18 +171,22 @@ const nameOf = (ident: string): string => {
   return bare.toLowerCase();
 };
 
-/** The indexes and triggers a migration removes by name. */
-const namedDrops = (migration: SqlMigration): Set<string> =>
-  new Set(
-    executableSqlStatements(migration.sql).flatMap((s) => {
-      const dropped = NAMED_DROP.exec(s);
-      return dropped ? [nameOf(dropped[1]!)] : [];
-    }),
-  );
+/** An index's table, where its text names it: held beside the text, which a rename of the table rewrites. */
+const ON_TABLE = new RegExp(String.raw`^\s*on\s+${IDENT}`, 'i');
 
-interface Held extends Omit<LostObject, 'key'> {
-  /** What it does, its own name left out: the same index under a new name is the same guarantee. */
+/** What an index or a trigger does and where, its own name left out: the same under a new name is the same guarantee. */
+interface Form {
+  readonly table: string;
   readonly does: string;
+}
+
+interface Held extends Omit<LostObject, 'key' | 'table'> {
+  /** Every form it has had, the newest last: `ALTER TABLE` moves it to another table and rewrites its text. */
+  readonly forms: readonly Form[];
+}
+
+interface Lost extends Held {
+  readonly key: string;
 }
 
 /**
@@ -194,20 +203,47 @@ function heldObjects(db: ReplayDatabase): Map<string, Held> {
       .filter((r) => ![r.name, r.tbl_name].some((n) => namesSpineTable(n) || isRuntimeTable(n)))
       .map((r) => {
         const unique = Boolean(CREATE_NAME.exec(r.sql)?.[1]);
-        const does = `${unique ? 'unique ' : ''}${r.type} ${r.sql.replace(CREATE_NAME, '').replace(/["`[\]]/g, '').replace(/\s+/g, '').toLowerCase()}`;
-        return [r.name.toLowerCase(), { type: r.type, unique, name: r.name, table: r.tbl_name, does }];
+        const body = r.sql.replace(CREATE_NAME, '');
+        const text = (r.type === 'index' ? body.replace(ON_TABLE, '') : body).replace(/["`[\]]/g, '').replace(/\s+/g, '').toLowerCase();
+        const does = `${unique ? 'unique ' : ''}${r.type} ${text}`;
+        return [r.name.toLowerCase(), { type: r.type, unique, name: r.name, forms: [{ table: r.tbl_name.toLowerCase(), does }] }];
       }),
   );
 }
 
-const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
-
-/** Is `lost` on its table now, under its own name or doing the same under another? */
-const stands = (held: ReadonlyMap<string, Held>, lost: Omit<Held, 'type' | 'unique'>): boolean => {
-  const own = held.get(lost.name.toLowerCase());
-  if (own && sameName(own.table, lost.table)) return true;
-  return [...held.values()].some((h) => sameName(h.table, lost.table) && h.does === lost.does);
+/** Is `lost` made again now: the same on a table it was on, or, was it no UNIQUE, its own name there? */
+const stands = (held: ReadonlyMap<string, Held>, lost: Held): boolean => {
+  const own = held.get(lost.name.toLowerCase())?.forms.at(-1);
+  if (own && !lost.unique && lost.forms.some((f) => f.table === own.table)) return true;
+  return [...held.values()].some((h) => lost.forms.some((f) => f.table === h.forms.at(-1)!.table && f.does === h.forms.at(-1)!.does));
 };
+
+/** The indexes and triggers there are, each with its past forms, and those lost on the way. */
+interface Tracked {
+  readonly held: ReadonlyMap<string, Held>;
+  readonly lost: readonly Lost[];
+}
+
+/**
+ * `was`, after one more statement of migration `key`. Read statement by statement, because the order
+ * decides: `DROP INDEX x` gives up the `x` of that moment, not one made after it.
+ */
+function trackStatement(was: Tracked, now: ReadonlyMap<string, Held>, statement: string, key: string): Tracked {
+  const drop = NAMED_DROP.exec(statement);
+  const dropped = drop ? nameOf(drop[1]!) : undefined;
+  const gone = [...was.held].filter(([name]) => !now.has(name) && name !== dropped);
+  const held = [...now].map(([name, h]): [string, Held] => {
+    const before = was.held.get(name)?.forms ?? [];
+    const form = h.forms[0]!;
+    const last = before.at(-1);
+    return [name, { ...h, forms: last?.table === form.table && last.does === form.does ? before : [...before, form] }];
+  });
+  return {
+    held: new Map(held),
+    // A drop by name also says of one lost earlier that it may go.
+    lost: [...was.lost.filter((l) => l.name.toLowerCase() !== dropped), ...gone.map(([, h]) => ({ key, ...h }))],
+  };
+}
 
 /** A made-up text value (`valueFor`), wherever a migration has copied it: never a literal of the vertical's own. */
 const MADE_UP = '*.*#[0-9]*';
@@ -280,11 +316,14 @@ export function replayMigrations(
   const authored = modules.reduce((n, m) => n + (m.migrations?.length ?? 0), 0);
   const declared: string[] = [];
   const skipped: Unchecked[] = [];
-  let lost: (LostObject & Held)[] = [];
+  let tracked: Tracked = { held: heldObjects(db), lost: [] };
   let passed = 0;
   let n = 0;
   const hasTable = (table: string): boolean =>
     db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", [table]).length > 0;
+  /** Lost with a table this migration discards for good, so a later table of that name does not owe it. */
+  const discarded = (migration: SqlMigration, lost: Lost): boolean =>
+    Object.keys(migration.discards ?? {}).some((t) => t.toLowerCase() === lost.forms.at(-1)!.table) && !lost.forms.some((f) => hasTable(f.table));
   const outcome = (end: Pick<ReplayOutcome, 'refused' | 'failed'> = {}): ReplayOutcome => ({
     authored,
     passed,
@@ -300,12 +339,22 @@ export function replayMigrations(
       opts.onMigration?.(key, isAuthored);
       /** Run the migration once, in a transaction of its own, on the rows `before` leaves. */
       const attempt = (before: () => void, after?: () => void): Attempt => {
+        let now = tracked;
         db.exec('BEGIN');
         try {
           before();
-          runMigrationStatements(sql, migration, (st) => db.exec(st), { key, authored: isAuthored });
+          runMigrationStatements(
+            sql,
+            migration,
+            (st) => {
+              db.exec(st);
+              if (/^\s*(?:create|alter|drop)\b/i.test(st)) now = trackStatement(now, heldObjects(db), st, key);
+            },
+            { key, authored: isAuthored },
+          );
           after?.();
           db.exec('COMMIT');
+          tracked = { held: now.held, lost: now.lost.filter((l) => !stands(now.held, l) && !discarded(migration, l)) };
           return {};
         } catch (err) {
           db.exec('ROLLBACK');
@@ -315,18 +364,6 @@ export function replayMigrations(
         }
       };
       const fill = (): void => populate(db, sql, () => ++n);
-      const before = isAuthored ? heldObjects(db) : undefined;
-      /** After the migration ran, on whichever rows: what it does to the schema does not depend on them. */
-      const noteLost = (): void => {
-        if (!before) return;
-        const now = heldObjects(db);
-        const named = namedDrops(migration);
-        lost.push(...[...before].flatMap(([name, held]) => (named.has(name) || stands(now, held) ? [] : [{ key, ...held }])));
-        // A table gone took its own with it, one made again is no longer lost, and a later migration
-        // may say of one already lost that it may go.
-        lost = lost.filter((l) => hasTable(l.table) && !stands(now, l) && !named.has(l.name.toLowerCase()));
-      };
-
       let result = attempt(() => {
         if (isAuthored) fill();
       });
@@ -354,21 +391,21 @@ export function replayMigrations(
         if (onEmpty.refused) return outcome(onEmpty);
         // What stopped it on data is the message worth reading, not what stopped the retry.
         if (onEmpty.failed) return outcome(result);
-        noteLost();
         skipped.push(result.failed);
         opts.onSkipped?.(result.failed);
         continue;
       }
       if (!isAuthored) continue;
-      noteLost();
       passed += 1;
       declared.push(...declarationsOf(key, migration));
     }
   }
-  return {
-    ...outcome(),
-    ...(lost.length > 0 ? { lostObjects: lost.map(({ does: _does, ...object }) => object) } : {}),
-  };
+  // Judged against the tables of the end: a rebuild may be split over two migrations, its table away between them.
+  const lostObjects = tracked.lost.flatMap(({ key, type, unique, name, forms }): LostObject[] => {
+    const home = forms.find((f) => hasTable(f.table));
+    return home ? [{ key, type, unique, name, table: home.table }] : [];
+  });
+  return { ...outcome(), ...(lostObjects.length > 0 ? { lostObjects } : {}) };
 }
 
 /** How one run of a migration ended: neither, when it ran and the fence passed it. */
