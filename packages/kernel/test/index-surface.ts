@@ -236,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'EXECUTOR_FIRST_DUE_BINDING',
   'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
+  // The index on the tuples that expire; both scope hosts build it.
+  'EXPIRING_TUPLES_INDEX_DDL',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
