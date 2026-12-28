@@ -1149,7 +1149,9 @@ export function defineScopeSupervisorDO(
             return;
           }
         }
-        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target);
+        // The facet's wake as its scope would set it (`exact`): a request's due one fires at once; one set while this
+        // object's alarm runs, interleaved or inside it, is set after the time that run is for.
+        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
         else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
@@ -1162,7 +1164,7 @@ export function defineScopeSupervisorDO(
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
-        await setAlarmAfterRunning(this.ctx.storage, target);
+        await setAlarmAfterRunning(this.ctx.storage, target, { exact: true });
       }
     }
 
