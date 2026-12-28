@@ -35,7 +35,7 @@ function asked(file: string) {
         };
       },
     });
-    const answer = expiresAfter(watchConnection(db), seen, '', new Set(['_substrat_tuples']), '2026-06-01T00:00:00.000Z');
+    const answer = expiresAfter(watchConnection(db, '', { wrote: () => undefined, recording: () => null }), seen, '', new Set(['_substrat_tuples']), '2026-06-01T00:00:00.000Z');
     return { answer, plans };
   } finally {
     db.close();
