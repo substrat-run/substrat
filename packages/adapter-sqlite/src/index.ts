@@ -16896,8 +16896,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         const now = new Date().toISOString();
+        // Due at the first retry's rung, not now: the request asks each door itself straight after.
+        const nextAt = nextDependentErasureAt(now, 1);
         this.directory.transaction(() => {
-          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, now, now);
+          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, nextAt, now);
         })();
       },
       recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
