@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { KeyValue } from '@substrat-run/ui';
 import { Button, Input, Segmented, Select } from '@substrat-run/ui/wa';
-import { api, isApiError, type AppRow, type AuditEntry, type ListPage, type PageOpts } from '../lib/api';
+import { api, isApiError, type AppRow, type AuditEntry, type AuditPage, type PageOpts } from '../lib/api';
 import { requestIdOf } from '../components/RequestIdNote';
 import { DEV_MOCK } from '../lib/mock';
 import { mockAuditLogAll } from '../lib/mock-audit';
@@ -32,7 +32,7 @@ import { Page } from '../components/layout';
 /** How many pages a deep link walks looking for its entry before saying it is not there. */
 export const DEEP_LINK_PAGES = 5;
 
-type Read = (opts?: PageOpts & { scopeId?: string }) => Promise<ListPage<AuditEntry>>;
+type Read = (opts?: PageOpts & { scopeId?: string }) => Promise<AuditPage>;
 
 /**
  * The Audit page (#479, moved to team level by #1447, the Activity log since #1825):
@@ -75,6 +75,8 @@ export function AuditLog({
   personName?: PersonName;
 }) {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  // K-70: where the entries before the directory's window were not read from the lake, the list is whole only from then.
+  const [wholeFrom, setWholeFrom] = useState<string>();
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -107,6 +109,7 @@ export function AuditLog({
     // names another is worse than a blank moment, and the filter is the whole page here.
     setEntries(null);
     setCursor(null);
+    setWholeFrom(undefined);
     setLoadingOlder(false);
     setMissing(null);
     pending.current = entryId;
@@ -115,7 +118,7 @@ export function AuditLog({
     if (scopeId) void readRefusals(gen, scopeId);
     const scope = scopeId ? { scopeId } : {};
     void (async () => {
-      let first: ListPage<AuditEntry>;
+      let first: AuditPage;
       try {
         first = await read(scopeId ? { scopeId } : undefined);
       } catch (e) {
@@ -124,6 +127,7 @@ export function AuditLog({
         setEntries([]);
         return;
       }
+      if (gen === generation.current && first.notRead) setWholeFrom(first.notRead.before);
       let all = first.entries;
       let next = first.nextCursor;
       let pages = 1;
@@ -202,6 +206,7 @@ export function AuditLog({
     try {
       const p = await read({ ...(scopeId ? { scopeId } : {}), cursor });
       if (gen !== generation.current) return;
+      if (p.notRead) setWholeFrom(p.notRead.before);
       const prev = entries ?? [];
       pagesRead.current += 1;
       landed([...prev, ...p.entries.filter((e) => !prev.some((x) => x.id === e.id))], p.nextCursor);
@@ -302,6 +307,12 @@ export function AuditLog({
                 ? `The linked entry is not in the latest ${missing.pages} pages of this log. It may be older — Load older entries keeps reading.`
                 : `The linked entry is not in this log${scopeId ? ' for this app' : ''}.`}{' '}
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-tertiary)' }}>{entryId}</span>
+            </div>
+          )}
+
+          {wholeFrom && (
+            <div role="status" data-testid="audit-whole-from" style={{ ...panel, padding: '10px 16px', fontSize: 13, color: 'var(--text-secondary)' }}>
+              Older entries could not be read: this log is whole from {new Date(wholeFrom).toLocaleDateString()} on.
             </div>
           )}
 

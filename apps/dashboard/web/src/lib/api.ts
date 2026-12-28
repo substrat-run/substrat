@@ -79,6 +79,12 @@ export interface ListPage<T> {
   nextCursor: string | null;
 }
 
+/**
+ * One page of the team's audit log. `notRead` (K-70): the entries before `before` could not be read for this page, so
+ * the list is whole only from `before` on.
+ */
+export type AuditPage = ListPage<AuditEntry> & { notRead?: { before: string } };
+
 /** Optional page params for a list read; unset = the server's default page (20). */
 export interface PageOpts {
   limit?: number;
@@ -909,7 +915,7 @@ export const api = {
   /** One page of the TEAM's control-plane audit log (#1447) — every app, newest first.
    *  `scopeId` narrows it to one app; without it the page is the tenant's whole log,
    *  which is the only way to see the entries that name no scope at all. */
-  auditLogAll: (teamId: string, opts?: PageOpts & { scopeId?: string }): Promise<ListPage<AuditEntry>> =>
+  auditLogAll: (teamId: string, opts?: PageOpts & { scopeId?: string }): Promise<AuditPage> =>
     teamApi(teamId).listTeamAudit({ limit: opts?.limit, cursor: opts?.cursor, scopeId: opts?.scopeId || undefined }),
   /** The app's vertical version registry (one page of versions, newest first) + channels +
    *  the version THIS scope actually runs (`boundVersionId`). `cursor` walks older versions. */

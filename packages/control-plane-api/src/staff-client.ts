@@ -1,5 +1,6 @@
 import type { BuilderSenderErasure, BuilderSenderErasureInput } from './builder-turns.js';
 import type { OldSpellingsReading } from './old-spellings.js';
+import type { DirectoryHistoryNotRead } from './directory-lake-reads.js';
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
@@ -277,8 +278,11 @@ export interface PageQuery {
   order?: 'asc' | 'desc';
 }
 
-/** The admin-log page — now just the shared envelope (kept as the historical name). */
-export type AdminLogPage = Page<AdminLogEntry>;
+/**
+ * The admin-log page: the shared envelope, plus `notRead` where the rows before the directory's window were not read
+ * from the lake (K-70), so a screen can say the list is whole only from that date.
+ */
+export type AdminLogPage = Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead };
 
 export interface AuditLogQuery extends PageQuery {
   tenantId?: TenantId;

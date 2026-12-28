@@ -453,11 +453,12 @@ export interface DirectoryHistoryPage<E> {
  * filter reads a column the lake row does not hold; `failed`: the lake was asked and did not answer, which a read
  * reports only where its caller asked for the window alone (`DirectoryHistoryOptions.windowOnLakeFailure`).
  *
- * It covers a window the read is TOLD of (`windows`, from the prune settings), and nothing more. The worker derives
- * the admin log's window from settings that allow its prune only while its reads are `on`, so a read whose reads
- * were turned to `off` or `compare` after a prune is handed no window, believes the directory holds every row, and
- * answers short without saying so. Closing that needs the directory to keep a stored "pruned before" fact, which is
- * not built; until then the admin log's reads are not turned away from `on` once it has been pruned.
+ * It covers a window the read is TOLD of (`windows`, from the prune settings), and nothing more. The worker hands the
+ * admin log's window over only while its prune is allowed (its reads `on`, the archive on, the window and
+ * `DIRECTORY_LAKE_PRUNE` set), so after a prune any change that ends it leaves the read with no window: it believes
+ * the directory holds every row and answers short without saying so. Closing that makes the window a fact of the
+ * build with the cut stored in the directory, which is not built; until then the window's settings are never unset
+ * once the admin log has been pruned (`docs/architecture/directory-lake-archive.md`, the window's runbook).
  */
 export interface DirectoryHistoryNotRead {
   half: 'lake';
