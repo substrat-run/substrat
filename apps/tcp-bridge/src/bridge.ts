@@ -46,6 +46,13 @@ function nodeKey(env: Env): Promise<CryptoKey> {
   })();
   return signingKey;
 }
+/**
+ * No stack traces are captured, so that nothing of a connection is left open after it ends: an error the runtime
+ * makes itself when a socket ends under a write would otherwise carry the pump's frames. The limit is the
+ * isolate's, and the error is made after the pump's code has returned, so nothing narrower reaches it. Nothing
+ * here logs a stack: `log` is given `String(e)`.
+ */
+(Error as unknown as { stackTraceLimit: number }).stackTraceLimit = 0;
 let seq = 0;
 /** Frames from the app this version does not know, ignored. */
 let unknownFrames = 0;
@@ -96,17 +103,21 @@ function connectionId(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-async function closeSocket(socket: Socket): Promise<void> {
+/** Closes the socket, waiting at most `ms`: a close flushes first, and a client that reads nothing never lets it finish. */
+async function closeSocket(socket: Socket, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await socket.close();
+    await Promise.race([socket.close(), new Promise<void>((r) => (timer = setTimeout(r, ms)))]);
   } catch {
     // already closed
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
 async function handle(socket: Socket, env: Env): Promise<void> {
   const cfg = env.CONFIG;
-  if (configBad(cfg)) return closeSocket(socket);
+  if (configBad(cfg)) return closeSocket(socket, DEFAULT_LIMITS.closeMs);
   const limits = { ...DEFAULT_LIMITS, ...cfg.limits };
   const info = await socket.opened;
   const client = info.remoteAddress ?? 'unknown';
@@ -116,7 +127,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
 
   if (!listener || !targetAllowed(cfg, listener.target)) {
     log({ ...base, event: 'refused', reason: 'no listener' });
-    return closeSocket(socket);
+    return closeSocket(socket, limits.closeMs);
   }
   admission ??= new Admission(limits);
   budget ??= new BufferBudget(limits.bufferBudget);
@@ -148,7 +159,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
   if (typeof ticket === 'string') {
     const refusal = ticket;
     log({ ...base, listener: listener.name, event: 'refused', reason: refusal });
-    return closeSocket(socket);
+    return closeSocket(socket, limits.closeMs);
   }
 
   const id = connectionId();
@@ -177,24 +188,26 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     if (!ws) {
       log({ ...ctx, event: 'refused', reason: 'upgrade', status: res.status });
       await res.body?.cancel();
-      return closeSocket(socket);
+      return closeSocket(socket, limits.closeMs);
     }
     // workerd hands binary frames over as Blobs unless told otherwise.
     ws.binaryType = 'arraybuffer';
     ws.accept();
     log({ ...ctx, event: 'open' });
 
-    reason = await pump(socket, ws, limits, id, ticket, {
+    reason = await pump(socket, ws, upgrade, limits, id, ticket, {
       in: (n) => (bytesIn += n),
       out: (n) => (bytesOut += n),
     });
   } catch (e) {
     log({ ...ctx, event: 'error', error: String(e).slice(0, 200) });
   } finally {
+    log({ ...ctx, event: 'close', reason, bytesIn, bytesOut, ms: Date.now() - started });
+    // The place is kept until the socket is closed, within `closeMs`: a client that has stopped reading holds
+    // its descriptor, and the count and the limits must see it for as long as it does.
+    await closeSocket(socket, limits.closeMs);
     open.delete(id);
     admission.release(ticket);
-    log({ ...ctx, event: 'close', reason, bytesIn, bytesOut, ms: Date.now() - started });
-    await closeSocket(socket);
   }
 }
 
@@ -205,6 +218,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
 function pump(
   socket: Socket,
   ws: WebSocket,
+  upgrade: AbortController,
   limits: Limits,
   id: string,
   ticket: Ticket,
@@ -225,7 +239,7 @@ function pump(
     const queue: Uint8Array[] = [];
     let sending: Promise<void> | undefined;
     const send = async () => {
-      // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one aborts the writer, which fails this write and ends the loop.
+      // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one empties the queue and ends the writer, which fails the write in progress.
       while (queue.length && !evicted) {
         const chunk = queue.shift()!;
         writeStarted = Date.now();
@@ -270,6 +284,13 @@ function pump(
       resolve(why);
     };
 
+    let peerClosed = false; // the app has closed its end of the WebSocket
+    let forceEnd: ReturnType<typeof setTimeout> | undefined;
+    /** Ends the writer with the connection's own end and drops what is queued: a pending write fails and the loop in `send` stops. */
+    const release = (why: string) => {
+      queue.length = 0;
+      writer.abort(why).catch(() => {});
+    };
     const finish = (why: CloseReason, code = 1000) => {
       if (done) return;
       done = true;
@@ -281,17 +302,26 @@ function pump(
       } catch {
         // already closed
       }
+      // The app answers a close with its own. One that does not, or keeps sending, has its connection ended from here.
+      if (!peerClosed) forceEnd = setTimeout(() => upgrade.abort(), limits.appCloseMs);
       reader.cancel().catch(() => {});
       if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') {
-        writer.abort(why).catch(() => {});
+        release(why);
         return settle(why);
       }
-      // A clean end: let queued writes reach the client, then send FIN, within the stall limit.
-      const flushed = writes.then(() => writer.close());
-      const limit = new Promise<void>((r) => setTimeout(r, limits.stallMs));
+      // A clean end: let queued writes reach the client, then send FIN, within the stall limit; a write still hanging then is ended.
+      let flushLimit: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
+      const flushed = writes.then(() => writer.close()).then(() => 'flushed' as const);
       Promise.race([flushed, limit])
-        .catch(() => {})
-        .finally(() => settle(why));
+        .catch(() => 'flushed' as const)
+        .then((outcome) => {
+          if (outcome === 'limit') release(why);
+        })
+        .finally(() => {
+          if (flushLimit !== undefined) clearTimeout(flushLimit);
+          settle(why);
+        });
     };
 
     // Every check runs here, in this connection's own context: a WebSocket may not be used from
@@ -368,10 +398,14 @@ function pump(
       }
     });
     ws.addEventListener('close', () => {
+      peerClosed = true;
+      if (forceEnd !== undefined) clearTimeout(forceEnd);
       clearInterval(pinger);
       finish(draining ? 'drain' : 'app');
     });
     ws.addEventListener('error', () => {
+      peerClosed = true;
+      if (forceEnd !== undefined) clearTimeout(forceEnd);
       clearInterval(pinger);
       finish('error', 1011);
     });

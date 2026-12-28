@@ -56,6 +56,10 @@ export interface Limits {
   pingMs: number;
   /** After a drain, how long the app has to say goodbye before the bridge closes anyway. */
   drainMs: number;
+  /** After the bridge closes its WebSocket, how long the app has to close its end before the bridge ends the connection to it. */
+  appCloseMs: number;
+  /** How long a connection's place is kept while its socket is being closed; then the place is freed. */
+  closeMs: number;
 }
 
 export interface BridgeConfig {
@@ -89,6 +93,8 @@ export const DEFAULT_LIMITS: Limits = {
   upgradeMs: 10_000,
   pingMs: 5 * 60_000,
   drainMs: 10_000,
+  appCloseMs: 3_000,
+  closeMs: 3_000,
 };
 
 /**
@@ -118,5 +124,7 @@ export function configProblems(cfg: BridgeConfig): string[] {
   positive('perPrefix');
   positive('newPerPrefixPerMinute');
   positive('bufferBudget');
+  positive('appCloseMs');
+  positive('closeMs');
   return out;
 }
