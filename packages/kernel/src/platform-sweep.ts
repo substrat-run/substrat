@@ -602,8 +602,10 @@ export interface PlatformSweepOptions {
    * per-scope runner its delivery broker asks, which ships one batch at a time), so this phase ships
    * nothing for it and counts it `delegated`. Its pruning still runs here. A throw is that scope's
    * `event-drain` error and ships nothing for it either. UNSET: the phase ships every scope.
+   * `at.due` is whether the scope's prune is due this pass, judged once by the phase's own instant
+   * and handed to its prune as well, so the two never read the hour apart (#3540).
    */
-  eventDrainDelegate?: (scope: Scope) => Promise<boolean>;
+  eventDrainDelegate?: (scope: Scope, at: { due: boolean }) => Promise<boolean>;
   /**
    * #4364: who ships the rest of a scope whose batch came back full. The pass ships one batch per
    * scope and never loops, so without this a scope that writes faster than one batch a pass falls
@@ -2788,8 +2790,10 @@ async function runPlatformSweepPass(
     const holdFrom = check ? new Date(sweptAt - Math.max(0, check.graceMs)).toISOString() : undefined;
     await mapBounded(drainable, concurrency, async (s) => {
       try {
+        // A new lap starts in the scope's hour, judged once by `sweptAt`; one a cap stopped continues every pass.
+        const due = outboxPruneDue(s.id, sweptAt);
         // A6: a scope whose lake its broker owns is shipped by its own runner, never beside it here.
-        const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s) : false;
+        const delegated = options.eventDrainDelegate ? await options.eventDrainDelegate(s, { due }) : false;
         if (delegated) report.eventDrain!.delegated = (report.eventDrain!.delegated ?? 0) + 1;
         const backlog = options.eventDrainBacklog;
         const { shipped, skipped, held, left } = delegated
@@ -2828,8 +2832,9 @@ async function runPlatformSweepPass(
           const pruned = await host.admin.pruneDrainedEvents(options.actor, s.tenantId, s.id, {
             drainedBefore,
             limit: OUTBOX_PRUNE_BATCH,
-            // A new lap starts in the scope's hour; one a cap stopped continues every pass.
-            due: outboxPruneDue(s.id, sweptAt),
+            due,
+            // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
+            retentionDays,
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;

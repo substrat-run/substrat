@@ -235,6 +235,12 @@ const BOOKKEEPING_ROWS: readonly Row[] = [
     vary: { eventIds: (a) => at(a, 0, [E2]), drainedAt: (a) => at(a, 1, '2026-01-02T00:00:00.000Z') },
   },
   {
+    method: 'acknowledgeOutboxPruneReport',
+    call: posted('/internal/prune-report-ack', (_t, s) => ({ scopeId: s, upTo: 7 })),
+    args: () => [7],
+    vary: { upTo: (a) => at(a, 0, 8) },
+  },
+  {
     method: 'redrainEventsPlatform',
     call: posted('/internal/redrain-events', (_t, s) => ({ scopeId: s, drainedBefore: WHEN })),
     args: () => [WHEN],

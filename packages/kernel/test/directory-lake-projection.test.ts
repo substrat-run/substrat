@@ -63,6 +63,13 @@ describe('the directory lake projection of the admin and access logs (#3481)', (
       dropped: ['after'],
     },
     {
+      what: "keeps a scope alarm's prune row with its running total, so a repeated count is recognisable in the lake's copy",
+      row: admin('pruneEvents', null, { pruned: 3, drainedBefore: '2026-09-01T00:00:00.000Z', by: 'scope-alarm', at: '2026-09-17T03:00:00.000Z', upTo: 15 }),
+      before: null,
+      after: { pruned: 3, drainedBefore: '2026-09-01T00:00:00.000Z', by: 'scope-alarm', at: '2026-09-17T03:00:00.000Z', upTo: 15 },
+      dropped: [],
+    },
+    {
       what: 'applies a path through an array to each element, and keeps a value a path ends at whole',
       row: admin('shredSubject', { erasureEpoch: 2, path: 'orchestrated' }, {
         subjectId: 'D1', storeErasures: [{ binding: 'DB', erased: 3, why: 'x' }], verticalRows: [{ entity: 'card', rows: 2 }],
