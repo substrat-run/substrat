@@ -158,10 +158,13 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const h = host();
     const subject = ulid();
     await h.admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: up }, { vertical: 'notes', scopeId: down }]);
-    // The dependent's own data at `up`, owed behind its door, due now.
+    // The dependent's own data at `up`, owed behind its door. Both held a rung on (the request asks itself
+    // first), so moved to due now, as a request that died before its outcomes were kept leaves them a rung later.
     await h.admin.holdOwedErasure!(actor, t, up, subject, null);
     await runInDurableObject(directory(), (_i, state) => {
-      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+      const past = new Date(Date.now() - 1_000).toISOString();
+      state.storage.sql.exec('UPDATE _substrat_dependent_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
     });
     asked.length = 0;
 

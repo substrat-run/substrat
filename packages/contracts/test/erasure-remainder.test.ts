@@ -111,6 +111,8 @@ describe('a done-here note', () => {
     ['notReached', { ...none, notReached: [{ vertical: 'crm', scopeId: s1 as never, via: 'notes', reason: 'r' }] }, 'it did not reach crm, and nothing retries them (notReached)'],
     ['notReachedUnread', { ...none, notReachedUnread: 'x' }, "what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)"],
     ['recordUnread', { ...none, recordUnread: 'x' }, 'what is left open is not known in full: the record was not read back far enough (recordUnread)'],
+    ['stranded', { ...none, stranded: [{} as never, {} as never] }, 'it may still be held by 2 removed copies of this scope whose storage was left, which nothing retries (stranded)'],
+    ['strandedUnread', { ...none, strandedUnread: 'x' }, 'whether a removed copy of this scope still holds the person is not known (strandedUnread)'],
   ])('opens with what is still open: %s', (_name, stillOwed, part) => {
     expect(shredStillOwedNoteOf(stillOwed)).toBe(`${open}${part}.`);
   });

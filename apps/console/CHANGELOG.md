@@ -1,5 +1,44 @@
 # @substrat-run/console
 
+## 0.16.33
+
+### Patch Changes
+
+- 79ed376: Dark mode follows the system by default. The top bar has an Appearance menu (System, Light, Dark), remembered in this browser; an old stored "light" from the dashboard reads as System. Dark text and the primary button's hover meet WCAG AA.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [de22772]
+- Updated dependencies [1732a4f]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [9374b9c]
+- Updated dependencies [ede3f7e]
+- Updated dependencies [10de5af]
+- Updated dependencies [39f0070]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [985a6a6]
+- Updated dependencies [ae30017]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [b99d21e]
+- Updated dependencies [1b262e0]
+- Updated dependencies [7b8491f]
+- Updated dependencies [610c984]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [02e819c]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+- Updated dependencies [10acb31]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/control-plane-api@0.306.0
+  - @substrat-run/elements@0.15.0
+
 ## 0.16.32
 
 ### Patch Changes

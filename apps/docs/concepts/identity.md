@@ -579,6 +579,22 @@ those 5,000 rows, the status answers `done-here` with `stillOwed.recordUnread`, 
 not read, never `done`; and when the person's receipt at the scope is not among them, it answers
 `unknown` with a gap reaching back from the oldest row it read, never `none`.
 
+A copy of the scope that was removed while the deployment holding its storage could not delete it
+keeps part of what it held, and no erasure reaches it. The receipt names each such copy under
+`stranded`, and the status read names them under `stillOwed.stranded`. A copy counts when any
+record of where it came from leads back to the erased scope, however many copies down, and it is
+named whenever it was made and whatever was erased in it: neither its id nor its records say when
+its data was taken. The erased scope itself is named the same way when it was removed afterwards
+and part of what it held was left. Where that cannot be told (a read fails, a copy's origin is not recorded, the
+line back is longer than the walk follows), both say so under `strandedUnread`, never nothing. The
+status is never `done` while either is present.
+
+That has a price, chosen on purpose: an erasure can read as not done for a person who was never in
+that copy, and an erasure that read `done` before can read not done once such a copy is found, until
+that storage is dealt with. A false alarm is preferred to a hidden one, and such copies are expected
+to be few. The pass that retries owed erasures holds nothing for them, since nothing can reach them,
+so keeping them costs nothing while they wait.
+
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
 `personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about

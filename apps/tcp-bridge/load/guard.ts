@@ -47,16 +47,31 @@ export function parseOptions(args: string[], spec: Record<string, OptionSpec>): 
   return out;
 }
 
+/**
+ * A reading that can come back empty while the machine is under load is taken again before it counts as
+ * unreadable: `tries` attempts, `wait` between them. The last failure is the one thrown.
+ */
+export function retried<T>(attempt: () => T, tries = 3, wait: () => void = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)): T {
+  for (let i = 1; ; i++) {
+    try {
+      return attempt();
+    } catch (e) {
+      if (i >= tries) throw e;
+      wait();
+    }
+  }
+}
+
 // ---- TIME_WAIT -------------------------------------------------------------------------------
 
-/** Linux: /proc/net/tcp or tcp6. State `06` is TIME_WAIT. Every row must parse. */
-export function countTimeWaitProc(text: string): number {
+/** Linux: /proc/net/tcp or tcp6 (whose header says `remote_address`, the other's `rem_address`). State `06` is TIME_WAIT. Every row must parse; the error names `file`. */
+export function countTimeWaitProc(text: string, file = '/proc/net/tcp'): number {
   const rows = text.split('\n').filter((l) => l.trim() !== '');
-  if (!/^\s*sl\s+local_address\s+rem_address\s+st\b/.test(rows[0] ?? '')) throw new GuardError('unreadable /proc/net/tcp: no header');
+  if (!/^\s*sl\s+local_address\s+rem(?:ote)?_address\s+st\b/.test(rows[0] ?? '')) throw new GuardError(`unreadable ${file}: no header`);
   let n = 0;
   for (const row of rows.slice(1)) {
     const st = row.trim().split(/\s+/)[3];
-    if (!st || !/^[0-9A-F]{2}$/i.test(st)) throw new GuardError(`unreadable /proc/net/tcp row: ${row.slice(0, 60)}`);
+    if (!st || !/^[0-9A-F]{2}$/i.test(st)) throw new GuardError(`unreadable ${file} row: ${row.slice(0, 60)}`);
     if (st.toUpperCase() === '06') n++;
   }
   return n;

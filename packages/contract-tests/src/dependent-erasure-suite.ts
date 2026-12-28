@@ -51,12 +51,15 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
       expect(rows.at(-1)!.after).toEqual({ subjectId: subject, dependents: outcomes });
     });
 
-    it('holds a dependent as owed before it is asked, due at once, and a second hold keeps what it already owed', async () => {
+    it('holds a dependent as owed before it is asked, due at the first retry so no starter asks beside the request, and a second hold keeps what it already owed', async () => {
       const subject = ulid();
       const scope: ScopeId = scopeId.parse(ulid());
       await host.admin.holdDependentErasures!(staff, tenant, subject, [{ vertical: 'notes', scopeId: scope }]);
       const owed = async () => (await host.admin.dueDependentErasures!(staff, later(1_000), 100)).filter((o) => o.subjectId === subject);
-      expect(await owed()).toEqual([{ tenantId: tenant, subjectId: subject, vertical: 'notes', scopeId: scope, attempts: 0, nextAt: expect.any(String) }]);
+      expect(await owed()).toEqual([]);
+      expect(
+        (await host.admin.dueDependentErasures!(staff, later(DEPENDENT_ERASURE_RETRY_MS + 60_000), 100)).filter((o) => o.subjectId === subject),
+      ).toEqual([{ tenantId: tenant, subjectId: subject, vertical: 'notes', scopeId: scope, attempts: 0, nextAt: expect.any(String) }]);
 
       await host.admin.recordDependentErasures!(staff, tenant, subject, [
         { vertical: 'notes', scopeId: scope, outcome: 'outstanding', attempts: 1, error: 'unreachable' },
@@ -113,15 +116,16 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
       await host.admin.createTenant(staff, { id: other, slug: `dependents-${ulid().toLowerCase()}`, name: 'Other' });
       await host.admin.holdDependentErasures!(staff, tenant, subject, [{ vertical: 'notes', scopeId: scope }]);
       await host.admin.holdDependentErasures!(staff, other, subject, [{ vertical: 'notes', scopeId: scope }]);
-      const [row, ...rest] = (await host.admin.dueDependentErasures!(staff, later(1_000), 100, tenant)).filter((o) => o.subjectId === subject);
+      const due = later(DEPENDENT_ERASURE_RETRY_MS + 60_000);
+      const [row, ...rest] = (await host.admin.dueDependentErasures!(staff, due, 100, tenant)).filter((o) => o.subjectId === subject);
       expect([row, rest]).toEqual([{ tenantId: tenant, subjectId: subject, vertical: 'notes', scopeId: scope, attempts: 0, nextAt: expect.any(String) }, []]);
 
-      const now = new Date().toISOString();
-      const until = dependentErasureClaimUntil(now, row!.attempts);
+      // Claimed as a starter does, once the row is due: its next rung is past the row's own time.
+      const until = dependentErasureClaimUntil(due, row!.attempts);
       const claims = await Promise.all([0, 1].map(() => host.admin.claimDependentErasure!(staff, tenant, subject, scope, row!.nextAt!, until)));
       expect(claims.sort()).toEqual([false, true]);
       // The other tenant's row is untouched; a claim with a stale read finds nothing.
-      expect((await host.admin.dueDependentErasures!(staff, later(1_000), 100, other)).filter((o) => o.subjectId === subject)).toMatchObject([{ attempts: 0 }]);
+      expect((await host.admin.dueDependentErasures!(staff, due, 100, other)).filter((o) => o.subjectId === subject)).toMatchObject([{ attempts: 0 }]);
       expect(await host.admin.claimDependentErasure!(staff, tenant, subject, scope, row!.nextAt!, until)).toBe(false);
 
       // The claimed try records itself from the count it read: one attempt, not two.
