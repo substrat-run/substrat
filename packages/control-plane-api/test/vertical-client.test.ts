@@ -2043,7 +2043,8 @@ describe('the paged copy verbs answer within PAGE_CALL_DEADLINE_MS (#2450)', () 
 
 describe('bytes in a dump cross to a deployment and back, and one too old for them is refused', () => {
   const bytes = new Uint8Array([0, 255, 7]);
-  const files = (cell: unknown) => ({ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [['a'], [cell]] });
+  // With its objects, as a current build exports it: the platform then reads none from the scope.
+  const files = (cell: unknown) => ({ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [['a'], [cell]], objects: [], objectKinds: ['index', 'trigger', 'view'] });
   const answering = (answer: (sent: unknown) => Response) => {
     const asked: { path: string; body: unknown }[] = [];
     const client = new VerticalClient({

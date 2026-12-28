@@ -290,7 +290,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   it('an install holding bytes is copied like any other, and its copy restores them', async () => {
     const w = await world();
     const s = await w.install();
-    const files = { name: 'files', ddl: 'CREATE TABLE files(body)', columns: ['body'], rows: [[new Uint8Array([0, 255, 7])], [new Uint8Array(0)], [Infinity], [null]] };
+    // With its objects, as a current build exports it, so the restore has nothing to refuse it for.
+    const files = { name: 'files', ddl: 'CREATE TABLE files(body)', columns: ['body'], objects: [], objectKinds: ['index', 'trigger', 'view'], rows: [[new Uint8Array([0, 255, 7])], [new Uint8Array(0)], [Infinity], [null]] };
     at(w.stable).set(s, [files]);
     const v2 = await w.push('0.2.0', 'g2');
     expect((await w.promote(v2.id, await w.acked(v2.id))).status).toBe(200);
