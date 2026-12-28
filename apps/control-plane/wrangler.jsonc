@@ -578,10 +578,6 @@
 				// through the router at the pair of that environment, so the proof on examples/environment-edge
 				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
 				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
-				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
-				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
-				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
-				"VERTICAL_READ_SIGNALS": "all", // differs
 				// K-69: a promote warms the installs in use, and the reconciles no install asks for run from
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs

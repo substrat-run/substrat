@@ -1,6 +1,6 @@
 /**
  * A control-plane setting that names the apps a platform switch is bound for: `all`, or exact registry
- * app IDs, comma-separated. `VERTICAL_INTENT_CAPS_BROKER` and `VERTICAL_READ_SIGNALS` read it this way.
+ * app IDs, comma-separated. `VERTICAL_INTENT_CAPS_BROKER` reads it this way.
  */
 import { REGISTRY_APP } from './broker-delivery-lake.js';
 

@@ -60,8 +60,8 @@ export const READ_SIGNAL_LIMITS: ReadSignalLimits = {
 
 /**
  * The setting that turns signals on in a scope (RFC live-client §4): the uploader binds it, with
- * `READ_SIGNALS_ON`, on the scripts of the apps the control plane's `VERTICAL_READ_SIGNALS` names.
- * Unset, the socket answers `501` and pages poll.
+ * `READ_SIGNALS_ON`, on every app's script, and `substrat serve` on every app it serves (K-78). Unset
+ * (a platform worker's own scopes), the socket answers `501` and pages poll.
  */
 export const READ_SIGNALS_BINDING = 'SUBSTRAT_READ_SIGNALS';
 export const READ_SIGNALS_ON = 'on';

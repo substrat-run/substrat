@@ -894,9 +894,9 @@ serveNode(app, { port: 8891 });
 | `hostname` | Where to listen. Every interface when omitted. |
 | `onListen(port)` | Called once the server listens, with the port it took. |
 
-`readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS=on`, the same switch as on the hosted
-path. **Signals are off by default**, and with them off every page polls, as it does on any host
-without them.
+`readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS=on`, the setting the platform binds on
+every hosted app. **On node, signals are off by default**, and with them off every page polls, as it
+does on any host without them.
 
 **Signals on the node host cover one process.** The host notes which tables each commit wrote in
 memory, so a commit made by a second process over the same files is never seen. An install that
