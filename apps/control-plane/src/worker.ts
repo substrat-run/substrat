@@ -1750,9 +1750,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
    * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
-   * default): such a push is warned and still publishes. Never turned on until `GET /old-spellings` lists no
-   * running version (owner decision 2026-12-28, in place of 15 March 2027). Only a push is refused; no stored
-   * version stops.
+   * default): such a push is warned and still publishes. Never turned on before 15 March 2027 and until
+   * `GET /old-spellings` lists no running version. Only a push is refused; no stored version stops.
    */
   REFUSE_OLD_SPELLINGS?: string;
   /**

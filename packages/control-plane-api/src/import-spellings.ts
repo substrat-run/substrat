@@ -11,7 +11,7 @@ const NAMED = 5;
  * Only the receiving half is warned about. The sending half is not replaced: an offered event member
  * must still be one the module exports, since the export carries its schema and read key.
  *
- * The old spelling keeps working; a later release refuses it once no running version writes one
+ * The old spelling keeps working; refusing it is a later release announced at least 90 days ahead
  * (D-89 Q5), which is what this warning starts.
  */
 export function importSpellingWarning(
@@ -25,6 +25,6 @@ export function importSpellingWarning(
     `${imports.length === 1 ? 'it' : 'them'} (\`consumes[].from\`): ${named}${more}. That is a spelling the one dependency ` +
     `replaces (D-89): receive an event through a contract its sender offers with the event as a member, written ` +
     `\`events.uses: [{ use: '<contract>', event: '<member>' }]\` in the module, with the contract's use in spec/model.ts. ` +
-    `The old spelling keeps working; a later release refuses it once no running version writes one.`
+    `The old spelling keeps working; a release announced at least 90 days ahead will refuse it.`
   );
 }

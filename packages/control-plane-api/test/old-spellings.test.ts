@@ -43,15 +43,12 @@ describe('the wording', () => {
     expect(warning).toContain(peopleOutsideCallsText('todo'));
   });
 
-  it('warns of a delegation that names an app on the peer channel, and not of one on mcp alone or with own keys', () => {
-    const warning = oldSpellingWarning({ registry: { delegations: [{ actor: 'todo', channels: ['peer'] }] } })!;
-    expect(warning).toContain("'todo' by name on the `peer` channel");
+  it('warns of a delegation that names an app', () => {
+    const warning = oldSpellingWarning({ registry: { delegations: [{ actor: 'todo' }] } })!;
+    expect(warning).toContain("'todo' by name");
     // The replacement is the offer; a contract entry in `delegations` without `channels` does not parse.
     expect(warning).toContain('offers: [{ contract, permissions }]');
     expect(warning).not.toContain('delegations: [{ contract');
-    // The advice is followable: an entry left on `mcp`, or the person's own keys on both channels, is not warned again.
-    expect(oldSpellingWarning({ registry: { delegations: [{ actor: 'todo', channels: ['mcp'] }] } })).toBeNull();
-    expect(oldSpellingWarning({ registry: { delegations: [{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }] } })).toBeNull();
   });
 });
 

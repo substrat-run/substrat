@@ -13,8 +13,8 @@ import { importSpellingWarning } from '../src/import-spellings.js';
 /**
  * D-89 (row 14): a push whose version imports another app's event by naming that app
  * (`consumes[].from`) is answered with a warning naming each import and the contract use that
- * replaces it. It still publishes: the old spelling keeps working until a later release refuses it,
- * once no running version writes one (owner decision 2026-12-28).
+ * replaces it. It still publishes: the old spelling keeps working until a release announced at
+ * least 90 days ahead refuses it.
  */
 describe('the import spelling warning (D-89)', () => {
   const staff = platformActorId.parse(ulid());

@@ -137,29 +137,6 @@ export const channelsOf = (grant: Pick<DelegationGrant, 'channels'>): Delegation
 ];
 
 /**
- * D-89 (Q5): the apps a module's declared delegations name on the `peer` channel, the spelling a contract
- * offer replaces there (an offer and the binding a using install makes for it carry the same keys for a
- * person). A delegation naming an app on the `mcp` channel alone is not one: no contract stands for it, and
- * it stays. Nor is one giving the person's own keys (`permissions: 'own'`): on both channels it is the grant
- * the person exchange for a call forwarded from the app's MCP endpoint needs, which no contract form can say,
- * and the peer exchange refuses `own` anyway. Each app once, in the order first named.
- */
-export function peerDelegationsByApp(
-  delegations: readonly {
-    readonly actor?: string | undefined;
-    readonly permissions?: unknown;
-    readonly channels?: readonly string[] | undefined;
-  }[],
-): string[] {
-  const apps: string[] = [];
-  for (const d of delegations) {
-    if (d.actor === undefined || d.permissions === OWN_KEYS || apps.includes(d.actor)) continue;
-    if (channelsOf({ channels: d.channels as DelegationChannel[] | undefined }).includes('peer')) apps.push(d.actor);
-  }
-  return apps;
-}
-
-/**
  * A host's whole set. An actor named twice is refused: which of the two grants would win is
  * not a question this should answer by accident.
  */
