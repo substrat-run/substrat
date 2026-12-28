@@ -14090,7 +14090,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     tenantId: TenantId,
     subjectId: string,
     owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string; firstAt?: string }[],
-  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; lineAt: Map<string, string>; complete: boolean }> => {
+    /** The person's previous receipt at the master, if any: `firstLineAt` counts only lines written after it. */
+    since?: string,
+  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; lineAt: Map<string, string>; firstLineAt: Map<string, string>; complete: boolean }> => {
     // Every row of the tenant's, page by page: other people's erasures and retries do not push the person's lines out
     // of reach. A read that reaches the cap first says so.
     const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
@@ -14102,6 +14104,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const viaOf = new Map<string, string>();
     /** When each scope's newest line was written: against the ledger's row, the newer answer is the one shown. */
     const newestAt = new Map<string, string>();
+    /**
+     * The oldest line at each scope since `since`: an app's own data is erased only after its door's line is written, so
+     * no round of this erasure there is older than it, whatever the master's own record shows (a first try that stopped
+     * before it wrote its `owed` row leaves none).
+     */
+    const firstLineAt = new Map<string, string>();
     for (const row of rows) {
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
       if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
@@ -14114,6 +14122,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         if (parsed.data.outcome === 'erased' && !doorAt.has(parsed.data.scopeId)) doorAt.set(parsed.data.scopeId, row.at);
         if (parsed.data.via !== undefined && !viaOf.has(parsed.data.scopeId)) viaOf.set(parsed.data.scopeId, parsed.data.via);
+        if (since === undefined || row.at > since) firstLineAt.set(parsed.data.scopeId, row.at);
       }
     }
     const lines = [...newest.values()].map((line): DependentErasure => {
@@ -14128,7 +14137,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
         : d;
     });
-    return { lines, doorAt, lineAt: newestAt, complete: read.complete };
+    return { lines, doorAt, lineAt: newestAt, firstLineAt, complete: read.complete };
   };
 
   /** #37: whether the scope's key for the person is a tombstone, read through the subject-ordered pages of `listShreddedSubjects`. */
@@ -14204,7 +14213,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }));
       // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
       // outcome per dependent, and outstanding where the ledger still holds it.
-      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
+      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents, previous?.at);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const dependents: DependentErasure[] = [];
       /** `not-found` lines whose earlier records were not read in full (`seenAt`). */
@@ -14215,7 +14224,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const finished: string[] = [done.at, ...doors.doorAt.values()];
       const start = doors.lines.length > 0 ? await erasureStartOf(c, tenantId, scopeId, subjectId, done, previous?.at) : undefined;
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, start!.at, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) }, start!.known);
+        // The erasure's start at the master, or the dependent's first line since the previous receipt where that is older.
+        const lineAt = doors.firstLineAt.get(d.scopeId);
+        const bound = lineAt !== undefined && lineAt < start!.at ? lineAt : start!.at;
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, bound, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) }, start!.known && doors.complete);
         if (own.at !== undefined) finished.push(own.at);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);

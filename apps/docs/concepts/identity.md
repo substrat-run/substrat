@@ -542,9 +542,10 @@ An app uninstalled since, or a scope gone from the directory, holds nothing, and
 
 A dependent line's own-data counts are its newest round's. Where the erasure took more than one round
 there (an app with no people door is erased at once, again, and once more when its door first answers),
-`ownData.allRounds` adds them up: every receipt at that app since the erasure began at the master,
-which is its first try there; when that try failed, the app can have been erased before the master's
-receipt. A try that failed before its receipt left no counts, so it is not in the sum, and an erasure
+`ownData.allRounds` adds them up: every receipt at that app since the erasure began, which is its
+first try at the master, or the app's first door line since the person's previous erasure there where
+that is older; when the master's first try failed or stopped, the app can have been erased before the
+master's receipt. A try that failed before its receipt left no counts, so it is not in the sum, and an erasure
 of the person asked at the app directly in that time is a receipt there, so it is. The totals are left
 out when the record could not be read back to the start.
 A line still owed carries the rounds that have landed so far as `ownData.erasedSoFar`, with the

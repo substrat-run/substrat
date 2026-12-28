@@ -824,6 +824,29 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(line).toMatchObject({ allRounds: { rounds: 2, eventsRedacted: (line?.outcome === 'erased' ? line.eventsRedacted : 0) + 3 } });
   });
 
+  it("counts a dependent's rounds from its first door line since the previous receipt, when the master's first try stopped before it wrote its owed row", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('rounds-no-owed-row');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    const lineOf = async () => {
+      const s = await read(m, subject);
+      return s.state === 'done' || s.state === 'done-here' ? s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData : undefined;
+    };
+    // A round before the master's receipt, with no `subjectShredOwed` row at the master and no door line before it:
+    // nothing ties it to this erasure.
+    roundAt(tn, dep, subject, 3, 2, -2000);
+    expect(await lineOf()).not.toHaveProperty('allRounds');
+    // The pass asked the dependent's door before that round (its line), while the master's first try had stopped without
+    // a record: the round is this erasure's.
+    plantRow({ action: 'eraseAtDependents', tenant: tn, at: new Date(Date.now() - 2500).toISOString(), after: { subjectId: subject, dependents: [
+      { vertical: 'notes', scopeId: dep, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+    ] } });
+    const line = await lineOf();
+    expect(line).toMatchObject({ allRounds: { rounds: 2, eventsRedacted: (line?.outcome === 'erased' ? line.eventsRedacted : 0) + 3 } });
+  });
+
   it('keeps a deferred own-data row (no try counted, a door-wait reason) over a newer door line: never tried means the hold\'s reason too', async () => {
     const { tn, at, post, read } = await tenantOfItsOwn('own-deferred');
     const m = await at('todo');
