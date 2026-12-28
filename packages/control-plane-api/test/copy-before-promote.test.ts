@@ -192,7 +192,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
       const kept = Date.parse(backup!.expiresAt!) - before;
       expect(kept).toBeGreaterThanOrEqual(30 * 86_400_000);
       expect(kept).toBeLessThan(30 * 86_400_000 + 60_000);
-      expect(safetyCopies).toContainEqual({ kind: 'backup', scopeId: s, capturedAt: backup!.capturedAt, expiresAt: backup!.expiresAt });
+      expect(safetyCopies).toContainEqual({ kind: 'backup', scopeId: s, capturedAt: backup!.capturedAt, expiresAt: backup!.expiresAt, leftOut: 'not known' });
       expect((await (await backups.get(backup!))!.entry(0)).tables[0]!.rows).toEqual([[note]]);
       expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable, verticalVersionId: v2.id });
     }
@@ -206,6 +206,32 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(codeOnly.status).toBe(200);
     expect(await codeOnly.json()).not.toHaveProperty('safetyCopies');
     expect(events).toEqual([`serve ${w.stable}`]);
+  });
+
+  it('the answer and the audit row name each copy, and what a restore of it does not put back', async () => {
+    const w = await world();
+    const s = await w.install();
+    const objects = [
+      { type: 'index' as const, name: 'notes_body', ddl: 'CREATE INDEX notes_body ON notes (body)' },
+      { type: 'trigger' as const, name: 'notes_keep', ddl: "CREATE TRIGGER notes_keep BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'kept'); END" },
+      { type: 'trigger' as const, name: 'notes_upper', ddl: 'CREATE TRIGGER notes_upper AFTER INSERT ON notes BEGIN UPDATE notes SET body = upper(body); END' },
+    ];
+    at(w.stable).set(s, [{ ...table('kept')[0]!, objects }]);
+    const v2 = await w.push('0.2.0', 'g2');
+    const res = await w.promote(v2.id, await w.acked(v2.id));
+    expect(res.status).toBe(200);
+    const { safetyCopies } = (await res.json()) as { safetyCopies: PromoteSafetyCopy[] };
+    expect(safetyCopies).toMatchObject([{ kind: 'backup', scopeId: s, leftOut: ['notes_upper'] }]);
+    const [record] = await recordOf(w, v2.id);
+    expect(record!.after).toMatchObject({ safetyCopies });
+
+    // One a restore would refuse whole is no safety copy.
+    at(w.stable).set(s, [{ ...table('kept')[0]!, objects: [{ ...objects[0]!, ddl: `${objects[0]!.ddl}; DROP TABLE notes` }] }]);
+    const v3 = await w.push('0.3.0', 'g3');
+    const refused = await w.promote(v3.id, await w.acked(v3.id));
+    expect(refused.status).toBe(412);
+    expect(((await refused.json()) as { detail: string }).detail).toContain('a restore would refuse it');
+    expect(await w.prod()).toMatchObject({ versionId: v2.id });
   });
 
   it('a copy that fails refuses the release with nothing changed; `withoutCopy` goes on, and is recorded', async () => {

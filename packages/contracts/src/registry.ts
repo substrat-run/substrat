@@ -845,9 +845,18 @@ export function prePromoteCopySkipsIn(body: unknown): PromoteCopySkip[] | null {
  * `capturedAt` among the scope's backups. Where the platform's backup store may not hold the data (a
  * scope pinned to a jurisdiction, or a control plane with no store) the copy is a `snapshot`, a fork
  * of the scope in its own deployment.
+ *
+ * `leftOut` names the app's own indexes and triggers a restore of a backup does not put back (`dumpObjectsPlan`),
+ * and is `not known` where the app was built before a copy carried them. Views are in no copy, and are not named.
  */
 export const promoteSafetyCopy = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('backup'), scopeId: z.string().min(1), capturedAt: z.string().min(1), expiresAt: instant }),
+  z.object({
+    kind: z.literal('backup'),
+    scopeId: z.string().min(1),
+    capturedAt: z.string().min(1),
+    expiresAt: instant,
+    leftOut: z.union([z.array(z.string()), z.literal('not known')]).optional(),
+  }),
   z.object({ kind: z.literal('snapshot'), scopeId: z.string().min(1), snapshotScopeId: z.string().min(1), expiresAt: instant }),
 ]);
 export type PromoteSafetyCopy = z.infer<typeof promoteSafetyCopy>;

@@ -697,6 +697,12 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
       '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
       '  copied install s2 before the release: snapshot f2, kept until 2027-01-10',
     ]);
+    const backup = { kind: 'backup' as const, scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' };
+    expect(safetyCopyLines({ safetyCopies: [{ ...backup, leftOut: ['notes_upper'] }, { ...backup, leftOut: [] }, { ...backup, leftOut: 'not known' }] }).map((l) => l.split('2027-01-10')[1])).toEqual([
+      '. A restore of it does not put back: notes_upper',
+      '',
+      ". It names none of the app's own indexes and triggers, so a restore puts none back",
+    ]);
     expect(safetyCopyLines({})).toEqual([]);
   });
 

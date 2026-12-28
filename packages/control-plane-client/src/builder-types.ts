@@ -195,10 +195,11 @@ export interface PromoteResult {
   exportBreaks?: ExportBreaks;
   /**
    * K-79: the copies taken of the installs this version migrates, before it was served. A `backup` is
-   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment.
+   * restored by its `capturedAt`; a `snapshot` is a fork in the install's own deployment. `leftOut` names
+   * the app's own indexes and triggers a restore of that backup does not put back.
    */
   safetyCopies?: (
-    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string }
+    | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string; leftOut?: string[] | 'not known' }
     | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
   )[];
   /**

@@ -113,6 +113,9 @@ import {
   type PromoteCopySkip,
   type ScopeStatus,
   type PromoteSafetyCopy,
+  dumpObjectsPlan,
+  type DumpObjectsPlan,
+  type ScopeDumpObject,
   bindAcknowledgement,
   rebindAcknowledgement,
   provisionableJurisdiction,
@@ -2203,6 +2206,8 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  * well under a Worker's 10,000 (the paid plan's default per invocation, R2 counted). Past it no copy is tried and a person acknowledges, in counts, that none is taken.
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
+/** How many of an install's indexes and triggers a promote's answer names as left out of its copy. */
+const LEFT_OUT_NAMED = 20;
 /**
  * K-79 (amended 2026-12-26): what a platform-owned app's copies may use of the promote's request
  * together, so that the request ends with the refusal's sentence rather than being cut off. The install
@@ -8654,6 +8659,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return person !== null && person === p.actor;
   };
 
+  /** What a restore of this backup does not put back, for the promote's answer and its audit row. */
+  const leftOutOf = ({ backup, objects }: { backup: ScopeBackup; objects: () => DumpObjectsPlan }): string[] | 'not known' => {
+    let plan: DumpObjectsPlan;
+    try {
+      plan = objects();
+    } catch (cause) {
+      // A copy no restore takes is no safety copy.
+      throw new ControlPlaneError(409, `a restore would refuse it: ${messageOfThrow(cause)}`, undefined, { cause });
+    }
+    if (plan.carried === null) return 'not known';
+    const names = [...plan.skipped, ...(backup.unreadableIndexes ?? [])];
+    return names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+  };
+
   /**
    * K-79: copy one install before a promote migrates it. An R2 backup (paged and sealed, restorable at
    * any size), deleted 30 days on. A backup a person took of a living app has no end; a deleted app's
@@ -8675,7 +8694,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt };
+      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt, leftOut: leftOutOf(taken) };
     }
     // Copied inside its own script in one call, so its time is judged when it returns: kept, with its
     // ordinary end date, and the budget is spent for the installs after it.
@@ -12910,7 +12929,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
     opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
-  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
+  ): Promise<{ backup: ScopeBackup; objects: () => DumpObjectsPlan } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
       throw new ControlPlaneError(
@@ -13032,7 +13051,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           stores = await moveStores(ends, reach.stores, what, options.storeMoveBudget);
         }
       }
-      return { backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
+      return { objects: backup.objects, backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
     } catch (e) {
       await backup.discard();
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);
@@ -13056,11 +13075,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    let last = { stageId: '', entries: 0, tables: new Set<string>(), holdsData: false };
-    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[] }[]) => {
-      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set(), holdsData: false };
+    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, ScopeDumpObject[] | undefined>(), holdsData: false });
+    let last = none('');
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[] }[]) => {
+      if (stageId !== last.stageId) last = none(stageId);
       last.entries = Math.max(last.entries, seq + 1);
-      for (const t of tables) last.tables.add(t.name);
+      // A table's indexes and triggers ride with its first page.
+      for (const t of tables) last.tables.set(t.name, last.tables.get(t.name) ?? t.objects);
       last.holdsData ||= holdsScopeData(tables);
     };
     return {
@@ -13081,6 +13102,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         writer.commit({ stageId: last.stageId, entries: last.entries, tables: last.tables.size, storeEntries }),
       /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
       holdsData: () => last.holdsData,
+      /** What a restore of the copy does with the app's own indexes and triggers. Throws where it would refuse the copy for one. */
+      objects: () => dumpObjectsPlan([...last.tables].map(([name, objects]) => ({ name, ddl: '', ...(objects ? { objects } : {}) }))),
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),
@@ -20186,6 +20209,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           servesMajors: Boolean(options.deployVertical && options.fetchVerticalModules),
           // K-65 (#3539): and an earlier major's release on that major's own script.
           ...(earlierMajor !== undefined ? { earlierMajor } : {}),
+          ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
         });
         return null;
       } catch (err) {
