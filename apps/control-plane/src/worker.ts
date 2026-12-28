@@ -2748,7 +2748,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * production's install (`environmentPeerCallsFor`). Unset, empty or `on` (the default): placed.
    * `off` stops it, and so does any value it does not know, with a log line; read without regard to
    * case or spaces. Stopped, or with `PEER_CALLS` unbound, such a call is settled inert. An install's
-   * is untouched.
+   * is untouched. The stop drops the calls, it does not pause them: each one it meets is settled
+   * failed, so setting it back to `on` does not run a call stopped before.
    */
   ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   /**
