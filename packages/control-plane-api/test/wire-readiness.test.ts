@@ -972,9 +972,10 @@ describe('the readiness report', () => {
     expect(JSON.stringify(unread.pages)).not.toContain('upstream detail');
   });
 
-  it('the first page shows what the relay caller requirement covers, and the unproven relay calls per route and app', async () => {
+  it('the first page shows what the relay caller requirement covers, and the unproven relay calls per route and app of its own scripts', async () => {
     const window: string[] = [];
     let shape = { sampled: false, complete: true };
+    let own: string[] = [];
     const observability = {
       relayUnprovenCounts: async ({ since, until }: { since: string; until: string }) => {
         window.push(since, until);
@@ -983,17 +984,19 @@ describe('the readiness report', () => {
           until,
           ...shape,
           rows: [
-            { path: '/internal/email/send', vertical: 'app-b', count: 1 },
-            { path: '/internal/email/send', vertical: 'app-a', count: 2 },
-            { path: '/internal/email/send', vertical: null, count: 1 },
-            { path: '/internal/drain-scope', vertical: null, count: 5 },
+            { path: '/internal/email/send', vertical: 'app-b', deploymentRef: own[1], count: 1 },
+            { path: '/internal/email/send', vertical: 'app-a', deploymentRef: own[0], count: 2 },
+            { path: '/internal/email/send', vertical: null, deploymentRef: null, count: 1 },
+            { path: '/internal/drain-scope', vertical: null, deploymentRef: null, count: 5 },
+            // Another fleet's script, in the same account's log: counted apart, never under a route.
+            { path: '/internal/email/send', vertical: 'app-a', deploymentRef: 'not-this-fleet', count: 7 },
           ],
         };
       },
     } as unknown as ObservabilityReader;
     const relayCaller = { setting: { all: false, routes: ['/internal/email/send'], unknown: 1 }, covers: (path: string) => path === '/internal/email/send' };
     const app = appWith(fleet(), observability, undefined, { relayCaller });
-    await vertical(app, 'ready-relay-caller');
+    own = (await vertical(app, 'ready-relay-caller')).scripts as string[];
     const r = await report(app);
     expect(r.first.relayCaller).toEqual({
       setting: { all: false, routes: ['/internal/email/send'], unknown: 1 },
@@ -1003,6 +1006,7 @@ describe('the readiness report', () => {
         sampled: false,
         complete: true,
         notes: [R.relayUnprovenSpelling],
+        notThisFleet: 7,
         routes: [
           { path: '/internal/drain-scope', required: false, count: 5, apps: {}, unattributed: 5 },
           { path: '/internal/email/send', required: true, count: 4, apps: { 'app-a': 2, 'app-b': 1 }, unattributed: 1 },
