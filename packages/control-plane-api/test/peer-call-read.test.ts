@@ -315,6 +315,14 @@ describe('the Cloudflare reader on a log store that does not answer (D-90)', () 
     expect(err.logStore).toMatchObject({ cause, status });
   });
 
+  it('cuts an account id out of the store’s words before they reach the error', async () => {
+    const id = '0123456789abcdef0123456789ABCDEF';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [{ message: `no access to /accounts/${id}/workers` }] }), { status: 403 })));
+    const err = (await read().catch((e: unknown) => e)) as { message: string; logStore: { detail: string } };
+    expect(err.logStore.detail).toBe('no access to /accounts/<redacted>/workers');
+    expect(err.message).not.toContain(id);
+  });
+
   it('has at most three of its queries in flight at once', async () => {
     let inFlight = 0;
     let most = 0;

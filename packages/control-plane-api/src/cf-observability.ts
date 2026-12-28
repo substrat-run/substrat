@@ -221,6 +221,9 @@ function telemetryFailure(status: number, body: string): ControlPlaneError {
   } catch {
     // Not JSON — the gateway's own page. The status says enough.
   }
+  // The store's words can quote an API path naming the account (`/accounts/<id>/`): every run of 32
+  // hex digits is cut out before the words reach the error, its message or a read's `parts`.
+  detail = detail.replace(/[0-9a-f]{32}/gi, '<redacted>');
   // The store's own status and words travel on the error (`logStore`), so a read that keeps going past
   // a failure can say which of the three it was rather than one sentence for all.
   const said = detail ? `: ${detail}` : '';
