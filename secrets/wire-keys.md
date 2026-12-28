@@ -81,8 +81,10 @@ by design (RFC §3.6), not a failure.
 
 The control plane gives a deployment the two lists, its own name and the state `dual` every time it
 uploads it (a version's push, or the serve a promote does), once both lists are set. There is no
-setting that narrows it to some apps: the rollout setting that did (`WIRE_KEYS_ROLLOUT`) is gone, and
-a value of it left on a control plane is read by nothing.
+setting that narrows it to some apps: the rollout setting that did (`WIRE_KEYS_ROLLOUT`) is gone. A
+value of it left on a control plane is harmless, since this release reads nothing by that name, and it
+is left in place: it is the way back, because a control plane rolled back to an older release reads it
+again. Keep it until the soak after this release's deploy has ended, then delete it.
 
 With neither list set, an environment signs nothing: uploads give nothing and record `unconfigured`,
 which is not a refusal. One list without the other, or lists that would not load at a deployment, give
