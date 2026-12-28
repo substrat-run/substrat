@@ -1,4 +1,5 @@
 import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
+import { takeBackUnnamedGrants } from './outside-connectors.js';
 import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
@@ -550,6 +551,10 @@ async function upsertConnection(
   // standing grants are that release's manifest's, never the caller's. A rotation is held to the release
   // the connection already runs; a new connection to the provider's current one. Refused before any write.
   let outside: { digest: string; approvalId: string } | undefined;
+  // Where releases are not read, a connection that runs one is not written: its fields and grants are the release's.
+  if (!isVerticalConnectorProvider(input.provider) && !options.outsideRelease && live.some((c) => c.releaseDigest)) {
+    throw new ConnectionRelayError(`'${input.provider}' runs an approved release, and this control plane is not reading releases now; try again when it is`, 503);
+  }
   if (!isVerticalConnectorProvider(input.provider) && options.outsideRelease) {
     const heldDigest = live.length === 1 ? (live[0]!.releaseDigest ?? undefined) : undefined;
     const release = await options.outsideRelease(input.provider, heldDigest);
@@ -775,6 +780,9 @@ async function upsertConnection(
     if (!host.admin.selectOutsideConnectorRelease) {
       throw new ConnectionRelayError('this deployment cannot keep a connection on a chosen release', 503);
     }
+    // A connection made before its release was attached holds the keys it was given then. Pinned, it holds its release's:
+    // the rest are taken back first, so a failure leaves it unpinned and the next try does it all again.
+    if (!created) await takeBackUnnamedGrants(host.admin, actor, input.tenantId, id, grants);
     const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
     if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
   }

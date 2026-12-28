@@ -1272,6 +1272,16 @@ export function devOutboundOf(raw: string | undefined): string[] | null {
   }
 }
 
+/** K-74: `false` when a stored manifest records `platformKernelScope: false` (the platform's own mark), null otherwise or when it does not parse. */
+export function kernelScopeOfManifestJson(manifestJson: string | null | undefined): false | null {
+  if (!manifestJson) return null;
+  try {
+    return (JSON.parse(manifestJson) as { platformKernelScope?: unknown }).platformKernelScope === false ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lift the declared `outbound` surface out of a STORED manifest's JSON (#303) without
  * re-parsing the whole manifest through the schema — a version list should not pay a full
@@ -3893,6 +3903,13 @@ export const storedDeployManifest = deployManifest.extend({
    * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
    */
   platformBrokerSweepHandOff: z.boolean().optional(),
+  /**
+   * Recorded at push, only ever as `false`, by the platform: this version's upload carries no kernel scope ({@link KERNEL_SCOPE_MARK}), so it
+   * has nothing to deliver and is exempt from the delivery-broker gate. Never read from a push, and refused on a manifest published
+   * through the staff route. ABSENT is every other version, read exactly as before: a kernel app, or one pushed before the field.
+   * A reader that does not know it reads `platformBroker: false` and counts the version as owed, which is the careful direction.
+   */
+  platformKernelScope: z.literal(false).optional(),
   /**
    * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
    * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written

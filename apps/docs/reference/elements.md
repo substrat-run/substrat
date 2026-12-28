@@ -319,7 +319,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   Previous re-reads the page through the link that led to it, so the walk stays a keyset walk.
   There are no page numbers, because a keyset walk can't jump to page 7, and faking it would mean
   an offset that drops and repeats rows while someone writes. "of 132" needs
-  `paged: { total: true }`. `paging="more"` swaps the pager for a single "Load more" that appends.
+  `paged: { total: true }`, which counts the whole filtered list on every page: see
+  [what a total costs](/concepts/model#paged-reads). `paging="more"` swaps the pager for a single
+  "Load more" that appends.
 - **Search** (`source.search`) replaces the page with a ranked result, and the footer says so when
   the read was capped. A term shorter than two characters reads nothing. `searchViews` lists the
   views the search covers; in any other view there's no search box. While a search is showing,

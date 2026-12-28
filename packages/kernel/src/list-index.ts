@@ -578,12 +578,12 @@ export function listQuery(plan: ListIndexPlan, params: ListQueryParams): Compose
       where.push(`${sortColumn} ${cmp} ?`);
       args.push(value);
     } else {
-      // Keyset over (sort, id): strictly past the sort value, or level with it
-      // and strictly past the id. Written out rather than as a row-value
-      // comparison — SQLite supports `(a,b) > (?,?)` only from 3.15 and the
-      // expanded form plans identically against the same index.
-      where.push(`(${sortColumn} ${cmp} ? OR (${sortColumn} = ? AND ${plan.idColumn} ${cmp} ?))`);
-      args.push(value, value, id);
+      // Keyset over (sort, id): strictly past the sort value, or level with it and strictly past the
+      // id. As ONE row-value comparison, which SQLite seeks to on the walk's own index, so a deep page
+      // reads its own rows as the first does. Spelled as `sort > ? OR (sort = ? AND id > ?)` it means
+      // the same and is no seek: every page read the index from its start.
+      where.push(`(${sortColumn}, ${plan.idColumn}) ${cmp} (?, ?)`);
+      args.push(value, id);
     }
   }
   const whereClause = where.length ? ` WHERE ${where.join(' AND ')}` : '';

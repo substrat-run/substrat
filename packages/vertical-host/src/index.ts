@@ -3471,6 +3471,7 @@ export function mountPlatformSurface<Env extends object>(
       kind: c.req.query('kind'),
       status: c.req.query('status'),
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+      before: c.req.query('before') || undefined,
     });
     return c.json(await deps.hostFor(c.env).listPlatformRequestHistory(t, s, filter));
   });

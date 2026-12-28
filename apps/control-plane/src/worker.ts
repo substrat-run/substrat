@@ -1,3 +1,4 @@
+import { outsideConnectorReleasesStopped, stoppedOutsideHandler } from './outside-releases-setting.js';
 import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
@@ -117,7 +118,7 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
-import { brokerRetirementCensus } from './delivery-broker-census.js';
+import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
   deliveryEnvironmentOf,
@@ -3262,6 +3263,12 @@ function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRe
   const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
   if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
   if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
+  // Releases not read while their bucket is bound: the event waits for them, and is not settled as an unknown kind.
+  if (outsideConnectorReleasesStopped(env)) {
+    return stoppedOutsideHandler(kind, provider, (ctx) =>
+      host.admin.listConnections(SWEEP_ACTOR, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, ownerScopeId: null }),
+    );
+  }
   const releases = outsideConnectorReleasesFor(env);
   const namespace = releases?.namespace;
   if (!releases || !namespace) return undefined;
@@ -10613,7 +10620,7 @@ export default {
       const host = hostFor(c.env);
       // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
       const switches = deliveryBrokerSwitchesOf(c.env);
-      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope), {
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: [...CENSUS_STATUSES] }), (scope) => host.censusRetirementVerdict(scope), {
         drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
         lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
         shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),

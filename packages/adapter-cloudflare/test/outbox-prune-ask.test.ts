@@ -4,6 +4,7 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { pinHour, unpinHour } from './pin-hour.js';
 import { PLATFORM_LAKE_PRUNE_ASK_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { OUTBOX_RETENTION_DAYS, outboxPruneHour, ulid, type OutboxSubscriber } from '@substrat-run/kernel';
 import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_REPORT_KEY, SCOPE_SERVED_DIGEST_KEY, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
@@ -29,6 +30,7 @@ const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFr
 const asked: Record<string, unknown>[] = [];
 let answer: (prune: Record<string, unknown>) => unknown = () => ({});
 beforeAll(async () => {
+  pinHour();
   slot[KEY] = (e: typeof env) => Object.assign(purgeDueHost(e.PURGE_DUE_SCOPE), { outboxExecutorSubscribers: () => [MAIL] });
   slot[PRUNE_ASK_DOOR] = (body: Record<string, unknown>) => {
     if (body.prune === undefined) return {};
@@ -38,6 +40,7 @@ beforeAll(async () => {
   await warmDurableObject(() => runInDurableObject(scopeDo(scopeId.parse(ulid())), (_i, state) => state.storage.getAlarm()));
 });
 afterAll(() => {
+  unpinHour();
   delete slot[KEY];
   delete slot[PRUNE_ASK_DOOR];
 });

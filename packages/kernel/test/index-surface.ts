@@ -950,6 +950,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeOrphanSweepLicence',
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
+  // The bound on what a call's tail reads for its module consumers; both adapters dispatch through it.
+  'consumerWalks',
   'consumersFor',
   'containerPassRegistration',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
@@ -1764,6 +1766,8 @@ export const INDEX_VALUE_EXPORTS = [
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
   'registryReservations',
+  // The range a prefix of a tuple's relation is read by; both adapters' checkers seek with it.
+  'relationPrefixRange',
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
