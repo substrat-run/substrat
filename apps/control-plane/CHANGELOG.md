@@ -1,5 +1,52 @@
 # @substrat-run/control-plane
 
+## 0.22.48
+
+### Patch Changes
+
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- Updated dependencies [3b355cc]
+- Updated dependencies [b5f3381]
+- Updated dependencies [8dab69f]
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [ef7c1eb]
+- Updated dependencies [ef7c1eb]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [9b5c53c]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [1fd5440]
+- Updated dependencies [8393ef7]
+- Updated dependencies [11c9349]
+- Updated dependencies [11c9349]
+- Updated dependencies [c502ccb]
+- Updated dependencies [5d9a47a]
+- Updated dependencies [be85fdd]
+- Updated dependencies [7b36667]
+- Updated dependencies [95ec55a]
+- Updated dependencies [fbbb258]
+- Updated dependencies [d57ed61]
+- Updated dependencies [685964d]
+- Updated dependencies [fe50058]
+- Updated dependencies [8c0d419]
+  - @substrat-run/control-plane-api@0.307.0
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+  - @substrat-run/adapter-cloudflare@0.307.0
+  - @substrat-run/vertical-host@0.307.0
+
 ## 0.22.47
 
 ### Patch Changes

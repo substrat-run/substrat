@@ -8,8 +8,6 @@
  * there is no header to add, only `credentials` to send it.
  */
 import { ApiError, createClient } from './api.generated.js';
-import { endingOnUnauthorized } from './feed.js';
-import { feeds } from './live.js';
 
 export { ApiError };
 export { reads } from './api.generated.js';
@@ -156,12 +154,7 @@ export const auth = {
 };
 
 export const api = createClient({
-  // A 401 on any read ends every live feed the page opened (#938): each socket was opened
-  // for the session that just ended, and must not outlive it.
-  fetch: endingOnUnauthorized(
-    (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { credentials: 'same-origin', ...init }),
-    feeds,
-  ),
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { credentials: 'same-origin', ...init }),
   errorMessage: problemDetail,
 });
 

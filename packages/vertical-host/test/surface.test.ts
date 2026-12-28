@@ -2165,6 +2165,49 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect(got).toBe(1);
   });
 
+  describe('configure removes a delivered setting (env removal)', () => {
+    const configure = (deps: Parameters<typeof appWith>[1], body: object) =>
+      appWith(fakeHost(), deps).request('/internal/configure', {
+        method: 'POST',
+        headers: authed({ 'content-type': 'application/json' }),
+        body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }),
+      }, ENV);
+
+    it('removes through onUnconfigure and names the keys it removed', async () => {
+      const removed: string[][] = [];
+      const res = await configure({
+        onConfigure: async () => {},
+        onUnconfigure: async (_env, b) => { removed.push(b.keys); },
+      }, { entries: [], remove: ['SMTP_PASSWORD'] });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ removed: ['SMTP_PASSWORD'] });
+      expect(removed).toEqual([['SMTP_PASSWORD']]);
+    });
+
+    it('names only the keys the hook says it removed', async () => {
+      const res = await configure({
+        onConfigure: async () => {},
+        onUnconfigure: async () => ['API_TOKEN'],
+      }, { entries: [], remove: ['SMTP_PASSWORD', 'API_TOKEN'] });
+      expect(await res.json()).toMatchObject({ removed: ['API_TOKEN'] });
+    });
+
+    it('names nothing removed where the app has no removal hook, so the platform never reports one', async () => {
+      const res = await configure({ onConfigure: async () => {} }, { entries: [], remove: ['SMTP_PASSWORD'] });
+      expect(res.status).toBe(200);
+      expect(await res.json()).not.toHaveProperty('removed');
+    });
+
+    it("refuses a key the platform's settings cannot name, and a key both set and removed", async () => {
+      let called = false;
+      const deps = { onConfigure: async () => {}, onUnconfigure: async () => { called = true; } };
+      expect((await configure(deps, { entries: [], remove: ['substrat:auth'] })).status).toBe(400);
+      expect((await configure(deps, { entries: [{ key: 'A', value: 'b' }], remove: ['A'] })).status).toBe(400);
+      expect((await configure(deps, { entries: [] })).status).toBe(400);
+      expect(called).toBe(false);
+    });
+  });
+
   it('returns only requested config keys for a preview fork', async () => {
     const res = await appWith(fakeHost(), {
       onReadPreviewConfig: async () => ({ THEME: 'dark', API_KEY: 'private' }),

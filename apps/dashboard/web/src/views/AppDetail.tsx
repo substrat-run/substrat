@@ -532,11 +532,14 @@ export function EnvironmentSettings({ teamId, app, env, onProduction, onSetting 
     setNote(null);
     try {
       if (value === null) {
-        const r = DEV_MOCK ? { note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
+        const r = DEV_MOCK ? { removedFromApp: true, fromProduction: false, note: undefined } : await teamApi(teamId).deleteAppEnvironmentSetting({ scopeId: app.app_scope_id, name: env.name, key });
         onSetting(key, null);
         dropDraft(key);
-        // The plane stops delivering it; nothing takes the value off the running app (#4209 review).
-        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.` : `Removed ${environmentLabel(env.name)}’s own ${key}. The running app keeps the value it was given until another delivery replaces it, which a serve does only if the app carries ${key} from production.`);
+        // The plane stops delivering it and removes it from the running app; its note says when the app did not confirm that.
+        setNote(r.note ? `Removed ${environmentLabel(env.name)}’s own ${key}: ${r.note}.`
+          : r.fromProduction ? `Removed ${environmentLabel(env.name)}’s own ${key}; the running app now has production’s value.`
+          : r.removedFromApp ? `Removed ${environmentLabel(env.name)}’s own ${key} here and from the running app.`
+          : `Removed ${environmentLabel(env.name)}’s own ${key} here, but the running app did not confirm it no longer holds it. Set a new value to replace it there.`);
       } else {
         const r = DEV_MOCK
           ? { key, changed: true, delivered: true, secret: !!view.spec.find((s) => s.key === key)?.secret }
@@ -3422,7 +3425,7 @@ function TablePage({
  * write-only: never sent back, shown as "set" and left blank to keep. Values are stored
  * on the account; saving also attempts live delivery to the running app.
  */
-function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
+export function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -3508,7 +3511,15 @@ function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
 
   const remove = async (key: string) => {
     if (DEV_MOCK) return;
-    await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key }).catch(() => {});
+    setNote(null);
+    try {
+      const r = await teamApi(teamId).deleteAppEnv({ scopeId: app.app_scope_id, key });
+      // Said either way: removed from the running app too, or removed here while the app still holds it.
+      setNote(r.removedFromApp ? `Removed ${key} here and from the running app.`
+        : (r.note ?? `Removed ${key} here, but the running app did not confirm it no longer holds it. Save a new value to replace it there.`));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
     setNonce((n) => n + 1);
   };
 

@@ -1,4 +1,4 @@
-import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, promoteReviewReasonIn, type PromoteCopySkip, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, promoteReviewReasonIn, type PromoteCopySkip, type PromoteNoCopy, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import { notMovedSentence } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
@@ -67,6 +67,11 @@ export interface Acks {
    * holds none of their data. Always the list the checkpoint showed (`honour`), never one an answer names.
    */
   copySkipped?: string[];
+  /**
+   * K-79 (amended): release it without the copies of this many installs in this many teams. Always
+   * the counts the checkpoint showed (`honour`). `withoutCopy` never stands in for it.
+   */
+  noCopy?: PromoteNoCopy;
 }
 
 /** What a promote sends: the acknowledgements given, and the review they answer (#2333). */
@@ -171,6 +176,12 @@ export interface Checkpoint {
    * nothing changed. `summary` is the refusal's sentence. Never planned: only that refusal puts it here.
    */
   copySkipped?: { summary: string; installs: PromoteCopySkip[] } | null;
+  /**
+   * K-79 (amended): the release would change data it takes no safety copy of, so it was refused with
+   * nothing changed. Counts only. `changed`: they differ from counts shown earlier in this promote.
+   * Never planned: only that refusal puts it here.
+   */
+  noCopy?: { counts: PromoteNoCopy; changed?: true } | null;
   /** Kinds already acknowledged in this promote — shown as such, not asked for again. */
   acknowledged: Acks;
   /**
@@ -220,6 +231,8 @@ export type Refusal =
   | { kind: 'copy-failed'; summary: string }
   /** K-79 (amended): no copy can be taken of these installs, and nobody named them yet. */
   | { kind: 'copy-skipped'; summary: string; installs: PromoteCopySkip[] }
+  /** K-79 (amended): some installs would get no copy, and nobody accepted how many yet. */
+  | { kind: 'no-copy'; counts: PromoteNoCopy }
   /** #2333: the review the acknowledgements were bound to is not the one prod would apply now. */
   | { kind: 'review-moved' };
 
@@ -234,13 +247,18 @@ const EXPORT_BREAK = 'promotion drops or re-versions';
  * no section for: it is surfaced as the error it is rather than guessed at, because the
  * guess is the click-through this file exists to end.
  */
-export function classifyRefusal(message: string, reason?: unknown, copySkipped?: unknown): Refusal | 'unrecognised' | null {
+export function classifyRefusal(message: string, reason?: unknown, copySkipped?: unknown, noCopy?: unknown): Refusal | 'unrecognised' | null {
   // #2333: read off the problem's `reason`, never its sentence.
   if (promoteReviewReasonIn({ reason }) !== undefined) return { kind: 'review-moved' };
   if (reason === PRE_PROMOTE_COPY_SKIPPED_REASON) {
     // A list that cannot be read is no list to acknowledge: surfaced as the error it is.
     const installs = prePromoteCopySkipsIn({ reason, copySkipped });
     return installs ? { kind: 'copy-skipped', summary: message, installs } : 'unrecognised';
+  }
+  if (reason === PRE_PROMOTE_NO_COPY_REASON) {
+    // Counts that cannot be read are nothing to accept: surfaced as the error it is.
+    const counts = prePromoteNoCopyIn({ reason, noCopy });
+    return counts ? { kind: 'no-copy', counts } : 'unrecognised';
   }
   if (isPrePromoteCopyRefusal({ reason })) return { kind: 'copy-failed', summary: message };
   const at = message.indexOf(EXPORT_BREAK);
@@ -259,6 +277,7 @@ export interface PerKind {
   exportBreak: boolean;
   copyFailed: boolean;
   copySkipped: boolean;
+  noCopy: boolean;
 }
 
 /** Whether a checkpoint asks for something no one has acknowledged yet. */
@@ -269,10 +288,13 @@ export function outstanding(c: Checkpoint): PerKind {
     exportBreak: (c.exportBreak ?? null) !== null && c.acknowledged.exportBreak !== true,
     copyFailed: (c.copyFailed ?? null) !== null && c.acknowledged.withoutCopy !== true,
     copySkipped: (c.copySkipped ?? null) !== null && !c.copySkipped!.installs.every((x) => c.acknowledged.copySkipped?.includes(x.scopeId)),
+    noCopy: (c.noCopy ?? null) !== null && !sameCounts(c.acknowledged.noCopy, c.noCopy!.counts),
   };
 }
 
-const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false, copySkipped: false };
+const NONE_TICKED: PerKind = { permission: false, migration: false, exportBreak: false, copyFailed: false, copySkipped: false, noCopy: false };
+
+const sameCounts = (a: PromoteNoCopy | undefined, b: PromoteNoCopy): boolean => a?.installs === b.installs && a.teams === b.teams;
 
 /**
  * Whether a promote may go ahead: every kind still outstanding has its box ticked. The ONE
@@ -285,7 +307,8 @@ export function readyToPromote(left: PerKind, ticked: PerKind = NONE_TICKED): bo
     (!left.migration || ticked.migration) &&
     (!left.exportBreak || ticked.exportBreak) &&
     (!left.copyFailed || ticked.copyFailed) &&
-    (!left.copySkipped || ticked.copySkipped)
+    (!left.copySkipped || ticked.copySkipped) &&
+    (!left.noCopy || ticked.noCopy)
   );
 }
 
@@ -302,6 +325,8 @@ export function honour(c: Checkpoint, answer: Acks): Acks {
   if ((c.copyFailed ?? null) !== null && answer.withoutCopy === true) out.withoutCopy = true;
   // The installs acknowledged are the ones shown, whatever list the answer carries.
   if (c.copySkipped && answer.copySkipped !== undefined) out.copySkipped = c.copySkipped.installs.map((x) => x.scopeId);
+  // So are the counts.
+  if (c.noCopy && answer.noCopy !== undefined) out.noCopy = { ...c.noCopy.counts };
   return out;
 }
 
@@ -330,6 +355,11 @@ const reasonOf = (e: unknown): unknown => {
 const copySkippedOf = (e: unknown): unknown => {
   const err = e as { copySkipped?: unknown; extensions?: { copySkipped?: unknown }; body?: { copySkipped?: unknown } | null } | null;
   return err?.copySkipped ?? err?.extensions?.copySkipped ?? err?.body?.copySkipped;
+};
+/** K-79 (amended): the counts a no-copy refusal named, read the same way. */
+const noCopyOf = (e: unknown): unknown => {
+  const err = e as { noCopy?: unknown; extensions?: { noCopy?: unknown }; body?: { noCopy?: unknown } | null } | null;
+  return err?.noCopy ?? err?.extensions?.noCopy ?? err?.body?.noCopy;
 };
 
 /**
@@ -365,6 +395,8 @@ export function promoteFailureToast(e: unknown): { title: string; detail: string
  *    K-79: a release whose safety copy failed is refused the same way, and asked about the same way:
  *    going on without the copy is its own box, never one of the others. So is one that would take no
  *    copy of some install (amended): its box lists the installs, and acknowledges exactly those.
+ *    And one that would change installs it takes no copy of at all: its box gives the counts and
+ *    sends exactly those. Counts that changed by the time they are sent are asked about again, unticked.
  * 5. #2333: every promote carries the review's binding. If prod moved since the review was read
  *    (the registry refuses the binding, or a first promote's review meets a digest refusal),
  *    the review is read again and the new one asked from scratch: no tick given against the old
@@ -395,20 +427,20 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
     return 'cancelled';
   }
 
-  // Five kinds exist, so a sixth refusal is not a next step but a loop; and prod moving under
+  // Six kinds exist, so a seventh refusal is not a next step but a loop; and prod moving under
   // the review a third time is reported rather than chased. A move starts a new review, so it
   // does not count as one of the kinds' rounds.
   let moves = 0;
-  for (let round = 0; round < 6; ) {
+  for (let round = 0; round < 7; ) {
     const sent: SentAcks = { ...checkpoint.acknowledged, ...(review.review ? { review: review.review } : {}) };
     try {
-      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.copySkipped || sent.review ? sent : undefined);
+      await deps.promote(sent.permissionChange || sent.migrationChange || sent.exportBreak || sent.withoutCopy || sent.copySkipped || sent.noCopy || sent.review ? sent : undefined);
       return 'promoted';
     } catch (e) {
-      const refusal = classifyRefusal(messageOf(e), reasonOf(e), copySkippedOf(e));
+      const refusal = classifyRefusal(messageOf(e), reasonOf(e), copySkippedOf(e), noCopyOf(e));
       if (refusal === null || refusal === 'unrecognised') throw e;
       // A first promote's review had nothing to diff; a digest refusal means something serves now.
-      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed' && refusal.kind !== 'copy-skipped');
+      const moved = refusal.kind === 'review-moved' || (review.serving === null && refusal.kind !== 'export-break' && refusal.kind !== 'copy-failed' && refusal.kind !== 'copy-skipped' && refusal.kind !== 'no-copy');
       if (moved) {
         if (++moves > 2) throw new Error('Prod kept changing while this promotion was reviewed — reload and try again.');
         review = await deps.review();
@@ -426,6 +458,12 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
         // A list that names an install the last answer did not is asked again, with the whole list.
         if (!review.review || refusal.installs.every((x) => sent.copySkipped?.includes(x.scopeId))) throw e;
         checkpoint = { ...checkpoint, copySkipped: { summary: refusal.summary, installs: refusal.installs } };
+      } else if (refusal.kind === 'no-copy') {
+        // The counts already sent, refused again, would loop. Any others are a new question.
+        if (!review.review || sameCounts(sent.noCopy, refusal.counts)) throw e;
+        const { noCopy: _refused, ...acknowledged } = checkpoint.acknowledged;
+        const changed = checkpoint.noCopy ? { changed: true as const } : {};
+        checkpoint = { ...checkpoint, acknowledged, noCopy: { counts: refusal.counts, ...changed } };
       } else {
         const flag = refusal.kind === 'permission' ? 'permissionChange' : 'migrationChange';
         if (sent[flag] === true) throw e;
@@ -447,6 +485,32 @@ export interface SkippedSafetyCopy {
   reason: string;
 }
 
+/** The suspended and archived installs a promote did not copy (K-79), as its answer counts them. */
+export interface HeldInstalls {
+  suspended: number;
+  archived: number;
+  otherTeams: number;
+}
+
+/**
+ * The first adapter whose suspended or archived scope waits for its migration. A version does not record
+ * the one it was built with, so the sentence names it and claims nothing of this app.
+ */
+const HELD_WAITS_SINCE = '0.308.0';
+
+/** What is said of them, in the words `substrat promote` prints, or null when there are none. */
+function heldSentence({ suspended, archived, otherTeams }: HeldInstalls): string | null {
+  const all = suspended + archived + otherTeams;
+  if (all === 0) return null;
+  const own = [...(suspended > 0 ? [`${suspended} suspended`] : []), ...(archived > 0 ? [`${archived} archived`] : [])].join(', ');
+  const split = otherTeams === 0 ? own : `${own ? `${own}, ` : ''}${otherTeams} in other teams`;
+  const subject = all === 1 ? '1 install is suspended or archived and was' : `${all} installs are suspended or archived and were`;
+  return (
+    `${subject} not copied by this release (${split}). ${all === 1 ? 'It is' : 'Each is'} copied before it is made active again. ` +
+    `If the app is built with @substrat-run/adapter-cloudflare older than ${HELD_WAITS_SINCE}, it may be migrated before that, without a copy.`
+  );
+}
+
 /**
  * The toast a promote that landed shows. One that took no safety copy of an install says so, one
  * line per install: that it was not copied, why, and that the migration runs on it without a copy.
@@ -458,8 +522,10 @@ export function promotedToast(
   skipped: readonly SkippedSafetyCopy[] = [],
   /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
   notMoved: readonly SkippedSafetyCopy[] = [],
+  held?: HeldInstalls,
 ): { status: 'success' | 'warning'; title: string; detail: string } {
-  const served = `${slug} now serves ${channel} from this version.`;
+  const left = held ? heldSentence(held) : null;
+  const served = [`${slug} now serves ${channel} from this version.`, ...(left ? [left] : [])].join(' ');
   if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
   const unmoved = new Set(notMoved.map((s) => s.scopeId));
