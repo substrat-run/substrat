@@ -3894,6 +3894,17 @@ export const storedDeployManifest = deployManifest.extend({
    */
   platformBrokerSweepHandOff: z.boolean().optional(),
   /**
+   * #3466 (scope-facets.md §8): recorded at push, whether this version's uploads ship the supervised
+   * broker's facet (`platformBrokerFacetDecision`), so its brokers run behind the supervisor. Written
+   * by the control plane only: a push cannot send it (`deployManifest` has no such field) and the
+   * publish route refuses a manifest that does. A script running such a version takes no upload of a
+   * version without it (`brokerFacetDropRefusal`): the broker class as an object refuses every broker
+   * a supervisor served, and moving a broker out of its facet is not built. ABSENT: a version pushed
+   * before it, read as false. That is the stated exception: a script whose supervised broker came from
+   * a version pushed before this field is not guarded until a version pushed since runs on it.
+   */
+  platformBrokerFacet: z.boolean().optional(),
+  /**
    * K-69 (#3540): recorded at push beside `platformBrokerSweepHandOff`, whether this version's scopes can
    * take the outbox prune over from the pass, read from the bundle ({@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}).
    * Only such a version's scopes may be left out of the pass's visits (`LAKE_PASS_NET=on`). ABSENT: a version

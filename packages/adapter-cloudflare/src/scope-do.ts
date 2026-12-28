@@ -928,7 +928,7 @@ import {
   type OutboxPruneReport,
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
-import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
@@ -8716,11 +8716,20 @@ function scopeClass(
     }
 
     /** K-69: at the alarm, also whether any intent is still pending, by `_substrat_platform_requests_pending`. */
-    private wakeWork(): WakeWork {
+    private wakeWork(lakeOwned = false): WakeWork {
       const pending = this.sql
         .exec(`SELECT 1 AS one FROM _substrat_platform_requests WHERE status = 'pending' LIMIT 1`)
         .toArray();
-      return { ...this.commitWork(), pendingIntents: pending.length > 0 };
+      const work: WakeWork = { ...this.commitWork(), pendingIntents: pending.length > 0, lakeOwned };
+      if (lakeOwned && work.undrainedEvents) {
+        // K-74: where the broker owns the lake, how long its oldest undrained event has waited, by the drain's own index.
+        const oldest = this.sql
+          .exec(`SELECT id, occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)
+          .toArray()[0] as { id: string; occurred_at: string } | undefined;
+        const at = oldest ? Date.parse(oldest.occurred_at) : NaN;
+        if (oldest && Number.isFinite(at)) work.lake = { oldest: oldest.id, youngUntil: at + SCOPE_WAKE_LAKE_HOLD_MS };
+      }
+      return work;
     }
 
     /**
@@ -8773,7 +8782,16 @@ function scopeClass(
         let answeredRelay = false;
         let answeredPeer = false;
         step = 'kick';
-        const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
+        // K-74: whether the broker owns this scope's lake, as the control plane last told it. Read only when it
+        // can change what the wake does: its events are due and either one waits undrained (`work.lake`) or a
+        // last lake ask is kept (`lakeAsked`). Any other wake, an empty one first of all, reads no such key.
+        const now = Date.now();
+        const eventsDue = state.due.events !== undefined && state.due.events <= now;
+        const lakeOwned =
+          eventsDue && (state.lakeAsked !== undefined || this.commitWork().undrainedEvents)
+            ? ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true
+            : false;
+        const ran = await runWake(state, now, () => this.wakeWork(lakeOwned), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
           answered = deliveryModeOf(answer?.broker);

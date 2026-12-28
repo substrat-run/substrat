@@ -200,6 +200,20 @@ describe('Audit page', () => {
     expect(container.querySelector('[data-testid="audit-count"]')!.textContent).toBe('1 of 2 entries');
   });
 
+  it('says from when the log is whole where the entries before it were not read (K-70)', async () => {
+    const before = new Date(2026, 9, 1).toISOString();
+    const read = vi.spyOn(api, 'auditLogAll').mockResolvedValue({ entries: [entry('1')], nextCursor: null, notRead: { before } });
+    await render();
+    expect(container.querySelector('[data-testid="audit-whole-from"]')!.textContent).toBe(
+      `Older entries could not be read: this log is whole from ${new Date(before).toLocaleDateString()} on.`,
+    );
+    read.mockResolvedValue({ entries: [entry('1')], nextCursor: null });
+    act(() => root.unmount());
+    root = createRoot(container);
+    await render();
+    expect(container.querySelector('[data-testid="audit-whole-from"]')).toBeNull();
+  });
+
   it('reads an attributed row as the person, via the dashboard, and says when staff acted as them (#977)', async () => {
     const ann = '01K0ANNANNANNANNANNANNANN1';
     vi.spyOn(api, 'auditLogAll').mockResolvedValue({

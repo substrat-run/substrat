@@ -406,9 +406,9 @@
 	//
 	// PEER_CALLS (#3530 step 5): the router's `PeerCalls` entrypoint, the one the egress worker binds for
 	// a synchronous peer call (#1706), which every deployed router already exports. The control plane
-	// places a named environment's queued peer call through it, and only while
-	// `ENVIRONMENT_QUEUED_PEER_CALLS` is `on` (unset here): only the router dispatches the pair
-	// non-primary. Same deploy order as CONNECTOR_CALLS.
+	// places a named environment's queued peer call through it unless `ENVIRONMENT_QUEUED_PEER_CALLS`
+	// is `off` (unset here, which is on): only the router dispatches the pair non-primary. Same deploy
+	// order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
 		{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" },
@@ -573,10 +573,6 @@
 				// this worker's log alone (src/loopback-mail.ts). Production never sets it, and there
 				// every loopback credential is refused.
 				"LOOPBACK_MAIL": "on", // differs
-				// #3530 step 5, D-90, TEST only: a named environment's queued peer call (`peer-invoke`) is placed
-				// through the router at the pair of that environment, so the proof on examples/environment-edge
-				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
-				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
 				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
 				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
 				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).

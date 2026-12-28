@@ -16,6 +16,8 @@ describe('brokerPeerAnswerOf', () => {
     });
     expect(brokerPeerAnswerOf({ peer: { running: true } })).toEqual({ running: true });
     expect(brokerPeerAnswerOf({ peer: { deferred: true, reason: 'held' } })).toEqual({ deferred: true, reason: 'held' });
+    const until = '2026-12-28T12:00:00.000Z';
+    expect(brokerPeerAnswerOf({ peer: { deferred: true, reason: 'paused', until } })).toEqual({ deferred: true, reason: 'paused', until });
     expect(brokerPeerAnswerOf({ peer: { owned: false } })).toEqual({ owned: false });
     for (const reply of [
       // A control plane from before: a drain report, or a declined broker ask.
@@ -26,6 +28,7 @@ describe('brokerPeerAnswerOf', () => {
       { peer: { deferred: 'yes', reason: 'held' } },
       { peer: { owned: true } },
       { peer: { running: false } },
+      { peer: { deferred: true, reason: 'paused', until: 'next month' } },
       { peer: { running: true, settle } },
       null,
       'done',

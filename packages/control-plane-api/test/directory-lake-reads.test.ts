@@ -204,6 +204,8 @@ describe('admin log history across the window (K-70)', () => {
     // Read, inside the window, or with the directory still holding everything: nothing is said.
     expect((await read(windowed('on'))).notRead).toBeUndefined();
     expect((await read(windowed('on', failing), { since: NEW })).notRead).toBeUndefined();
+    // The known gap, not a guarantee: a read handed no window believes the directory holds every row. Correct while
+    // nothing is pruned; after a prune, reads turned away from `on` would answer short here without saying so.
     expect((await readAdminLogHistoryPage(deps(admin, failing as never, 'off'), { limit: 10 })).notRead).toBeUndefined();
     // Not asked for the window alone, a failed lake fails the read, as a sum needs it to.
     await expect(read(windowed('on', failing), {}, false)).rejects.toThrow('lake down');

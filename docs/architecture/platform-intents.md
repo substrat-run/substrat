@@ -749,7 +749,7 @@ The intent phase is the scopes' wherever the control plane binds the drain objec
 it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
 was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
 `apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
-changes for it but that kick. `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+changes for it but that kick (but under `LAKE_PASS_NET=on`, for a scope the pass leaves outside its own hour, the answer is `scope` while its drain can ship, and `pass` again for a retired drain or one holding only rows the lake refuses). `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
 (`events`), and it is no longer read, whatever value an environment still holds. Handing the
 lake to the scopes would first need the `unwoken` split below for events, which the lake's check
 never had; the lake leaves the pass per install through its broker instead (K-74, A6,

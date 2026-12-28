@@ -204,7 +204,7 @@ describe('the broker relay (K-74, #3469)', () => {
     const undeclared = caller({ calls: ['crm'] });
     const request = handoff({ kind: 'request', deadline: Date.parse('2026-11-28T10:01:00Z') });
     const refused = await relay({ CONTROL_PLANE: directory(), DISPATCH: dispatch() as never }, undeclared, request);
-    expect(refused).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('substrat.calls') } });
+    expect(refused).toMatchObject({ ok: true, answer: { outcome: 'refused', reason: 'forbidden', message: expect.stringContaining('substrat.dependencies') } });
     expect(await relay({ CONTROL_PLANE: directory(), DISPATCH: dispatch() as never }, caller(), request)).toMatchObject({ ok: true, answer: { outcome: 'accepted' } });
     expect(await relay({ CONTROL_PLANE: directory(), DISPATCH: dispatch() as never }, undeclared, handoff())).toMatchObject({ ok: true, answer: { outcome: 'accepted' } });
   });

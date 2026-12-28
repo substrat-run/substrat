@@ -874,6 +874,7 @@ export {
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
+  type DirectoryHistoryNotRead,
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
@@ -904,7 +905,19 @@ export { createPseudonymizer, kindOf, kindUnder } from './pseudonymize.js';
 export type { PiiKind, Pseudonymizer } from './pseudonymize.js';
 
 // D-90: the read of which deployed apps make a synchronous call that is not a query.
-export { peerCallReport, peerCallVerdict, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
+export {
+  addPeerCallCounts,
+  peerCallFailureOf,
+  peerCallParts,
+  peerCallReport,
+  peerCallVerdict,
+  readPeerCallsInParts,
+  PEER_CALL_PART_HOURS,
+  PEER_CALL_PARTS_PER_REQUEST,
+  PEER_CALL_READ_BUDGET_MS,
+  PEER_CALL_READ_HOURS_MAX,
+} from './peer-call-read.js';
+export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
