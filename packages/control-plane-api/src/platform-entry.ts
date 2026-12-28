@@ -33,6 +33,7 @@ import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
@@ -450,6 +451,8 @@ export function platformBrokerFacetDecision(
   bundle: Pick<VerticalBundle, 'modules'>,
   broker: { supply: boolean },
   facet: { supply: boolean },
+  /** The release runs both scope classes (`doClasses` names {@link SUPERVISED_SCOPE_CLASS}): `scopes: "new-supervised"`. */
+  twoClasses = false,
 ): { supply: boolean } | { refuse: string } {
   if (!bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) return { supply: false };
   const refuse = (why: string) => ({ refuse: `cannot serve this version's supervised broker: ${why}` });
@@ -460,8 +463,41 @@ export function platformBrokerFacetDecision(
         'its worker binds a broker of its own, or its @substrat-run/adapter-cloudflare predates the broker',
     );
   }
-  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_FACET_KEY)) return { supply: true };
-  return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+  const texts = [...ownScripts(bundle)];
+  if (!texts.some((text) => text.includes(PLATFORM_BROKER_FACET_KEY))) {
+    return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+  }
+  // Both scope classes: the app's brokers that already hold rows must stay objects, which only an adapter
+  // that marks it does (`registerSupervisedDeliveryBroker` with `keepObjectBrokers`).
+  if (twoClasses && !texts.some((text) => text.includes(PLATFORM_BROKER_TWO_FORMS_KEY))) {
+    return refuse(
+      'it runs both scope classes, so the brokers that already hold rows must stay objects, and its entry or its ' +
+        '@substrat-run/adapter-cloudflare does not keep them: update both and render the entry again',
+    );
+  }
+  return { supply: true };
+}
+
+/**
+ * #3466 (scope-facets.md §8): the upload of a version that ships no broker facet onto a script whose
+ * current version recorded one (`platformBrokerFacet`). That script's brokers run behind the supervisor,
+ * and the broker class as an object refuses every one of them (`assertBrokerNotSupervised`): moving a
+ * broker out of its facet is not built. Exact by induction: a script takes such a version only from one
+ * that already ships the facet, so the version it runs now says whether any supervisor served there.
+ * Null where nothing runs on the script yet (a fresh script, a new major's), or the upload ships it.
+ */
+export function brokerFacetDropRefusal(
+  current: { readonly versionId: string; readonly recorded: boolean } | null,
+  next: { readonly versionId: string; readonly supply: boolean },
+  ref: string,
+): string | null {
+  if (!current?.recorded || next.supply) return null;
+  return (
+    `cannot upload version ${next.versionId} to '${ref}': version ${current.versionId}, which it runs now, serves its delivery ` +
+    `brokers through the supervisor, and version ${next.versionId} ships no broker facet. Its broker class as an object would ` +
+    'refuse every broker the supervisor served, and moving a broker out of its facet is not built: pushing a version that ' +
+    'serves its broker through the supervisor is a one-way step for the app. Serve a version that keeps substrat.entry.broker: "supervised"'
+  );
 }
 
 /** sha256 of `bytes`, lowercase hex: how a platform host build is named (`PLATFORM_HOST_BUILDS`). */

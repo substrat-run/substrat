@@ -82,6 +82,8 @@ export {
 export {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  chooseBrokerForm,
+  type SupervisedDeliveryBrokerOptions,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,

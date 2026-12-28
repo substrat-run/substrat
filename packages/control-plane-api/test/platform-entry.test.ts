@@ -12,6 +12,7 @@ import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
@@ -71,6 +72,7 @@ import {
   platformEntryFlags,
   platformBrokerDecision,
   platformBrokerFacetDecision,
+  brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
   platformHostDecision,
@@ -624,6 +626,32 @@ describe('the platform ships a supervised broker\'s facet (#3466, scope-facets.m
     expect(platformBrokerFacetDecision(bundle([older, { ...facet, contentType: 'application/javascript+module' }]), yes, yes)).toEqual({
       refuse: expect.stringMatching(/adapter-cloudflare predates reading the broker facet/),
     });
+  });
+
+  it('refuses an upload without it only onto a script whose current version recorded it (brokerFacetDropRefusal)', () => {
+    const next = { versionId: 'v2', supply: false };
+    // Nothing runs there yet (a fresh script, a new major's), or what runs recorded none (absent reads false).
+    expect(brokerFacetDropRefusal(null, next, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: false }, next, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, { versionId: 'v2', supply: true }, 'desk')).toBeNull();
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, next, 'desk')).toMatch(
+      /^cannot upload version v2 to 'desk': version v1, which it runs now, serves its delivery brokers through the supervisor[^]*one-way step for the app/,
+    );
+    // A version's own script uploaded again: its own record against its own bundle.
+    expect(brokerFacetDropRefusal({ versionId: 'v1', recorded: true }, { versionId: 'v1', supply: false }, 'desk-v1')).toMatch(/version v1, which it runs now/);
+  });
+
+  it('ships it beside both scope classes only from an adapter that keeps the broker objects holding rows (step A)', () => {
+    const keeps = js('worker.js', `globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; Symbol.for("${PLATFORM_BROKER_TWO_FORMS_KEY}"); export default {}`);
+    expect(platformBrokerFacetDecision(bundle([keeps, facet]), yes, yes, true)).toEqual({ supply: true });
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, yes, true)).toEqual({
+      refuse: expect.stringMatching(/runs both scope classes, so the brokers that already hold rows must stay objects/),
+    });
+    // The facet's own text naming the key is not the vertical's adapter saying it.
+    const marked = { ...facet, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_BROKER_FACET_KEY}") Symbol.for("${PLATFORM_BROKER_TWO_FORMS_KEY}")`) };
+    expect(platformBrokerFacetDecision(bundle([current, marked]), yes, yes, true)).toHaveProperty('refuse');
+    // Every scope behind the supervisor: no broker object to keep.
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, yes, false)).toEqual({ supply: true });
   });
 
   it('imports the facet as text and publishes it under the key, beside the supplied broker and the scope facet', () => {
