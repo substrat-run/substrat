@@ -74,6 +74,9 @@ describe('one report, judged on its own (#3473)', () => {
     const p = pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), credential], omitted: [] } })));
     expect(p.intents.verdict).toBe('consistent');
     expect(p.limits.join()).toMatch(/connect-credential: 1 settled row exempt/);
+    // Only the two names: a report calling another kind consent-page is not believed.
+    const other = kind({ kind: 'some-kind', attribution: 'consent-page', settled: 1, brokerKick: 0, unattributed: 1, why: 'x' });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), other], omitted: [] } }))).intents.verdict).toBe('unproven');
     // A kind whose writer records no path at all stays unproven: that is a gap in the evidence, not a rule.
     const none = kind({ kind: 'some-kind', attribution: 'none', settled: 2, brokerKick: 0, unattributed: 2, why: 'this kind\'s receipt records no delivery path' });
     expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), none], omitted: [] } }))).intents.verdict).toBe('unproven');

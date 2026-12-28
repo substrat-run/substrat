@@ -33,6 +33,13 @@ import type { ConfiguredPath } from './delivery-retirement-readiness.js';
 /** The statuses of an install that runs nothing: its journal is not read, and its version decides (`delivery-readiness-read.ts` lists the same). */
 const INACTIVE_STATUSES: readonly string[] = ['suspended', 'archiving', 'archived'];
 
+/**
+ * The two kinds a person settles on a page (the consent page, the credential form): no drain or broker kick ever records a path for
+ * them, so their settled rows are a limits line, not an unproven pair. A listed constant, never a pattern: a saved report naming
+ * another kind `consent-page` is not believed. Settled rows only (the window reads settled rows); a pending one still counts.
+ */
+const CONSENT_PAGE_KINDS: readonly string[] = ['connect-provider', 'connect-credential'];
+
 export const RETIREMENT_INVENTORY_FORMAT = 'broker-retirement-inventory/1';
 
 /** The pairs a person expects, from a source independent of the reports. */
@@ -270,7 +277,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   for (const k of byKind) {
     // A kind settled by the consent page a person visits (`connect-provider`, `connect-credential`) is never delivered by a
     // drain or a broker kick: no path applies to it and none can ever be recorded, so its rows are exempt, with the reason.
-    if (k.attribution === 'consent-page') {
+    if (k.attribution === 'consent-page' && CONSENT_PAGE_KINDS.includes(k.kind)) {
       if (k.settled > 0) limits.push(`${k.kind}: ${k.settled} settled row${k.settled === 1 ? '' : 's'} exempt: ${k.why ?? 'settled by a consent page, never delivered by a drain or a broker kick'}`);
       continue;
     }
