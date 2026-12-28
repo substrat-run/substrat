@@ -30,7 +30,7 @@ import { supersededUnknowns } from '@substrat-run/control-plane-api';
  *     windows and the backup phase take.
  *
  * The window starts where the last digest that went stopped reading (`DigestMark`): when it read the
- * ledger, and the rows it saw in the last few minutes before that. The mark moves only when a digest
+ * ledger, and the rows it saw in the last few minutes before that. It moves on only when a digest
  * went, so a failure is mailed once whatever is written between two passes, two passes close together
  * repeat nothing, and a pass that died before its digest, or whose mail was refused, leaves its window
  * to the next one. A pass that dies between the mail and the mark repeats that mail: twice, never zero.
@@ -184,6 +184,15 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   const oldest = new Date(readAt.getTime() - DIGEST_LOOKBACK_MS).toISOString();
   const since = !mark ? opts.since : mark.at > oldest ? mark.at : oldest;
   const from = mark && since === mark.at ? new Date(Date.parse(since) - DIGEST_OVERLAP_MS).toISOString() : since;
+  const keep = async (next: DigestMark) => {
+    await opts.marks!.keepFailureDigestMark(next).catch((err: unknown) =>
+      console.error('failure digest: its mark was not kept; the next digest may repeat this one', messageOf(err)));
+  };
+  // A digest that did not go leaves its window to the next one: an older mark stays as it is, and where there
+  // is none yet, one is left at this window's start, since the next pass's fallback starts at this pass's row.
+  const leaveWindow = async () => {
+    if (mark === null) await keep({ at: since, seen: [] });
+  };
   let failures: OpsFailureEntry[];
   let seen: string[];
   try {
@@ -199,6 +208,7 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
     // "nothing happened" over a read that failed.
     const error = messageOf(err);
     await recordOwnFailure(opts, 'read', error);
+    await leaveWindow();
     return { status: 'failed', since, error };
   }
 
@@ -208,16 +218,9 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   const superseded = await supersededUnknowns(opts.admin, opts.actor, failures).catch(() => new Set<string>());
   failures = pairedFailuresMerged(failures.filter((f) => !superseded.has(f.id)));
 
-  // Kept when a digest went, and once when there is none yet. A quiet pass writes nothing: its window is
-  // empty, so the next one may start where this one did. A mark that could not be read is left as it is.
-  const keep = async () => {
-    if (mark === undefined) return;
-    await opts.marks!.keepFailureDigestMark({ at: readAt.toISOString(), seen }).catch((err: unknown) =>
-      console.error('failure digest: its mark was not kept; the next digest may repeat this one', messageOf(err)));
-  };
-
   if (failures.length === 0 && opts.reportErrors.length === 0) {
-    if (mark === null) await keep();
+    // A quiet pass writes nothing where a mark is held: its window is empty, so the next may start where it did.
+    if (mark === null) await keep({ at: readAt.toISOString(), seen });
     return { status: 'skipped', reason: 'nothing-to-report' };
   }
 
@@ -235,9 +238,11 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
   } catch (err) {
     const error = messageOf(err);
     await recordOwnFailure(opts, 'send', error);
+    await leaveWindow();
     return { status: 'failed', since, error };
   }
-  await keep();
+  // A mark that could not be read is left as it is.
+  if (mark !== undefined) await keep({ at: readAt.toISOString(), seen });
   return { status: 'sent', since, failures: failures.length, reportErrors: opts.reportErrors.length, to };
 }
 

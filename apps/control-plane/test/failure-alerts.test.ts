@@ -317,13 +317,14 @@ describe('from one digest to the next', () => {
       fail: (when: Date, message: string) => void failures.push(failure(when.toISOString(), message)),
       row: (when: Date, kind: SweepRunEntry['kind']) => void sweepRuns.push(sweepRun(when.toISOString(), kind)),
       timesMailed: (message: string) => transport.sent.filter((m) => m.text.includes(message)).length,
-      async pass(startedAt: Date, over: { digest?: false; transport?: MockEmailTransport; ending?: () => void } = {}) {
+      async pass(startedAt: Date, over: { digest?: false; transport?: MockEmailTransport; ending?: () => void; ledgerDown?: true } = {}) {
         const since = await failureDigestWatermark({ admin: stub.admin, actor: ACTOR, passStartedAt: startedAt });
         sweepRuns.push(sweepRun(new Date(startedAt.getTime() + 60_000).toISOString(), 'platform-request'));
         over.ending?.();
         if (over.digest === false) return undefined;
         return sendFailureDigest({
-          admin: stub.admin, actor: ACTOR, transport: over.transport ?? transport, from: FROM, recipients: 'ops@example.com', since, reportErrors: [],
+          admin: over.ledgerDown ? { ...stub.admin, listOpsFailures: async () => { throw new Error('ledger down'); } } : stub.admin,
+          actor: ACTOR, transport: over.transport ?? transport, from: FROM, recipients: 'ops@example.com', since, reportErrors: [],
           ...(opts.marks === false ? {} : { marks: store }),
           now: () => new Date(startedAt.getTime() + 120_000),
         });
@@ -377,6 +378,16 @@ describe('from one digest to the next', () => {
     expect(p.transport.sent).toHaveLength(1);
     await p.pass(at(60));
     expect(p.transport.sent).toHaveLength(1);
+  });
+
+  it.each(['its mail refused', 'its ledger read failed'])('the first digest ever, %s, leaves its window to the next', async (how) => {
+    const p = plane();
+    p.row(at(-14), 'platform-request');
+    p.fail(at(-5), 'filed before the first pass');
+    expect(await p.pass(at(0), how === 'its mail refused' ? { transport: new MockEmailTransport({ failWith: 'mail down' }) } : { ledgerDown: true })).toMatchObject({ status: 'failed' });
+    await p.pass(at(15));
+    await p.pass(at(30));
+    expect(p.timesMailed('filed before the first pass')).toBe(1);
   });
 
   it('after days without a digest one mail reaches back a day, not to the last one', async () => {
