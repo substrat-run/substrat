@@ -330,3 +330,33 @@ describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): an app it names is sent neither sh
     expect(log.errors).toContainEqual({ router: 'wire-sign-refused', kind: 'call', aud: PEER_REF, v: 2, reason: 'unsigned' });
   });
 });
+
+describe('a region node’s dispatch: never signed, never signed-only', () => {
+  const target = { tenantId: T, scopeId: S, verticalSlug: 'fsm', surface: 'app', region: null, deploymentRef: REF };
+
+  it.each([
+    ['with a signing key', () => V2()],
+    ['with no signing key', () => ({ WIRE_SIGN: 'on' })],
+  ])('%s: signing and withholding settings leave the request as it was', async (_, wire) => {
+    const handed: Request[] = [];
+    const log = captured();
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory(),
+      regionResolve: async () => target,
+      regionDispatch: async (_target: unknown, request: Request) => {
+        handed.push(request);
+        return new Response('ok');
+      },
+      WIRE_LEGACY_WITHHOLD: 'fleet',
+      ...wire(),
+    } as unknown as Env;
+    const res = await worker.fetch(new Request('https://acme.example.com/api/orders'), env);
+    expect(res.status).toBe(200);
+    expect(handed).toHaveLength(1);
+    expect(handed[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
+    expect(handed[0]!.headers.get('x-substrat-router')).toBe(SECRET);
+    expect(log.errors).toEqual([]);
+    expect(log.lines).toContainEqual(expect.objectContaining({ router: 'request', deploymentRef: REF }));
+  });
+});
