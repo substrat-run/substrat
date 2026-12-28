@@ -163,8 +163,8 @@ it('a call whose consumers emit through many rounds reads the history once, not 
     take(rows);
     await call(s, 'flow/produce');
     const walk = take(rows);
-    // One round per delivery, and the last, which finds nothing.
-    expect(walk.looks).toBe((ROUNDS + 1) * CONSUMERS);
+    // step1 and the first step2 share a round, each later step2 has its own, and the last finds nothing.
+    expect(walk.looks).toBe(ROUNDS * CONSUMERS);
     // About two rows per kept event, once; the rest is each round's seeks and the events just emitted.
     expect(walk.look).toBeGreaterThanOrEqual(2 * KEPT);
     expect(walk.look).toBeLessThan(2 * KEPT + 1_000);
