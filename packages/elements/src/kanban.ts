@@ -354,6 +354,8 @@ export class SubKanban<T = any> extends SubstratElement {
   #focusKey: string | null = null;
   /** Its menu just closed: the card takes the focus back without the page scrolling to it. */
   #focusStill = false;
+  /** It was opened by the card's More button, which takes that focus in the card's place. */
+  #focusMore = false;
   /** Where the focus was as this render began, in case the render takes it away. */
   #held: Held | null = null;
   /** Every card's place before this render, for sliding it from there to its new one. */
@@ -367,7 +369,7 @@ export class SubKanban<T = any> extends SubstratElement {
   #drawnBoard: Board | null = null;
   #drawnAt = '';
   /** The open card menu. Its entries are kept, since a new array would move the menu's focus. */
-  #menu: { key: string; x: number; y: number; entries: RowMenuEntry[] } | null = null;
+  #menu: { key: string; x: number; y: number; entries: RowMenuEntry[]; button?: HTMLElement } | null = null;
   /** Cards with an action in flight. */
   #running = new Set<string>();
   /** Actions the host refused with a 403, until the next `cards`. */
@@ -480,9 +482,11 @@ export class SubKanban<T = any> extends SubstratElement {
     if (this.mount) this.#syncMounts();
     if (this.#focusKey) {
       const card = this.#cardEl(this.#focusKey);
-      if (card && this.shadowRoot!.activeElement !== card) card.focus({ preventScroll: this.#focusStill });
+      const target = (this.#focusMore && card?.querySelector<HTMLElement>('.more')) || card;
+      if (target && this.shadowRoot!.activeElement !== target) target.focus({ preventScroll: this.#focusStill });
       if (!this.#drag) this.#focusKey = null;
       this.#focusStill = false;
+      this.#focusMore = false;
     }
     this.#keepFocus();
   }
@@ -1403,24 +1407,28 @@ export class SubKanban<T = any> extends SubstratElement {
     void this.#openMenu(key, box.left + 24, box.top + box.height / 2);
   }
 
-  /** The menu for its button: under it. */
+  /** The menu for its button: under it. A second press closes it. */
   #openUnder(key: string, button: HTMLElement) {
+    if (this.#menu?.key === key && this.#menu.button === button) return this.#closeMenu(true);
     const box = button.getBoundingClientRect();
-    void this.#openMenu(key, box.left, box.bottom);
+    void this.#openMenu(key, box.left, box.bottom, button);
   }
 
-  async #openMenu(key: string, x: number, y: number) {
+  async #openMenu(key: string, x: number, y: number, button?: HTMLElement) {
     await import('./row-menu.js');
     const entries = this.#offered(key).map((a) => ({ id: a.id, label: a.label, tone: a.tone, ask: a.confirm, icon: a.icon }));
     if (!entries.length || this.#drag) return;
-    this.#menu = { key, x, y, entries };
+    this.#menu = { key, x, y, entries, button };
     this.requestUpdate();
   }
 
-  #closeMenu() {
+  /** `dismissed`: nothing was picked, so the focus returns to what opened it. */
+  #closeMenu(dismissed: boolean) {
     if (!this.#menu) return;
     this.#focusKey = this.#menu.key;
     this.#focusStill = true;
+    // Not after a pick: the button is disabled while its action runs, and would drop the focus.
+    this.#focusMore = dismissed && this.#menu.button !== undefined;
     this.#menu = null;
     this.requestUpdate();
   }
@@ -1434,14 +1442,15 @@ export class SubKanban<T = any> extends SubstratElement {
       .name=${this.labelOf(this.#byKey.get(m.key)!)}
       .x=${m.x}
       .y=${m.y}
+      .anchor=${m.button}
       @sub-menu-pick=${(e: CustomEvent<{ id: string }>) => void this.#run(e.detail.id)}
-      @sub-menu-close=${() => this.#closeMenu()}
+      @sub-menu-close=${() => this.#closeMenu(true)}
     ></sub-row-menu>`;
   }
 
   async #run(id: string) {
     const key = this.#menu?.key;
-    this.#closeMenu();
+    this.#closeMenu(false);
     if (key === undefined || this.#running.has(key)) return;
     // Asked again: the card may have changed since the menu opened.
     const action = this.#offered(key).find((a) => a.id === id);

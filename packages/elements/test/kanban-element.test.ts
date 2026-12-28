@@ -377,10 +377,26 @@ describe("a card's menu and the focus", () => {
     expect(focused(board)).toBe('b');
   });
 
+  it('closes on a second press of More, and gives the focus back to that button', async () => {
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async () => {} }] });
+    const button = card(board, 'a').querySelector<HTMLButtonElement>('.more')!;
+    const press = async () => {
+      // A pointer's press, which closes a menu it lands outside of, then the click.
+      button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }));
+      button.click();
+      await settle(board);
+    };
+    await press();
+    expect(root(board).querySelector('sub-row-menu')).not.toBeNull();
+    await press();
+    expect(root(board).querySelector('sub-row-menu')).toBeNull();
+    expect(root(board).activeElement).toBe(button);
+  });
+
   it('takes the focus back without scrolling the page when a menu closes, and scrolls to a card carried by keys', async () => {
     const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async () => {} }] });
     const focus = vi.spyOn(card(board, 'a'), 'focus');
-    card(board, 'a').querySelector<HTMLButtonElement>('.more')!.click();
+    card(board, 'a').dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
     await settle(board);
     root(board).querySelector('sub-row-menu')!.dispatchEvent(new CustomEvent('sub-menu-close'));
     await settle(board);

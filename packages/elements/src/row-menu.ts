@@ -69,6 +69,8 @@ export class SubRowMenu extends SubstratElement {
   declare name: string;
   /** Opens on the question for the one entry, with no list behind it: Cancel and Escape close. */
   declare asking: boolean;
+  /** The button that opens and closes this menu: a press on it is not a press outside. */
+  declare anchor: Element | undefined;
   declare x: number;
   declare y: number;
   /** The danger entry waiting for its second step. */
@@ -107,7 +109,9 @@ export class SubRowMenu extends SubstratElement {
   }
 
   #outside = (e: Event) => {
-    if (!e.composedPath().includes(this)) this.#close();
+    const path = e.composedPath();
+    // A press on the button that opened the menu is left to that button, which closes it.
+    if (!path.includes(this) && !(this.anchor && path.includes(this.anchor))) this.#close();
   };
 
   #close = () => {

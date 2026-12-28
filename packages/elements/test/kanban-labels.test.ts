@@ -17,6 +17,8 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeAll(async () => {
   vi.stubGlobal('CSS', { escape: (s: string) => s });
   kanban = await import('../src/kanban.js');
+  // The board loads its menu on first use; loaded here, a test need not wait for the import.
+  await import('../src/row-menu.js');
 });
 
 afterEach(() => {
