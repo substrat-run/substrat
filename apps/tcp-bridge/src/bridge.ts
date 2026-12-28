@@ -304,26 +304,35 @@ function pump(
       settle(why);
     };
     /**
-     * After the last byte and our own end are out: reads and discards what the client still sends, until it ends, `lingerMs`
-     * passes or `lingerBytes` have come. Closing with received data unread resets the connection, and the client loses what it
-     * had been sent and not yet read (the end of the last reply).
+     * After the last byte is written and before our own end: reads and discards what the client still sends, until it has sent
+     * nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have come. Ending our write side closes the
+     * socket in the runtime, and a socket closed with received data unread is reset: the client then loses what it had been
+     * sent and not yet read (the end of the last reply).
      */
+    let discarded = 0;
+    let lastIn = 0;
     const linger = async () => {
-      let timerId: ReturnType<typeof setTimeout> | undefined;
-      let n = 0;
-      const drain = async () => {
-        while (!settled && n < limits.lingerBytes) {
-          const { value, done: eof } = await reader.read();
-          if (eof) return;
-          n += value.byteLength;
-        }
-      };
+      const start = Date.now();
+      const quiet = Math.max(1, Math.floor(limits.lingerMs / 8));
+      lastIn = start;
       try {
-        await Promise.race([drain(), new Promise<void>((r) => (timerId = setTimeout(r, limits.lingerMs)))]);
+        while (!settled && discarded < limits.lingerBytes) {
+          const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
+          if (wait <= 0) return;
+          let t: ReturnType<typeof setTimeout> | undefined;
+          const got = await Promise.race([
+            reader.read(),
+            new Promise<null>((r) => (t = setTimeout(() => r(null), wait))),
+          ]).finally(() => {
+            if (t !== undefined) clearTimeout(t);
+          });
+          if (got === null) continue;
+          if (got.done) return;
+          discarded += got.value.byteLength;
+          lastIn = Date.now();
+        }
       } catch {
         // the client's end of the connection is gone: nothing more to keep
-      } finally {
-        if (timerId !== undefined) clearTimeout(timerId);
       }
     };
     /**
@@ -348,13 +357,13 @@ function pump(
       let flushLimit: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
       const stopped = () => cut || evicted || ticket.evicted;
-      const flushed = writes.then(() => (stopped() ? undefined : writer.close())).then(() => 'flushed' as const);
+      const flushed = writes.then(() => (stopped() ? undefined : linger())).then(() => (stopped() ? undefined : writer.close())).then(() => 'flushed' as const);
       Promise.race([flushed, limit])
         .catch(() => 'flushed' as const)
         .then((outcome) => {
           if (settled) return;
           if (outcome === 'limit' || stopped()) cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
-          else linger().then(() => settle(why));
+          else settle(why);
         })
         .finally(() => {
           if (flushLimit !== undefined) clearTimeout(flushLimit);
@@ -459,7 +468,12 @@ function pump(
         while (inFlight >= WINDOW && !done) await new Promise<void>((r) => (wake = r));
         if (done) return;
         const { value, done: eof } = await reader.read();
-        if (done) return;
+        if (done) {
+          // A read that was waiting when the end came: its bytes are part of what the end discards.
+          discarded += value?.byteLength ?? 0;
+          if (value?.byteLength) lastIn = Date.now();
+          return;
+        }
         if (eof) {
           // Half-close: tell the app, and keep the WebSocket open for what it still writes.
           ws.send(JSON.stringify({ t: 'eof' }));

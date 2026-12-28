@@ -67,10 +67,10 @@ export interface Limits {
    */
   appCloseMs: number;
   /**
-   * After a clean end has written its last byte and sent its own end, how long the bridge keeps reading and discarding what the
-   * client still sends, and at most how many bytes of it. A socket closed with received data unread makes the system reset the
-   * connection, and the client then loses what it had been sent but not yet read. A client still sending past either bound
-   * is closed on, as before.
+   * After a clean end has written its last byte and before it sends its own end, the bridge reads and discards what the client
+   * still sends, until the client has sent nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have
+   * come. A socket closed with received data unread makes the system reset the connection, and the client then loses what it
+   * had been sent but not yet read. A client still sending past either bound is closed on, as before.
    */
   lingerMs: number;
   lingerBytes: number;
