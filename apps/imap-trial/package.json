@@ -1,0 +1,53 @@
+{
+  "name": "@substrat-run/imap-trial",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A throwaway app for TEST that serves five made-up messages over IMAP, read-only, behind the TCP bridge (#5228). Off unless every setting is present; the way to end it is to clear one",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@substrat-run/contracts": "workspace:^",
+    "@substrat-run/imap-server": "workspace:*",
+    "@substrat-run/inbound-connection": "workspace:*",
+    "@substrat-run/vertical-host": "workspace:^",
+    "hono": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/model-emit": "^0.41.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "catalog:",
+    "better-sqlite3": "catalog:",
+    "imapflow": "^1.0.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  },
+  "substrat": {
+    "slug": "imap-trial",
+    "name": "IMAP trial",
+    "permissions": "src/perms.ts",
+    "runtimeNeeds": {
+      "entry": "src/entry.ts",
+      "stores": [
+        {
+          "binding": "SESSION",
+          "class": "ImapSession"
+        },
+        {
+          "binding": "TRIAL",
+          "class": "TrialState"
+        }
+      ]
+    },
+    "boundaryLint": {
+      "harness": [
+        "entry.ts",
+        "deps.ts"
+      ]
+    }
+  }
+}

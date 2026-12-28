@@ -198,10 +198,17 @@ export const ALLOWED = [
   },
   {
     area: 'tcp bridge',
-    path: 'apps/tcp-bridge/src/host-websocket.ts',
+    path: 'packages/inbound-connection/src/host-websocket.ts',
     sites: 1,
     kind: 'protocol',
     reason: 'a replayed bridge upgrade (409): the bridge reads the status alone and logs it, the mail client never sees it',
+  },
+  {
+    area: 'tcp bridge',
+    path: 'apps/imap-trial/src/entry.ts',
+    sites: 2,
+    kind: 'protocol',
+    reason: 'the throwaway IMAP trial app: an off switch or a wrong URL answers a bare 404 to whatever called, and the bridge reads the status alone',
   },
   {
     area: 'tcp bridge',

@@ -15,10 +15,8 @@ the client is, and knows no mail protocol. It holds no state, so it runs as a pl
 | path | what |
 |---|---|
 | `src/bridge.ts` | The worker: `connect()` for the TLS listeners, `fetch()` for the loopback admin socket (`GET /health`, `POST /drain`) |
-| `src/wire.ts` | What the bridge and the app share: the Ed25519-signed upgrade and the frames |
 | `src/config.ts` | The `CONFIG` binding's shape: listeners by port, allowed target hosts, limits |
-| `src/inbound.ts` | The inbound-connection contract protocol code is written against, whichever way the connection came (RFC §14) |
-| `src/host-websocket.ts` | The contract in a Durable Object, over this bridge's WebSocket; the object may hibernate between events |
+| `packages/inbound-connection` | What the bridge and the app share, so an app declares it rather than reaching into this directory: `wire.ts` (the Ed25519-signed upgrade and the frames), `inbound.ts` (the inbound-connection contract protocol code is written against, whichever way the connection came, RFC §14) and `host-websocket.ts` (the contract in a Durable Object, over this bridge's WebSocket; the object may hibernate between events) |
 | `src/host-socket.ts` | The contract in a Worker's `connect()`, as Cloudflare Spectrum or workerd calls it |
 | `scripts/config.ts` | Writes a node's `config.capnp` beside the files it embeds. The tests use the same function |
 | `deploy/tcp-bridge.service` | The systemd unit: own user, memory cap, hardening, drained stop |

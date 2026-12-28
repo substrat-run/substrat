@@ -26,6 +26,8 @@ const REVIEWED: Record<string, string> = {
   'glob.ts: /[*%]{2,}/g': FLAT,
   'glob.ts: /[*%]/g': FLAT,
   'handler.ts: /[\\\\"]/g': FLAT,
+  'handler.ts: /^[0-9*:,]+$/': FLAT,
+  'handler.ts: /^[A-Z.]+$/': FLAT,
   'mime.ts: /\\r?\\n[ \\t]+/g': 'a line break then a class: one way to match at each position',
   'mime.ts: /\\r?\\n$/': 'one optional character, anchored at the end',
   'mime.ts: /[\\s\\x00-\\x1f]/': FLAT,

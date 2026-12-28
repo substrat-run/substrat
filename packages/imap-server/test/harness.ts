@@ -19,7 +19,7 @@ export interface TestHost {
   stop(): Promise<void>;
 }
 
-export async function serve<S>(factory: () => Handler<S>, o: { sleep?: boolean; tlsEnded?: boolean } = {}): Promise<TestHost> {
+export async function serve<S>(factory: () => Handler<S>, o: { sleep?: boolean; tlsEnded?: boolean; /** Called with the size of every write the handler makes. */ onWrite?: (bytes: number) => void } = {}): Promise<TestHost> {
   let made = 0;
   const sockets = new Set<Socket>();
   const make = () => (made++, factory());
@@ -57,6 +57,7 @@ export async function serve<S>(factory: () => Handler<S>, o: { sleep?: boolean; 
       write(data) {
         // As the real host does: a write after close is dropped, not an error, so a handler that kept going would run on.
         if (closed || socket.destroyed) return Promise.resolve();
+        o.onWrite?.(typeof data === 'string' ? data.length : data.byteLength);
         return new Promise((resolve) => {
           if (socket.write(data)) resolve();
           else socket.once('drain', () => resolve());

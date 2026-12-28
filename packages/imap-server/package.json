@@ -27,6 +27,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@substrat-run/inbound-connection": "workspace:*",
     "@types/node": "catalog:",
     "imapflow": "^1.0.0",
     "typescript": "catalog:",

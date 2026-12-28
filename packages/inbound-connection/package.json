@@ -1,0 +1,19 @@
+{
+  "name": "@substrat-run/inbound-connection",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The inbound connection contract an app behind the TCP bridge implements, with the bridge's signed wire and the host that runs it in a Durable Object (#5228)",
+  "type": "module",
+  "exports": {
+    "./wire": "./src/wire.ts",
+    "./inbound": "./src/inbound.ts",
+    "./host-websocket": "./src/host-websocket.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "typescript": "catalog:"
+  }
+}

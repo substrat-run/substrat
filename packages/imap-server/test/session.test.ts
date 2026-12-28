@@ -54,12 +54,13 @@ describe('a real client', () => {
     await c.mailboxClose();
     expect(await c.mailboxOpen('INBOX', { readOnly: true })).toMatchObject({ exists: 3, readOnly: true, uidValidity: 77n });
     await c.logout();
-    expect(logs).toContainEqual(expect.objectContaining({ event: 'login', outcome: 'ok', client: '127.0.0.1' }));
+    expect(logs).toContainEqual(expect.objectContaining({ event: 'login', outcome: 'ok' }));
   });
 
   it('is refused with a wrong password, and the log has no password in it', async () => {
     await expect(client('nope').connect()).rejects.toThrow();
     expect(JSON.stringify(logs)).not.toContain('nope');
+    expect(JSON.stringify(logs)).not.toContain('127.0.0.1');
     expect(JSON.stringify(logs)).not.toContain(PASSWORD);
   });
 

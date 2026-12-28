@@ -7,7 +7,7 @@ import http from 'node:http';
 import tls from 'node:tls';
 import { ImapFlow } from 'imapflow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { importSigningKey, signClaim, type Claim } from '../src/wire.js';
+import { importSigningKey, signClaim, type Claim } from '@substrat-run/inbound-connection/wire';
 import { boot, until, type World } from './harness.js';
 
 let w: World;

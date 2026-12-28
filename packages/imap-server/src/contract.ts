@@ -1,5 +1,5 @@
 /**
- * What the handler uses of the inbound-connection contract (`apps/tcp-bridge/src/inbound.ts`, RFC §14),
+ * What the handler uses of the inbound-connection contract (`@substrat-run/inbound-connection`, RFC §14),
  * declared structurally so this package depends on no app. `test/contract.test.ts` holds the real types
  * assignable to these, so a change to the contract that breaks the handler fails the build.
  */

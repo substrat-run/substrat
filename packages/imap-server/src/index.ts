@@ -9,7 +9,7 @@ export { MAX_DEPTH, MAX_TAG, parseCommand, type ParsedCommand, type Part, type T
 export { MAX_MAILBOX_NAME, decodeMailboxName, encodeMailboxName } from './utf7.js';
 export type { Connection, ConnectionInfo, Handler } from './contract.js';
 export { MAX_WILDCARDS, collapseWildcards, matchGlob, wildcardCount, type Meter } from './glob.js';
-export { DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_PRE_AUTH_MS, ImapHandler, MAX_FAILURES, accountTopic, quote, type ImapDeps, type ImapState, type SessionRegistry } from './handler.js';
+export { DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_PRE_AUTH_MS, IDLE_SILENCE_MS, ImapHandler, MAX_FAILURES, accountTopic, quote, type ImapDeps, type ImapState, type SessionRegistry } from './handler.js';
 export { checkAttemptStore } from './attempt-store-check.js';
 export { DEFAULT_LOGIN_LIMITS, MemoryAttemptStore, ceilingOf, limitLogins, passwordAuthenticator, sourceKeys, type AttemptChange, type AttemptRow, type AttemptStore, type LoginLimiterOptions, type LoginLimits, type SlowKey } from './login-limit.js';
 export { MemoryStore } from './memory-store.js';

@@ -115,6 +115,12 @@ export class WebSocketHost<S> {
   }
 
   async closed(ws: WebSocket, reason = 'peer'): Promise<void> {
+    // Answers the close, first: the bridge keeps the connection's objects until its WebSocket has closed on both sides.
+    try {
+      ws.close(1000, 'closed');
+    } catch {
+      // already closed
+    }
     const att = ws.deserializeAttachment() as Attachment<S>;
     const m = this.awake.get(ws);
     if (m) this.shut(m);

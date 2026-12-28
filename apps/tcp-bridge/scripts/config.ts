@@ -184,13 +184,31 @@ export interface BackendFiles {
   bindings: Record<string, string>;
   /** A TLS socket served by the backend's own `connect()`: the Spectrum-shaped path, on workerd. */
   direct?: { address: string; certPath: string; keyPath: string };
+  /** Which app runs: the throwaway trial backend (default), or the IMAP trial app, whose bindings are its two stores. */
+  app?: 'trial-backend' | 'imap-trial';
+  /**
+   * The IMAP trial app is reached through the router, which says whose install a request is (`x-substrat-*`, signed with a
+   * secret the app holds). Tests have no router, so a small worker in front of the app says it, and strips what a client sent.
+   */
+  front?: { tenantId: string; scopeId: string; routerSecret: string };
 }
 
-/** The trial backend under plain workerd: the only way it runs. */
+/** The trial backend, or the IMAP trial app, under plain workerd: the only way either runs in a test. */
 export function writeBackend(dir: string, f: BackendFiles): string {
   mkdirSync(dir, { recursive: true });
   mkdirSync(f.storageDir, { recursive: true });
-  copyFileSync(join(dist, 'trial-backend.js'), join(dir, 'trial-backend.js'));
+  const app = f.app ?? 'trial-backend';
+  copyFileSync(join(dist, `${app}.js`), join(dir, `${app}.js`));
+  const stores =
+    app === 'imap-trial'
+      ? [
+          { className: 'ImapSession', key: 'trial-imap-session', binding: 'SESSION' },
+          { className: 'TrialState', key: 'trial-imap-state', binding: 'TRIAL' },
+        ]
+      : [
+          { className: 'Session', key: 'trial-session', binding: 'SESSION' },
+          { className: 'Mailbox', key: 'trial-mailbox', binding: 'MAILBOX' },
+        ];
   const text = Object.entries(f.bindings).map(([k, v]) => `    (name = ${quote(k)}, text = ${quote(v)}),`);
   let direct = '';
   if (f.direct) {
@@ -200,28 +218,41 @@ export function writeBackend(dir: string, f: BackendFiles): string {
       `,\n    (name = "direct", address = ${quote(f.direct.address)}, service = "backend",\n` +
       `      tcp = (tlsOptions = (keypair = (privateKey = embed "key.pem", certificateChain = embed "cert.pem"))))`;
   }
+  const front = f.front;
+  if (front) {
+    writeFileSync(join(dir, 'front.js'), `export default { fetch(req, env) {
+  const h = new Headers(req.headers);
+  for (const k of [...h.keys()]) if (k.startsWith('x-substrat-') && k !== 'x-substrat-platform') h.delete(k); // the platform's own calls reach the app directly, not through a router
+  const other = h.get('x-test-scope'); h.delete('x-test-scope'); // tests only: an install the router would have named
+  h.set('x-substrat-tenant', ${quote(front.tenantId)}); h.set('x-substrat-scope', other || ${quote(front.scopeId)});
+  h.set('x-substrat-surface', 'app'); h.set('x-substrat-vertical', 'imap-trial'); h.set('x-substrat-router', ${quote(front.routerSecret)});
+  return env.APP.fetch(new Request(req.url, { method: req.method, headers: h, body: req.body, redirect: 'manual' }));
+} };\n`);
+  }
   const capnp = `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
-    (name = "backend", worker = .backend),
+    (name = "backend", worker = .backend),${front ? '\n    (name = "front", worker = .front),' : ''}
     (name = "do-storage", disk = (path = ${quote(f.storageDir)}, writable = true)),
   ],
   sockets = [
-    (name = "http", address = ${quote(f.http)}, http = (), service = "backend")${direct}
+    (name = "http", address = ${quote(f.http)}, http = (), service = ${front ? '"front"' : '"backend"'})${direct}
   ],
-);
+);${front ? `
+const front :Workerd.Worker = (
+  modules = [ (name = "front.js", esModule = embed "front.js") ], compatibilityDate = "2026-12-01",
+  bindings = [ (name = "APP", service = "backend") ],
+);` : ''}
 const backend :Workerd.Worker = (
-  modules = [ (name = "trial-backend.js", esModule = embed "trial-backend.js") ],
+  modules = [ (name = "${app}.js", esModule = embed "${app}.js") ],
   compatibilityDate = "2026-12-01",
   durableObjectNamespaces = [
-    (className = "Session", uniqueKey = "trial-session", enableSql = true),
-    (className = "Mailbox", uniqueKey = "trial-mailbox", enableSql = true),
+${stores.map((o) => `    (className = ${quote(o.className)}, uniqueKey = ${quote(o.key)}, enableSql = true),`).join('\n')}
   ],
   durableObjectStorage = (localDisk = "do-storage"),
   bindings = [
 ${text.join('\n')}
-    (name = "SESSION", durableObjectNamespace = "Session"),
-    (name = "MAILBOX", durableObjectNamespace = "Mailbox"),
+${stores.map((o) => `    (name = ${quote(o.binding)}, durableObjectNamespace = ${quote(o.className)}),`).join('\n')}
   ],
 );
 `;

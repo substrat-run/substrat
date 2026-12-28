@@ -1,6 +1,6 @@
 /**
  * A real IMAP library, over TLS, to the same IMAP handler served both ways the inbound contract
- * allows (src/inbound.ts, docs/rfc/region-tcp-bridge.md §14): through the region bridge to a
+ * allows (@substrat-run/inbound-connection, docs/rfc/region-tcp-bridge.md §14): through the region bridge to a
  * Durable Object that behaves as if it slept at every `release()`, and straight into a Worker's
  * `connect()` as Spectrum would call it. Real workerd processes and real sockets, nothing mocked.
  */

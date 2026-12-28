@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "lib": ["ES2024"],
+    "types": ["node"]
+  },
+  "include": ["test", "src/settings.ts", "src/mailbox.ts", "src/sql-attempts.ts", "src/sessions.ts", "src/deps.ts"]
+}

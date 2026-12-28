@@ -12,7 +12,7 @@
 import { Admission, type Ticket } from './admission.js';
 import { BufferBudget } from './budget.js';
 import { DEFAULT_LIMITS, configProblems, type BridgeConfig, type Limits } from './config.js';
-import { HEADER, MAX_FRAME, OFFERED_FEATURES, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
+import { HEADER, MAX_FRAME, OFFERED_FEATURES, PING, WINDOW, importSigningKey, parseControl, signClaim } from '@substrat-run/inbound-connection/wire';
 
 export type { BridgeConfig, Limits, Listener } from './config.js';
 

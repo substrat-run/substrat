@@ -12,6 +12,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/imap-trial": "workspace:*",
+    "@substrat-run/inbound-connection": "workspace:*",
     "@types/node": "catalog:",
     "esbuild": "^0.28.2",
     "imapflow": "^1.0.0",

@@ -98,6 +98,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/psl` | The public suffix list, for hostname decisions | AGPL + commercial |
 | `packages/engine-test-kit` | What an engine's own suite is written against | AGPL, private |
 | `packages/imap-server` | IMAP4rev1 written against the inbound-connection contract (`apps/tcp-bridge`, #5228): framing and parsing with hard limits, then the commands over a mail store and a password check it is handed. Knows no app, no mailbox table and no deployment, and is connected to nothing deployed. Private so it moves easily | AGPL, private |
+| `packages/inbound-connection` | The inbound connection contract an app behind the TCP bridge (`apps/tcp-bridge`) implements, with the bridge's signed wire and the host that runs it in a Durable Object (#5228). Source only, no build: a pushed app declares it, since a push carries only the app's directory and what it declares. Its tests stay in `apps/tcp-bridge`, which runs it behind the real bridge in workerd | private |
 | `packages/builder-generator` · `packages/builder-workspace` | The builder studio's agent loop and its workspace/snapshot half | AGPL, private |
 | `packages/ui` | Shared UI primitives. `@substrat-run/ui/wa` draws them with Web Awesome and `<sub-entity-table>`, for the dashboard and the console; the root export stays for the apps that register no Web Awesome. It reaches Web Awesome through `@substrat-run/elements` alone: a dependency of its own resolves a second copy, and two copies defining one custom element throw on load | AGPL, private |
 | `packages/portal-starter` | The app shell a generated vertical's `app/` starts from — Lit over `@substrat-run/elements`: themes, user menu, hash routing, one entity table. A builder reference (`copy_reference`), so it compiles on every PR | Apache-2.0, private |
@@ -111,6 +112,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
 | `apps/dashboard` | The customer-facing dashboard — teams, verticals, deploys, data | private |
 | `apps/billing` | The platform's billing app (D-88): each team's card on file, landed by its Stripe connection, and the standing it reports to the control plane. Headless, and pushed with `substrat push` like a vertical | private |
+| `apps/imap-trial` | A throwaway app for TEST (#5228): five made-up messages over IMAP, read-only, behind the TCP bridge (`apps/tcp-bridge`), on `packages/imap-server`. Off unless all five of its settings are set; pushed by hand and deleted after the trial, with no deploy workflow | private |
 | `apps/builder` | The builder studio | private |
 | `apps/vertical-egress` | The egress hop a vertical's outbound call takes (D-46) | private |
 | `apps/social-relay` | The platform's social sign-in relay — one OAuth client per upstream (Google, GitHub, Apple), held where no tenant can reach it, behind one OIDC issuer per provider (#1544) | private |

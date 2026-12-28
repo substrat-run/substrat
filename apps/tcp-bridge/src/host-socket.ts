@@ -12,9 +12,9 @@
  * the host offers `requestDrain()` for an operator path (the trial backend's admin route), and
  * each connection polls the flag from its own context, never another request's.
  */
-import type { HandlerFactory, Inbound, InboundInfo } from './inbound.js';
-import { checkStateSize } from './inbound.js';
-import { MAX_FRAME } from './wire.js';
+import type { HandlerFactory, Inbound, InboundInfo } from '@substrat-run/inbound-connection/inbound';
+import { checkStateSize } from '@substrat-run/inbound-connection/inbound';
+import { MAX_FRAME } from '@substrat-run/inbound-connection/wire';
 
 export interface SocketTopics {
   /** Starts delivering `topic`'s messages to `deliver`; returns what stops it. */
