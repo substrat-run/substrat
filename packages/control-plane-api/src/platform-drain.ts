@@ -89,6 +89,7 @@ import {
   schedulePulseDue,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { withoutRecipient } from './email-intent.js';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
@@ -806,6 +807,10 @@ export async function runIntentStep(
     }
   }
   if (outcome.status === 'deferred') return { step: 'deferred', kind, ...(outcome.more ? { more: true } : {}) };
+  // Before the error is journaled or filed, so no copy of it names who a mail was to.
+  if (outcome.error && !isUndecodablePlatformRequest(request)) {
+    outcome = { ...outcome, error: withoutRecipient(kind, request.payload, outcome.error) };
+  }
   // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is
   // attempts + 1. At the ceiling a still-pending outcome settles `failed` carrying its
   // last error — the truth the proposer's read actually surfaces — and the give-up

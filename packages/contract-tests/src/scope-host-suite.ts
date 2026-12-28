@@ -34,6 +34,7 @@ import {
   MAIL_IN_ADDRESS_APPLIED,
   MAIL_IN_ADDRESS_KIND,
   PLATFORM_REQUEST_ENTITY_TYPE,
+  CONNECT_LINK_SEND_KIND,
   SEND_EMAIL_KIND,
   type OrgId,
   isUndecodablePlatformRequest,
@@ -775,12 +776,12 @@ export function scopeHostContractSuite(
     });
 
     /**
-     * #3568: a send-email intent that asked to be cleared loses its message in the transaction that
-     * settles it — sent, refused, dead-lettered, inert, or not carried by a copy — and keeps its
-     * envelope. Pending, it is whole: the platform reads it to send. The twin that did not ask keeps
-     * its message, so "cleared" is the flag's doing, not every settle's.
+     * #3568: a mail loses its message in the transaction that settles it — sent, refused,
+     * dead-lettered, inert, or not carried by a copy — and keeps its envelope. Pending, it is whole:
+     * the platform reads it to send. The twins that did not ask (`plain`, a connect link mail) lose
+     * theirs too; what only the flag does is `clearAlso`.
      */
-    describe('an intent that clears is cleared once it settles: a mail that asked (#3568), an allowlist (#3374)', () => {
+    describe('an intent that clears is cleared once it settles: a mail (#3568), an allowlist (#3374)', () => {
       let s: ScopeId;
       const asked = {
         to: 'ada@example.com',
@@ -817,10 +818,11 @@ export function scopeHostContractSuite(
         await host.admin.activateScope(staff, t1, s);
       });
 
-      it('pending it is whole; a settle with its outcome event, or without one, clears it; the twin keeps its own', async () => {
+      it('pending it is whole; a settle with its outcome event, or without one, clears it, asked or not', async () => {
         const sent = await request(asked);
         const refused = await request(asked);
         const plain = await request({ ...asked, clearOnSettle: undefined, clearAlso: undefined });
+        const connect = await request({ provider: 'fortnox', to: 'ada@example.com', subject: 'Connect', message: asked.text }, CONNECT_LINK_SEND_KIND);
 
         // A transient settle leaves it pending, and whole.
         await host.settlePlatformRequest(t1, s, sent, { status: 'pending', lastError: 'try later' });
@@ -830,6 +832,7 @@ export function scopeHostContractSuite(
         // No event: the inert, unknown-kind and undecodable settles take this path.
         await host.settlePlatformRequest(t1, s, refused, { status: 'failed', lastError: 'not sent' });
         await host.settlePlatformRequest(t1, s, plain, { status: 'done', event: outcome(plain) });
+        await host.settlePlatformRequest(t1, s, connect, { status: 'done' });
 
         cleared(await payloadAt(s, sent));
         cleared(await payloadAt(s, refused));
@@ -837,7 +840,16 @@ export function scopeHostContractSuite(
           status: 'failed',
           lastError: 'not sent',
         });
-        expect(await payloadAt(s, plain)).toMatchObject({ subject: 'Confirm your address', text: asked.text });
+        expect(await payloadAt(s, plain)).toEqual({
+          to: 'ada@example.com',
+          fromName: 'Ada Desk',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'html', 'text'] },
+        });
+        expect(await payloadAt(s, connect)).toEqual({
+          provider: 'fortnox',
+          to: 'ada@example.com',
+          _substratCleared: { reason: 'settled', at: expect.any(String), fields: ['subject', 'message'] },
+        });
       });
 
       /**

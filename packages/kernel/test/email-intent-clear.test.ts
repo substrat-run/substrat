@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { DELIVER_LOGOUT_KIND, MAIL_IN_ADDRESS_KIND, SEND_EMAIL_KIND, mailInAddressIntent, sendEmailRequest } from '@substrat-run/contracts';
+import { CONNECT_LINK_SEND_KIND, DELIVER_LOGOUT_KIND, MAIL_IN_ADDRESS_KIND, SEND_EMAIL_KIND, mailInAddressIntent, sendEmailRequest } from '@substrat-run/contracts';
 import { CLEARED_EMAIL_MARKER, clearedEmailPayload, clearedIntentPayload } from '../src/email-intent.js';
 import { messagesOf } from '../src/delivery-broker.js';
+import { redactedIntentPayload } from '../src/subject-redaction.js';
 
 /**
  * #3568: what a cleared send-email payload keeps and loses. The adapters' half — that every settle
@@ -32,11 +33,38 @@ describe('clearedEmailPayload (#3568)', () => {
     expect(sendEmailRequest.safeParse(out).success).toBe(false);
   });
 
-  it('leaves alone what did not ask, what is already cleared, and what is not a payload', () => {
+  it('clears a mail that did not ask, its attachments and text under any other name too', () => {
+    const plain = { ...asked, clearOnSettle: undefined, attachments: [{ attachmentId: 'A1' }], subjectId: 'P1', piiClass: 'direct', note: 'capability-123' };
+    expect(JSON.parse(clearedEmailPayload(JSON.stringify(plain), AT)!)).toEqual({
+      to: 'ada@example.com',
+      fromName: 'Ada',
+      about: asked.about,
+      subjectId: 'P1',
+      piiClass: 'direct',
+      [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['subject', 'html', 'text', 'attachments'] },
+    });
+  });
+
+  it('leaves alone what is already cleared, what an erasure redacted, and what is not a payload', () => {
     const once = clearedEmailPayload(JSON.stringify(asked), AT)!;
     expect(clearedEmailPayload(once, '2026-12-01T00:00:00.000Z')).toBeNull();
-    expect(clearedEmailPayload(JSON.stringify({ ...asked, clearOnSettle: undefined }), AT)).toBeNull();
+    expect(clearedEmailPayload(redactedIntentPayload('P1', AT), AT)).toBeNull();
     expect(clearedEmailPayload('not json', AT)).toBeNull();
+  });
+
+  it('a marker the payload was written with does not shield what is beside it', () => {
+    const forged = { ...asked, [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['capability-123'] } };
+    expect(clearedEmailPayload(JSON.stringify(forged), AT)).not.toContain('capability-123');
+  });
+
+  it('a connect link mail loses its subject and message the same way', () => {
+    const ask = { provider: 'fortnox', to: 'ada@example.com', subject: 'Connect', message: 'capability-123', returnUrl: 'https://desk.example/back' };
+    expect(JSON.parse(clearedIntentPayload(CONNECT_LINK_SEND_KIND, JSON.stringify(ask), AT)!)).toEqual({
+      provider: 'fortnox',
+      to: 'ada@example.com',
+      returnUrl: 'https://desk.example/back',
+      [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['subject', 'message'] },
+    });
   });
 
   it('the schema refuses clearAlso without clearOnSettle, and a field it does not know', () => {
@@ -46,7 +74,7 @@ describe('clearedEmailPayload (#3568)', () => {
   });
 });
 
-describe('the broker never holds a message that asked to be cleared (#3568)', () => {
+describe('the broker never holds what a mail said, or to whom (#3568)', () => {
   const row = (payload: unknown, kind: string = SEND_EMAIL_KIND) => ({
     id: '01JAAAAAAAAAAAAAAAAAAAAAAA',
     kind,
@@ -58,10 +86,14 @@ describe('the broker never holds a message that asked to be cleared (#3568)', ()
   const bodyOf = (payload: unknown, kind?: string) =>
     JSON.parse(JSON.parse(messagesOf('intent', [row(payload, kind)], { tenantId: 'T', scopeId: 'S' })[0]!.body).payload);
 
-  it('hands a flagged intent off cleared, and an unflagged one whole', () => {
-    expect(bodyOf(asked)).toMatchObject({ to: 'ada@example.com', [CLEARED_EMAIL_MARKER]: { reason: 'handed-off', at: AT } });
-    expect(JSON.stringify(bodyOf(asked))).not.toContain('capability-123');
-    expect(bodyOf({ ...asked, clearOnSettle: undefined })).toMatchObject({ text: asked.text });
+  it.each([
+    ['a mail that asked to be cleared', asked, SEND_EMAIL_KIND],
+    ['a mail that did not', { ...asked, clearOnSettle: undefined }, SEND_EMAIL_KIND],
+    ['a connect link mail', { provider: 'fortnox', to: 'ada@example.com', subject: 'Connect', message: 'capability-123' }, CONNECT_LINK_SEND_KIND],
+  ])('hands off %s without its message and its recipient, still named by its subject', (_what, payload, kind) => {
+    const body = bodyOf({ ...payload, subjectId: 'P1', piiClass: 'direct' }, kind);
+    expect(body).toMatchObject({ subjectId: 'P1', piiClass: 'direct', [CLEARED_EMAIL_MARKER]: { reason: 'handed-off', at: AT } });
+    expect(JSON.stringify(body)).not.toMatch(/capability-123|ada@example\.com|"Ada"/);
   });
 
   it('hands a mail-in address request off without its allowlist (#3374)', () => {

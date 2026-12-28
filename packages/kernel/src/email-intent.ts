@@ -1,4 +1,5 @@
 import {
+  CONNECT_LINK_SEND_KIND,
   DELIVER_LOGOUT_KIND,
   EMAIL_CLEARABLE_FIELDS,
   EMAIL_CLEARED_FIELDS,
@@ -22,6 +23,7 @@ import {
 } from '@substrat-run/contracts';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
 import type { OperationContext } from './scope-host.js';
+import { isRedactedPayload } from './subject-redaction.js';
 import type { SwitchSql } from './system-switch.js';
 
 /**
@@ -121,8 +123,8 @@ export function settlePlatformRequestIn(
     outcome.status === 'pending' ? null : stamp.now,
     id,
   );
-  // #3568: the settle that moves a row out of `pending` clears the message it asked to have cleared,
-  // in this transaction. An event-less settle (inert, unknown kind, undecodable) clears the same.
+  // #3568: the settle that moves a row out of `pending` clears the message it carried, in this
+  // transaction. An event-less settle (inert, unknown kind, undecodable) clears the same.
   // A mail-in address request loses its allowlist the same way (`clearSettledIntentIn`).
   if (was === 'pending' && outcome.status !== 'pending') clearSettledIntentIn(db, id, stamp.now);
   if (!event || was !== 'pending') return;
@@ -154,36 +156,67 @@ export type EmailClearReason = 'settled' | 'handed-off';
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
- * A send-email payload without its message, or null when it did not ask for that (#3568): no
- * `clearOnSettle`, already cleared, or not a payload this can read (left as it is — nothing in it
- * says the sender asked). Pure, so the settle, a copy's settle and the broker handoff all decide the
- * same way.
- *
- * What goes: `subject`, `html`, `text`, and each field `clearAlso` names. What stays is everything
- * else, so the row still says to whom, from which sender, about which entity (unless cleared), and
- * the `subjectId` an erasure finds it by. The marker names what went and when, so a reader of the
- * journal never mistakes a cleared row for a malformed one. The result fails `sendEmailRequest`, so
- * no drain can send a cleared row as if it were mail.
+ * What a mail intent's payload holds, by kind: the message (cleared at settle), what names a person or
+ * can quote them (kept a while, so the row still says to whom), and the rest, which stays. A payload is
+ * built up from these, never cut down from what was written, so a message under any other name goes too.
  */
-export function clearedEmailPayload(payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
+const MAIL_FIELDS = {
+  [SEND_EMAIL_KIND]: {
+    message: EMAIL_CLEARED_FIELDS,
+    person: ['to', 'fromName'],
+    kept: ['from', 'about', 'subjectId', 'piiClass', 'clearOnSettle', 'clearAlso', 'expiresAt'],
+  },
+  [CONNECT_LINK_SEND_KIND]: {
+    message: ['subject', 'message'],
+    person: ['to', 'fromName', 'returnUrl', 'subjectRef'],
+    kept: ['provider', 'ttlSeconds', 'subjectId', 'piiClass'],
+  },
+} as const satisfies Record<string, { message: readonly string[]; person: readonly string[]; kept: readonly string[] }>;
+type MailKind = keyof typeof MAIL_FIELDS;
+const isMailKind = (kind: unknown): kind is MailKind => kind === SEND_EMAIL_KIND || kind === CONNECT_LINK_SEND_KIND;
+
+/**
+ * A mail intent's payload without its message, or null when there is nothing left to clear or it is not
+ * a payload this can read. `person` takes the recipient and the other fields that name someone as well.
+ *
+ * What stays says from which sender, about which entity (unless `clearAlso` names it), and the
+ * `subjectId` an erasure finds the row by. The marker names what went and when, so a reader of the
+ * journal never mistakes a cleared row for a malformed one. The result parses as no mail, so no drain
+ * can send a cleared row. A row an erasure already redacted is left as it is.
+ */
+function clearedMail(kind: MailKind, payload: string, at: string, reason: EmailClearReason, person: boolean): string | null {
   let mail: unknown;
   try {
     mail = JSON.parse(payload);
   } catch {
     return null;
   }
-  if (!isRecord(mail) || mail.clearOnSettle !== true || CLEARED_EMAIL_MARKER in mail) return null;
-  const also = Array.isArray(mail.clearAlso)
-    ? EMAIL_CLEARABLE_FIELDS.filter((f) => (mail.clearAlso as unknown[]).includes(f))
-    : [];
-  const clear = new Set<string>([...EMAIL_CLEARED_FIELDS, ...also]);
-  const fields = Object.keys(mail).filter((k) => clear.has(k));
-  const kept = Object.fromEntries(Object.entries(mail).filter(([k]) => !clear.has(k)));
+  if (!isRecord(mail) || isRedactedPayload(mail)) return null;
+  const known = MAIL_FIELDS[kind];
+  const also = kind === SEND_EMAIL_KIND && Array.isArray(mail.clearAlso) ? mail.clearAlso : [];
+  const stays = new Set<string>([...known.kept, ...(person ? [] : known.person)].filter((f) => !also.includes(f)));
+  const mark = isRecord(mail[CLEARED_EMAIL_MARKER]) ? mail[CLEARED_EMAIL_MARKER] : null;
+  const gone = Object.keys(mail).filter((k) => k !== CLEARED_EMAIL_MARKER && !stays.has(k));
+  if (mark !== null && gone.length === 0) return null;
+  // A name this does not know could itself be content, so it is not repeated in the marker.
+  const named = new Set<string>([...known.message, ...known.person, ...known.kept]);
+  const before = mark !== null && Array.isArray(mark.fields) ? mark.fields.filter((f): f is string => typeof f === 'string' && named.has(f)) : [];
+  const fields = [...new Set([...before, ...gone.filter((k) => named.has(k))])];
+  const kept = Object.fromEntries(Object.entries(mail).filter(([k]) => stays.has(k)));
   return JSON.stringify({ ...kept, [CLEARED_EMAIL_MARKER]: { reason, at, fields } });
 }
 
 /**
- * Clear one settled send-email intent's message, when it asked (#3568). Run it in the transaction
+ * A send-email payload without its message (#3568): `subject`, `html`, `text`, `attachments`, and each
+ * field `clearAlso` names. Every mail loses it, whatever `clearOnSettle` says. Null when it is already
+ * cleared, or not a payload this can read. Pure, so the settle and a copy's settle decide the same way.
+ */
+export function clearedEmailPayload(payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
+  return clearedMail(SEND_EMAIL_KIND, payload, at, reason, reason === 'handed-off');
+}
+
+/**
+ * Clear one settled send-email intent's message (#3568). Run it in the transaction
  * that settled the row. A pending row is never touched: the platform still has to read it to send.
  * Idempotent: a cleared row stays as it is. Answers whether it wrote. The settles run
  * `clearSettledIntentIn`, which clears this and every other kind that clears once settled.
@@ -207,8 +240,7 @@ export function clearSettledEmailIn(db: SwitchSql, id: string, at: string): bool
  *
  * The allowlist (addresses and `@domain`s that may write in) is applied to the platform's address book
  * when the request settles, and that book is where it is kept and read. The row's copy has no reader
- * once settled, and no `subjectId` an erasure could find it by, so every settle clears it: unlike a
- * mail, no flag asks for it. What stays is `action`, so the journal still says what was asked. The
+ * once settled, and no `subjectId` an erasure could find it by, so every settle clears it. What stays is `action`, so the journal still says what was asked. The
  * marker (`CLEARED_EMAIL_MARKER`, the one key both kinds share) names what went and when, and the
  * result fails `mailInAddressIntent`, so no drain can run a cleared row again.
  */
@@ -241,16 +273,16 @@ function clearedLogoutPayload(payload: string, at: string, reason: EmailClearRea
 }
 
 /** The intent kinds a settle clears (#3568, #3374): their payloads hold what must not stay at rest. */
-const CLEARED_KINDS = [SEND_EMAIL_KIND, MAIL_IN_ADDRESS_KIND, DELIVER_LOGOUT_KIND] as const;
+const CLEARED_KINDS = [SEND_EMAIL_KIND, CONNECT_LINK_SEND_KIND, MAIL_IN_ADDRESS_KIND, DELIVER_LOGOUT_KIND] as const;
 
 /**
  * An intent's payload as a settle (or a broker handoff) leaves it, or null when it stays as it is.
- * Pure, by kind: a send-email that asked loses its message (`clearedEmailPayload`), a mail-in address
- * request its allowlist (`clearedMailInPayload`), a back-channel logout its token; every other kind is
- * kept whole.
+ * Pure, by kind: a mail (`send-email`, `connect-link-send`) loses its message, and its recipient too when
+ * it is handed to a broker, whose receivers read no intent's body; a mail-in address request loses its
+ * allowlist (`clearedMailInPayload`), a back-channel logout its token; every other kind is kept whole.
  */
 export function clearedIntentPayload(kind: unknown, payload: string, at: string, reason: EmailClearReason = 'settled'): string | null {
-  if (kind === SEND_EMAIL_KIND) return clearedEmailPayload(payload, at, reason);
+  if (isMailKind(kind)) return clearedMail(kind, payload, at, reason, reason === 'handed-off');
   if (kind === MAIL_IN_ADDRESS_KIND) return clearedMailInPayload(payload, at, reason);
   if (kind === DELIVER_LOGOUT_KIND) return clearedLogoutPayload(payload, at, reason);
   return null;

@@ -1,10 +1,12 @@
 import {
+  CONNECT_LINK_SEND_KIND,
   EMAIL_DEAD_LETTERED,
   EMAIL_VALIDITY_MAX_MS,
   EMAIL_REFUSED,
   EMAIL_SENT,
   MAX_PENDING_PLATFORM_REQUESTS,
   PLATFORM_REQUEST_ENTITY_TYPE,
+  SEND_EMAIL_KIND,
   sendEmailRequest,
   type EmailOutcomeType,
   type EntityRef,
@@ -299,13 +301,26 @@ export function sendEmailHandler(deps: SendEmailDeps): PlatformRequestHandler {
  * A sender's refusal without what it quotes of the mail. The error stays on the row and in the
  * failure record, both read by people, and a provider may name the link it refused. A word goes when
  * the mail also holds it and it could be a code or a token: it has a digit, or is long. The addresses
- * stay, since the row shows them.
+ * stay here; the drain takes the recipient's out of every mail kind's error (`withoutRecipient`).
  */
 export function withoutMailText(error: string, mail: Pick<SendEmailRequest, 'to' | 'from' | 'subject' | 'html' | 'text'>): string {
   const words = (s: string) => s.match(/[A-Za-z0-9_-]{4,}/g) ?? [];
   const shown = new Set(words(`${mail.to} ${mail.from ?? ''}`));
   const said = new Set(words(`${mail.subject} ${mail.text} ${mail.html}`));
   return error.replace(/[A-Za-z0-9_-]{4,}/g, (w) => (said.has(w) && !shown.has(w) && (/\d/.test(w) || w.length >= 16) ? '[redacted]' : w));
+}
+
+/**
+ * A mail intent's error without the recipient's address, plain or as a URL carries it, in any case. The
+ * row keeps the address for a while beside the error; the failure record and the digest that mails it
+ * have no use for it. Every other kind's error, and a payload that names no recipient, is left as it is.
+ */
+export function withoutRecipient(kind: string, payload: unknown, error: string): string {
+  if (kind !== SEND_EMAIL_KIND && kind !== CONNECT_LINK_SEND_KIND) return error;
+  const to = typeof payload === 'object' && payload !== null ? (payload as { to?: unknown }).to : undefined;
+  if (typeof to !== 'string' || !to.includes('@')) return error;
+  const forms = [to, encodeURIComponent(to)].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return error.replace(new RegExp(forms.join('|'), 'gi'), '[recipient]');
 }
 
 /** A terminal outcome and the event that says so. */

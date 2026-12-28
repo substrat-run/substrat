@@ -603,9 +603,25 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     const id = await w.stub.invoke<string>('mailer/send', { ...MAIL, text: 'https://app.example/r?t=s3cr3t42 or 918273' });
     await w.drain();
     const row = await w.intent(id);
-    expect(row.lastError).toContain('ada@example.com');
+    expect(row.lastError).toContain('to [recipient]');
     expect(row.lastError).toContain('10021');
-    expect(row.lastError).not.toMatch(/s3cr3t42|918273/);
+    expect(row.lastError).not.toMatch(/s3cr3t42|918273|ada@/);
+  });
+
+  it.each([
+    ['a refusal', { status: 400 }, 'failed'],
+    ['a transient answer', { status: 503 }, 'pending'],
+  ])('%s that names the recipient is kept without the address, in any case and as a URL carries it', async (_what, extra, status) => {
+    const w = await world();
+    w.senders.platform = async () => {
+      throw Object.assign(new Error('no mailbox Ada@Example.com, see https://provider.example/why?to=ada%40example.com'), extra);
+    };
+    const id = await w.stub.invoke<string>('mailer/send', MAIL);
+    await w.drain();
+    expect(await w.intent(id)).toMatchObject({
+      status,
+      lastError: 'no mailbox [recipient], see https://provider.example/why?to=[recipient]',
+    });
   });
 
   it('module code is refused a malformed mail inside the operation, not at drain time', async () => {
