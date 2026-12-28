@@ -1,5 +1,32 @@
 # @substrat-run/contract-tests
 
+## 0.306.0
+
+### Minor Changes
+
+- 8402f91: The platform's file events (an attachment added or removed, an upload or download link minted, redeemed or revoked) are classified as they are written: to the record's first named person; else a removal follows its upload's event (its person, or the person who uploaded) and names nobody when that event cannot be found, and any other file event goes to the person it names (the uploader, or the link's minter or revoker) when that person acted; else to nobody. A process run's end (`job.run-ended`) is classified to the run's subject or the person who started it. A classified event is emptied when its person is erased, and the lake seals it. A host that ships to a lake needs its wrapping key, or sealing turned off on purpose: without either, its lake waits and nothing is lost meanwhile, and the drain's error now says so. A consumer handed an event erased before its delivery gets no payload, and a strict parse dead-letters that delivery alone. `fileEventSubjectContractSuite` holds the rule on both adapters. Every erasure receipt now says that a copy of an event shipped to the lake in the clear is not reached by the erasure, and the count of kept file events leaves out one classified to the person, which the erasure empties.
+- 29dd4a2: A person's access package now carries the file events that are theirs and not keyed to them: one on their own record, read whole, and one naming them as uploader, minter or revoker on a record not matched to them, as their act, the file's facts and the record's type, never that record's id, its file name marked for the controller to judge. Both are bounded walks, at most 2000 rows a page by default (`subjectScanRows` on either host), and each page says how far it got. The access request reads at most 150 walk pages by default (`subjectAccess.walkPages`); past it the package is still returned and says, in the package, its HTML page and the receipt (`notSearched`), which walk stopped at which event type and time. It also names the person's record types whose file events were not read because they have no single-column key. The limit of 50 pages counts the items the package carries, not the pages read, and the access log counts file events too. A file event on the person's record that is classified to another person is marked for the controller to judge its file name. A colleague a file event names is masked in the package as their actor is. `subjectFileAccessContractSuite` holds the read on both adapters.
+- 33199d9: A person's access package now carries the stored requests about them: the mail and connect-link requests whose `subjectId` is theirs, with the kind, state, times, address and error, and the message as stored with every web address replaced, whatever its scheme (`mailto:` included), and one with no scheme when a path, a query or a fragment follows its host, an IPv4 address or, with a port, a single-label host among them. Nothing that signs someone in or acts for them is carried: a mail its sender marked as carrying a link or code is withheld while its row still holds the message, whatever the row's state, and the entry says so; a cleared, erased, HTML-only or unreadable request is said as such, never left out. What a request holds and its entry does not show (the HTML part, attachments, the record it is about, a connect link's return address and reference) is named, never shown. Every entry that shows free text, an error included, is marked for the controller to review. A request with no `subjectId` cannot be found, and the package says so. `subjectRequestAccessContractSuite` holds the read on both adapters.
+- 60eaa24: A person's access package now carries the job and process runs they are in. A run whose declared subject is them shows what it was, its instance, status and times, its result and its last error as stored, marked for the controller to judge, names what it holds and does not show, and carries its end event when no other source lists it. An erased run is listed as what is left of it. A run they started that is about something else says what ran, when, and that they started it, and none of its own text. The package and its page open with a handling note: read every entry marked for review, and remove any link, code or token that signs someone in or acts for them, and data about other people. The runs are read on a bounded walk of the scope's runs, under the same rows-a-page option and walk-page limit as the file walks, and a package the limit stops says so. `subjectRunAccessContractSuite` holds the read on both adapters.
+
+### Patch Changes
+
+- 33f9866: The process suite's lapsed-hold and missed-deadline tests move the clock past the hold instead of waiting for it, so a slow machine no longer fails them.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+
 ## 0.305.0
 
 ### Minor Changes

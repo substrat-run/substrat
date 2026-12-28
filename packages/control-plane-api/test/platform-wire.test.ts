@@ -391,8 +391,8 @@ describe('every call a client makes, resolved for a scope', () => {
     sourceUploadSettle: [{ scopeId: S, sessionId: Y, event: { kind: 'ended', outcome: 'aborted' } }],
     staffRead: [{ tenantId: T, scopeId: S, name: 'agent-feedback', query: { since: '2026-12-01' } }],
   };
-  /** The methods that send nothing of their own: each is reached through the ones above. */
-  const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
+  /** The methods that send nothing of their own: each is reached through the ones above (`scriptRef` is a getter, #5537). */
+  const HELPERS = ['scriptRef', 'seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
     'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
     'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer', 'owedErasureFields'];
 

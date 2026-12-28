@@ -1,5 +1,22 @@
 # @substrat-run/cli
 
+## 0.112.3
+
+### Patch Changes
+
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [79ed376]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/model-view@0.20.0
+
 ## 0.112.2
 
 ### Patch Changes

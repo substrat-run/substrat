@@ -120,7 +120,7 @@ bundles:
   relations, an entitlement key, and optional UI contributions. A module that reads the files a
   connection keeps at the customer's own storage, or uploads to it, also declares which permission
   key does each, on which of the app's entities (`sourceReads`, `sourceWrites`). Both are behind a
-  platform switch that is off;
+  platform switch, off by default;
 - **migrations** — plain SQL, journaled per module, applied lazily per scope inside the
   scope's serialization domain;
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
@@ -149,7 +149,7 @@ bundles:
   provider's items and on which entity type (`sourceReads`). An operation checks that key as the
   person and mints a single-use proof for one item (`ctx.sourceItems.mintRead`). The platform redeems
   it for a short-lived browser link or a `process` call on the app's server, and the bytes never pass
-  through the platform. Behind a platform switch that is off. See
+  through the platform. Behind a platform switch, off by default. See
   [Files at the customer's storage](/concepts/files-at-source);
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
@@ -168,7 +168,9 @@ Some effects are not the scope's to make: giving someone a tenant-wide role writ
 directory state, outside any one scope's transaction. A module **asks** for
 those with an event, committed with its own write, and an **executor** effects them out of
 band, as host code that holds the authority module code never does. It runs inline after
-the commit, with the outbox as its retry backstop, and can refuse a request outright. The
+the commit, with the outbox as its retry backstop: a later drain looks at the last day's events for
+a request never tried, walks every kept event once a day to be sure none was missed, and finds a
+retry that is due through the delivery journal. It can refuse a request outright. The
 kernel ships one such executor, for membership: it assigns the role an accepted invite
 names, or takes it away on a removal, only within the authority of whoever asked. See
 [the connector seam](/concepts/events#membership-executor).
@@ -433,6 +435,36 @@ binding and config file; it never falls through to an outbound fetch. An old tar
 the status/switch routes requires a redeploy. These are deployment steps, not actions an app
 author performs by adding a `substrat.dependencies` entry.
 
+## Personal data: erasure and access
+
+A person's data is not only the rows a module owns: it is also the events, files and stored
+requests that name them, in every scope and copy of the app that holds some. The kernel therefore
+treats the person as a **subject**, and a model marks which columns name one and which fields may be
+blanked (`erasure: { subjects }`, `erasable`; see [Events & audit](/concepts/events)).
+
+- **Erasure** is asked for one person in one scope, by staff. It blanks or deletes what the model
+  declares for that person: the columns an entity names as holding a subject, and its `erasable`
+  fields (an entity with `erasable` fields but no `erasure` declaration is not reached). In a store
+  that can be changed, such as the scope's outbox, an event's payload that carries personal data is
+  redacted. A copy the platform keeps, such as a backup, carries that payload sealed under the
+  person's own key, and for an erased subject it is written as empty. The receipt says what was
+  kept, and it is the place to read how far one erasure reached: an event's envelope stays, so
+  history keeps its shape. An erasure that cannot finish when asked for, because a copy is being
+  moved or a store is out of reach, is recorded as owed before anything is erased, and the platform
+  tries it again later. It reaches the scope's forked copies. A rewind across an erasure is
+  refused, and a restore, import or copy runs the erasures recorded for the scope again before it
+  serves, so one the platform holds no record of is not covered by that. Where a plugin takes its
+  people from an app, the erasure follows into the plugin's scope ([Identity](/concepts/identity)).
+- **Access** is run by staff and by a team's owner or admin. It reads the rows and events that
+  erasure's declared plan reaches, through the same plan, one page at a time, and changes no data
+  (it writes a receipt). An entity whose erasure is code of the module's own (`onSubjectErased`) is
+  not read, since access runs no module code: it is named in the package (`hookEntities`) and its
+  rows are absent from the pages. The package also says what it did not search and what it holds
+  but does not show. A message its sender marked as carrying a sign-in link is withheld; other text
+  is shown as stored, with a note telling whoever assembles the package to remove links.
+
+Module code never calls either.
+
 ## Composition: star topology
 
 Published modules talk to the kernel, **never to each other**. No published module imports or calls a
@@ -442,8 +474,8 @@ sibling. Composition happens through three kernel-mediated channels:
    knowing what the entity is.
 2. **Events** — a published module reacts to another's schema-versioned events. A contract, not a
    call: the [invoicing module](/engines/invoicing/) consumes `workorder.completed` *and*
-   `commerce.order-placed` — events from two different domains — without importing a single
-   type from either producer.
+   `commerce.order-placed`, an event an app's own order module emits — events from two different
+   domains — without importing a single type from either producer.
 3. **App-owned orchestration** — synchronous flows that need two published modules are wired
    in the app, where the glue is visible and editable.
 

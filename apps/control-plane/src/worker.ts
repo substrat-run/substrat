@@ -115,6 +115,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
+import { oldBuildPaths } from './old-build-paths.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -3838,7 +3839,7 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
     fetcher.fetch.bind(fetcher),
     on,
   );
-  return new VerticalClient({ fetch, platformSecret: secret });
+  return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
 }
 
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable
@@ -10607,6 +10608,40 @@ export default {
       const rows = await buildPackagesList(scopes, serving, (app, id) => host.admin.getVersion(actor, id, app));
       console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
       return c.json({ versions: rows });
+    });
+
+    // Which apps, at which version, still hold back which old path (`old-build-paths.ts`): the pass as
+    // the drain, the pass for scopes that do not wake themselves, the sweeper for schedules, a write in
+    // another app, the shared credential, envelope version 1, the old spellings. Staff only, never the
+    // service token: the answer names apps. Read-only: the directory's scope list, each running version's
+    // record and manifest once, the census verdict, each running script's capability record once. The
+    // tail line carries counts only.
+    app.get('/api/old-build-paths', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const admin = host.admin;
+      const scopes = await admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as /api/build-packages does.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const listWireAuth = admin.listWireAuth?.bind(admin);
+      const result = await oldBuildPaths(scopes, serving, {
+        versionOf: (app, id) => admin.getVersion(actor, id, app),
+        manifestOf: (app, id) => admin.versionManifest(actor, app, id),
+        verdictOf: (scope) => host.brokerRetirementVerdict(scope),
+        ...(listWireAuth
+          ? { recordOf: async (script: string) => (await listWireAuth(actor, { reach: { fleet: true }, deploymentRef: script, limit: 1 }))[0] ?? null }
+          : {}),
+      });
+      const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
+      console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
+      return c.json(result);
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
