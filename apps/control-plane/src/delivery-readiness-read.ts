@@ -97,8 +97,8 @@ export const READINESS_PAGES = 4;
  * The most Worker subrequests (journal and directory reads) one readiness read makes, for the scopes it reads: per scope
  * at most `2 * READINESS_PAGES` journal pages, plus `READINESS_OTHER_READS` (6: reach, serving, version manifest, the
  * deployment lookup for the journal, an issuer's delivery mode and its mail), plus the two listings (scopes,
- * verticals). 25 scopes: 25 x (8 + 6) + 2 = 352, under a paid Worker's 1000 subrequests per
- * request (the figure to confirm against Cloudflare's current limits; the free plan's 50 would not hold it).
+ * verticals). 25 scopes: 25 x (8 + 6) + 2 = 352, under a paid Worker's 10,000 subrequests per
+ * invocation (the free plan's 50 would not hold it).
  */
 export const READINESS_OTHER_READS = 6;
 export const READINESS_MAX_SUBREQUESTS = READINESS_SCOPES_MAX * (2 * READINESS_PAGES + READINESS_OTHER_READS) + 2;
