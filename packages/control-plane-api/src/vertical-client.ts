@@ -4885,8 +4885,12 @@ async function readDumpObjects(client: Pick<VerticalClient, 'queryScope'>, scope
 const sameObjects = (a: readonly DumpObjectRow[], b: readonly DumpObjectRow[]): boolean =>
   JSON.stringify([...a].sort((x, y) => x.name.localeCompare(y.name))) === JSON.stringify([...b].sort((x, y) => x.name.localeCompare(y.name)));
 
-const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpObjectRow[]): T[] => {
-  const objectsOf = dumpObjectsOf(rows, tables.map((t) => t.name));
+/**
+ * `carried`: a whole export names its tables, so the views go under the first it carries. A page passes none: each
+ * page holds other tables, and the views must be filed under the same one on every page, or a stage refuses them.
+ */
+const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpObjectRow[], carried?: readonly string[]): T[] => {
+  const objectsOf = dumpObjectsOf(rows, carried);
   return tables.map((t) => {
     if (namesSpineTable(t.name)) return t;
     const read = objectsOf(t.name);
@@ -4932,7 +4936,7 @@ async function exportWithObjects<R>(
     answer = await exportOnce();
     if (!lacksObjects(tables(answer))) return answer;
     const after = await readDumpObjects(client, scopeId);
-    if (after !== 'cannot-say' && sameObjects(before, after)) return withTables(answer, fillObjects(tables(answer), after));
+    if (after !== 'cannot-say' && sameObjects(before, after)) return withTables(answer, fillObjects(tables(answer), after, tables(answer).map((t) => t.name)));
   }
   throw new ControlPlaneError(503, `export: scope ${scopeId}'s indexes, triggers and views changed during each of ${OBJECT_READ_ATTEMPTS} exports; try again`);
 }
