@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { erasureMod } from '@substrat-run/contract-tests';
-import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { retryOwedDependentErasures, UNSAFE_allowAllChecker, ulid, ulidFloor, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   dataSubjectId,
   erasureRemainderNotes,
@@ -598,7 +598,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const db = new Database(join(dir, '_directory.sqlite'));
     try {
       db.prepare('INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(ulid(), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), row.at ?? new Date().toISOString());
+        // The id follows the row's time, as a real row's does (`ulid` itself never goes back): the status reads the log back by id.
+        .run(row.at ? ulidFloor(Date.parse(row.at)).slice(0, 10) + ulid().slice(10) : ulid(), staff, row.action, row.tenant, row.scope ?? null, JSON.stringify(row.after), row.at ?? new Date().toISOString());
     } finally {
       db.close();
     }
@@ -794,6 +795,56 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const waiting = ownDataWaitReason('door-down: 503 Service Unavailable');
     plantRow({ action: 'eraseAtDependents', tenant: tn, at: new Date(Date.now() + 1000).toISOString(), after: { subjectId: subject, dependents: [
       { vertical: 'notes', scopeId: dep, outcome: 'erased', logins: 1, seats: 1, attempts: 1, ownData: { outcome: 'owed', kind: 'door-down', reason: waiting } },
+    ] } });
+    const s = await read(m, subject);
+    expect(s.state === 'done-here' && s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData).toMatchObject({ outcome: 'owed', kind: 'door-down', reason: waiting });
+    const list = (await (await app.request(`/tenants/${tn}/erasures/owed`, { headers: auth })).json()) as OwedErasureList;
+    expect(list.erasures.find((e) => e.scopeId === dep && e.subjectId === subject)?.reason).toBe(waiting);
+  });
+
+  it("counts a dependent's rounds from the erasure's first try at the master, also those that landed before its receipt", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('rounds-early');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    const lineOf = async () => {
+      const s = await read(m, subject);
+      return s.state === 'done' || s.state === 'done-here' ? s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData : undefined;
+    };
+    // A round at the dependent that landed before the master's receipt (the pass ran it while the master was owed).
+    roundAt(tn, dep, subject, 3, 2, -2000);
+    // While the master's record says it landed at its first try, the erasure began at its receipt: that round is not this one's.
+    expect(await lineOf()).not.toHaveProperty('allRounds');
+    // The master's first try failed partway (an `owed` row, attempts 1) and it settled on a later one (a `done` row).
+    plantRow({ action: 'subjectShredOwed', tenant: tn, scope: m, at: new Date(Date.now() - 3000).toISOString(), after: { subjectId: subject, outcome: 'owed', attempts: 1, nextAt: new Date().toISOString(), reason: 'timed out' } });
+    plantRow({ action: 'subjectShredOwed', tenant: tn, scope: m, at: new Date(Date.now() + 10).toISOString(), after: { subjectId: subject, outcome: 'done', attempts: 2 } });
+    const line = await lineOf();
+    // Both rounds: the early one (3 events, 2 rows) and the fixture's own.
+    expect(line).toMatchObject({ allRounds: { rounds: 2, eventsRedacted: (line?.outcome === 'erased' ? line.eventsRedacted : 0) + 3 } });
+  });
+
+  it('keeps a deferred own-data row (no try counted, a door-wait reason) over a newer door line: never tried means the hold\'s reason too', async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('own-deferred');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    // The door is down (its row tried, 503), and the own data deferred behind it: attempts still 0, its reason the wait.
+    const door = { vertical: 'notes', scopeId: dep };
+    await host.admin.holdDependentErasures!(staff, tn as never, subject, [door]);
+    await host.admin.recordDependentErasures!(staff, tn as never, subject, [{ ...door, outcome: 'outstanding', attempts: 1, error: 'door-down: 503 Service Unavailable' }]);
+    await host.admin.holdOwedErasure!(staff, tn as never, dep, subject, null);
+    const waiting = ownDataWaitReason('door-down: 503 Service Unavailable');
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare('UPDATE _substrat_owed_erasures SET last_error = ? WHERE scope_id = ? AND subject_id = ?').run(waiting, dep, subject);
+    } finally {
+      db.close();
+    }
+    // A newer door line carrying other own-data words: not an answer over a row that has its own.
+    plantRow({ action: 'eraseAtDependents', tenant: tn, at: new Date(Date.now() + 1000).toISOString(), after: { subjectId: subject, dependents: [
+      { ...door, outcome: 'outstanding', attempts: 1, error: 'door-down: 503 Service Unavailable', ownData: { outcome: 'owed', kind: 'erasure', reason: 'the erasure did not land' } },
     ] } });
     const s = await read(m, subject);
     expect(s.state === 'done-here' && s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData).toMatchObject({ outcome: 'owed', kind: 'door-down', reason: waiting });

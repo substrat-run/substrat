@@ -187,6 +187,35 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *   one's reason, in the platform's words.
  */
 /**
+ * K-63: every round of a dependent's own data in the erasure the line belongs to, summed over the app's receipts since
+ * that erasure began at the master: its first try there, which can come well before its receipt when that try failed
+ * and the dependents were run meanwhile (or the newest door row, where the status has no master receipt). The line's own
+ * counts are the newest round's; these are all of them. Only receipts are summed: a try that failed before its receipt
+ * left no counts, and an erasure of the person asked at the app's scope directly in that time is a receipt there too,
+ * and counted. Present only when there was more than one round and the record was read back to the start.
+ */
+export const ownDataAllRounds = z.object({
+  rounds: z.number().int().min(2),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
+
+/**
+ * K-63: what the rounds of a dependent's own data that already landed erased, while the line is still owed (an app with
+ * no people door is erased at once, and its line stays owed for the round after its door first answers). Summed over the
+ * app's receipts since the erasure began at the master, as `ownDataAllRounds`. Absent when no round has landed yet.
+ */
+export const ownDataErasedSoFar = z.object({
+  rounds: z.number().int().min(1),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataErasedSoFar = z.infer<typeof ownDataErasedSoFar>;
+
+/**
  * What became of the dependent app's OWN data about the person (K-63): the rows its running version
  * declares as the person's, its event payloads, its stores, its subject key and tombstone — the same
  * erasure the master's scope had, run at the dependent's scope after its door answered.
@@ -202,33 +231,6 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *
  * Absent: not reached, as for an erasure made before dependents' own data was.
  */
-/**
- * K-63: every round of a dependent's own data in the erasure the line belongs to, summed over the app's receipts since
- * the master's receipt of that erasure (or its newest door row, where the status has no master receipt). The line's own
- * counts are the newest round's; these are all of them. Only receipts are summed: a try that failed before its receipt
- * left no counts. Present only when there was more than one round and the record was read back that far.
- */
-export const ownDataAllRounds = z.object({
-  rounds: z.number().int().min(2),
-  eventsRedacted: z.number().int().nonnegative(),
-  rowsErased: z.number().int().nonnegative(),
-  alsoErased: z.number().int().nonnegative(),
-});
-export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
-
-/**
- * K-63: what the rounds of a dependent's own data that already landed erased, while the line is still owed (an app with
- * no people door is erased at once, and its line stays owed for the round after its door first answers). Summed over the
- * app's receipts since the master's receipt of the erasure, as `ownDataAllRounds`. Absent when no round has landed yet.
- */
-export const ownDataErasedSoFar = z.object({
-  rounds: z.number().int().min(1),
-  eventsRedacted: z.number().int().nonnegative(),
-  rowsErased: z.number().int().nonnegative(),
-  alsoErased: z.number().int().nonnegative(),
-});
-export type OwnDataErasedSoFar = z.infer<typeof ownDataErasedSoFar>;
-
 export const dependentOwnData = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('erased'),

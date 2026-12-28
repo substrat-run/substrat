@@ -212,6 +212,20 @@ export function ownDataWaitOf(reason: string): 'door-missing' | 'door-down' | 'e
   return 'erasure';
 }
 
+/**
+ * The reason the kernel's hold writes on a ledger row before its first try, door rows and own-data rows alike (the
+ * `hold` statement of `owedLedgerSql`, kernel `dependent-erasure.ts`: `last_error` 'not asked yet', `attempts` 0).
+ */
+export const OWED_NOT_ASKED = 'not asked yet';
+
+/**
+ * A ledger row held and never tried: `attempts` 0 AND the hold's own reason. `attempts` alone is not enough, since a try
+ * deferred behind its door counts no attempt and writes its own reason: that row has an answer, and keeps it.
+ */
+export function heldNeverTried(row: { readonly attempts?: number; readonly reason: string }): boolean {
+  return row.attempts === 0 && row.reason === OWED_NOT_ASKED;
+}
+
 /** K-63: an own-data row's reason, read after its people door has answered: what it waits for now. */
 export const OWN_DATA_DOOR_ANSWERED = "the app's people door has answered since this row's last try; its own data is erased at the row's next try";
 
@@ -220,7 +234,7 @@ export const OWN_DATA_DOOR_ANSWERED = "the app's people door has answered since 
  * (`door-down`, or `door-missing` before any round) keeps the door's reason from when it last tried; the door's own ledger
  * row is its latest answer (rewritten at each try, gone once the door answers). So: no door row left for the person and
  * scope, and the door has answered since (`OWN_DATA_DOOR_ANSWERED`); a door row tried since with other words, and those
- * are newer. A door row held and never tried (`attempts` 0, "not asked yet") is no answer, and changes nothing.
+ * are newer. A door row held and never tried (`heldNeverTried`) is no answer, and changes nothing.
  * A row that waits on nothing, or one that has had a no-door round (its counts are in its reason), is left as it is.
  * Nothing is written: the row's own reason changes at its next try, as before.
  */
@@ -232,7 +246,7 @@ export function owedReasonNow(
   if (kind === 'erasure' || ownDataRoundsOf(row.reason) > 0) return row.reason;
   const door = doors.find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
   if (!door) return OWN_DATA_DOOR_ANSWERED;
-  if (door.attempts === 0) return row.reason;
+  if (heldNeverTried(door)) return row.reason;
   const now = ownDataWaitReason(door.reason);
   return now === row.reason ? row.reason : now;
 }

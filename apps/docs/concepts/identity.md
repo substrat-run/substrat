@@ -542,17 +542,21 @@ An app uninstalled since, or a scope gone from the directory, holds nothing, and
 
 A dependent line's own-data counts are its newest round's. Where the erasure took more than one round
 there (an app with no people door is erased at once, again, and once more when its door first answers),
-`ownData.allRounds` adds them up: every receipt at that app since the master's receipt of the erasure.
-A try that failed before its receipt left no counts, so it is not in the sum.
+`ownData.allRounds` adds them up: every receipt at that app since the erasure began at the master,
+which is its first try there; when that try failed, the app can have been erased before the master's
+receipt. A try that failed before its receipt left no counts, so it is not in the sum, and an erasure
+of the person asked at the app directly in that time is a receipt there, so it is. The totals are left
+out when the record could not be read back to the start.
 A line still owed carries the rounds that have landed so far as `ownData.erasedSoFar`, with the
-same fields, and the kind and reason of the newest answer: a row held and never tried gives way to a
-door line written since. The master's own receipt is its last try's: if an earlier try failed partway,
+same fields, and the kind and reason of the newest answer: a row held and never tried (still
+reading `not asked yet`) gives way to a door line written since. The master's own receipt is its last try's: if an earlier try failed partway,
 what that try erased is in no count, and the note says so.
 
 `at` on a status is when the erasure landed at that scope, also once it is `done`. A `done` status adds
 `finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each fork's receipt, each
 dependent's door answer and each own-data receipt of the erasure. It is left out when a fork's receipt
-was not within the rows read back, rather than named too early.
+was not within the rows read back, rather than named too early. A door answer names the tenant, not the master, so
+an erasure of the same person from another scope of the tenant can make it later, never earlier.
 
 Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
 its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:

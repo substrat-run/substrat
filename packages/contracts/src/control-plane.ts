@@ -924,6 +924,8 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
      * dependent's door row that erased the person and each dependent's own-data receipt. `at` is when the erasure landed
      * at this scope only; the forks and the dependents can finish much later. Read from rows already stored. Absent on an
      * answer from before it, and when a fork's receipt was not within the rows read back, so it is never named too early.
+     * A door row names the tenant, not the master, so an erasure of the same person from another of the tenant's scopes
+     * can make it later than this erasure's own finish, never earlier.
      */
     finishedEverywhereAt: instant.optional(),
   }),
