@@ -213,6 +213,52 @@ export function ownDataWaitOf(reason: string): 'door-missing' | 'door-down' | 'e
 }
 
 /**
+ * The reason the kernel's hold writes on a ledger row before its first try, door rows and own-data rows alike (the
+ * `hold` statement of `owedLedgerSql`, kernel `dependent-erasure.ts`: `last_error` 'not asked yet', `attempts` 0).
+ */
+export const OWED_NOT_ASKED = 'not asked yet';
+
+/**
+ * A ledger row held and never tried: `attempts` 0 AND the hold's own reason. `attempts` alone is not enough, since a try
+ * deferred behind its door counts no attempt and writes its own reason: that row has an answer, and keeps it.
+ */
+export function heldNeverTried(row: { readonly attempts?: number; readonly reason: string }): boolean {
+  return row.attempts === 0 && row.reason === OWED_NOT_ASKED;
+}
+
+/** K-63: an own-data row's reason, read after its people door has answered: what it waits for now. */
+export const OWN_DATA_DOOR_ANSWERED = "the app's people door has answered since this row's last try; its own data is erased at the row's next try";
+
+/**
+ * K-63, read side only: an owed row's reason as the newest answer gives it. A row that waits on its app's people door
+ * (`door-down`, or `door-missing` before any round) keeps the door's reason from when it last tried; the door's own ledger
+ * row is its latest answer (rewritten at each try, gone once the door answers). So: no door row left for the person and
+ * scope, and the door has answered since (`OWN_DATA_DOOR_ANSWERED`); a door row tried since with other words, and those
+ * are newer. A door row held and never tried (`heldNeverTried`) is no answer, and changes nothing.
+ * A row that waits on nothing, or one that has had a no-door round (its counts are in its reason), is left as it is.
+ * Nothing is written: the row's own reason changes at its next try, as before.
+ */
+export function owedReasonNow(
+  row: { readonly subjectId: string; readonly scopeId: string; readonly reason: string },
+  doors: readonly { readonly subjectId: string; readonly scopeId: string; readonly reason: string; readonly attempts: number }[],
+): string {
+  const kind = ownDataWaitOf(row.reason);
+  if (kind === 'erasure' || ownDataRoundsOf(row.reason) > 0) return row.reason;
+  const door = doors.find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
+  if (!door) return OWN_DATA_DOOR_ANSWERED;
+  if (heldNeverTried(door)) return row.reason;
+  const now = ownDataWaitReason(door.reason);
+  return now === row.reason ? row.reason : now;
+}
+
+/** `owedReasonNow` over a tenant's ledgers: the own-data rows' reasons as the newest answer gives them. */
+export function owedLedgersNow<E extends { subjectId: string; scopeId: string; reason: string }, D extends { subjectId: string; scopeId: string; reason: string; attempts: number }>(
+  ledgers: { erasures: readonly E[]; dependents: readonly D[] },
+): { erasures: E[]; dependents: D[] } {
+  return { erasures: ledgers.erasures.map((e) => ({ ...e, reason: owedReasonNow(e, ledgers.dependents) })), dependents: [...ledgers.dependents] };
+}
+
+/**
  * K-63: a dependent whose app runs no people door cannot let the erased person in again (its people come from the
  * master, whose door is closed first), so its own data is erased at once rather than waiting on a door that may never
  * come. A sign-in answered before the erasure is still let in until its kept answer expires (`PEOPLE_TTL_SECONDS` at
