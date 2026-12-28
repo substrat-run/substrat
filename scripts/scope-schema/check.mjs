@@ -1,6 +1,6 @@
 /**
  * What `scripts/scope-schema-check.mjs` does with its answers: read one scope's applied migrations
- * and its own indexes and triggers over the control plane's existing routes, and compare the two
+ * and its own tables, indexes, triggers and views over the control plane's existing routes, and compare the two
  * with the kernel's `compareAppliedSchema`. Beside that answer stands a second one, worked out from
  * the admin log and the journal alone (`foretell`), so a difference between them points at another
  * cause. Everything outside (requests, the empty databases, the kernel) is handed in, so the tests
@@ -19,9 +19,7 @@ export const DUMPS_CARRY_OBJECTS_SINCE = '2026-11-03T09:28:16.000Z';
 /** Paged by rowid, which `sqlite_master` can seek: every page reads on, and none starts over. */
 const objectsAfter = (rowid) =>
   `SELECT rowid AS at, type, name, tbl_name, sql FROM sqlite_master
-   WHERE rowid > ${rowid} AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid LIMIT ${PAGE}`;
-
-const OBJECTS = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid";
+   WHERE rowid > ${rowid} AND type IN ('table', 'index', 'trigger', 'view') AND sql IS NOT NULL ORDER BY rowid LIMIT ${PAGE}`;
 
 /** `failed`: a request did not answer as it should, so asking again may. Otherwise the scope's own state says no. */
 class CannotCheck extends Error {
@@ -32,7 +30,7 @@ class CannotCheck extends Error {
 }
 
 /** The admin-log actions that load a scope, or may have. A rewind is read because it can undo one. */
-const LOAD_ACTIONS = ['restoreScope', 'importScope', 'setScopeServingRef', 'bindScopeVersion', 'rewindScope'];
+const LOAD_ACTIONS = ['restoreScope', 'importScope', 'setScopeServingRef', 'bindScopeVersion', 'rewindScope', 'requestScopeFacetMove'];
 
 /**
  * Whether one admin-log row is a load, and up to when the journal it brought reaches.
@@ -68,7 +66,7 @@ async function lastBareLoad(read, { tenant, scope, before }) {
     for (const entry of page.entries) {
       const load = loadOf(entry);
       if (load && (load.at < before || load.until < before)) return { ...found, load };
-      if (load) found.laterLoads += 1;
+      if (load || entry.action === 'requestScopeFacetMove') found.laterLoads += 1;
       else if (entry.action === 'rewindScope') found.rewound = true;
       else if (entry.action === 'bindScopeVersion' && entry.at < before) found.plainBinds += 1;
     }
@@ -80,22 +78,25 @@ async function lastBareLoad(read, { tenant, scope, before }) {
 /**
  * The second answer: what the scope would lack had the last such load been the only cause. The
  * steps applied before it run, every index and trigger goes, as that load left it, and the later
- * steps run on top. So one that a later migration made again is not foretold.
+ * steps run on top. So one that a later migration made again is not foretold. A view stays where a
+ * restore replaced the tables in place, and goes where the load was into another storage.
  */
-function foretell({ log, applied, appliedAt, openDatabase, compareAppliedSchema, spineDdl }) {
+function foretell({ log, applied, appliedAt, openDatabase, compareAppliedSchema, appliedSchemaObjects, spineDdl }) {
   if (!log.load) return log.notRead ? { told: false, why: 'the oldest part of the admin log could not be read' } : { told: true, missing: [] };
   if (applied.some((m) => !appliedAt(m))) return { told: false, why: 'the journal does not say when every migration was applied' };
   const isLater = (m) => appliedAt(m) > log.load.until;
   const loaded = openDatabase();
   const whole = openDatabase();
   try {
-    compareAppliedSchema(loaded, { steps: applied.filter((m) => !isLater(m)), actual: [], spineDdl });
-    for (const { type, name } of loaded.query(OBJECTS)) {
-      if (!name.startsWith('_substrat_')) loaded.exec(`DROP ${type} "${name.replaceAll('"', '""')}"`);
+    const before = appliedSchemaObjects(loaded, { steps: applied.filter((m) => !isLater(m)), spineDdl });
+    if (!before.checked) return { told: false, why: `${before.key} does not run without the later ones` };
+    const goes = log.load.action === 'restoreScope' ? ['index', 'trigger'] : ['index', 'trigger', 'view'];
+    for (const { type, name } of before.rows) {
+      if (goes.includes(type) && !name.startsWith('_substrat_')) loaded.exec(`DROP ${type} IF EXISTS "${name.replaceAll('"', '""')}"`);
     }
-    const later = compareAppliedSchema(loaded, { steps: applied.filter(isLater), actual: [] });
+    const later = appliedSchemaObjects(loaded, { steps: applied.filter(isLater) });
     if (!later.checked) return { told: false, why: `${later.key} does not run without what the load removed` };
-    const result = compareAppliedSchema(whole, { steps: applied, actual: loaded.query(OBJECTS), spineDdl });
+    const result = compareAppliedSchema(whole, { steps: applied, actual: later.rows, spineDdl });
     return { told: true, missing: result.missing };
   } finally {
     loaded.close();
@@ -108,7 +109,7 @@ function foretell({ log, applied, appliedAt, openDatabase, compareAppliedSchema,
  * Returns `{ checked: false, failed, why }`, or the comparison with what it was made from.
  */
 export async function checkScopeSchema({
-  tenant, scope, request, openDatabase, compareAppliedSchema, spineDdl, loadsBefore = DUMPS_CARRY_OBJECTS_SINCE,
+  tenant, scope, request, openDatabase, compareAppliedSchema, appliedSchemaObjects, spineDdl, loadsBefore = DUMPS_CARRY_OBJECTS_SINCE,
 }) {
   const read = async (what, method, path, body) => {
     const res = await request(method, path, body);
@@ -138,7 +139,7 @@ export async function checkScopeSchema({
 
     const actual = [];
     for (let after = 0, more = true; more; ) {
-      const { rows } = await read('the scope’s indexes and triggers', 'POST', `${at}/query`, { sql: objectsAfter(after) });
+      const { rows } = await read('the scope’s schema', 'POST', `${at}/query`, { sql: objectsAfter(after) });
       for (const [rowid, type, name, tbl_name, sql] of rows) {
         actual.push({ type, name, tbl_name, sql });
         after = Number(rowid);
@@ -156,7 +157,7 @@ export async function checkScopeSchema({
     // Its message is SQLite's, which may quote the statement.
     if (!result.checked) throw new CannotCheck(`${result.key} does not run in an empty database`);
     const log = await lastBareLoad(read, { tenant, scope, before: loadsBefore });
-    const foretold = foretell({ log, applied, appliedAt: (m) => journal.get(key(m)), openDatabase, compareAppliedSchema, spineDdl });
+    const foretold = foretell({ log, applied, appliedAt: (m) => journal.get(key(m)), openDatabase, compareAppliedSchema, appliedSchemaObjects, spineDdl });
     const names = (these) => new Set((these ?? []).map((f) => f.name));
     const [held, told] = [names(result.missing), names(foretold.missing)];
     return {
@@ -207,7 +208,7 @@ function foretoldReport({ log, foretold }) {
     ...list('Missing, and not explained by it', foretold.onlyMissing),
     ...list('Explained by it, and not missing', foretold.onlyForetold),
     ...(log.plainBinds > 0 ? [`${log.plainBinds} version binds after it, or without one, may have copied the scope too; the log does not say.`] : []),
-    ...(log.laterLoads > 0 ? [`${log.laterLoads} later loads, not counted: their dumps should carry indexes.`] : []),
+    ...(log.laterLoads > 0 ? [`${log.laterLoads} later loads or moves, not counted: what they carried depends on the app’s version.`] : []),
     ...(log.rewound ? ['The scope was rewound since, which may have undone or repeated a load.'] : []),
     ...(log.notRead ? ['The oldest part of the admin log could not be read.'] : []),
   ];
@@ -218,7 +219,7 @@ export function schemaReport(result) {
   if (!result.checked) return `NOT CHECKED: ${result.why}`;
   return [
     `Version ${result.version}. Its migrations were ${result.readFromBundle ? 'read from the pushed bundle' : 'declared by the push, not read from the bundle'}.`,
-    `${result.applied} applied migrations make ${result.expected} indexes and triggers.`,
+    `${result.applied} applied migrations make ${result.expected} tables, indexes, triggers and views.`,
     ...(result.unlisted > 0
       ? [`The journal names ${result.unlisted} more that this version does not hold; what they made may be listed as extra.`]
       : []),

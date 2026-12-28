@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { compareAppliedSchema, ulid } from '@substrat-run/kernel';
+import { appliedSchemaObjects, compareAppliedSchema, ulid } from '@substrat-run/kernel';
 // @ts-expect-error -- a plain script module, without types
 import { checkScopeSchema, loadOf, schemaReport } from '../../../scripts/scope-schema/check.mjs';
 import { UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
@@ -80,6 +80,7 @@ describe('the staff check of a scope’s indexes and triggers', () => {
         return { exec: (q: string) => db.exec(q), query: (q: string) => db.prepare(q).all(), close: () => db.close() };
       },
       compareAppliedSchema,
+      appliedSchemaObjects,
       loadsBefore: '2100-01-01T00:00:00.000Z',
     });
   };
@@ -100,7 +101,7 @@ describe('the staff check of a scope’s indexes and triggers', () => {
   it('names what an applied migration made and the scope lacks, and prints no SQL', async () => {
     const result = await check(scope, TABLE + MIGRATIONS[1]!.sql);
     expect(result).toMatchObject({
-      checked: true, applied: 2, unlisted: 0, expected: 3, different: [], extra: [],
+      checked: true, applied: 2, unlisted: 0, expected: 4, different: [], extra: [],
       missing: [{ kind: 'unique index', name: 'notes_one', table: 'notes' }, { kind: 'index', name: 'notes_owner', table: 'notes' }],
     });
     const report = schemaReport(result) as string;
@@ -126,6 +127,18 @@ describe('the staff check of a scope’s indexes and triggers', () => {
     const result = await check(moved, TABLE + MIGRATIONS[1]!.sql, ['0001', '0002'], ['2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z']);
     expect(result).toMatchObject({ log: { load: { action: 'setScopeServingRef' }, plainBinds: 0 }, missing: { length: 2 }, foretold: { told: true, onlyMissing: [], onlyForetold: [] } });
     expect(schemaReport(result)).toContain('The two answers AGREE.');
+  });
+
+  it.each([
+    ['a move to another script loses a view', 'setScopeServingRef', 2],
+    ['a restore in place keeps it', 'restoreScope', 1],
+  ])('foretells that %s', async (_, action, missing) => {
+    const steps = [step('0001', `${TABLE} CREATE INDEX notes_owner ON notes (owner); CREATE VIEW seen AS SELECT id FROM notes;`)];
+    const s = await scopeOf(steps);
+    if (action === 'setScopeServingRef') await host.admin.setScopeServingRef(staff, t, s, 'script-a');
+    else await host.restoreScope(staff, t, s, { ...(await host.admin.exportScope(staff, t, s)), tables: [] });
+    const result = await check(s, TABLE, ['0001'], ['2020-01-01T00:00:00.000Z']);
+    expect(result).toMatchObject({ log: { load: { action } }, foretold: { told: true, missing: { length: missing } } });
   });
 
   it('foretells nothing where the journal does not date its rows', async () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Do a control plane's scopes hold every index and trigger their applied migrations made?
+ * Do a control plane's scopes hold every table, index, trigger and view their applied migrations made?
  *
  * For each scope it replays the migrations of the version the scope runs, those its journal says are
  * applied, in an empty in-memory database on this machine, and compares names and definitions with
@@ -8,6 +8,9 @@
  * and the journal: what the last load from before dumps carried indexes should have removed. It
  * prints both, and says so when they differ. It changes nothing in a scope and reads no row of an
  * app's tables. The control plane writes its usual access-log rows for the reads.
+ *
+ * NOT SEEN: an index an app's own later migration dropped with its table, by rebuilding the table and
+ * not making the index again. The replay loses it the same way, so such a scope reads as healthy.
  *
  * From a plain checkout, with Node 22.13 or later, one build command:
  *
@@ -25,7 +28,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SCOPE_SPINE_DDL } from '../packages/adapter-sqlite/dist/index.js';
-import { compareAppliedSchema } from '../packages/kernel/dist/index.js';
+import { appliedSchemaObjects, compareAppliedSchema } from '../packages/kernel/dist/index.js';
 import { lakeArgsOrExit } from './lake/args.mjs';
 import { answersAgree, checkScopeSchema, outcomeOf, schemaReport, scopesOf, staffSessionOf } from './scope-schema/check.mjs';
 
@@ -36,8 +39,9 @@ const STOP_AFTER = 3;
 const HELP = `node scripts/scope-schema-check.mjs --cp <url> --tenant <id> --scope <id>
 node scripts/scope-schema-check.mjs --cp <url> --list <file>
 
-Compares scopes' indexes and triggers with what their applied migrations make.
-Prints names and counts, unique indexes and guard triggers first. Changes nothing.
+Compares scopes' tables, indexes, triggers and views with what their applied migrations make.
+Prints names and counts, unique indexes and guard triggers before plain ones. Changes nothing.
+Does not see an index that an app's own later migration lost by rebuilding its table.
 
   --cp <url>                   the control plane, always named: there is no default
   --tenant <id> --scope <id>   one scope
@@ -138,7 +142,7 @@ for (const at of scopes) {
   let result;
   try {
     result = await checkScopeSchema({
-      ...at, request, openDatabase, compareAppliedSchema, spineDdl: SCOPE_SPINE_DDL,
+      ...at, request, openDatabase, compareAppliedSchema, appliedSchemaObjects, spineDdl: SCOPE_SPINE_DDL,
       ...(loadsBefore ? { loadsBefore: loadsBefore.toISOString() } : {}),
     });
   } catch (e) {
