@@ -494,7 +494,8 @@ export interface BrokerStats {
  * - `slowed`: its receiver asked to be sent less (429, `Retry-After`); nothing was spent.
  * - `ordering`: an earlier message with its key is still owed at this receiver (pending or dead).
  * - `retry`: it was tried and waits for its next attempt: a failure's backoff, or a receiver that keeps
- *   it and asks for it again later (D-90: a queued peer call following its process).
+ *   it and asks for it again later (D-90: a queued peer call following its process). A wait records no
+ *   status and a slow-down records the receiver's, so a slowed delivery never counted stays `scheduled`.
  * - `scheduled`: never tried yet, and not yet due (a held message, or one just accepted).
  * - `due`: the next pass sends it.
  */
@@ -1656,7 +1657,7 @@ export class BrokerStore {
         r.expires_at != null && r.expires_at <= now ? 'expired'
         : blocked ? (r.open ? 'paused' : 'slowed')
         : !r.head ? 'ordering'
-        : r.next_at != null && r.next_at > now ? (r.attempts > 0 || r.last_error != null ? 'retry' : 'scheduled')
+        : r.next_at != null && r.next_at > now ? (r.attempts > 0 || (r.last_error != null && r.last_status == null) ? 'retry' : 'scheduled')
         : 'due';
       return {
         messageId: r.message_id,

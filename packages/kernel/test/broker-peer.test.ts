@@ -190,6 +190,15 @@ describe('the peer receiver (D-90)', () => {
     expect(sql.all('SELECT state, attempts FROM broker_deliveries WHERE message_id = ?', call.id)).toEqual([{ state: 'pending', attempts: 0 }]);
     expect(sql.all('SELECT * FROM broker_receivers')).toEqual([]);
     expect(sql.all('SELECT * FROM broker_delivery_events')).toEqual([]);
+    // The queue view: a following call was tried and waits for its next read; a slowed one never counted
+    // stays `scheduled` once its receiver's slow-down has lifted.
+    await pass();
+    const slowed = intentOf(PEER_INVOKE_KIND);
+    store.accept([slowed], now, { mode: 'live', peer: true });
+    store.failed(slowed.id, PEER_RECEIVER, { kind: 'slow', error: 'busy', status: 429, afterMs: 10 * 60_000 }, now);
+    sql.run('DELETE FROM broker_receivers');
+    const waits = Object.fromEntries(store.queue({}, now).deliveries.map((d) => [d.messageId, d.wait]));
+    expect({ following: waits[call.id], slowed: waits[slowed.id] }).toEqual({ following: 'retry', slowed: 'scheduled' });
   });
 
   it('a delivery that throws (a crash before the settle) settles nothing and fails the attempt', async () => {
