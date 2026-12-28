@@ -1,7 +1,7 @@
 /**
  * What a chart and a stat tile know, with no DOM in it: a read that is a wall, a failure or data,
- * the limits past which a chart is not drawn, the geometry of a bar or line chart, the table of the
- * same numbers, and a tile's trend.
+ * the limits past which a chart is not drawn, the geometry of a bar, line or donut chart, the table of
+ * the same numbers, and a tile's trend.
  *
  * **Numbers are strings.** A value arrives as a decimal string (or a number, taken as its `String`)
  * and is printed from that string, through `Intl.NumberFormat` which takes a string whole, never from
@@ -54,7 +54,7 @@ export function signOf(value: Value): -1 | 0 | 1 | null {
   return isZero(text) ? 0 : text.startsWith('-') ? -1 : 1;
 }
 
-export type ChartKind = 'bar' | 'line';
+export type ChartKind = 'bar' | 'line' | 'donut';
 export type NumberFormat = 'number' | 'money';
 
 /**
@@ -158,7 +158,9 @@ export interface ChartLimits {
 export type Drawable =
   | { ok: true }
   | { ok: false; reason: 'empty' | 'too-many'; series: number; points: number }
-  | { ok: false; reason: 'duplicate'; series: string; x: string };
+  | { ok: false; reason: 'duplicate'; series: string; x: string }
+  /** A donut shares one total out: it takes one series, nothing below zero and something above it. */
+  | { ok: false; reason: 'not-shares'; why: 'series' | 'negative' | 'zero' };
 
 /** The most series told apart without colour: six dashes, six marks, six bar patterns. */
 export const MAX_SERIES = 6;
@@ -200,17 +202,62 @@ export function limitsOf(limits: Partial<ChartLimits> = DEFAULT_LIMITS): ChartLi
 
 /**
  * Whether the data can be drawn: it names no category twice in a series, has a value somewhere, and is
- * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for.
+ * within the limits. The series limit is never above `MAX_SERIES`, however it is asked for. A donut's
+ * categories are its slices, each told apart by a pattern, so it takes at most `MAX_SERIES` of them.
  */
-export function drawable(data: ChartData, rawLimits: Partial<ChartLimits> = DEFAULT_LIMITS): Drawable {
+export function drawable(data: ChartData, rawLimits: Partial<ChartLimits> = DEFAULT_LIMITS, kind?: ChartKind): Drawable {
   const limits = limitsOf(rawLimits);
   const duplicate = duplicateOf(data);
   if (duplicate) return { ok: false, reason: 'duplicate', ...duplicate };
   const points = categoriesOf(data).length;
   const series = data.series.length;
   if (!data.series.some((s) => s.points.some((p) => decimalOf(p.value) !== null))) return { ok: false, reason: 'empty', series, points };
+  if (kind === 'donut') {
+    if (series > 1) return { ok: false, reason: 'not-shares', why: 'series' };
+    const signs = data.series[0]!.points.map((p) => signOf(p.value));
+    if (signs.includes(-1)) return { ok: false, reason: 'not-shares', why: 'negative' };
+    if (points > Math.min(MAX_SERIES, limits.points)) return { ok: false, reason: 'too-many', series, points };
+    if (!signs.includes(1)) return { ok: false, reason: 'not-shares', why: 'zero' };
+    return { ok: true };
+  }
   if (series > limits.series || points > limits.points) return { ok: false, reason: 'too-many', series, points };
   return { ok: true };
+}
+
+export interface Slice {
+  /** The category this slice is. */
+  x: string;
+  /** The value as a plain decimal, or `null` for a gap. */
+  value: string | null;
+  /** The slice as an SVG path in a 200 by 200 box, clockwise from the top; `null` for a gap or a zero, which have no area. */
+  path: string | null;
+}
+
+/** A point on the donut's ring: `turn` is the share of a full turn, clockwise from the top. */
+const onRing = (turn: number, radius: number): string => {
+  const angle = turn * 2 * Math.PI;
+  return `${(100 + radius * Math.sin(angle)).toFixed(2)} ${(100 - radius * Math.cos(angle)).toFixed(2)}`;
+};
+
+/**
+ * One slice per category of the first series, for data `drawable` accepts as a donut. Each arc is drawn
+ * in two halves, so a single slice that is the whole ring still has an arc to follow.
+ */
+export function donutOf(data: ChartData): Slice[] {
+  const values = new Map(data.series[0]?.points.map((p) => [p.x, decimalOf(p.value)] as const));
+  const categories = categoriesOf(data);
+  const total = categories.reduce((sum, x) => sum + Number(values.get(x) ?? 0), 0);
+  let before = 0;
+  return categories.map((x) => {
+    const value = values.get(x) ?? null;
+    const share = Number(value ?? 0) / total;
+    if (!(share > 0)) return { x, value, path: null };
+    const [from, mid, to] = [before, before + share / 2, before + share];
+    before = to;
+    const outer = `A96 96 0 0 1 ${onRing(mid, 96)} A96 96 0 0 1 ${onRing(to, 96)}`;
+    const inner = `A58 58 0 0 0 ${onRing(mid, 58)} A58 58 0 0 0 ${onRing(from, 58)}`;
+    return { x, value, path: `M${onRing(from, 96)} ${outer} L${onRing(to, 58)} ${inner} Z` };
+  });
 }
 
 export interface TableData {

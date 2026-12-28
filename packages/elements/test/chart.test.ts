@@ -61,6 +61,23 @@ describe('the chart', () => {
     expect(lines.shadowRoot!.querySelectorAll('svg.plot circle, svg.plot rect[width="8"]').length).toBeGreaterThan(0);
   });
 
+  it('draws a donut as one patterned slice per category, named with its value in the legend', async () => {
+    const el = await chart(async () => ({ series: [series('Orders', [['open', '1000'], ['done', '250'], ['late', '0']])] }), { kind: 'donut' });
+    const svg = el.shadowRoot!.querySelector('svg.plot.donut')!;
+    expect(svg.getAttribute('aria-label')).toContain('Donut chart, 3 slices');
+    const fills = [...svg.querySelectorAll(':scope > path')].map((p) => p.getAttribute('fill')!);
+    expect(fills).toHaveLength(2);
+    expect(new Set(fills).size).toBe(2);
+    expect([...el.shadowRoot!.querySelectorAll('ul.legend li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['open 1,000', 'done 250', 'late 0']);
+  });
+
+  it('does not draw a donut of data that is not parts of a total, says why, and lists it', async () => {
+    const el = await chart(async () => ({ series: [series('a', [['x', '5'], ['y', '-1']])] }), { kind: 'donut' });
+    expect(el.shadowRoot!.querySelector('svg.plot')).toBeNull();
+    expect(el.shadowRoot!.textContent).toContain('a donut cannot show a value below zero');
+    expect(el.shadowRoot!.querySelector('table')!.classList.contains('vh')).toBe(false);
+  });
+
   it('draws no series in success, warning or danger', async () => {
     const el = await chart(async () => ({ series: Array.from({ length: 6 }, (_, i) => series(`s${i}`, [['x', '1']])) }));
     expect(el.shadowRoot!.innerHTML + (el.constructor as unknown as { css: { cssText: string } }).css.cssText).not.toMatch(/--_s\d:[^;]*(success|warning|danger)/);

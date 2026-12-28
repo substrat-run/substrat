@@ -34,7 +34,7 @@ element's attributes or slots.
   row's own actions at a right-click, the menu key or a long touch press, with the browser's menu kept on
   links, inputs and selected text; a danger action asks first.
 - **`<sub-chart>`** and **`<sub-stat-tile>`** (import `@substrat-run/elements/chart`, `/stat-tile`, not the
-  root) — a bar or line chart and a number tile, drawn without a charting library. The app's own aggregate
+  root) — a bar, line or donut chart and a number tile, drawn without a charting library. The app's own aggregate
   is a function; values stay decimal strings; the same numbers are always a table; series differ by more
   than colour; a chart past its limits says so instead of dropping points.
 - **`<sub-attachments>`** (import `@substrat-run/elements/attachments`, not the root) — one record's

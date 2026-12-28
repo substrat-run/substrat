@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ReadModel, categoriesOf, decimalOf, drawable, formatValue, labelEvery, layoutOf, signOf, tableOf, trendOf, type ChartData } from '../src/chart-model.js';
+import { ReadModel, categoriesOf, decimalOf, donutOf, drawable, formatValue, labelEvery, layoutOf, signOf, tableOf, trendOf, type ChartData } from '../src/chart-model.js';
 
 const data = (...series: Array<[string, Array<[string, string | number | null]>]>): ChartData => ({ series: series.map(([label, pts]) => ({ label, points: pts.map(([x, value]) => ({ x, value })) })) });
 const SIZE = { width: 640, height: 260 };
@@ -228,5 +228,29 @@ describe('a read', () => {
     answers[0]!('old');
     await first;
     expect(m.state.data).toBe('new');
+  });
+});
+
+describe('a donut', () => {
+  const one = (...values: Array<string | null>) => data(['a', values.map((v, i): [string, string | null] => [`x${i}`, v])]);
+
+  it('takes one series of parts, at most six, and says which rule the data breaks', () => {
+    const verdict = (d: ChartData) => drawable(d, undefined, 'donut');
+    expect(verdict(data(['a', [['x', '1']]], ['b', [['x', '1']]]))).toEqual({ ok: false, reason: 'not-shares', why: 'series' });
+    expect(verdict(one('5', '-1'))).toEqual({ ok: false, reason: 'not-shares', why: 'negative' });
+    expect(verdict(one('0', null, '0.00'))).toEqual({ ok: false, reason: 'not-shares', why: 'zero' });
+    expect(verdict(one('1', '1', '1', '1', '1', '1', '1'))).toMatchObject({ ok: false, reason: 'too-many', points: 7 });
+    expect(verdict(one('1', '1', '1', '1', '1', '1'))).toEqual({ ok: true });
+  });
+
+  it('shares the ring out clockwise from the top, with no area for a gap or a zero', () => {
+    const slices = donutOf(one('1', null, '0', '3'));
+    expect(slices.map((s) => s.value)).toEqual(['1', null, '0', '3']);
+    expect(slices.map((s) => s.path !== null)).toEqual([true, false, false, true]);
+    // A quarter: from the top to three o'clock, where the three quarters begin.
+    expect(slices[0]!.path).toMatch(/^M100\.00 4\.00 A96 96 0 0 1 .+ 196\.00 100\.00 L158\.00 100\.00 /);
+    expect(slices[3]!.path).toMatch(/^M196\.00 100\.00 /);
+    // The whole ring is two arcs a side, never one whose ends coincide.
+    expect(donutOf(one('7'))[0]!.path).toContain('A96 96 0 0 1 100.00 196.00 A96 96 0 0 1 100.00 4.00');
   });
 });

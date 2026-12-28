@@ -720,13 +720,13 @@ puts what it chooses into a type's label.
 
 ## `<sub-chart>` and `<sub-stat-tile>`
 
-A bar or line chart of one or more series, and a tile for one number with how it moved. Both are drawn
-here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
+A bar or line chart of one or more series, a donut of one, and a tile for one number with how it moved.
+All are drawn here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
 
 Import `@substrat-run/elements/chart` and `@substrat-run/elements/stat-tile`. Neither is exported from the
-package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 197.1 KiB minified
-(48.0 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
-included; the chart's own logic, `/chart-model`, is 4.4 KiB (1.9 KiB gzipped).
+package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 203.1 KiB minified
+(49.7 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
+included; the chart's own logic, `/chart-model`, is 7.2 KiB (2.9 KiB gzipped).
 
 **The platform has no read that aggregates.** There is no model-declared group-by or sum a page can call:
 a paged list carries a count (`X-Total-Count`) and nothing more. The app computes the series in its own
@@ -745,7 +745,7 @@ read as a function:
 ```js
 const chart = document.querySelector('sub-chart');
 chart.heading = 'Revenue by month';
-chart.kind = 'bar'; // or 'line'
+chart.kind = 'bar'; // or 'line', or 'donut'
 chart.format = 'money'; chart.currency = 'USD';
 chart.source = { load: () => api.post('/api/orders/by-month', {}) }; // { series: [{ label, points: [{ x, value }] }] }
 
@@ -780,9 +780,12 @@ Object.assign(tile, { label: 'Open tickets', value: '42', delta: '8', good: 'dow
   (`up` or `down`) it only says "up" or "down" in a neutral colour; with it, it also says "better" or
   "worse", and only then is it coloured.
 - **A failed or 403 load is a wall, not "No data."** A failed re-read keeps the earlier data, in the chart and in the tile, and says it is the earlier number.
-- **Not here:** a donut. The issue names one; it is not built.
+- **A donut** is one series as parts of a total: each category is a slice, clockwise from the top, with its
+  pattern, name and value in the legend. It prints only the numbers the app gave, so no total and no
+  percentage. More than one series, a value below zero, all zeros or more than six categories are not drawn:
+  it says why, and the table has the numbers. A gap or a zero has no slice and stays in the legend.
 - **Words.** `labels` or `registerChartLabels('sv', {…})` and `registerStatTileLabels`.
-- `chart-model` has the read, the limits, the layout and the trend with no DOM.
+- `chart-model` has the read, the limits, the layouts and the trend with no DOM.
 
 ## `<sub-kanban>`
 
