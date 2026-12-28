@@ -2,4 +2,4 @@
 '@substrat-run/adapter-cloudflare': patch
 ---
 
-A scope's wake no longer waits without limit on the control plane's answer: the kick is bounded at about a minute, by a timer cleared when the call ends, and the optional time limit a caller passes goes through the same bound.
+A scope's calls to the control plane that nobody waits on are bounded at about a minute, by a timer cleared when the call ends: the wake's kick and the platform drain kick no longer hang on a control plane that never answers.

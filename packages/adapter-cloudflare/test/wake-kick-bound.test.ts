@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { WAKE_KICK_BOUND_MS, kickControlPlane } from '../src/scope-wake.js';
+import { SCOPE_PROMPT_BOUND_MS as WAKE_KICK_BOUND_MS } from '../src/scope-prompt.js';
+import { kickControlPlane } from '../src/scope-wake.js';
 
 const body = () => ({ tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), platformRequests: true, events: false, source: 'scope' as const, brokerEnvironments: true as const });
 
