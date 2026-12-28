@@ -8825,6 +8825,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `app '${target}' has no serving script yet — promote a version to prod first`,
       );
     }
+    // K-74: the scope's RUNNING version against the target app's served one, before its data moves or its pointer flips (the abandon
+    // path below flips with no data at all).
+    if (!(scope.vertical === target && scope.servingRef === serving.ref)) {
+      await kernelFreeGate(c.var.admin, actor, { slug: target, versionId: serving.versionId }, [scope]);
+    }
     if (scope.vertical === target && scope.servingRef === serving.ref) {
       // #1674: a rebind retried after its re-assert failed lands here; re-assert, as adopt does.
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
@@ -14537,6 +14542,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!bound?.deploymentRef) return { skipped: `version ${versionId} has no script of its own` };
     // The carry and the tail a legacy preview's `scope bind` runs too. The bind expects the
     // version this pass read, so a push that re-pointed the preview since it was listed wins.
+    // K-74: the preview runs the serving script's version now and its own bound one after; judged before the carry.
+    await kernelFreeGate(c.var.admin, actor, { slug: scope.vertical, versionId }, [scope]);
     const recarry = () => carryOntoVersion(c, scope, versionId, { dropServingRef: true });
     const carried = await recarry();
     await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
@@ -18937,7 +18944,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
-    if (prior?.versionId !== versionId) await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following]);
+    // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
+    if (prior?.versionId !== versionId) {
+      const running = (sc: Scope) => ({ vertical: sc.vertical, verticalVersionId: prior && sc.servingRef === prior.ref ? prior.versionId : sc.verticalVersionId, servingRef: null });
+      await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
+    }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
     // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
@@ -23357,6 +23368,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** The job this call claimed and finished, if any: forgotten once the bind below is over. */
       let finishedJob: CopyJobRecord | undefined;
       const preview = existing;
+      // K-74: before the carry moves the preview's data onto this version's script.
+      await kernelFreeGate(c.var.admin, actor, { slug, versionId: opts.versionId }, [preview]);
       /** The row the bind below expects: as listed, or as a poll read it again (it may be bound since). */
       let carryScope: Scope = existing;
       try {

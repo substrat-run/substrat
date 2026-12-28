@@ -178,4 +178,21 @@ describe('a version with no kernel scope, served over an install that runs a ker
     })() });
     expect(pushed.status, await pushed.clone().text()).toBe(422);
   });
+
+  it('judges a rebind onto another app by the scope\'s own running version against the target app\'s, before its pointer flips', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const dest = await push('1.0.0', 'free', 'dest');
+    const destSlug = slug;
+    expect((await app.request(`/verticals/${encodeURIComponent(destSlug)}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId: dest }) })).status).toBe(200);
+    const kernel = await push('1.0.0', 'kernel', 'origin');
+    const sid: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+    await host.admin.activateScope(staff, t, sid);
+    await host.admin.bindScopeVersion(staff, t, sid, kernel);
+    const before = await host.admin.getScopeRecord(staff, t, sid);
+    const res = await app.request(`/tenants/${t}/scopes/${sid}/rebind-vertical`, { method: 'POST', headers, body: JSON.stringify({ vertical: destSlug, abandonData: true }) });
+    expect(res.status, await res.clone().text()).toBe(422);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/Nothing was uploaded and nothing moved/);
+    expect(await host.admin.getScopeRecord(staff, t, sid)).toEqual(before);
+  });
 });
