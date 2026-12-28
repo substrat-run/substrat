@@ -25183,10 +25183,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       cursor: c.req.query('cursor'),
       order: c.req.query('order'),
     });
-    // K-70: the window from the directory, history before it from the lake when the switch says so.
+    // K-70: the window from the directory, history before it from the lake when the switch says so. K-68, K-70: where
+    // the lake half was not read and the directory no longer holds those rows, the page says so (`notRead`), and a
+    // lake that fails answers the window's rows with it rather than failing the read a person is looking at.
     const page = await readAdminLogHistoryPage(
       adminLogHistoryDeps(c.var.admin, c.get('actor')),
       filter as Parameters<typeof c.var.admin.auditLog>[1] & { limit: number },
+      { windowOnLakeFailure: true },
     );
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
@@ -25201,7 +25204,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // The cursor IS the last entry's id (ULID order is chronological), so the
     // page carries its own continuation and the console never assembles one.
-    return c.json(historyPageOf({ entries: resolved, resume: page.resume }, filter.limit, (e) => e.id));
+    return c.json(historyPageOf({ ...page, entries: resolved }, filter.limit, (e) => e.id));
   });
 
   // The recorded operational failures (#559) — the console's failures view, and the

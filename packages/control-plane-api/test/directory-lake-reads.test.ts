@@ -14,6 +14,7 @@ import {
   lakeRetentionRefusal,
   queryDirectoryLake,
   readAdminLogHistory,
+  readAdminLogHistoryPage,
   readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
@@ -176,6 +177,43 @@ describe('admin log history across the window (K-70)', () => {
     const windowed = { ...deps(admin, lake.engine, 'on'), windows: { admin_log: 60 } };
     expect((await readAdminLogHistory(windowed, { vertical: 'app-a', limit: 10 })).map((e) => e.id)).toEqual(['A1', 'A4', 'B0', 'B2']);
     expect((await readAdminLogHistory(windowed, { vertical: 'app-b', order: 'desc', limit: 10 })).map((e) => e.id)).toEqual(['B1', 'A3', 'A2']);
+  });
+
+  it('says which half it did not read where the directory no longer holds it, and a lake that fails answers the window when asked (K-68, K-70)', async () => {
+    // Pruned to 60 days: the rows before it are in the lake alone.
+    const MID = '2026-10-10T00:00:00.000Z';
+    const kept = [entry('B0', MID), entry('B1', NEW)];
+    const { admin } = adminOf(kept);
+    const lake = lakeOf([entry('A1', OLD), ...kept]);
+    const before = new Date(NOW - 60 * 86_400_000).toISOString();
+    const failing = { query: async () => { throw new Error('lake down'); } };
+    const windowed = (mode: DirectoryLakeReads, engine: typeof lake.engine | null = lake.engine) => ({ ...deps(admin, (engine ?? undefined) as never, mode), windows: { admin_log: 60 } });
+    const read = (d: ReturnType<typeof windowed>, f: { since?: string; until?: string } = {}, failure = true) =>
+      readAdminLogHistoryPage(d, { limit: 10, ...f }, { windowOnLakeFailure: failure });
+    for (const [label, d, why] of [
+      ['off', windowed('off'), 'switch'],
+      ['compare', windowed('compare'), 'switch'],
+      ['no lake', windowed('on', null), 'unbound'],
+      ['lake failed', windowed('on', failing), 'failed'],
+    ] as const) {
+      const page = await read(d);
+      expect(page.entries.map((e) => e.id), label).toEqual(['B0', 'B1']);
+      expect(page.notRead, label).toEqual({ half: 'lake', why, before });
+    }
+    // Wholly before the window, a failed lake answers nothing and says so.
+    expect(await read(windowed('on', failing), { until: OLD })).toEqual({ entries: [], resume: null, notRead: { half: 'lake', why: 'failed', before } });
+    // Read, inside the window, or with the directory still holding everything: nothing is said.
+    expect((await read(windowed('on'))).notRead).toBeUndefined();
+    expect((await read(windowed('off'), { since: NEW })).notRead).toBeUndefined();
+    expect((await readAdminLogHistoryPage(deps(admin, failing as never, 'off'), { limit: 10 })).notRead).toBeUndefined();
+    // Not asked for the window alone, a failed lake fails the read, as a sum needs it to.
+    await expect(read(windowed('on', failing), {}, false)).rejects.toThrow('lake down');
+  });
+
+  it('refuses the export rather than give the admin log without the rows only the lake holds', async () => {
+    const { admin } = adminOf([entry('B1', NEW)]);
+    const windowed = { ...deps(admin, lakeOf([]).engine, 'off'), windows: { admin_log: 60 } };
+    await expect(readWholeAdminLog(windowed, { tenantId: T1 as never })).rejects.toMatchObject({ status: 503 });
   });
 
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {
