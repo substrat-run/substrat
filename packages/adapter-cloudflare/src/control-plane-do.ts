@@ -1211,6 +1211,8 @@ export interface VersionRow {
 export type VersionListRow = Omit<VersionRow, 'manifest_json'> & {
   outbound_json: string | null;
   calls_json: string | null;
+  /** `platformKernelScope` as JSON text: `false`, or null. */
+  kernel_scope_json: string | null;
 };
 
 export interface ChannelRow {
@@ -8549,7 +8551,8 @@ export class ControlPlaneDO extends DurableObject {
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
                   migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, bundle_pruned_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
-                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
+                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json,
+                  CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.platformKernelScope' END AS kernel_scope_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
           ...params,
         )

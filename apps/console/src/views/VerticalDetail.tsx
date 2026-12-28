@@ -604,6 +604,19 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         );
       },
     },
+    // K-74: `false` is what the platform read off the upload at push: no kernel scope, nothing to deliver, so the delivery-broker gate does not apply. Anything else says nothing of the code.
+    {
+      header: 'Kernel scope',
+      render: (v) =>
+        v.kernelScope === false ? (
+          <span title="The platform read this upload as carrying no kernel scope: it has nothing to deliver, so the delivery-broker gate does not apply to it. The scheduled pass still holds its pair.">
+            <Badge status="neutral">no kernel scope</Badge>
+          </span>
+        ) : (
+          <span style={{ color: 'var(--text-placeholder)' }}>—</span>
+        ),
+      width: 'auto',
+    },
     {
       // The declared outbound surface (#303, D-46) — part of what admitting means, so it
       // renders beside the Admit button: which third-party hosts this version's worker may

@@ -432,6 +432,7 @@ export {
   memberAddedAudit,
   orgChangeBound,
   reachesWithin,
+  relationPrefixRange,
   tenantCoverage,
 } from './permission-eval.js';
 export type {
@@ -781,6 +782,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
+export { consumerWalks } from './consumer-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,

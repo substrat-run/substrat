@@ -269,6 +269,7 @@ import {
   deploymentWireAuth,
   callsOfManifestJson,
   outboundOfManifestJson,
+  kernelScopeOfManifestJson,
   listLimitOf,
   pageOf,
   countedPageOf,
@@ -1142,6 +1143,7 @@ import {
   ATTACHMENT_SWEEP_LICENCE_DDL,
   ATTACHMENT_SWEEP_LICENCE_TABLE,
   clearOrphanSweepLicence,
+  consumerWalks,
   readDueExecutorRows,
   type ExecutorWalkStamps,
   condemnLicensedOrphanAttachments,
@@ -11391,21 +11393,20 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   private async dispatchRounds(rt: ScopeRuntime, invocationId: string | null, lines: AsyncLinePass): Promise<void> {
+    const modules = [...this.modulesOf(rt.scopeId)].filter((m) => m.consumers.length > 0);
+    if (modules.length === 0) return;
+    // The last hours' events, walking them all once a day (`consumerWalks`), as the Durable Object does.
+    const pass = consumerWalks.pass(
+      walkStampsOf(rt),
+      modules.flatMap((m) => m.consumers.map((c) => ({ moduleId: m.id, eventType: c.eventType }))),
+      Date.parse(this.clock()),
+    );
     for (let round = 0; round < 50; round++) {
       let deliveredAny = false;
-      for (const mod of this.modulesOf(rt.scopeId)) {
+      for (const mod of modules) {
         for (const consumer of mod.consumers) {
-          const rows = rt.db
-            .prepare(
-              `SELECT * FROM _substrat_outbox o
-               WHERE o.type = ? AND ${emittedHere('o.')}
-                 AND NOT EXISTS (
-                   SELECT 1 FROM _substrat_deliveries d
-                   WHERE d.event_id = o.id AND d.consumer_module = ?
-                 )
-               ORDER BY o.id`,
-            )
-            .all(consumer.eventType, mod.id) as OutboxRow[];
+          const rows = rt.db.prepare(consumerWalks.owedSql).all(consumer.eventType, pass.after(round), mod.id) as OutboxRow[];
+          if (rows.length > 0) pass.found(rows[0]!.id);
           for (const row of rows) {
             // #1901: this delivery's line — the call's id when it runs in one, else its own.
             const unit = {
@@ -11479,7 +11480,10 @@ export class SqliteScopeHost implements ScopeHost {
           }
         }
       }
-      if (!deliveredAny) return;
+      if (!deliveredAny) {
+        pass.ended();
+        return;
+      }
     }
   }
 
@@ -12264,6 +12268,7 @@ export class SqliteScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound: outboundOfManifestJson(r.manifest_json),
         calls: callsOfManifestJson(r.manifest_json),
+        kernelScope: kernelScopeOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
         bundlePrunedAt: r.bundle_pruned_at ?? null,

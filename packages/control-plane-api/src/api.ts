@@ -704,6 +704,11 @@ import {
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
+  platformKernelScopeDecision,
+  kernelScopeRunning,
+  kernelFreeMoveRefusal,
+  SCOPE_STATUSES_WITH_ROWS,
+  INSTALLS_READ,
   platformLakePruneHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
@@ -8841,6 +8846,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `app '${target}' has no serving script yet — promote a version to prod first`,
       );
     }
+    // K-74: the scope's RUNNING version against the target app's served one, before its data moves or its pointer flips (the abandon
+    // path below flips with no data at all).
+    if (!(scope.vertical === target && scope.servingRef === serving.ref)) {
+      await kernelFreeGate(c.var.admin, actor, { slug: target, versionId: serving.versionId }, [scope]);
+    }
     if (scope.vertical === target && scope.servingRef === serving.ref) {
       // #1674: a rebind retried after its re-assert failed lands here; re-assert, as adopt does.
       await c.var.admin.reassertSystemSwitches(actor, { tenantId, scopeId });
@@ -8957,6 +8967,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): ReturnType<VerticalClient['restoreScope']> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
+    // K-74: the version the scope will run on this script, judged before the data is restored or the route flips. The bind names it
+    // where there is one; otherwise it is what the script serves, or an earlier major's. A move onto another app's script is judged
+    // by that app's version against the scope's own (the scope's running version is read under its own app).
+    if (options.brokerHandOffRequired === true) {
+      const bound = routeOpts.bind?.versionId;
+      const serving = bound ? undefined : scope.vertical ? await c.var.admin.verticalServing(actor, scope.vertical) : undefined;
+      const targetVersionId = bound ?? (serving?.ref === servingRef ? serving.versionId : serving?.earlier?.find((m) => m.ref === servingRef)?.versionId);
+      const targetSlug = targetVersionId ? (await c.var.admin.getVersion(actor, targetVersionId))?.verticalSlug : undefined;
+      // In doubt, refuse: a script no version can be found for is not judged, and a move onto it is not made.
+      if (!targetVersionId || !targetSlug) {
+        throw new ControlPlaneError(422, `the platform could not tell which version script '${servingRef}' serves, so it cannot tell whether the move puts a version with no kernel scope under scope ${scopeId}. Nothing was uploaded and nothing moved`);
+      }
+      await kernelFreeGate(c.var.admin, actor, { slug: targetSlug, versionId: targetVersionId }, [scope]);
+    }
     const sourceRef = await routeOf(c, scope);
     const moveId = sourceRef !== servingRef ? ulid() : null;
     const restoredStamp = ulid();
@@ -10193,6 +10217,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       kind: c.req.query('kind'),
       status: c.req.query('status'),
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+      before: c.req.query('before') || undefined,
     });
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
@@ -11317,7 +11342,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is in dead letter');
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74), so nothing of it is in dead letter');
     const page = deadLetterView(answer, content, environment ?? PRODUCTION_ENVIRONMENT);
     await c.var.admin.recordDelegatedRead(c.get('actor'), {
       method: 'brokerDeadLetters',
@@ -11353,7 +11378,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is queued there');
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74), so nothing of it is queued there');
     const page = queueView(answer, content, environment ?? PRODUCTION_ENVIRONMENT);
     await c.var.admin.recordDelegatedRead(c.get('actor'), {
       method: 'brokerQueue',
@@ -11442,7 +11467,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (e instanceof ControlPlaneError) return relayRefusal(c, e);
         throw e;
       }
-      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74); nothing was moved');
       await c.var.admin.recordBrokerQueueMove(c.get('actor'), {
         action: verb,
         tenantId,
@@ -11476,7 +11501,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (e instanceof ControlPlaneError) return relayRefusal(c, e);
         throw e;
       }
-      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74); nothing was moved');
       await c.var.admin.recordBrokerDeadLetter(c.get('actor'), {
         action: verb,
         tenantId,
@@ -14824,6 +14849,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!bound?.deploymentRef) return { skipped: `version ${versionId} has no script of its own` };
     // The carry and the tail a legacy preview's `scope bind` runs too. The bind expects the
     // version this pass read, so a push that re-pointed the preview since it was listed wins.
+    // K-74: the preview runs the serving script's version now and its own bound one after; judged before the carry.
+    try {
+      await kernelFreeGate(c.var.admin, actor, { slug: scope.vertical, versionId }, [scope]);
+    } catch (e) {
+      // Answered as the other reasons are, so one preview does not stop the pass.
+      if (e instanceof ControlPlaneError && e.status === 422) return { skipped: e.message };
+      throw e;
+    }
     const recarry = () => carryOntoVersion(c, scope, versionId, { dropServingRef: true });
     const carried = await recarry();
     await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
@@ -16780,6 +16813,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // first (a version not admitted) the same way. An unknown scope has no impact to read, and
     // the bind below refuses it as it always has.
     if (scope) await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
+    // K-74: a version with no kernel scope only under a scope known to run none, before any carry, snapshot or bind.
+    if (scope && options.brokerHandOffRequired === true) {
+      const pinned = await c.var.admin.getVersion(actor, versionId, scope.vertical ?? undefined);
+      if (pinned) await kernelFreeGate(c.var.admin, actor, { slug: pinned.verticalSlug, versionId }, [scope]);
+    }
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
     {
@@ -17576,6 +17614,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       const checked = storedDeployManifest.safeParse(raw);
       if (!checked.success) return refuseManifest(checked.error.issues[0]!);
+      // The platform's own record of a push, read off the bundle: no bundle passes here, so a manifest claiming it is refused.
+      if (raw !== null && typeof raw === 'object' && 'platformKernelScope' in raw) {
+        return refuseManifest({ path: ['platformKernelScope'], message: 'recorded by the platform from an upload, never published' });
+      }
       // scope-facets.md §8: what the control plane recorded at a push it made; nothing published here was.
       if (checked.data.platformBrokerFacet !== undefined) {
         return refuseManifest({ path: ['platformBrokerFacet'], message: 'recorded by the control plane at push, never sent' });
@@ -18758,6 +18800,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * K-74: a version recorded as carrying no kernel scope comes to run under scopes only over ones known to have none, judged BEFORE
+   * anything moves (`kernelFreeMoveRefusal`: what a scope RUNS, the serving pointer's version for one on a serving script). Where the
+   * plane requires the hand-off. With no `scopes`, every scope of the app counts (a promote or a serve in place), and a list that
+   * reaches its bound is refused. 422, so nothing was uploaded and nothing moved.
+   */
+  const kernelFreeGate = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    target: { slug: string; versionId: string },
+    scopes?: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+  ): Promise<void> => {
+    if (options.brokerHandOffRequired !== true) return;
+    const list = scopes ?? (await admin.listScopes(actor, { vertical: target.slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ }));
+    const why = !scopes && list.length >= INSTALLS_READ
+      ? `this version carries no kernel scope, but this app has ${INSTALLS_READ} or more installs, more than the platform lists at once. Nothing was uploaded and nothing moved`
+      : await kernelFreeMoveRefusal(admin, actor, target, list, options.fetchVerticalModules);
+    if (why) throw new ControlPlaneError(422, why);
+  };
+
+  /**
    * Serve a version IN PLACE (#286): upload its bundle onto the vertical's ONE stable
    * serving script, where every scope's data DO lives — this is the step that makes a
    * promote carry data forward instead of stranding it in the outgoing version's
@@ -18854,6 +18916,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       }
     }
+    // K-74: before the upload, over every scope of the app (a promote has judged it earlier still, before the channel moved). Skipped
+    // when the script already serves this version, whatever the flags: a re-serve of it (rewrap, its own repair) puts no new code under anyone.
+    if (options.brokerHandOffRequired === true && !opts.ownLegacyValues && (target ? target.versionId : serving?.versionId) !== versionId) await kernelFreeGate(admin, actor, { slug, versionId });
     const earlierBase = target
       ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
       : null;
@@ -19287,6 +19352,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
+    // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
+    // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
+    if (prior?.versionId !== versionId) {
+      const running = (sc: Scope) => ({ tenantId: sc.tenantId, vertical: sc.vertical, verticalVersionId: prior && sc.servingRef === prior.ref ? prior.versionId : sc.verticalVersionId, servingRef: null });
+      await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
+    }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
@@ -20079,6 +20150,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // to it, is refused before anything moves, rather than moving the channel onto code no upload can carry.
     const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
     if (pruned) throw pruned;
+    // K-74: a version with no kernel scope over installs that run one, refused before the channel moves or anything is uploaded.
+    if (incoming && options.brokerHandOffRequired === true && (await c.var.admin.verticalServing(c.get('actor'), slug))?.versionId !== versionId) await kernelFreeGate(c.var.admin, c.get('actor'), { slug, versionId });
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
     // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback. A version
     // of another app is the host's to refuse, below.
@@ -21013,8 +21086,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-69 (#3540): whether its scopes can take the outbox prune over from the pass, so the pass may leave them.
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
-    const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
+    // Read off every uploaded module, re-decided at each push and never inherited from the version before it.
+    const kernelScope = platformKernelScopeDecision({ modules });
+    const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff, kernelScope);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
+    // The other way round: a version with no kernel scope over installs that may run one. Their undelivered rows would have nowhere to
+    // go, and the plane cannot see them from here, so it is refused unless every install's version is known to have none. In doubt, refused.
+    if (options.brokerHandOffRequired === true && kernelScope.kernelScope === false && !manifest.provides?.includes('oidc-issuer')) {
+      const running = await kernelScopeRunning(c.var.admin, c.get('actor'), slug, options.fetchVerticalModules);
+      if (running !== undefined) {
+        return refuseStatus(c, 422, `this version carries no kernel scope, but installs of this app may run one (${running}): their undelivered messages would have nowhere to go. Keep the kernel scope in this version, or retire those installs first, and push again`);
+      }
+    }
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
@@ -21265,6 +21348,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply,
+            // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
+            ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
             platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {
@@ -23735,6 +23820,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** The job this call claimed and finished, if any: forgotten once the bind below is over. */
       let finishedJob: CopyJobRecord | undefined;
       const preview = existing;
+      // K-74: before the carry moves the preview's data onto this version's script.
+      await kernelFreeGate(c.var.admin, actor, { slug, versionId: opts.versionId }, [preview]);
       /** The row the bind below expects: as listed, or as a poll read it again (it may be bound since). */
       let carryScope: Scope = existing;
       try {
@@ -27320,14 +27407,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
     const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
-    // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
+    // What the relay's caller requirement covers, and the unproven relay calls per route and app, of this environment's own scripts: on the first page only.
     const relayCaller =
       cursor !== null
         ? undefined
         : relayCallerReport(
             options.relayCaller,
             await cachedWireCounts(options, ['relayUnproven', hours], () =>
-              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours),
+              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours, fleetScripts),
             ),
           );
     return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
