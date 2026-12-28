@@ -529,22 +529,23 @@ describe('fortnox connector — inbound sync', () => {
       ['the summary', () => bind(), () => landed, '7\n2026-01-01\n2026-12-31\n'],
       ['the whole file', () => bindFile(), () => filesLanded, 'sie\n7\n'],
     ])('lands nothing for the same books exported another day, and a changed voucher, as %s', async (_form, seat, landings, scope) => {
-      const exported = (day: string, amount: string) =>
-        `${sie(2026)}#GEN ${day}\r\n#VER A 1 20260110 "Ny"\r\n{\r\n#TRANS 3010 {} ${amount}\r\n}\r\n`;
+      // The day and the checksum differ with every export; the amount is the books.
+      const exported = (day: string, checksum: string, amount: string) =>
+        `#KSUMMA\r\n${sie(2026)}#GEN ${day}\r\n#VER A 1 20260110 "Ny"\r\n{\r\n#TRANS 3010 {} ${amount}\r\n}\r\n#KSUMMA ${checksum}\r\n`;
       await seat();
-      fortnox.setSie(7, exported('20260615', '-10.00'));
+      fortnox.setSie(7, exported('20260615', '111', '-10.00'));
       await sweepFortnoxLedger(host, connId, at(NOW));
 
-      fortnox.setSie(7, exported('20260616', '-10.00'));
+      fortnox.setSie(7, exported('20260616', '222', '-10.00'));
       expect((await sweepFortnoxLedger(host, connId, at(NOW + DAY))).unchanged).toBe(1);
       expect(landings()).toHaveLength(1);
 
-      fortnox.setSie(7, exported('20260617', '-12.00'));
+      fortnox.setSie(7, exported('20260617', '333', '-12.00'));
       await sweepFortnoxLedger(host, connId, at(NOW + 2 * DAY));
       expect(landings()).toHaveLength(2);
-      expect(landings()[1]!.syncId).toBe(sha256(scope + exported('', '-12.00').replace('#GEN \r\n', '\r\n')));
-      // What is landed is the file as it came, its date line included.
-      if (filesLanded.length > 0) expect(filesLanded[1]!.sie).toBe(exported('20260617', '-12.00'));
+      expect(landings()[1]!.syncId).toBe(sha256(scope + exported('', '', '-12.00').replace(/^#(GEN|KSUMMA)[^\r\n]*/gm, '')));
+      // What is landed is the file as it came, those lines included.
+      if (filesLanded.length > 0) expect(filesLanded[1]!.sie).toBe(exported('20260617', '333', '-12.00'));
     });
 
     it('names the file it lands, when the books move between its two reads', async () => {

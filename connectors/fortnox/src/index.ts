@@ -36,7 +36,7 @@ import {
   type FortnoxSupplierInvoiceFile,
 } from './api.js';
 import { financialYearFor, ledgerSum } from './aggregate.js';
-import { readSie4, sieReader, sieWithoutGen } from './sie4.js';
+import { readSie4, sieReader, sieWithoutExportStamp } from './sie4.js';
 import {
   FORTNOX_CONSENT_SCOPES,
   FORTNOX_INVOICE_FILE_SCOPES,
@@ -249,7 +249,7 @@ export interface FortnoxBinding {
     financialYearId: number;
     syncedAt: string;
     /**
-     * SHA-256 of the SIE payload, less its `#GEN` record, AND the window it was read through.
+     * SHA-256 of the SIE payload, less its `#GEN` and `#KSUMMA` records, AND the window it was read through.
      * Unchanged ⇒ the sync is skipped without landing. The window is in here because what lands is the
      * payload filtered to it, so the same bytes read through a different period are a
      * different result — see the note where this is computed.
@@ -412,7 +412,8 @@ const PAGE_SIZE = 500;
 export const fortnoxSieFile = z.object({
   /**
    * The content hash: unchanged books present the same id, so a landing can answer it once. It leaves
-   * out the file's `#GEN` line, the day of the export, so `sie` can differ there under one id.
+   * out the file's `#GEN` line (the day of the export) and `#KSUMMA` lines (a checksum covering it), so
+   * `sie` can differ there under one id.
    */
   syncId: z.string().min(1),
   connectionId: z.string().min(1),
@@ -870,7 +871,7 @@ async function saveToBinding(
 /** What one scope's sync did. */
 export interface FortnoxSyncResult {
   scopeId: string;
-  /** False when the file, its `#GEN` record aside, was as at the last sync — nothing was landed. */
+  /** False when the file, its `#GEN` and `#KSUMMA` records aside, was as at the last sync — nothing was landed. */
   changed: boolean;
   syncId: string;
   financialYearId: number | null;
@@ -900,13 +901,14 @@ function textSha256(): { update(text: string): Promise<void>; hex(): Promise<str
 }
 
 /**
- * The identity of a year as it was read: `scope`, which says how, and the file's text less its `#GEN`
- * record ({@link sieWithoutGen}), so the same books exported on another day are the same year.
+ * The identity of a year as it was read: `scope`, which says how, and the file's text less what
+ * stamps the export ({@link sieWithoutExportStamp}), so the same books exported on another day are
+ * the same year.
  */
 async function sieSha256(scope: string): Promise<{ update(text: string): Promise<void>; hex(): Promise<string> }> {
   const hash = textSha256();
   await hash.update(scope);
-  const books = sieWithoutGen();
+  const books = sieWithoutExportStamp();
   return {
     update: (text) => hash.update(books.push(text)),
     hex: async () => {
@@ -1073,7 +1075,7 @@ async function readSieYear(api: FortnoxApi, financialYearId: number, keep: boole
  * One older year per pass, because a year is one large download and a pass runs on a timer. A
  * company's history therefore lands newest year first, a year a quarter of an hour, and after that
  * each older year is read once a day: a closed year rarely moves, but nothing stops it moving. A
- * year whose file has not changed, its `#GEN` record aside, lands nothing.
+ * year whose file has not changed, its `#GEN` and `#KSUMMA` records aside, lands nothing.
  *
  * Each year is written to the binding right after it lands, so a failure on one costs only that one,
  * and the years that did land are answered beside the ones that failed.
