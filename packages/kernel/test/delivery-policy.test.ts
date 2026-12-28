@@ -58,6 +58,11 @@ describe('delivery policy (K-74, A4)', () => {
     expect(classifyFailure(unreadable)).toEqual({ kind: 'retry', error: 'delivery failed (the error could not be read)', status: 503 });
   });
 
+  it('reads a receiver that keeps a message and asks again later as a wait, whatever else it carries', () => {
+    expect(classifyFailure(new DeliveryFailure('following', { waitMs: 30_000 }))).toEqual({ kind: 'wait', error: 'following', afterMs: 30_000 });
+    expect(classifyFailure(new DeliveryFailure('following', { waitMs: 30_000, status: 503 }))).toMatchObject({ kind: 'wait', afterMs: 30_000 });
+  });
+
   it('grows the backoff to its cap, and jitter only ever shortens a wait', () => {
     const p = resolvePolicy({ backoff: { initialMs: 100, multiplier: 3, maxMs: 1_000 }, jitter: 0.5 });
     expect([1, 2, 3, 4].map((n) => backoffMs(p, n, () => 0))).toEqual([100, 300, 900, 1_000]);
