@@ -782,7 +782,7 @@ describe('the source submission', () => {
       } finally {
         delete process.env.SUBSTRAT_ASYNC_BUILD;
       }
-      expect(out.filter((l) => l.includes('SUBSTRAT_ASYNC_BUILD'))).toEqual([expect.stringContaining('no longer builds for')]);
+      expect(out.filter((l) => l.includes('SUBSTRAT_ASYNC_BUILD'))).toEqual([expect.stringContaining('this CLI no longer does')]);
       expect(seen[0]!.headers).toHaveProperty('prefer', 'respond-async');
     });
 
