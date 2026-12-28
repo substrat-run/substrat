@@ -364,5 +364,16 @@ describe('<sub-assistant>', () => {
     expect(jump()).toBeNull();
     await grow(1200);
     expect(top).toBe(1000);
+
+    // The scroll alone offers the way back, and scrolling to the end takes up the follow again.
+    top = 100;
+    transcript.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(jump()).not.toBeNull();
+    top = 1000;
+    transcript.dispatchEvent(new Event('scroll'));
+    await grow(1400);
+    expect(top).toBe(1200);
+    expect(jump()).toBeNull();
   });
 });
