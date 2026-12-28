@@ -1,4 +1,5 @@
 import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOptionsInput, type ScopeHost } from '@substrat-run/kernel';
+import { takeBackUnnamedGrants } from './outside-connectors.js';
 import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
@@ -779,6 +780,9 @@ async function upsertConnection(
     if (!host.admin.selectOutsideConnectorRelease) {
       throw new ConnectionRelayError('this deployment cannot keep a connection on a chosen release', 503);
     }
+    // A connection made before its release was attached holds the keys it was given then. Pinned, it holds its release's:
+    // the rest are taken back first, so a failure leaves it unpinned and the next try does it all again.
+    if (!created) await takeBackUnnamedGrants(host.admin, actor, input.tenantId, id, grants);
     const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
     if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
   }
