@@ -14,7 +14,7 @@ it('on System the button shows the look in use, and moves with the system', () =
   const host = document.createElement('div');
   const root = createRoot(host);
   act(() => root.render(<AppearanceMenu />));
-  const button = () => host.querySelector('[slot="trigger"] [title]')!;
+  const button = () => host.querySelector('[slot="trigger"]')!;
   // The parser rewrites the markup, so compare against the same markup parsed.
   const drawn = (d: string) => Object.assign(document.createElementNS('http://www.w3.org/2000/svg', 'svg'), { innerHTML: d }).innerHTML;
 

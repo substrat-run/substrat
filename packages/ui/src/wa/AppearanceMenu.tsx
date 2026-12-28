@@ -1,7 +1,8 @@
 import { appearance, type Mode } from '../appearance';
 import { useAppearance } from '../use-appearance';
+import { IconTile } from '../components/AppShell';
 import { SubIcon, SubIcons, type SubIconName } from '../components/icons';
-import { Dropdown, IconButton } from './controls';
+import { Dropdown } from './controls';
 
 const SR_ONLY = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const;
 const LABEL: Record<Mode, string> = { system: 'System', light: 'Light', dark: 'Dark' };
@@ -24,11 +25,10 @@ export function AppearanceMenu() {
       placement="bottom-end"
       heading="Appearance"
       trigger={
-        <span slot="trigger" style={{ display: 'inline-flex' }}>
-          <IconButton label={state.forced ? `Change appearance (this page is ${shown}, set by its link)` : `Change appearance (${choice})`}>
-            {icon(state.dark ? 'moon' : 'sun')}
-          </IconButton>
-        </span>
+        // The same button as the notifications bell beside it, so size, hover and centring match.
+        <IconTile slot="trigger" size={28} label={state.forced ? `Change appearance (this page is ${shown}, set by its link)` : `Change appearance (${choice})`}>
+          {icon(state.dark ? 'moon' : 'sun')}
+        </IconTile>
       }
       items={ORDER.map((m) => ({
         value: m,
