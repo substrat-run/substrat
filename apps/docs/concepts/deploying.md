@@ -283,6 +283,27 @@ migration is refused. A declaration that names a table or column the scope does 
 refused as a typo. Migrations the model planner generates never need either: it refuses to write
 a destructive change in the first place.
 
+### Indexes and triggers go with their table
+
+SQLite drops a table's indexes and triggers with the table. A create-copy-drop-rename rebuild
+therefore has to make them again, or a `UNIQUE` index stops refusing duplicates while every row is
+still there. `CREATE INDEX IF NOT EXISTS` before the old table is dropped does not help: the old
+table still holds the name, so nothing is made.
+
+This is not refused when a scope applies the migration, since no data is lost. `substrat push` and
+`substrat push --check` warn about each index or trigger a migration loses, naming the migration.
+Answer the warning in that migration, or in a new one if it has been promoted already:
+
+```sql
+-- made again, after the rename
+CREATE UNIQUE INDEX IF NOT EXISTS notes_slug ON notes (slug);
+-- or given up on purpose
+DROP INDEX IF EXISTS notes_slug;
+```
+
+The warning needs an app whose `@substrat-run/kernel` can look for it. An older kernel finds none
+and says nothing.
+
 The check counts values; it does not compare them. So it reports any change of a value's storage
 type, including a faithful widening (`5` becoming `5.0` when a column moves to `REAL`), because a
 count cannot tell that from `5` becoming `0.05`: a widening you mean is declared with `discards`,

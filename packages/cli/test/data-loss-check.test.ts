@@ -9,6 +9,7 @@ import {
   checkMigrationDataLoss,
   dataLossCheckRequired,
   formatDataLossCheck,
+  lostObjectWarnings,
   MIGRATION_TIMEOUT_MS,
   replayInChild,
   type ReplayInputs,
@@ -204,6 +205,25 @@ describe.runIf(ready)("the push's data-loss check, through the vertical's own ke
     const line = (parsed: unknown) => formatDataLossCheck(sourceDataLossCheck.parse(parsed));
     expect(line({ ...check, skipped: [{ key: 'notes@0004', message: 'malformed JSON' }] })).toContain('(1 of 7 authored migration(s) were not replayed: notes@0004 skipped)');
     expect(line(check)).toContain('(1 of 7 authored migration(s) were not replayed after notes@0004 failed)');
+  });
+
+  it('warns of an index a rebuild loses, without refusing the push, and the list survives the platform schema', async () => {
+    const indexed = { ...INIT, sql: `${INIT.sql} CREATE UNIQUE INDEX notes_body ON notes (body);` };
+    const rebuild: Migration = {
+      version: '0002',
+      sql: 'CREATE TABLE n (id TEXT PRIMARY KEY, body TEXT); INSERT INTO n SELECT * FROM notes; DROP TABLE notes; ALTER TABLE n RENAME TO notes;',
+    };
+    const { result, warn } = await run(inputs([indexed, rebuild]), { require: true });
+    const check = await result;
+    expect(check).toEqual({
+      status: 'passed',
+      authored: 2,
+      lostObjects: [{ key: 'notes@0002', type: 'index', unique: true, name: 'notes_body', table: 'notes' }],
+    });
+    expect(warn).toEqual([expect.stringMatching(/^⚠ notes@0002 loses the unique index notes_body on notes, .*DROP INDEX IF EXISTS notes_body/)]);
+    expect(lostObjectWarnings(sourceDataLossCheck.parse(check))).toEqual(warn);
+    // A list this platform cannot read costs the warning, never the release.
+    expect(sourceDataLossCheck.parse({ status: 'passed', authored: 2, lostObjects: [{ type: 'view' }] })).toEqual({ status: 'passed', authored: 2 });
   });
 
   it("reads an older kernel's answer, which stops at the first failure and names no skipped one", async () => {
