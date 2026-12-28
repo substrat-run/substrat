@@ -39,7 +39,8 @@ describe.each<[string, EntityStateDeclaration[], EntityStateName | undefined, st
     const filters = status === undefined ? {} : { status };
     const got: unknown[] = [];
     let cursor: string | undefined;
-    for (;;) {
+    // Bounded, so a walk that hands rows out twice fails here instead of never ending.
+    for (let pages = 0; pages < 40; pages++) {
       const q = listQuery(plan, { limit: 10, order, filters, view, cursor });
       if (cursor !== undefined) {
         const steps = all(`EXPLAIN QUERY PLAN ${q.sql}`, q.params).map((r) => String(r['detail']));
