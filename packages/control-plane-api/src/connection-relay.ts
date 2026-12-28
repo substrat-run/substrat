@@ -777,6 +777,14 @@ async function upsertConnection(
     }
     const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
     if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
+    // A connection made before its release was attached holds the keys it was given then. Pinned, it holds its release's.
+    if (!created) {
+      const kept = new Set(grants);
+      for (const held of await host.admin.listConnectionGrants(actor, input.tenantId)) {
+        if (held.connectionId !== id || held.revokedAt !== null || held.scopeId !== input.scopeId || held.entity !== undefined || kept.has(held.permission)) continue;
+        await host.admin.revokeFromConnection(actor, { connectionId: id, permission: held.permission, node: { tenantId: input.tenantId, scopeId: input.scopeId } });
+      }
+    }
   }
 
   // The pre-flight was a real, successful call with this exact credential — moments before
