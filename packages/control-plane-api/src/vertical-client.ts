@@ -634,6 +634,11 @@ export interface VerticalClientOptions {
   /** Shared secret the vertical verifies with `assertPlatformCall`. */
   platformSecret: string;
   /**
+   * #5537: the dispatch namespace's name for the script this client calls, where the host knows it. A reap that
+   * resolved its deployment by the scope's app records storage it could not wipe under it.
+   */
+  scriptRef?: string;
+  /**
    * A streamed attachment read's bounds and digest (`connectorOpenAttachmentStream`, #2514). The
    * bounds are `deadlineFetch`'s: `timeoutMs` up to the response headers (default
    * `STREAM_IDLE_TIMEOUT_MS`), then the body's idle window and absolute cap. `sha256` is the running
@@ -1065,6 +1070,11 @@ export interface ReconciledInstance {
 
 export class VerticalClient {
   constructor(private readonly options: VerticalClientOptions) {}
+
+  /** The script this client calls (`VerticalClientOptions.scriptRef`), or undefined where the host did not say. */
+  get scriptRef(): string | undefined {
+    return this.options.scriptRef;
+  }
 
   /**
    * Ask the vertical to create one instance.
