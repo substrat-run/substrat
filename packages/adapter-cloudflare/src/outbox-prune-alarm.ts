@@ -152,7 +152,17 @@ export interface OutboxPruneHandOff {
    * and never by a shorter one. Absent (a hand-over written before it was kept): the alarm deletes nothing.
    */
   retentionDays?: number;
+  /** K-74: a grant the scope asked for, good for ONE run: removed in the delete's own transaction, whatever that run decides. */
+  oneRun?: true;
+  /** K-74: the rows of the scope's report the control plane has recorded, taken off it in the delete's transaction before the delete. */
+  acknowledged?: { at: string; upTo: number };
 }
+
+/** K-74: where the app's own host notes, for one version, the digest of the subscribers it names (the alarm's second source). */
+export const SCOPE_SERVED_DIGEST_KEY = 'substrat:served-digest';
+
+/** K-74: how long a grant the scope asked for lasts: the run it was asked for. */
+export const OUTBOX_PRUNE_ASK_LEASE_MS = 5 * 60_000;
 
 /**
  * (c): how long a hand-over granted now lasts. Never past an hour after the end of the scope's next prune

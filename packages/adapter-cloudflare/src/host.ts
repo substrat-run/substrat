@@ -2071,7 +2071,7 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
-  noteServed(tenantId: TenantId): Promise<{ noted: boolean }>;
+  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }>;
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
   lifecycle(): Promise<StoredScopeLifecycle | null>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
@@ -4554,6 +4554,9 @@ export interface SwitchHoldClaim {
 /** K-74, G and H (#3473): {@link CloudflareScopeHost.brokerRetirementVerdict}. */
 export type BrokerRetirementVerdict = 'exempt' | 'unreadable' | 'withoutBroker' | 'withoutSweepHandOff' | 'leaves';
 
+/** The `by` of an admin row written from a report a scope made over its app's door: a claim, not the platform's finding. */
+export const SCOPE_DOOR_CLAIM = 'scope-door-claim';
+
 export class CloudflareScopeHost implements ScopeHost {
   readonly admin: HostAdmin;
 
@@ -6412,7 +6415,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
    */
   async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
-    return this.scopeStub(scopeId).noteServed(tenantId);
+    // K-74: with the executors this fetch-path host names, so the scope notes the digest its alarm is compared with.
+    return this.scopeStub(scopeId).noteServed(tenantId, this.executorSubscribers());
   }
 
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
@@ -13377,7 +13381,7 @@ export class CloudflareScopeHost implements ScopeHost {
           // already names its `at` and `upTo`, and then no second row is written, only the acknowledgement again.
           const seenBefore = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 6 })).some((row) => {
             const after = row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null;
-            return after?.by === 'scope-alarm' && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
+            return (after?.by === 'scope-alarm' || after?.by === SCOPE_DOOR_CLAIM) && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
           });
           if (!seenBefore) await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
             pruned: byAlarm.count,
@@ -18716,6 +18720,39 @@ export class CloudflareScopeHost implements ScopeHost {
     if (typeof running === 'string') return false;
     const recorded = storedDeployManifest.shape.platformLakePruneAsk.safeParse(Reflect.get(running.manifest, 'platformLakePruneAsk'));
     return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+  }
+
+  /**
+   * K-74: the admin row for what a scope's own alarm deleted, reported over its app's door (`ScopePrompts`), which proves the
+   * app and not the scope: the row says so (`by: 'scope-door-claim'`) and nothing reads it back to decide anything. By `at`
+   * and `upTo`, as the pass's visit does: the same `at` and `upTo` as a row is a repeat (acknowledge, write nothing); an `at`
+   * later than the last such row and not later than `nowMs` is written; otherwise neither. At most one row a UTC day.
+   * A lower `upTo` alone refuses nothing (a restored scope).
+   */
+  async recordScopeReport(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    report: { count: number; through: string; at: string; upTo: number },
+    nowMs: number,
+  ): Promise<'written' | 'repeat' | 'refused'> {
+    const rows = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 12 })).map((row) => row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null);
+    const ours = rows.filter((a) => a?.by === SCOPE_DOOR_CLAIM || a?.by === 'scope-alarm');
+    if (ours.some((a) => a?.at === report.at && a?.upTo === report.upTo)) return 'repeat';
+    const at = Date.parse(report.at);
+    if (!Number.isFinite(at) || at > nowMs || !Number.isInteger(report.count) || report.count < 1) return 'refused';
+    const lastAt = ours.map((a) => (typeof a?.at === 'string' ? Date.parse(a.at) : NaN)).find((t) => Number.isFinite(t));
+    if (lastAt !== undefined && !(at > lastAt)) return 'refused';
+    const sameDay = ours.some((a) => a?.by === SCOPE_DOOR_CLAIM && typeof a.at === 'string' && a.at.slice(0, 10) === report.at.slice(0, 10));
+    if (sameDay) return 'refused';
+    await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
+      pruned: report.count,
+      drainedBefore: report.through,
+      by: SCOPE_DOOR_CLAIM,
+      at: report.at,
+      upTo: report.upTo,
+    });
+    return 'written';
   }
 
   /** The stored manifest of the version this scope runs, or why it cannot be placed (`brokerRetirementVerdict`). */
