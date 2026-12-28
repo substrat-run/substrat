@@ -940,7 +940,9 @@ async function dispatch(
   // cannot be signed is refused, never sent with neither. Where nothing is signed (no `envelopeFor`) the
   // request keeps its legacy headers whatever the setting says.
   if (envelopeFor !== null && legacyWithheldFor(env.WIRE_LEGACY_WITHHOLD, target.verticalSlug)) signedOnly = true;
-  const assertion = { secret: env.ROUTER_SECRET, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
+  // A region node's app is handed no shared router credential, whatever the router's environment holds.
+  const secret = typeof env.regionDispatch === 'function' ? undefined : env.ROUTER_SECRET;
+  const assertion = { secret, legacy: !signedOnly, fieldCoverageId, ...(trace ? { trace } : {}) };
   const make = () => assertNode(request, target, assertion);
   // RFC wire-signing step 2: a route envelope beside the legacy headers, for the deployment the
   // request is dispatched to (`envelopeFor`), minted again for the retry. Only a dispatch into the namespace
