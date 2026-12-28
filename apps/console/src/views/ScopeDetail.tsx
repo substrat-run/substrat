@@ -4,10 +4,12 @@ import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
 import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
-import type { HostnameBinding, Scope, Tenant, TenantId } from '@substrat-run/contracts';
+import { heldScopeAsks, type HeldScopeAcknowledgement, type HeldScopeCopy, type HostnameBinding, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
   availableActions,
+  copyWords,
+  goOnWords,
   canReprovision,
   effectiveStatus,
   migrationSummary,
@@ -98,6 +100,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
   const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  /** K-79: the copy taken before a suspended or archived app migrates failed, and a person may go on without it. */
+  const [goOn, setGoOn] = useState<{ action: 'unsuspend' | 'unarchive'; said: string; asks: HeldScopeAcknowledgement[] } | null>(null);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
   // roles" condition. Null = not-yet/unavailable (degrades to nothing shown).
@@ -238,6 +242,21 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
     }
   }
 
+  const activeAgain = (action: 'unsuspend' | 'unarchive', accepted?: HeldScopeAcknowledgement[]) =>
+    run(
+      async () => {
+        try {
+          return await (action === 'unsuspend' ? api.unsuspendScope : api.unarchiveScope)(scope.tenantId, scope.id, accepted && Object.fromEntries(accepted.map((a) => [a, true])));
+        } catch (e) {
+          const asks = heldScopeAsks((e as { body?: unknown }).body);
+          if (asks) setGoOn({ action, said: (e as Error).message, asks });
+          throw e;
+        }
+      },
+      action === 'unsuspend' ? 'Scope unsuspended' : 'Scope restored',
+      ({ copy }) => `${scope.slug}${copyWords(copy)}`,
+    );
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <Card
@@ -256,12 +275,12 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
               </a>
             )}
             {actions.includes('unsuspend') && (
-              <Button onClick={() => run(() => api.unsuspendScope(scope.tenantId, scope.id), 'Scope unsuspended', scope.slug)}>
+              <Button onClick={() => activeAgain('unsuspend')}>
                 Unsuspend
               </Button>
             )}
             {actions.includes('unarchive') && (
-              <Button onClick={() => run(() => api.unarchiveScope(scope.tenantId, scope.id), 'Scope restored', `${scope.slug} · migrations replay on next access`)}>
+              <Button onClick={() => activeAgain('unarchive')}>
                 Restore scope
               </Button>
             )}
@@ -632,6 +651,22 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       {/* Archive confirmation — archive is reversible (Restore replays migrations on next
           access), but a serving scope stops resolving the moment it archives. Name the
           hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
+      <Dialog
+        open={goOn !== null}
+        title={`${goOn?.action === 'unarchive' ? 'Restore' : 'Unsuspend'} ${scopeHandle(scope, tenants)} all the same?`}
+        danger
+        confirmLabel={goOnWords(goOn?.asks ?? []).confirm}
+        width={520}
+        onConfirm={() => {
+          const accepted = goOn;
+          setGoOn(null);
+          if (accepted) void activeAgain(accepted.action, accepted.asks);
+        }}
+        onCancel={() => setGoOn(null)}
+      >
+        <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{goOnWords(goOn?.asks ?? []).says}</p>
+        <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>{goOn?.said}</p>
+      </Dialog>
       <Dialog
         open={confirmArchive}
         title={`Archive ${scopeHandle(scope, tenants)}?`}

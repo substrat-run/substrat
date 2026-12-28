@@ -2,8 +2,7 @@
  * What the inbox shows, named (#4361 row 8): the list, the tag vocabulary behind the tag chip and the
  * service levels due soon. `@substrat-run/app-client` asks for them together, again when the scope
  * signals that one changed, and on its poll when it cannot hear signals. "Load more" asks for one page
- * more, and a re-read walks as deep as the list has been walked. `views/legacy/inbox-data.ts` is the
- * old path behind `?live=feed`.
+ * more, and a re-read walks as deep as the list has been walked.
  */
 import { useEffect, useRef, useState } from 'react';
 import { act, api, reads, useLive, type Conversation } from '../api.js';

@@ -1,4 +1,4 @@
-import type { ScopeId, TenantId } from '@substrat-run/contracts';
+import type { HeldScopeCopy, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ScopeCopyMoveConfirmation, ScopeScriptCopy } from './scope-host.js';
 
 /**
@@ -183,8 +183,9 @@ export const COPY_BACKFILL_SCOPE_SQL =
  * and how it ran. `orchestrated` claimed the scope's copy inventory at that epoch and redacted every
  * copy in it; `direct` took no claim and redacted only the scope's own store, so it never reaches a
  * script copy whatever its epoch. The backfill orders erasures against the copies it records by it.
+ * `copy`, for a suspended or archived scope: what was copied before the erasure, which migrates it.
  */
-export interface ErasureEpochStamp { erasureEpoch: number; path: 'orchestrated' | 'direct' }
+export interface ErasureEpochStamp { erasureEpoch: number; path: 'orchestrated' | 'direct'; copy?: HeldScopeCopy }
 
 /**
  * What a subject erasure read before it erased anything, and requires to still hold when it
@@ -211,6 +212,8 @@ export interface SubjectErasureFence {
    * entry to still name this version, so such a release is seen as a promote of the newest is.
    */
   earlierMajorVersionId?: string | null;
+  /** Not compared: recorded in the erasure's stamp (`ErasureEpochStamp.copy`). */
+  copy?: HeldScopeCopy;
 }
 
 /**

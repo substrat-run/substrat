@@ -29363,6 +29363,32 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "heldInstalls": {
+                      "type": "object",
+                      "properties": {
+                        "suspended": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "archived": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "otherTeams": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "suspended",
+                        "archived",
+                        "otherTeams"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

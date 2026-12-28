@@ -13751,8 +13751,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
+      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
+        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
       archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
@@ -13785,7 +13785,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
         await this.deliverLifecycles(actor, { scopeId });
       },
-      unarchiveScope: async (actor, tenantId, scopeId) => {
+      unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         // An archived scope is outside `fanOut`'s status filter (#1386), so every
         // tenant-level revoke that landed while it sat archived never reached its local
         // projection — and a bare flip would put that stale projection back on duty:
@@ -13800,7 +13800,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // is one idempotent write, and on a reaped scope the DO drops it (the reaped
         // marker survives `deleteAll()`), so nothing is resurrected.
         await this.projectScope(tenantId, scopeId);
-        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active');
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // And push AGAIN after it. The first push is a snapshot, and the directory does
         // not stop for it: a revoke that commits between that snapshot's read and the
         // flip fans out to every scope that is live at that moment — which this one is
@@ -13932,16 +13932,16 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAccess(actor, 'readSubject', { tenantId, scopeId }, { subjectId }, count);
       },
-      recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
+      recordSubjectAccess: async (actor, tenantId, scopeId, receipt, opts) => {
         await this.assertScope(tenantId, scopeId);
-        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the
         // epoch its claim compared, so the backfill can order every erasure. With a fence (#2285) it
         // claims what it read just before the key goes, and records the epoch that claim compared.
-        const stamp: ErasureEpochStamp = { erasureEpoch: fence?.epoch ?? await this.cp.scopeErasureEpoch(tenantId, scopeId), path: 'direct' };
+        const stamp: ErasureEpochStamp = { erasureEpoch: fence?.epoch ?? await this.cp.scopeErasureEpoch(tenantId, scopeId), path: 'direct', ...(fence?.copy ? { copy: fence.copy } : {}) };
         // Redact the live spine FIRST, destroy the key LAST. Both halves are idempotent and
         // a crash between them converges on retry, so the order is decided by which
         // half-done state harms the person: dying after the redaction leaves ciphertext in
@@ -14115,7 +14115,7 @@ export class CloudflareScopeHost implements ScopeHost {
         });
         // The epoch the claim compared (#1722): the backfill orders itself against this erasure by it.
         await this.recordAdmin(actor, 'shredSubject', { tenantId, scopeId },
-          { erasureEpoch: expected.epoch, path: 'orchestrated' } satisfies ErasureEpochStamp, receipt);
+          { erasureEpoch: expected.epoch, path: 'orchestrated', ...(expected.copy ? { copy: expected.copy } : {}) } satisfies ErasureEpochStamp, receipt);
         await this.recordAccess(actor, 'shredSubject', { tenantId, scopeId }, { subjectId },
           redactions.reduce((n, r) => n + r.events + r.intents + r.jobRuns + r.idempotencyResults + moduleRowsErased(r.vertical), 0));
         return receipt;
