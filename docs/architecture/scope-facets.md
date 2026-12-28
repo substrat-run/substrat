@@ -1229,19 +1229,28 @@ written by the control plane only: a push cannot send it, and the publish route 
 does), and an upload of a version without the broker facet onto a script whose current version recorded
 it is refused, naming both versions (`brokerFacetDropRefusal`). It is judged on the version the script
 runs now, which is exact: a script takes a version without the facet only from one that has none. A
-promote is refused before the channel moves, on the records; serve in place and an environment's serve
-are refused again right before the upload, from the bundle; a version's own script uploaded again holds
-its own record to its own bundle. Pinning a scope, rebinding it and carrying a preview move scopes
+promote is refused before the channel moves, on the records, and where the incoming version's push
+recorded nothing (a backout to a version pushed before the record), on that version's own bundle; serve in
+place and an environment's serve are refused again from the bundle, after only reads, so a refused serve
+has uploaded, moved and deleted nothing; a version's own script uploaded again holds its own record to its
+own bundle. Pinning a scope, rebinding it and carrying a preview move scopes
 between scripts and change no script's code, so they are not refused: a scope's handoff then reaches
-that script's broker, which has its own storage. A version pushed before the record reads as false.
-That is the stated exception: a script whose supervised broker came from such a version is not guarded
-until a version pushed since runs on it.
+that script's broker, which has its own storage. A script whose current version recorded nothing reads
+as false. That is the stated exception: a script whose supervised broker came from a version pushed before
+the record, or pushed through an older control plane, is not guarded until a version pushed since runs on
+it.
 
 **The control plane's floor.** A control plane older than step A's release ships the broker facet beside
 a two-class bundle whatever its adapter, and refuses no upload by the record. Once an app has pushed the
 broker beside `"new-supervised"`, rolling the control plane back below that release is not a way back:
 an older adapter's supervisor would refuse every broker holding rows. That release is the control plane's
-floor for such an app, written here and in its pull request.
+floor for such an app, written here and in its pull request. An older control plane reads the record as
+absent rather than failing, and never erases one, since only a push writes the stored manifest; but a
+version pushed through one (while the new release deploys, or after a rollback) carries no record, and
+falls into the exception above. Nor is the scope-facets switch (`SCOPE_FACETS`) a way back for such an app:
+with it off, a push that carries the broker facet is refused, and one without it is refused at every
+promote and serve onto the script, so no new version reaches it until the switch is on again. A version
+accepted while it was on is still served.
 
 **The relay** (#3469, #3491) is carried through the same handle. Where the supervisor's script binds the
 relay's transport (`SUPERVISOR_RELAY_BINDING`, which the uploader gives a script carrying the platform's

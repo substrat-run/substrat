@@ -18492,10 +18492,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * scope-facets.md §8: whether a version's own bundle ships the supervised broker's facet, judged as
+   * `serveVersionInPlace` judges it onto a script that has run `scriptClasses`. For a version whose push
+   * recorded nothing (pushed before the record, or through an older control plane). A version that
+   * retained no manifest, or whose bundle cannot be read or judged, ships none: fail closed.
+   */
+  const bundleShipsBrokerFacet = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    scriptClasses: readonly string[],
+  ): Promise<boolean> => {
+    try {
+      const version = await admin.getVersion(actor, versionId, slug);
+      const json = await admin.versionManifest(actor, slug, versionId);
+      if (!version?.deploymentRef || !json || !options.fetchVerticalModules) return false;
+      const manifest = storedDeployManifest.parse(JSON.parse(json));
+      const modules = await options.fetchVerticalModules(version.deploymentRef);
+      const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+      if ('refuse' in facetDecision) return false;
+      const supplyBroker = manifest.platformBroker === true || scriptClasses.includes(PLATFORM_BROKER_CLASS);
+      const decision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision, declaresSupervisedClass(manifest.doClasses));
+      return 'supply' in decision && decision.supply;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
    * scope-facets.md §8, before a promote moves anything: the script it would serve in place runs a version
-   * whose push recorded the supervised broker's facet, and the incoming version's push recorded none.
-   * Judged on the records alone; an incoming version pushed before the record (absent) is left to the
-   * upload's own check (`brokerFacetDropRefusal` in `serveVersionInPlace`), which reads its bundle.
+   * whose push recorded the supervised broker's facet, and the incoming version ships none: by its record,
+   * or, where its push recorded nothing, by its own bundle. A script whose current version recorded no
+   * facet is the only read for every other app, so a promote there fetches no bundle.
    */
   const promoteBrokerFacetRefusal = async (
     admin: HostAdmin,
@@ -18504,16 +18533,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajor?: number,
   ): Promise<string | null> => {
-    if (brokerFacetRecorded(await admin.versionManifest(actor, slug, versionId)) !== false) return null;
-    let script: { ref: string; versionId: string } | null;
+    let script: { ref: string; versionId: string; doClasses: readonly string[] } | null;
     if (earlierMajor !== undefined) {
       script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
     } else {
       const serving = await admin.verticalServing(actor, slug);
       script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
     }
-    if (!script) return null;
-    return brokerFacetDropRefusal(await brokerFacetRecordOf(admin, actor, slug, script, false), { versionId, supply: false }, script.ref);
+    if (!script || script.versionId === versionId) return null;
+    const current = await brokerFacetRecordOf(admin, actor, slug, script, false);
+    if (!current?.recorded) return null;
+    const incoming = brokerFacetRecorded(await admin.versionManifest(actor, slug, versionId));
+    const supply = incoming ?? (await bundleShipsBrokerFacet(admin, actor, slug, versionId, script.doClasses));
+    return brokerFacetDropRefusal(current, { versionId, supply }, script.ref);
   };
 
   /**
@@ -19067,12 +19099,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
-    // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
-    // old script can leave this serve's upload without its record (the review on #4036); and before the
-    // record forgets it, so a delete whose record failed is found again, deleted again (a 404) and
-    // forgotten by the next serve.
-    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
@@ -19098,6 +19124,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
+    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
+    // has expired (the guard finds no scope and no copy on it). After every refusal above, all of them
+    // reads, so a refused serve deletes nothing; before the upload, so nothing about an old script can
+    // leave this serve's upload without its record (the review on #4036); and before the record forgets
+    // it, so a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
+    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
