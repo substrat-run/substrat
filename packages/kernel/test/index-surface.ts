@@ -170,6 +170,10 @@ export const INDEX_VALUE_EXPORTS = [
   'DENIAL_WINDOW_QUERY',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURES_DDL',
+  // K-63 with K-69: a due row claimed by one of two starters (the pass and the tenant's alarm).
+  'DEPENDENT_ERASURE_CLAIM_SQL',
+  // K-63 with K-69: one tenant's owed dependent erasures, for its alarm's `erasures` item.
+  'DEPENDENT_ERASURE_DUE_OF_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_DUE_SQL',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
@@ -232,6 +236,8 @@ export const INDEX_VALUE_EXPORTS = [
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
+  // The event types the kernel writes about a file; the access package masks the people they name.
+  'FILE_EVENT_TYPES',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
   // #37: an erasure reaches the copies forked from its scope; what is not searched, and where a deleted copy's lineage is read.
@@ -309,6 +315,8 @@ export const INDEX_VALUE_EXPORTS = [
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
   'LAKE_RECEIVER',
+  // The event drain's words when the lake seals and the host holds no wrapping key.
+  'LAKE_SEAL_KEY_MISSING',
   'LEGACY_SCOPE_ROWS_BACKFILL',
   // #3471 (A5): the real receiver's subscription name.
   'LIVE_RECEIVER',
@@ -588,6 +596,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
   'STORE_SCRIPT_QUIET_DAYS',
+  // #5537: a copy-ledger entry whose storage could not be deleted, and the live test every reader shares.
+  'STRANDED_COPY_STATE',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -677,6 +687,8 @@ export const INDEX_VALUE_EXPORTS = [
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
   'ackDirectoryOutbox',
+  // A kernel-written file event's subject (file-event-subject.ts); both adapters classify through it.
+  'actingPersonOf',
   'actorOf',
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
@@ -1024,6 +1036,8 @@ export const INDEX_VALUE_EXPORTS = [
   'denialSummaryQuery',
   'denialTotalsQuery',
   'denyAllChecker',
+  // K-63 with K-69: where a claim leaves a dependent's row, the rung its next try would.
+  'dependentErasureClaimUntil',
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
   // Both directory adapters share the bounded deployment projection and its audit reads.
   'deploymentPage',
@@ -1146,6 +1160,7 @@ export const INDEX_VALUE_EXPORTS = [
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
+  'fileEventClassified',
   'findingOfOpsFailure',
   'findingOfSweepRun',
   'finishStoreDriverRolloutIn',
@@ -1247,6 +1262,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isFixedCadenceWork',
   'isHomeScopeCandidate',
   'isLifecycleWrite',
+  'isLiveCopyState',
   'isMediaTypeEssence',
   'isModuleErasureCounts',
   'isPeerInstanceOf',

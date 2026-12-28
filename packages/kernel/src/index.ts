@@ -262,6 +262,8 @@ export {
   copyMoveConfirmParams,
   copyMoveLiveParams,
   scopeScriptCopyOf,
+  isLiveCopyState,
+  STRANDED_COPY_STATE,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {
@@ -868,6 +870,8 @@ export {
   SECURE_DELETE_MIN_SQLITE,
 } from './module-erasure.js';
 export { readSubjectPage } from './subject-access.js';
+// A kernel-written file event's subject; both adapters classify through it.
+export { actingPersonOf, fileEventClassified, type FileEventSubjectSource } from './file-event-subject.js';
 export {
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
@@ -883,6 +887,8 @@ export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';
 export type { ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
+// The event types the kernel writes about a file: the control plane's access package masks the people they name.
+export { FILE_EVENT_TYPES } from './module-erasure.js';
 export type {
   ModuleErasureCounts,
   ModuleErasurePlan,
@@ -1587,6 +1593,8 @@ export {
 export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-query.js';
 export {
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1596,6 +1604,7 @@ export {
   DEPENDENT_ERASURE_LIST_SQL,
   type OwedLedger,
   type OwedLedgerSql,
+  dependentErasureClaimUntil,
   holdDependents,
   nextDependentErasureAt,
   reachDependents,
@@ -1869,6 +1878,7 @@ export {
   crossVerticalHealth,
   NO_BINDING,
   CONNECTOR_SWEEP_SCOPES_INACTIVE,
+  LAKE_SEAL_KEY_MISSING,
 } from './platform-sweep.js';
 export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
 export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';

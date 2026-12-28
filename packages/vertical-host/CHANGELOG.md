@@ -1,5 +1,76 @@
 # @substrat-run/vertical-host
 
+## 0.306.0
+
+### Minor Changes
+
+- 721fb23: A sign-in that gives someone no access here ends on the host's own page (who they are signed in as, what to do) instead of back on an app page that still says "sign in"; `noAccessPage: false` opts out.
+  With `unbound`, `/api/me` answers `no-access` (with `ownerSeatUnclaimed`, `ownerAddressReserved`) to a signed-in person an unclaimed owner seat did not seat, instead of `needs-setup`.
+  `<sub-auth-gate>` says when the owner seat is reserved for the address the app was installed with, without naming it.
+  A scaffolded project opts in to `unbound` through `src/door.ts`.
+
+### Patch Changes
+
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/vertical-auth@0.57.0
+
+## 0.305.0
+
+### Minor Changes
+
+- 2840c18: A connector may declare `connect: 'app-scope'`: the app connects the provider from inside itself, one connection per scope, and the dashboard lists those connections instead of offering a Connect.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+
+### Patch Changes
+
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
 ## 0.304.0
 
 ### Minor Changes

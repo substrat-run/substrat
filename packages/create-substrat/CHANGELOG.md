@@ -1,5 +1,27 @@
 # create-substrat
 
+## 0.22.0
+
+### Minor Changes
+
+- a04f543: `npm create substrat <dir> -- --template blank` writes the app with no sample: one module named after the project, one permission, one role, one entity with its table and two operations, and no engine. The default scaffold is unchanged.
+- 721fb23: A sign-in that gives someone no access here ends on the host's own page (who they are signed in as, what to do) instead of back on an app page that still says "sign in"; `noAccessPage: false` opts out.
+  With `unbound`, `/api/me` answers `no-access` (with `ownerSeatUnclaimed`, `ownerAddressReserved`) to a signed-in person an unclaimed owner seat did not seat, instead of `needs-setup`.
+  `<sub-auth-gate>` says when the owner seat is reserved for the address the app was installed with, without naming it.
+  A scaffolded project opts in to `unbound` through `src/door.ts`.
+
+## 0.21.48
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.305.0`
+  - `@substrat-run/contracts`: `^0.293.0`
+  - `@substrat-run/dev-issuer`: `^0.18.9`
+  - `@substrat-run/attachment-extractors`: `^0.2.166`
+  - `@substrat-run/model-emit`: `^0.41.4`
+  - `@substrat-run/cli`: `^0.112.2`
+
 ## 0.21.47
 
 ### Patch Changes

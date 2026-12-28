@@ -47,11 +47,16 @@ const itemOf = (t: string) =>
 
 /** Rows the directory wrote while `run` went on, per table (`rowsWritten`, index entries included). */
 async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, number>> {
+  return (await rowsBy(run)).written;
+}
+
+/** Rows the directory read and wrote while `run` went on, per table (`rowsRead`, `rowsWritten`). */
+async function rowsBy(run: () => Promise<unknown>): Promise<{ read: Record<string, number>; written: Record<string, number> }> {
   const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
   await runInDurableObject(directory(), (_i, state) => {
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
-    const open: { q: string; c: { rowsWritten: number } }[] = [];
+    const open: { q: string; c: { rowsWritten: number; rowsRead: number } }[] = [];
     Object.assign(globalThis, { __owedDueOpen: open, __owedDueExec: exec });
     sql.exec = ((q: string, ...b: unknown[]) => {
       const c = exec(q, ...b);
@@ -64,11 +69,15 @@ async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, nu
   } finally {
     // eslint-disable-next-line no-unsafe-finally
     return runInDurableObject(directory(), (_i, state) => {
-      const g = globalThis as unknown as { __owedDueOpen: { q: string; c: { rowsWritten: number } }[]; __owedDueExec: typeof state.storage.sql.exec };
+      const g = globalThis as unknown as { __owedDueOpen: { q: string; c: { rowsWritten: number; rowsRead: number } }[]; __owedDueExec: typeof state.storage.sql.exec };
       state.storage.sql.exec = g.__owedDueExec;
-      const per: Record<string, number> = {};
-      for (const { q, c } of g.__owedDueOpen) if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
-      return per;
+      const read: Record<string, number> = {};
+      const written: Record<string, number> = {};
+      for (const { q, c } of g.__owedDueOpen) {
+        if (c.rowsWritten) written[table(q)] = (written[table(q)] ?? 0) + c.rowsWritten;
+        if (c.rowsRead) read[table(q)] = (read[table(q)] ?? 0) + c.rowsRead;
+      }
+      return { read, written };
     });
   }
 }
@@ -165,11 +174,47 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(alarm).toBe(Date.parse(later.nextAt));
 
     // The last row settles elsewhere: the next run finds nothing, and the item is gone with its alarm. What it
-    // writes is the access row of each of its two reads, with its index entries; an idle tenant has no item, so
-    // it never runs at all.
+    // writes is the access row of each of its three reads (the dependents' doors, K-63, once; the subject
+    // erasures due and earliest), with its index entries; an idle tenant has no item, so it never runs at all.
     await h.admin.recordOwedErasure!(actor, t, notYet.scope, notYet.subject, { outcome: 'done' });
     const written = await writtenBy(() => fire(t));
-    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+  });
+
+  it('settles a row owed at a reaped scope reading no copy-ledger row when nothing is stranded, and names a stranded copy when one is (#5537)', async () => {
+    const t = await tenant();
+    const h = host();
+    const reaped = async () => {
+      const s = scopeId.parse(ulid());
+      await h.provisionScope(actor, { tenantId: t, scopeId: s });
+      const subject = ulid();
+      await h.admin.holdOwedErasure!(actor, t, s, subject, null);
+      await runInDurableObject(directory(), (_i, state) => {
+        state.storage.sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, s);
+        state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+      });
+      return { s, subject };
+    };
+    const reasonOf = async (subject: string) =>
+      (await h.admin.auditLog(actor, { tenantId: t, action: 'subjectShredOwed' }))
+        .map((e) => e.after as { subjectId?: string; outcome?: string; reason?: string })
+        .find((a) => a.subjectId === subject && a.outcome === 'refused')?.reason;
+
+    // Nothing stranded: the one ledger lookup the settle adds is an index seek that meets no row, and it writes
+    // nothing (the same rows per table as the settle without it). An idle tenant holds no item, so never runs it.
+    const clean = await reaped();
+    const { read, written } = await rowsBy(() => fire(t));
+    expect(read.scope_script_copies ?? 0, `read per table: ${JSON.stringify(read)}`).toBe(0);
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 12, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
+    expect(await reasonOf(clean.subject)).toContain('nothing is left to erase there');
+
+    // A stranded entry: the reason says what is left.
+    const left = await reaped();
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, 'old-script', ?, 'stranded')", t, left.s, ulid());
+    });
+    await fire(t);
+    expect(await reasonOf(left.subject)).toContain('recorded as stranded');
   });
 });

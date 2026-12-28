@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { erasureRemainderFields, type ErasureRemainder } from '../src/index.js';
+import { DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE, erasureRemainderFields, PLATFORM_RECORDS_KEPT_NOTE, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
   attachmentsOnReached: [{ module: 'm', entityType: 'card', mode: 'blank', files }],
@@ -17,12 +17,75 @@ describe('a receipt remainder from the answers of every store an erasure reached
     for (const answers of [[{}], [{ remaining: one(1, 1, 0) }, {}], [{ remaining: { uploaded: 'x' } }]]) {
       const fields = erasureRemainderFields(answers);
       expect(fields.remaining).toBeUndefined();
-      expect(fields.remainingNotes).toEqual([expect.stringMatching(/^Files and kept text were not counted/)]);
+      expect(fields.remainingNotes).toEqual([
+        expect.stringMatching(/^Files and kept text were not counted/),
+        expect.stringMatching(/^Events recording a file added or removed, or a link to one, were not counted either/),
+        PLATFORM_RECORDS_KEPT_NOTE,
+        DIRECTORY_RECORDS_NOTE,
+        LAKE_CLEAR_COPY_NOTE,
+      ]);
     }
   });
 
   it('keeps a count that one copy could not make unknown', () => {
     expect(erasureRemainderFields([{ remaining: one(null, 1, null) }, { remaining: one(3, 1, 0) }]).remaining).toEqual(one(null, 1, null));
+  });
+});
+
+describe('the file events a remainder counts', () => {
+  const events = (attachmentEvents: number | null | undefined): ErasureRemainder =>
+    ({ ...one(0, 0, 0), ...(attachmentEvents === undefined ? {} : { attachmentEvents }) });
+
+  it('takes the largest count, keeps one copy\'s unknown count unknown, and is absent when any copy answered without it', () => {
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(5) }]).remaining?.attachmentEvents).toBe(5);
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(null) }]).remaining?.attachmentEvents).toBeNull();
+    expect(erasureRemainderFields([{ remaining: events(2) }, { remaining: events(undefined) }]).remaining).not.toHaveProperty('attachmentEvents');
+  });
+
+  it('says what each kept event holds, and why a count is missing: an older app, or a count it could not make', () => {
+    const notes = (n: number | null | undefined) => erasureRemainderFields([{ remaining: events(n) }]).remainingNotes;
+    expect(notes(1)).toContain(
+      "1 event recording a file added to or removed from the person's records, uploaded by them, or a link to one is kept. " +
+        "An event recorded as the person's own data is emptied by the erasure and not counted here. Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+        "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
+        'file name it was minted for, if one was given. Not counted: events the scope no longer holds, copies of them outside it, ' +
+        'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.',
+    );
+    expect(notes(undefined)).toContainEqual(expect.stringMatching(/deployed before the erasure counted them\. An event recorded as the person's own data is emptied .* Push the app again/));
+    expect(notes(null)).toContainEqual(expect.stringMatching(/no single-column key, or a read the count needs failed\. An event recorded as the person's own data is emptied by the erasure and not counted here\. Older events, and those recorded as someone else's, are kept unchanged/));
+    // A count of none says nothing of file events; the fixed lake sentence is on every receipt.
+    expect(notes(0).join(' ')).not.toMatch(/file added|link to one/);
+    expect(notes(0)).toContain(LAKE_CLEAR_COPY_NOTE);
+  });
+
+  it('never leaves "no file was found" standing alone when events were counted, were not counted, or the count failed', () => {
+    const empty = (attachmentEvents?: number | null): ErasureRemainder =>
+      ({ ...one(0, 0, 0), attachmentsOnReached: [], keptText: [], ...(attachmentEvents === undefined ? {} : { attachmentEvents }) });
+    for (const n of [3, null, undefined]) {
+      const notes = erasureRemainderFields([{ remaining: empty(n) }]).remainingNotes;
+      expect(notes[0]).toMatch(/^No file and no free-text column was found/);
+      expect(notes[1]).toMatch(/event/);
+    }
+    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.', PLATFORM_RECORDS_KEPT_NOTE, DIRECTORY_RECORDS_NOTE, LAKE_CLEAR_COPY_NOTE]);
+  });
+
+  it('always puts a note beside the status that some records are kept, and why the file events were not counted when they were not', () => {
+    const done = "Done means that what the app declares for erasure and the platform's classified events are erased in this scope. " +
+      'Some records are kept, and an address or text about the person can be among them';
+    expect(shredStatusNoteOf({ remaining: events(4), remainingNotes: ['x'] })).toBe(`${done}: see the receipt's remainingNotes.`);
+    expect(shredStatusNoteOf({ remaining: events(0), remainingNotes: ['x'] })).toBe(`${done}: see the receipt's remainingNotes.`);
+    expect(shredStatusNoteOf({ remaining: events(null), remainingNotes: ['x'] })).toMatch(/remainingNotes\. The file events the erasure keeps were not counted: the count could not be made\.$/);
+    expect(shredStatusNoteOf({ remaining: events(undefined), remainingNotes: ['x'] })).toMatch(/this app's version cannot count them/);
+  });
+
+  it('does not say which it was when the receipt holds no remainder at all: an app version that counts nothing, or a failed read', () => {
+    const done = "Done means that what the app declares for erasure and the platform's classified events are erased in this scope. " +
+      'Some records are kept, and an address or text about the person can be among them';
+    const why = "The file events the erasure keeps were not counted: the app's version at that erasure could not count them, " +
+      'or a read the count needs failed. If the app has been pushed again since, or the read failed, erase again to count them.';
+    // A receipt minted before remainingNotes existed is not pointed at them; a failed read's receipt is.
+    expect(shredStatusNoteOf({})).toBe(`${done}. ${why}`);
+    expect(shredStatusNoteOf({ remainingNotes: ['Files and kept text were not counted.'] })).toBe(`${done}: see the receipt's remainingNotes. ${why}`);
   });
 });
 

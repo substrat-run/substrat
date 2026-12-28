@@ -114,3 +114,22 @@ describe('model-view validates outsideText like the other field lists', () => {
     expect(() => parseModel(bad, 'x/model.json')).toThrow(/'outsideText' as something other than a list of field names/);
   });
 });
+
+describe('theme', () => {
+  const html = (theme?: 'light' | 'dark') => renderModelHtml(parseModel(MODEL, 'x/model.json'), { source: 'x/model.json', ...(theme ? { theme } : {}) });
+
+  it('follows the operating system when none is given', () => {
+    expect(html()).toContain('<html lang="en">');
+    expect(html()).toContain('prefers-color-scheme: dark');
+  });
+
+  it.each(['light', 'dark'] as const)('%s pins the page, whatever the system prefers', (theme) => {
+    const out = html(theme);
+    expect(out).toContain(`<html lang="en" data-theme="${theme}">`);
+    // the system's dark palette applies only to a page that has not been pinned
+    expect(out).toContain(':root:not([data-theme])');
+    expect(out).toContain(`:root[data-theme="dark"]`);
+    expect(out).toContain(`:root[data-theme="light"] { color-scheme: light; }`);
+  });
+});
+
