@@ -3,7 +3,7 @@
  * query. The query-only switch (`PEER_CALLS_QUERY_ONLY`) refuses such a call, so before it is on in
  * production this read must find none, or each one found must have moved to a queued call.
  *
- * Read only, from the lines the target's door writes on every call it takes
+ * Read only, from the lines the target's door writes on every call it receives
  * (`/internal/vertical-invoke`, `principalKind: 'vertical'`): since `peerCaller` and `peerQuery`,
  * the calling app and whether the target declares the operation a query (`GET`, or `query: true`),
  * judged whatever the switch says. A queued call (K-81) is marked `peerQueued` instead: it may
