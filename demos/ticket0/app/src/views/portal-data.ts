@@ -1,7 +1,7 @@
 /**
  * What the portal conversation shows, named (#4361 row 8). `@substrat-run/app-client` asks for
  * both reads together, again when the scope signals that one changed, and on its poll when it
- * cannot hear signals. `views/legacy/portal-data.ts` is the old path behind `?live=feed`.
+ * cannot hear signals.
  */
 import { reads, useLive, type Conversation } from '../api.js';
 

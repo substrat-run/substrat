@@ -646,15 +646,15 @@ describe('a review that needs all three acknowledgements', () => {
   const EVERY = { permissionChange: true, migrationChange: true, exportBreak: true } as const;
 
   it('readyToPromote: true only with every outstanding kind ticked — each of the seven partial ticks is not', () => {
-    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false, copySkipped: false };
+    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false, copySkipped: false, noCopy: false };
     const kinds = ['permission', 'migration', 'exportBreak'] as const;
     for (let mask = 0; mask < 8; mask++) {
-      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false, copySkipped: false };
+      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false, copySkipped: false, noCopy: false };
       expect(readyToPromote(left, ticked), JSON.stringify(ticked)).toBe(mask === 7);
     }
     // And a kind that is not outstanding needs no tick.
     for (const k of kinds) {
-      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false, copySkipped: false })).toBe(true);
+      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false, copySkipped: false, noCopy: false })).toBe(true);
     }
   });
 
@@ -767,6 +767,49 @@ describe('a safety copy that would be skipped (K-79, amended)', () => {
   });
 });
 
+describe('installs that would get no safety copy at all (K-79, amended)', () => {
+  const binding = { base: 'v1', digest: 'a'.repeat(64) };
+  const NONE = 'nothing was changed: no safety copy is taken of some installs it migrates';
+  const noCopy = (counts: { installs: number; teams: number }) =>
+    Object.assign(new Error(NONE), { body: { reason: 'pre_promote_no_copy', noCopy: counts } });
+
+  it('sends exactly the counts it showed, and asks again, unticked, when they changed', async () => {
+    const first = { installs: 2, teams: 1 };
+    const grown = { installs: 3, teams: 2 };
+    const sent: Array<Acks | undefined> = [];
+    const d = dialog({ noCopy: { installs: 99, teams: 99 } }, { noCopy: first });
+    const outcome = await promoteWithCheckpoint({
+      review: async () => review({ serving: null, review: { ...binding, base: null } }),
+      promote: async (ack) => {
+        sent.push(ack);
+        if (sent.length === 1) throw noCopy(first);
+        if (ack?.noCopy?.installs !== grown.installs) throw noCopy(grown);
+      },
+      ask: d.ask,
+    });
+    expect(outcome).toBe('promoted');
+    expect(d.shown.map((c) => c.noCopy)).toEqual([{ counts: first }, { counts: grown, changed: true }]);
+    expect(d.shown.map((c) => outstanding(c).noCopy)).toEqual([true, true]);
+    expect(sent.map((a) => a?.noCopy)).toEqual([undefined, first, grown]);
+  });
+
+  it('is never accepted by the box for a copy that failed', async () => {
+    const sent: Array<Acks | undefined> = [];
+    const d = dialog({ withoutCopy: true }, { withoutCopy: true });
+    const outcome = await promoteWithCheckpoint({
+      review: async () => review({ review: binding }),
+      promote: async (ack) => {
+        sent.push(ack);
+        if (!ack?.withoutCopy) throw Object.assign(new Error('the copy failed'), { body: { reason: 'pre_promote_copy_failed' } });
+        if (!ack.noCopy) throw noCopy({ installs: 4, teams: 3 });
+      },
+      ask: d.ask,
+    });
+    expect(outcome).toBe('cancelled');
+    expect(sent.some((a) => a?.noCopy)).toBe(false);
+  });
+});
+
 describe('the review binding (#2333)', () => {
   const B1 = { base: 'v1', digest: 'a'.repeat(64) };
   const B2 = { base: 'v9', digest: 'b'.repeat(64) };
@@ -874,6 +917,17 @@ describe('the toast after a promote (K-79)', () => {
     expect(moved.detail).toContain(
       'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The installs that could move did. ' +
         'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
+    );
+  });
+});
+
+describe('installs a promote did not copy because they are suspended or archived (K-79)', () => {
+  it('are counted in the toast, other teams\' as one number', () => {
+    const toast = promotedToast('acme/helpdesk', 'prod', [], [], { suspended: 1, archived: 0, otherTeams: 2 });
+    expect(toast.status).toBe('success');
+    expect(toast.detail).toContain(
+      '3 installs are suspended or archived and were not copied by this release (1 suspended, 2 in other teams). Each is copied before it is made active again. ' +
+        'If the app is built with @substrat-run/adapter-cloudflare older than 0.308.0, it may be migrated before that, without a copy.',
     );
   });
 });

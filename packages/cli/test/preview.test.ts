@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
+  unsetMessage,
   parseTtlHours,
   parsePreviewCopy,
   formatPreviews,
@@ -643,5 +644,18 @@ describe('preview create retries a transient platform fault (#1918)', () => {
       // The first call, then one poll of three tries.
       expect(bodies).toHaveLength(1 + 3);
     });
+  });
+});
+
+describe('environment unset output', () => {
+  const answer = { name: 'staging', key: 'THEME', set: false, changed: true };
+  it("says what the running app holds now, the plane's note when it still holds the value, and never claims what was not said", () => {
+    expect(unsetMessage({ ...answer, removedFromApp: true, fromProduction: true })).toBe("✓ 'staging' no longer has its own 'THEME'; the running app now has production's value");
+    expect(unsetMessage({ ...answer, removedFromApp: true })).toBe("✓ 'staging' no longer has its own 'THEME', and the running app no longer holds it");
+    // A repeat after an attempt that did its work and lost its answer.
+    expect(unsetMessage({ ...answer, changed: false, removedFromApp: true })).toBe("✓ 'staging' has no 'THEME' of its own, and the running app no longer holds it");
+    expect(unsetMessage({ ...answer, secret: true, removedFromApp: false, note: "removed here, but the running app still holds the 'THEME' it was last given" }))
+      .toBe("! 'staging' no longer has its own secret 'THEME': removed here, but the running app still holds the 'THEME' it was last given");
+    expect(unsetMessage(answer)).toContain('was not said');
   });
 });

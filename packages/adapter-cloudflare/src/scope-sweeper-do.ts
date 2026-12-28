@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import type { ScopeId, TenantId, SweepRunsPayload } from '@substrat-run/contracts';
 import type {
   CADENCE_DUE_BY_ALARM,
@@ -1255,8 +1255,18 @@ export async function runScopeDueWork(
 }
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
-export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  const res = await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
-  // The answer is not read: an unread body keeps the request open, and with it the object that made it.
-  await res?.body?.cancel().catch(() => undefined);
+export async function kickPlatformDrain<Env>(
+  env: Env,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
+): Promise<void> {
+  const ask = scopePromptOf(env as ScopePromptEnv);
+  if (!ask) return;
+  // Nobody awaits this (`waitUntil`), so nothing else would end a call that never answers.
+  await boundedCall(timeoutMs, async (signal) => {
+    const res = await ask({ tenantId, scopeId, platformRequests: true, exports: false }, signal);
+    // The answer is not read: an unread body keeps the request open, and with it the object that made it.
+    await res.body?.cancel().catch(() => undefined);
+  });
 }

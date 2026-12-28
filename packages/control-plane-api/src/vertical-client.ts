@@ -223,7 +223,7 @@ import type { OutboxAlarmPruned, OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswe
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
+import { enforcesOf, removedOf, type ConfigureAnswer } from './configure-answer.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -800,6 +800,11 @@ export interface ConfigureInstanceInput {
   scopeId: ScopeId;
   /** Upserts, key by key — never a full replace, so partial writes compose. */
   entries: Array<{ key: string; value: string }>;
+  /**
+   * Settings to remove, so the instance reads each as unset. An instance that predates removals
+   * ignores the field, so only the keys its answer names `removed` were removed.
+   */
+  remove?: string[];
 }
 
 export interface ReadPreviewConfigInput {
@@ -1136,11 +1141,19 @@ export class VerticalClient {
    * names it. An instance that names nothing, as every older release does, answers `[]`.
    */
   async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<ConfigureAnswer> {
-    const ack = await this.postInternal<{ administratorReady?: boolean; enforces?: unknown }>('/internal/configure', input, 'configure', options.deadlineMs);
+    const removing = input.remove !== undefined;
+    let ack: { administratorReady?: boolean; enforces?: unknown; removed?: unknown } | undefined;
+    try {
+      ack = await this.postInternal<typeof ack>('/internal/configure', input, 'configure', options.deadlineMs);
+    } catch (e) {
+      // An instance that predates removals refuses a body with no setting to store: it removed nothing.
+      if (removing && input.entries.length === 0 && e instanceof ControlPlaneError && e.status === 400) return { enforces: [], removed: [] };
+      throw e;
+    }
     if (input.installerSetup && ack?.administratorReady !== true) {
       throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
     }
-    return { enforces: enforcesOf(ack?.enforces) };
+    return { enforces: enforcesOf(ack?.enforces), ...(removing ? { removed: removedOf(ack?.removed, input.remove!) } : {}) };
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
