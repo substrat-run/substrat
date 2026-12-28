@@ -54,11 +54,14 @@ describe('the drain door (K-58 step 6)', () => {
     warn.mockRestore();
   });
 
-  it('gives scripts the door the config names, the old secret only where it names none, and warns once where neither does', () => {
+  it('gives scripts the door the config names, the old secret only where it names none (saying so once, with the name), and warns once where neither does', () => {
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: ' substrat-control-plane-test ' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
     expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: 'substrat-control-plane-test', SCOPE_PROMPTS_SERVICE: 'other' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
-    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: 'substrat-control-plane' })).toEqual({ scopePrompts: { service: 'substrat-control-plane' } });
+    expect(warned).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: 'substrat-control-plane' })).toEqual({ scopePrompts: { service: 'substrat-control-plane' } });
+    expect(warned.mock.calls).toEqual([[JSON.stringify({ substrat: 'scope-prompts-door', source: 'SCOPE_PROMPTS_SERVICE', service: 'substrat-control-plane' })]]);
+    warned.mockClear();
     for (const value of [undefined, ' ', 'https://cp']) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: value })).toEqual({});
     expect(warned).toHaveBeenCalledTimes(1);
     warned.mockRestore();

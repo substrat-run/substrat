@@ -70,8 +70,17 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
  * every script then asks with the shared credential, as one whose kernel does not read the door always does.
  */
 export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_WORKER?: string; SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
+  const fromOldSecret = env.SCOPE_PROMPTS_WORKER === undefined && env.SCOPE_PROMPTS_SERVICE !== undefined;
   const service = (env.SCOPE_PROMPTS_WORKER ?? env.SCOPE_PROMPTS_SERVICE)?.trim();
-  if (service && /^[a-z0-9][a-z0-9-]*$/.test(service)) return { scopePrompts: { service } };
+  if (service && /^[a-z0-9][a-z0-9-]*$/.test(service)) {
+    // Never silent: which source named the door, once an isolate, so the log says what an environment that
+    // has not stated its line binds. The value is a Worker's name, not a credential.
+    if (fromOldSecret && !oldSecretLogged) {
+      oldSecretLogged = true;
+      console.warn(JSON.stringify({ substrat: 'scope-prompts-door', source: 'SCOPE_PROMPTS_SERVICE', service }));
+    }
+    return { scopePrompts: { service } };
+  }
   if (!refusalLogged) {
     refusalLogged = true;
     console.warn('No pushed script is given the drain door: SCOPE_PROMPTS_WORKER does not name this Worker.');
@@ -80,3 +89,4 @@ export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_WORKER?: string; 
 }
 
 let refusalLogged = false;
+let oldSecretLogged = false;
