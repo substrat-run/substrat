@@ -226,4 +226,18 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
     expect((await rows()).slice(before)).toHaveLength(2);
     vi.restoreAllMocks();
   });
+
+  it("records every report whose total went back, as a rewind or a move leaves it: a repeat is readable, a loss is not", async () => {
+    const input = { drainedBefore: '2026-09-10T00:00:00.000Z', limit: 10 };
+    const before = (await rows()).length;
+    const stamp = (n: number) => `2026-10-0${n}T03:00:00.000Z`;
+    answer = { pruned: 0, alarmPruned: { count: 10, through, at: stamp(1), upTo: 10 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    // The scope's storage was rewound: its total is lower than one already recorded. Its deletes are still deletes.
+    answer = { pruned: 0, alarmPruned: { count: 3, through, at: stamp(2), upTo: 7 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    answer = { pruned: 0, alarmPruned: { count: 8, through, at: stamp(3), upTo: 15 } };
+    await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
+    expect((await rows()).slice(before).map((r) => (r as { pruned: number }).pruned)).toEqual([10, 3, 8]);
+  });
 });
