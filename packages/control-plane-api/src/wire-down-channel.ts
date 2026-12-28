@@ -156,6 +156,7 @@ export const WIRE_DOWN_CHANNEL_HOLDS = {
   noPlatformStandby: 'WIRE_PLATFORM_PUBLIC_KEYS lists no standby key beside the key in use',
   noReader: 'this control plane reads no wire counts, so the cutover criterion cannot be judged',
   unread: 'the cutover counts could not be read',
+  fleetTooLarge: 'the environment’s own scripts are more than one request lists, so the cutover counts cannot be told from other services’ lines',
   fleetUnread: 'the environment’s own scripts could not be listed, so the cutover counts cannot be told from other services’ lines',
   sampled: 'the cutover counts are estimated from sampled lines, so a zero may hide a line',
   incomplete: 'the cutover counts do not hold every group of lines',

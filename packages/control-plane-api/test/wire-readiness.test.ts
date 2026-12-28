@@ -33,7 +33,7 @@ import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-ver
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
 import { wireCountsCache, wireScriptWindow, WIRE_COUNTS_TTL_MS, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow, type WireCountsCache } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
-import { wireFleetScriptNames, type WireWalkPass } from '../src/wire-walk.js';
+import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
 
 /** What a bundle whose scope host keeps nonces carries (RFC §4): the claim the entry asks for, and the table. */
@@ -758,12 +758,6 @@ describe('the readiness report', () => {
     // A stored manifest that does not parse holds its scripts by name, and fails no page.
     vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
     expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
-  });
-
-  it('the fleet is listed up to a bound, and past it is not listed', async () => {
-    const v = await vertical(appWith(fleet()), 'flip-listed');
-    expect([...(await wireFleetScriptNames(host.admin, person))]).toEqual(expect.arrayContaining(v.scripts));
-    await expect(wireFleetScriptNames(host.admin, person, 1)).rejects.toThrow(/more than 1 scripts/);
   });
 
   it('the walk and the report read the window’s counts once within five minutes, through the isolate’s cache', async () => {

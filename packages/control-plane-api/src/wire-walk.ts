@@ -43,6 +43,7 @@
  * `wire-settings.ts`. Do not run the walk while a push or promote of the same vertical is in flight,
  * and end with a confirming pass.
  */
+import { WireFleetTooLarge } from './wire-faults.js';
 import {
   errorCodeOf,
   instant,
@@ -640,18 +641,48 @@ export async function runWireWalk(
   return { apply: input.apply, from: input.cursor ? cursorText(input.cursor.vertical, input.cursor.after) : null, next, scripts };
 }
 
-/** The most scripts the fleet's names are listed for: the listing walks the whole directory, so a fleet past this is not listed. */
-export const WIRE_FLEET_SCRIPTS_MAX = 1000;
+/** What one listing of the fleet may spend: directory calls, time and scripts. What costs is the calls, which follow scopes per app, not scripts. */
+export interface WireFleetLimits {
+  readonly calls: number;
+  readonly ms: number;
+  readonly scripts: number;
+}
+export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 5000, ms: 20_000, scripts: 2000 };
 
 /**
  * The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told
- * apart from. Past `max` scripts it rejects, and what is judged on the fleet reads as unread.
+ * apart from. The listing walks the whole directory, so it is bounded by what it spends: past a limit it throws
+ * `WireFleetTooLarge`, and what is judged on the fleet reads as unread.
  */
-export async function wireFleetScriptNames(admin: HostAdmin, actor: PlatformActorId, max: number = WIRE_FLEET_SCRIPTS_MAX): Promise<ReadonlySet<string>> {
+export async function wireFleetScriptNames(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  limits: WireFleetLimits = WIRE_FLEET_LIMITS,
+  now: () => number = Date.now,
+): Promise<ReadonlySet<string>> {
+  const started = now();
+  let calls = 0;
+  const check = () => {
+    if (calls > limits.calls) throw new WireFleetTooLarge('calls');
+    if (now() - started > limits.ms) throw new WireFleetTooLarge('time');
+  };
+  // Every directory call the walk makes passes through here.
+  const counting = new Proxy(admin, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        calls += 1;
+        check();
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
   const names = new Set<string>();
-  for await (const script of wireInventory(admin, actor, null)) {
+  for await (const script of wireInventory(counting, actor, null)) {
     names.add(script.deploymentRef);
-    if (names.size > max) throw new Error(`the fleet has more than ${max} scripts`);
+    if (names.size > limits.scripts) throw new WireFleetTooLarge('scripts');
+    check();
   }
   return names;
 }

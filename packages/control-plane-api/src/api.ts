@@ -737,7 +737,7 @@ import {
   type WireWalkPass,
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
+import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
@@ -26912,7 +26912,16 @@ async function fleetScriptNames(
   admin: HostAdmin,
   actor: PlatformActorId,
 ): Promise<ReadonlySet<string>> {
-  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => ({ names: await wireFleetScriptNames(admin, actor) }))) as { names?: ReadonlySet<string> };
+  // A fleet too large to list is kept as an answer too, so a request does not spend the whole bound again.
+  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => {
+    try {
+      return { names: await wireFleetScriptNames(admin, actor) };
+    } catch (error) {
+      if (error instanceof WireFleetTooLarge) return { tooLarge: error.bound };
+      throw error;
+    }
+  })) as { names?: ReadonlySet<string>; tooLarge?: string };
+  if (read.tooLarge !== undefined) throw new WireFleetTooLarge(read.tooLarge);
   return read.names ?? Promise.reject(new Error('the fleet could not be listed'));
 }
 
@@ -26931,8 +26940,8 @@ async function fleetWireCounts(
   if ('unread' in read) return read;
   try {
     return wireCountsOfScripts(read, await fleetScriptNames(options, admin, actor));
-  } catch {
-    return { unread: WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_DOWN_CHANNEL_HOLDS.fleetTooLarge : WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
   }
 }
 

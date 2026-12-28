@@ -27,10 +27,19 @@ export const WIRE_FAULT_WINDOW_HOURS_MAX = 24;
 /** The most groups an answer lists, the largest first. The totals still count the ones left out. */
 export const WIRE_FAULT_ROWS_MAX = 200;
 
+/** The fleet's list stopped at its bound: the fleet is larger than one request lists, which is not a failed read. */
+export class WireFleetTooLarge extends Error {
+  constructor(readonly bound: string) {
+    super(`the fleet is larger than one request lists (${bound})`);
+    this.name = 'WireFleetTooLarge';
+  }
+}
+
 /** Why the faults were not read: fixed sentences. */
 export const WIRE_FAULT_REASONS = {
   noReader: 'this control plane reads no wire faults',
   unread: 'the wire faults could not be read',
+  fleetTooLarge: 'the wire faults were not counted: the fleet is larger than one request lists',
   fleetUnread: 'the wire faults could not be read: this fleet\'s scripts could not be listed to tell its lines from others\'',
 } as const;
 
@@ -165,8 +174,8 @@ export async function readWireFaults(
   let own: ReadonlySet<string>;
   try {
     own = await fleet();
-  } catch {
-    return { unread: WIRE_FAULT_REASONS.fleetUnread };
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_FAULT_REASONS.fleetTooLarge : WIRE_FAULT_REASONS.fleetUnread };
   }
   // The log store answers finer times than the buckets it was asked for, so each is put in its bucket
   // here. One it dated just before the window is in the window's first.
