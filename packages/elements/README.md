@@ -51,7 +51,8 @@ element's attributes or slots.
   aside; columns the lifecycle refuses (`canDrop`) dim and say so; WIP limits warn, or refuse
   with `strict`. Space / arrows / Space moves a card by keyboard, every step announced, and
   `moveTo` makes the same move from a menu. `move` persists it optimistically and rolls back
-  on failure. Cards are drawn by `renderCard` (Lit) or `mount` (React, Vue). A column may
+  on failure. With `actions`, each card has a menu at its "More actions" button, a right-click
+  or the keyboard, as a table's row does. Cards are drawn by `renderCard` (Lit) or `mount` (React, Vue). A column may
   carry a `colour` (a dot before its label, and `--sub-kanban-column-accent`);
   `--sub-kanban-column-grow: 1` lets a few columns fill a wide board. `sortable="false"` is for
   a board that keeps no order within a column: a card lands where the given order puts it, and

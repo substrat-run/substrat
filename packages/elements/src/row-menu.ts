@@ -1,6 +1,7 @@
 /**
- * `<sub-row-menu>` — the menu a table row opens at a right-click, a long press or the context-menu key.
- * The table draws it; this is the element, so a board can too. Logic is in `row-menu-model.ts`.
+ * `<sub-row-menu>` — the menu a table row opens at a right-click, a long press or the context-menu key,
+ * and a board's card at its "More" button. `<sub-entity-table>` and `<sub-kanban>` draw it. Logic is in
+ * `row-menu-model.ts`.
  *
  * Properties: `entries` (`{ id, label, tone?, icon? }[]`, what to offer), `x` and `y` (where, in the
  * viewport), `name` (the row's name, for the words) and `labels`. Events: `sub-menu-pick` `{ id }` and

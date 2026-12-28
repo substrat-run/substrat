@@ -418,7 +418,7 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   answer. An action the host refused with a 403 is left out until the next read. The
   menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
   table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped), so the root is now
-  600.0 KiB minified (147.2 KiB gzipped). Boards (`<sub-kanban>`) do not have it: a card has no More button, and its long press stays the lift.
+  600.0 KiB minified (147.2 KiB gzipped). A board's cards open the same menu: see [`<sub-kanban>`](#sub-kanban).
   Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
@@ -825,6 +825,22 @@ board.move = (m) => api.moveTicket({ ticketId: m.key, status: m.to, after: m.aft
   neighbours, for a rank between them.
 - **Without a drag.** `moveTo(key, column, index?)` makes the same move from a "Move to…" menu
   or a command palette.
+- **A card's menu.** Give the board `actions`, the same `RowAction[]` a table takes, and each card
+  that may be offered one gets a "More actions" button. The same menu opens at a right-click, the
+  context-menu key or Shift+F10. A long press stays the lift, so on a touch screen the button is the
+  way in. `allowed`, `tone`, `confirm` and `icon` behave as in a table's menu; `views`, `bulk`, `menu`
+  and `topmost` mean nothing on a board. `sub-action-done` `{ action, card }` says to re-read `cards`.
+  A rejected action shows a note above the board and fires `sub-action-failed`
+  `{ action, card, error }`, and one refused with a 403 is left out until the next `cards`. The menu
+  is the table's separate file, loaded on first use; the board's own part adds 5.1 KiB minified
+  (1.3 KiB gzipped) to the root import.
+
+  ```ts
+  board.actions = [
+    { id: 'archive', label: 'Archive', run: (ticket) => api.archiveTicket({ ticketId: ticket.id }) },
+  ];
+  board.addEventListener('sub-action-done', async () => (board.cards = await api.listTickets()));
+  ```
 - **No order within a column.** When the screen cannot store an order inside a column (the
   columns are a derived value, or cards are ordered somewhere else), set `sortable="false"`. No
   gap opens in the card's own column, so dropping it there leaves it where it was. In another

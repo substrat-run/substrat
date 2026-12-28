@@ -223,3 +223,79 @@ describe('<sub-kanban>', () => {
     expect(board.sortable).toBe(true);
   });
 });
+
+describe('a card\'s menu', () => {
+  const root = (board: Board) => board.shadowRoot!;
+  const more = (board: Board, key: string) => root(board).querySelector<HTMLButtonElement>(`[data-key="${key}"] .more`);
+  const menu = (board: Board) => root(board).querySelector('sub-row-menu');
+  const settle = async (board: Board) => {
+    await flush();
+    await board.updateComplete;
+    await (menu(board) as { updateComplete?: Promise<unknown> } | null)?.updateComplete;
+  };
+  const items = (board: Board) => [...menu(board)!.shadowRoot!.querySelectorAll<HTMLElement>('[role=menuitem]')];
+
+  it('opens from the More button, the menu key or a right-click, with the actions that card may have', async () => {
+    const { board } = await boardWith({
+      actions: [
+        { id: 'archive', label: 'Archive', run: async () => {} },
+        { id: 'start', label: 'Start', allowed: (c) => c.status === 'todo', run: async () => {} },
+      ],
+    });
+    const opened: string[][] = [];
+    const openings = [
+      () => more(board, 'a')!.click(),
+      () => root(board).querySelector('[data-key="a"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true })),
+      () => root(board).querySelector('[data-key="c"]')!.dispatchEvent(new MouseEvent('contextmenu', { clientX: 5, clientY: 5, bubbles: true, cancelable: true })),
+    ];
+    for (const open of openings) {
+      open();
+      await settle(board);
+      opened.push(items(board).map((i) => i.textContent!.trim()));
+      menu(board)!.dispatchEvent(new CustomEvent('sub-menu-close'));
+      await settle(board);
+      expect(menu(board)).toBeNull();
+    }
+    expect(opened).toEqual([['Archive', 'Start'], ['Archive', 'Start'], ['Archive']]);
+    expect(more(board, 'a')!.textContent).toContain('More actions for Alpha');
+  });
+
+  it('leaves a held finger to the lift: the event Android sends for it opens nothing', async () => {
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async () => {} }] });
+    const card = root(board).querySelector('[data-key="a"]')!;
+    card.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { button: 0, bubbles: true }), { pointerId: 1, pointerType: 'touch' }));
+    const held = new MouseEvent('contextmenu', { clientX: 5, clientY: 5, bubbles: true, cancelable: true });
+    card.dispatchEvent(held);
+    await settle(board);
+    window.dispatchEvent(Object.assign(new MouseEvent('pointerup'), { pointerId: 1 }));
+    expect(held.defaultPrevented).toBe(true);
+    expect(menu(board)).toBeNull();
+  });
+
+  it('runs the action on its card, and says the screen should re-read', async () => {
+    const ran: string[] = [];
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async (c) => void ran.push(c.id) }] });
+    const done: unknown[] = [];
+    board.addEventListener('sub-action-done', (e) => done.push((e as CustomEvent).detail));
+    more(board, 'b')!.click();
+    await settle(board);
+    items(board)[0]!.click();
+    await settle(board);
+    expect(ran).toEqual(['b']);
+    expect(done).toMatchObject([{ action: 'archive', card: { id: 'b' } }]);
+    expect(menu(board)).toBeNull();
+  });
+
+  it('says a refused action was refused and stops offering it for that card', async () => {
+    const run = async () => Promise.reject(Object.assign(new Error('no'), { status: 403 }));
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run }] });
+    more(board, 'a')!.click();
+    await settle(board);
+    items(board)[0]!.click();
+    await settle(board);
+    expect(root(board).querySelector('.problem')!.textContent).toContain('You may not do “Archive” on Alpha.');
+    expect(said(board)).toBe('You may not do “Archive” on Alpha.');
+    expect(more(board, 'a')).toBeNull();
+    expect(more(board, 'b')).not.toBeNull();
+  });
+});
