@@ -118,12 +118,13 @@ describe('the peer receiver (D-90)', () => {
     expect(h.settled).toEqual([{ status: 'pending', lastError: 'target down' }]);
   });
 
-  it('keeps a held call: a pause waited out to its end, a hold for the held wait, settling nothing', async () => {
+  it('keeps a held call: a pause waited out to its end (floored), a hold for the held wait, settling nothing', async () => {
     const until = new Date(Date.parse(AT) + 5 * 60_000).toISOString();
     const paused = harness({ deferred: true, reason: 'the team is paused', until });
     await expect(paused.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: 5 * 60_000 });
     const over = harness({ deferred: true, reason: 'the team is paused', until: '2026-12-24T09:00:00.000Z' });
-    await expect(over.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: 0 });
+    // A pause past its end, not yet lifted: the floor, never 0 (which would ask again on every pass).
+    await expect(over.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: PEER_FOLLOW_WAIT_MS });
     const held = harness({ deferred: true, reason: 'the scope is held' });
     await expect(held.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: PEER_HELD_WAIT_MS });
     for (const h of [paused, over, held]) {
