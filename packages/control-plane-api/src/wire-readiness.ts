@@ -43,7 +43,7 @@ import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
-import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
+import { wireSettingsRefusal, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
 /** A report page covers this many scripts when it names no limit. */
@@ -397,7 +397,6 @@ export const WIRE_READINESS_REASONS = {
   stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
   upCallsUnknown: 'its record was written before uploads read which up-calls a bundle can make, so whether it still makes one with the shared credential is unknown: push it again',
-  rolloutNotFleet: 'WIRE_KEYS_ROLLOUT is not fleet: not every deployment is given key lists',
   noRecord: 'it has no capability record, so what it carries is unknown',
   held: 'the fleet walk holds it, so its record states what was last known, not what it runs: look at it, then release it or push it again',
   unverified: 'the fleet walk found it with no record and could not verify it, so what it carries is unknown',
@@ -552,7 +551,6 @@ export async function wireReadinessReport(
     ? wireConfirmation(await admin.wireWalkPasses(actor, WIRE_CONFIRM_ROWS_MAX + 1))
     : { status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' };
   const refused = await wireSettingsRefusal(settings);
-  const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);
 
   /** What blocks the credential's withdrawal alone, script by script: the up-calls each can make, or made. */
@@ -585,8 +583,8 @@ export async function wireReadinessReport(
     signedOnly.push(settingsBlocker);
     drop?.push(settingsBlocker);
   } else {
-    // Only while the settings are usable: a refusal hides the rollout state, and is the fix to make first.
-    if ('refused' in rollout || rollout.kind !== 'fleet') signedOnly.push({ kind: 'settings', reason: R.rolloutNotFleet });
+    // Only while the settings are usable: a refusal is the fix to make first. No list at all gives no deployment any.
+    if (!kids) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.listsUnloaded });
     // RFC §6: a standby key listed beside the key in use, before any environment goes signed-only.
     if (kids && kids.router.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noRouterStandby });
     if (kids && kids.platform.length < 2) signedOnly.push({ kind: 'settings', reason: WIRE_DOWN_CHANNEL_HOLDS.noPlatformStandby });

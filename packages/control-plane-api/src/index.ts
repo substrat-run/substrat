@@ -549,7 +549,6 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
-export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
@@ -558,6 +557,8 @@ export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_COMPARE_DAYS,
+  LAKE_PASS_NET_COMPARED_SINCE_SETTING,
   LAKE_PASS_NET_SETTING,
   LakePassNetTally,
   lakePassNetOf,
@@ -565,6 +566,7 @@ export {
   lakePassWouldSkip,
   lakePruneDifference,
   type LakePassNet,
+  type LakeBehindVisit,
   type LakePassNetVisit,
   type LakePruneDifference,
 } from './lake-pass-net.js';
@@ -627,6 +629,7 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,

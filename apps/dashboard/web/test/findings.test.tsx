@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Findings } from '../src/views/Findings';
 import { Observability } from '../src/views/Observability';
+import { goLive } from '../src/lib/live';
+import { teamApi } from '../src/lib/api';
 import { ApiError, createClient, type FindingEntry, type FindingRuleEntry } from '../src/lib/api.generated';
 import { mockFindingsClient, type FindingsClient } from '../src/lib/mock-findings';
 import {
@@ -229,7 +231,22 @@ describe('Findings view', () => {
     };
   }
 
+  // The client the live store reads through. A page is opened with one store, as the app's is (`goLive` once per
+  // page load), so a mount with another client opens the page anew; one with the same client draws it again.
+  let liveClient: FindingsClient | undefined;
+  beforeEach(() => {
+    liveClient = undefined;
+  });
   const mount = async (client: FindingsClient, tab: Parameters<typeof Findings>[0]['tab'] = 'open', canManage = true, onTab = vi.fn()) => {
+    if (client !== liveClient) {
+      if (liveClient !== undefined) {
+        act(() => root.unmount());
+        root = createRoot(host);
+      }
+      liveClient = client;
+      // The live store reads the first pages through the same client the page writes through, as the app's does.
+      goLive(client);
+    }
     await act(async () => root.render(<Findings client={client} tab={tab} canManage={canManage} nonce={0} onTab={onTab} />));
     await settle();
     return onTab;
@@ -803,6 +820,7 @@ describe('Findings view', () => {
       return new Response(JSON.stringify(body), { status: 200 });
     }) as typeof fetch;
     try {
+      goLive(teamApi('T1'));
       const onNav = vi.fn();
       const render = (canManageFindings: boolean) =>
         act(async () =>
@@ -835,7 +853,7 @@ describe('Findings view', () => {
     }
   });
 
-  it('drops an older read that answers after a newer one', async () => {
+  it('a Refresh while a read is in flight shows only the newer answer', async () => {
     const client = fake([]);
     const release: Array<() => void> = [];
     let calls = 0;
@@ -849,13 +867,19 @@ describe('Findings view', () => {
         release[n] = () => pending[n]!.forEach((r) => r());
       });
     };
+    goLive(client);
     const render = (nonce: number) => act(async () => root.render(<Findings client={client} tab="open" canManage nonce={nonce} onTab={vi.fn()} />));
     await render(0); // read 1 is in flight
-    await render(1); // Refresh: read 2 starts
-    await act(async () => release[2]!());
+    await render(1); // Refresh
+    // The store sends its asks on the next task, so wait until each read has been asked before releasing it.
+    const asked = (n: number) => act(() => vi.waitFor(() => expect(pending[n]).toHaveLength(perRead)));
+    await asked(1);
+    // The store asks again once the read in flight has answered, and the page shows only the newer answer.
+    await act(async () => release[1]!());
     await settle();
-    expect(host.textContent).toContain('read 2');
-    await act(async () => release[1]!()); // the older answer lands last
+    expect(host.textContent).not.toContain('read 1');
+    await asked(2);
+    await act(async () => release[2]!());
     await settle();
     expect(host.textContent).toContain('read 2');
     expect(host.textContent).not.toContain('read 1');

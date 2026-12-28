@@ -12,6 +12,10 @@
  * key travels as `BrokerMessage.key`, set at handoff.
  *
  * **Which failures retry** (`classifyFailure`). A receiver throws; what it throws decides:
+ * - anything carrying `waitMs` is **wait**: not a failure either. The receiver took the message, knows
+ *   where it stands, and keeps it to ask again after that long (D-90: a queued peer call following the
+ *   process it started). Only that delivery waits: no attempt is spent, and the receiver's pace and its
+ *   run toward a pause are untouched, so the other messages it carries go as before.
  * - a `429`, or anything carrying `retryAfterMs` (`Retry-After`), is **slow down**: not a failure. No
  *   attempt is spent and the run toward a pause does not grow; the receiver is sent nothing until the
  *   wait passes.
@@ -105,12 +109,15 @@ export class DeliveryFailure extends Error {
   readonly status?: number;
   readonly retryAfterMs?: number;
   readonly permanent?: boolean;
-  constructor(message: string, detail: { status?: number; retryAfterMs?: number; permanent?: boolean } = {}) {
+  /** The receiver keeps the message and asks again after this long: a wait, not a failure (see the header). */
+  readonly waitMs?: number;
+  constructor(message: string, detail: { status?: number; retryAfterMs?: number; permanent?: boolean; waitMs?: number } = {}) {
     super(message);
     this.name = 'DeliveryFailure';
     if (detail.status !== undefined) this.status = detail.status;
     if (detail.retryAfterMs !== undefined) this.retryAfterMs = detail.retryAfterMs;
     if (detail.permanent !== undefined) this.permanent = detail.permanent;
+    if (detail.waitMs !== undefined) this.waitMs = detail.waitMs;
   }
 }
 
@@ -118,7 +125,8 @@ export class DeliveryFailure extends Error {
 export type FailureClass =
   | { kind: 'retry'; error: string; status?: number }
   | { kind: 'fail'; error: string; status?: number }
-  | { kind: 'slow'; error: string; status?: number; afterMs?: number };
+  | { kind: 'slow'; error: string; status?: number; afterMs?: number }
+  | { kind: 'wait'; error: string; afterMs: number };
 
 /** A throw's text. Never throws itself: a null-prototype object has no `toString` to call. */
 function describe(message: unknown, err: unknown): string {
@@ -132,8 +140,9 @@ function describe(message: unknown, err: unknown): string {
 
 /** The platform's reading of a receiver's throw (see the header). */
 export function classifyFailure(err: unknown): FailureClass {
-  const e = (err ?? {}) as { message?: unknown; name?: unknown; status?: unknown; retryAfterMs?: unknown; permanent?: unknown };
+  const e = (err ?? {}) as { message?: unknown; name?: unknown; status?: unknown; retryAfterMs?: unknown; permanent?: unknown; waitMs?: unknown };
   const error = describe(e.message, err).slice(0, 500);
+  if (typeof e.waitMs === 'number' && e.waitMs >= 0) return { kind: 'wait', error, afterMs: e.waitMs };
   const status = typeof e.status === 'number' ? e.status : undefined;
   const withStatus = status === undefined ? {} : { status };
   const retryAfterMs = typeof e.retryAfterMs === 'number' && e.retryAfterMs >= 0 ? e.retryAfterMs : undefined;

@@ -6,6 +6,9 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseLakeArgs } from './args.mjs';
+// The census's suite runs with this one: `test:lake-seal` names its files in the root package.json,
+// and a change to that file deploys every demo that watches it.
+import './directory-census.test.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const SPEC = { flags: ['apply', 'help'], values: ['lake'] };

@@ -254,7 +254,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   this read charges nothing. Usage over the allowance is charged monthly from January 2027. A team's month counts every tenant below it (D-80), the ones its
   managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
   managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
-  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  allowance of its own.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`

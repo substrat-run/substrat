@@ -273,11 +273,11 @@ describe('a broker-live scope refuses at nothing beside a connector backlog, and
 
   /**
    * The twin an app not yet moved needs: `BROKER_SCOPE`'s class binds the platform's broker but not
-   * `SUBSTRAT_INTENT_CAPS`, which is a live production scope of an app `VERTICAL_INTENT_CAPS_BROKER`
-   * does not name. Both of today's caps hold there exactly: a routed delivery waits for room, and the
+   * `SUBSTRAT_INTENT_CAPS`, which is a live production scope of a script uploaded before the uploader
+   * bound it, or of the issuer whose mail the broker carries. Both of today's caps hold there exactly: a routed delivery waits for room, and the
    * module's intent is refused with the message it always had.
    */
-  it('keeps both caps, as they always read, in a live scope whose app the switch does not name', async () => {
+  it('keeps both caps, as they always read, in a live scope whose script carries no intent-caps binding', async () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     const owner = principalId.parse(ulid());
