@@ -14547,7 +14547,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The carry and the tail a legacy preview's `scope bind` runs too. The bind expects the
     // version this pass read, so a push that re-pointed the preview since it was listed wins.
     // K-74: the preview runs the serving script's version now and its own bound one after; judged before the carry.
-    await kernelFreeGate(c.var.admin, actor, { slug: scope.vertical, versionId }, [scope]);
+    try {
+      await kernelFreeGate(c.var.admin, actor, { slug: scope.vertical, versionId }, [scope]);
+    } catch (e) {
+      // Answered as the other reasons are, so one preview does not stop the pass.
+      if (e instanceof ControlPlaneError && e.status === 422) return { skipped: e.message };
+      throw e;
+    }
     const recarry = () => carryOntoVersion(c, scope, versionId, { dropServingRef: true });
     const carried = await recarry();
     await bindAfterCarry(c, scope, versionId, carried, { clearServingRef: true, recarry });
