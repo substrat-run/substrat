@@ -23891,7 +23891,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               // job gives the CLI its normal 202 poll; in the short gap before that, 503 makes
               // its existing first-call retry wait for the winning handler to finish.
               if (e instanceof ControlPlaneError && e.status === 409 &&
-                e.message === 'a different staged load is in progress; retry after its copy finishes') {
+                e.message.startsWith('a different staged load is in progress; retry after its copy finishes')) {
                 const winner = await readCopyJob(copyJobId('carry', preview.id));
                 if (winner) {
                   const superseded = supersededRefusal(winner, mine, opts.tag);
