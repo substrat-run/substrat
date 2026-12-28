@@ -253,6 +253,14 @@ the report echoes it back. Each page lists its scripts and four lists of blocker
 page, from the start of the fleet, lists a blocker for it. Every reason is a fixed sentence, naming at
 most a setting or a vertical, never a key, a key id or a tenant.
 
+- **Which scripts hold values of their own (`perDeployment`).** Each script says, from its record, whether
+  the uploader gave it values of its own in place of the shared credentials: `true`, `false`, or absent when
+  its record is unknown. A flag, never the digest. Each page also counts them (`perDeployment.holding`,
+  `shared`, `unknown`); the fleet's count is the sum over every page. Read it before any change to
+  `WIRE_CREDENTIAL_WITHDRAW`: a script holding values of its own that the setting no longer names is refused
+  a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
+  credentials back.
+
 - **The faults (`faults`).** The first page says which script and version wrote the `fault` lines in
   `counts`: each row's kind, its time buckets, and what the entry did with the call (`answer`):
   `handed-on` to the app, or `503` before the app ran. Advisory: no gate reads it.
