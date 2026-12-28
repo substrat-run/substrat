@@ -432,6 +432,7 @@ export const INDEX_VALUE_EXPORTS = [
   // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
   'PEER_DELIVERY_POLICY',
   'PEER_FOLLOW_WAIT_MS',
+  'PEER_HELD_WAIT_MS',
   'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.

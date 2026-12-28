@@ -7062,9 +7062,9 @@ export function brokerPeerWayOf(
  * D-90 (§5): the platform's delivery of ONE queued peer call the broker asked for, from the scope's own
  * row (read here, as the drain reads it, never from the ask), through the drain's own step
  * (`brokerPeerDelivery`: the gates, `peerInvokeHandler`'s authority re-check, the call keyed by the
- * intent id), with the deps and options the drain gives the same step. A row that is settled, absent or
- * did not decode is the drain's (`owned: false`): the live receiver then finds it settled, or the drain
- * refuses it as it refuses every such row.
+ * intent id), with the deps and options the drain gives the same step. A row that is settled or absent
+ * is the drain's (`owned: false`): the live receiver then finds it settled. A row that did not decode runs
+ * the same step, which refuses it as the drain refuses every such row.
  */
 async function deliverBrokerPeerIntent(
   env: Env,
@@ -7078,7 +7078,8 @@ async function deliverBrokerPeerIntent(
   const target = await drainTarget(rec, resolveVerticalForScope);
   if ('report' in target) return { owned: false };
   const request = await target.client.getPendingPlatformRequest(rec.tenantId, rec.id, id);
-  if (!request || isUndecodablePlatformRequest(request) || request.decodeError !== undefined || request.kind !== PEER_INVOKE_KIND) return { owned: false };
+  if (!request) return { owned: false };
+  if (!isUndecodablePlatformRequest(request) && request.decodeError === undefined && request.kind !== PEER_INVOKE_KIND) return { owned: false };
   const tenant = await host.admin.getTenant(SWEEP_ACTOR, rec.tenantId);
   const backgroundPause = drainBackgroundPauseFor(env, host, rec.tenantId, target.vertical);
   return brokerPeerDelivery({

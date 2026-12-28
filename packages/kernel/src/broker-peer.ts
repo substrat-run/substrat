@@ -40,14 +40,19 @@
  * `waitMs`), so a process may run as long as it may hold, and the platform's own limit on following it
  * ends the call refused rather than the broker's attempts.
  *
- * **The way back** (`owned: false`, `deferred`): where the seam cannot deliver (no transport on this host,
- * the platform no longer has this scope's peer calls on the broker) or the call is held (a paused team, a
- * held scope or tenant), the delivery is handed to `fallback`,
+ * **A held call** (a paused team, a held scope or tenant: `deferred`) waits at the broker too, settling
+ * nothing and spending no attempt: until the pause ends when the answer says when (`until`, never less than
+ * {@link PEER_FOLLOW_WAIT_MS}, so a pause past its end and not yet lifted is not asked about on every
+ * pass), else for {@link PEER_HELD_WAIT_MS}. **A row that did not decode** goes to the platform's seam like any other,
+ * whose shared step refuses it exactly as the drain refuses such a row.
+ *
+ * **The way back** (`owned: false`): where the seam cannot deliver (no transport on this host, the
+ * platform no longer has this scope's peer calls on the broker), the delivery is handed to `fallback`,
  * the live receiver, so the drain runs it as before. A delivery keeps the receiver it was owed when it
  * was accepted, so a switch flipped with calls in flight never strands one.
  */
-import type { PlatformRequest, PlatformRequestEntry } from '@substrat-run/contracts';
-import { isUndecodablePlatformRequest, PEER_INVOKE_KIND } from '@substrat-run/contracts';
+import type { PlatformRequestEntry } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND } from '@substrat-run/contracts';
 import type { BrokerMessage, DeliveryReceiver } from './delivery-broker.js';
 import { DeliveryFailure, type DeliveryPolicyInput } from './delivery-policy.js';
 import type { PlatformRequestSettle } from './email-intent.js';
@@ -64,8 +69,11 @@ export type PeerIntentAnswer =
   | { settle: PlatformRequestSettle; follow?: true }
   /** The process the call started is still running: nothing to settle, asked again after the wait. */
   | { running: true }
-  /** Held: the scope or tenant, or the team's background work (D-88). Nothing is settled; the fallback takes it. */
-  | { deferred: true; reason: string }
+  /**
+   * Held: the scope or tenant, or the team's background work (D-88). Nothing is settled; the broker asks
+   * again at `until` (an instant: a pause's end) when the answer knows it, else after the held wait.
+   */
+  | { deferred: true; reason: string; until?: string }
   /** This host cannot deliver it, or the platform has it back on the drain: the fallback takes it. */
   | { owned: false };
 
@@ -73,14 +81,24 @@ export interface PeerIntentReceiverDeps {
   /** The intent as its scope holds it, when it is still pending; null when it is settled or absent. */
   read(message: BrokerMessage): Promise<PlatformRequestEntry | null>;
   /** The platform's delivery of one queued peer call (the seam above). A throw is a failure, retried. */
-  deliver(message: BrokerMessage, request: PlatformRequest): Promise<PeerIntentAnswer>;
+  deliver(message: BrokerMessage, request: PlatformRequestEntry): Promise<PeerIntentAnswer>;
   /** Journal the answer in the intent's scope: a compare-and-set on `pending`, with its outcome event. */
   settle(message: BrokerMessage, settle: PlatformRequestSettle): Promise<void>;
   /** The live receiver: where a delivery this host cannot make goes, so the drain runs it. */
   fallback: DeliveryReceiver;
   /** How long a call following its process waits before it is asked again; {@link PEER_FOLLOW_WAIT_MS} unless a test says. */
   followWaitMs?: number;
+  /** How long a held call with no known end waits; {@link PEER_HELD_WAIT_MS} unless a test says. */
+  heldWaitMs?: number;
+  /** The clock a pause's end is read against. */
+  now?: () => number;
 }
+
+/**
+ * How long a held call whose hold has no known end (a held scope or tenant) waits before it is asked
+ * again. Holds are rare and long, so each held call is asked about twice an hour rather than every pass.
+ */
+export const PEER_HELD_WAIT_MS = 30 * 60_000;
 
 /**
  * How long a queued peer call following the process it started waits between reads of the run. A
@@ -106,15 +124,20 @@ export function peerIntentReceiver(deps: PeerIntentReceiverDeps): DeliveryReceiv
       if (m.kind !== 'intent' || m.type !== PEER_INVOKE_KIND) return deps.fallback.deliver(m);
       const request = await deps.read(m);
       if (request === null) return;
-      // A row that did not decode is the drain's to refuse, as it refuses every such row.
-      if (isUndecodablePlatformRequest(request) || request.decodeError !== undefined) return deps.fallback.deliver(m);
+      // A row that did not decode goes to the seam too: the shared step refuses it as the drain does.
       const answer = await deps.deliver(m, request);
       if ('owned' in answer) return deps.fallback.deliver(m);
-      // Held (a paused team, a held scope or tenant): the drain's, which leaves it waiting without spending
-      // an attempt and runs it once the hold lifts. Never a failure here: that would spend the broker's
-      // attempts on a long hold and count toward the pause of the receiver every scope's calls share.
-      if ('deferred' in answer) return deps.fallback.deliver(m);
+      // Held (a paused team, a held scope or tenant): it waits here, settling nothing. A wait, never a
+      // failure: that would spend the broker's attempts on a long hold and count toward the pause of the
+      // receiver every scope's calls share.
       const followWaitMs = deps.followWaitMs ?? PEER_FOLLOW_WAIT_MS;
+      if ('deferred' in answer) {
+        const until = answer.until === undefined ? Number.NaN : Date.parse(answer.until);
+        // Floored: a pause whose end has passed but that nobody has lifted yet would otherwise ask the
+        // platform again on every pass until the lift.
+        const waitMs = Number.isNaN(until) ? (deps.heldWaitMs ?? PEER_HELD_WAIT_MS) : Math.max(followWaitMs, until - (deps.now ?? Date.now)());
+        throw new DeliveryFailure(`peer call ${m.id} is held: ${answer.reason}`, { waitMs });
+      }
       if ('running' in answer) throw new DeliveryFailure(`peer call ${m.id} follows a process still running`, { waitMs: followWaitMs });
       await deps.settle(m, answer.settle);
       if (answer.follow === true && answer.settle.status === 'pending') {
