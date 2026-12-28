@@ -23,7 +23,7 @@ const plan: ListIndexPlan = {
 };
 const ID = '01JZ0000000000000000THNG01';
 
-/** The keyset arguments a cursor composed into: `[value, value, id]`, or `[value]` by id. */
+/** The keyset arguments a cursor composed into: `[value, id]`, or `[value]` by id. */
 const keysetOf = (params: Parameters<typeof listQuery>[1]): unknown[] => listQuery(plan, params).params.slice(0, -1);
 
 const restart = (fn: () => unknown): void => {
@@ -49,7 +49,7 @@ describe('a minted cursor', () => {
   ])('round-trips a sort value holding %s', (_, value) => {
     const cursor = cursorOf({ name: value, id: ID }, 'name', 'id', 'desc');
     expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(keysetOf({ limit: 5, order: 'desc', cursor })).toEqual([value, value, ID]);
+    expect(keysetOf({ limit: 5, order: 'desc', cursor })).toEqual([value, ID]);
   });
 
   it('round-trips a walk by the id itself, as one value', () => {
@@ -94,16 +94,12 @@ describe('a malformed envelope is refused, never read as a position', () => {
  */
 describe('a pre-#2001 cursor', () => {
   it('whose value carries the old tag syntax continues the asc default walk with its whole value', () => {
-    expect(keysetOf({ limit: 5, cursor: `asc.name.foo|${ID}` })).toEqual(['asc.name.foo', 'asc.name.foo', ID]);
-    expect(keysetOf({ limit: 5, order: 'asc', cursor: `desc.name.foo|${ID}` })).toEqual([
-      'desc.name.foo',
-      'desc.name.foo',
-      ID,
-    ]);
+    expect(keysetOf({ limit: 5, cursor: `asc.name.foo|${ID}` })).toEqual(['asc.name.foo', ID]);
+    expect(keysetOf({ limit: 5, order: 'asc', cursor: `desc.name.foo|${ID}` })).toEqual(['desc.name.foo', ID]);
   });
 
   it('keeps a value holding a pipe whole, since a ULID holds none', () => {
-    expect(keysetOf({ limit: 5, cursor: `x|y|${ID}` })).toEqual(['x|y', 'x|y', ID]);
+    expect(keysetOf({ limit: 5, cursor: `x|y|${ID}` })).toEqual(['x|y', ID]);
   });
 
   it('continues as a bare ULID where the default walk is by the id itself', () => {

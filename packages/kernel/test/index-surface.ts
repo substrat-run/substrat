@@ -950,6 +950,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeOrphanSweepLicence',
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
+  // The bound on what a call's tail reads for its module consumers; both adapters dispatch through it.
+  'consumerWalks',
   'consumersFor',
   'containerPassRegistration',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
