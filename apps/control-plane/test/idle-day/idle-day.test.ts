@@ -6,14 +6,21 @@
  * count.
  *
  * `BUDGET` is what it costs today. A change that makes any number larger fails here. A smaller one passes
- * and prints what to lower; lower it in the same change.
+ * and prints what to lower.
+ *
+ * To lower a budget, in the change that made the number smaller: `pnpm build`, then
+ * `pnpm --filter @substrat-run/control-plane exec vitest run -c vitest.idle-day.config.ts`. The output
+ * lists each smaller number as `name: budget → measured` (in CI it is also a warning on the run). Write the
+ * measured number into `BUDGET`. A missing entry counts as 0, so delete a call that reached 0, and an
+ * object whose four numbers all did. Lower it after merging main, so the number holds both changes.
  *
  * Counted: two hours, not a day (`COUNTED`). The hour after the install has the routine, and the clock
  * jumps to the hour a day after the install, when the once-a-day work is due. Nothing is multiplied: a
  * number is what those two hours did. The window was chosen by counting a whole day hour by hour, where
- * the other hours repeated the routine. Not seen with two: the directory's routine counts move by a few per
- * cent over its first hours; the app's scope did a few rows more once, nine hours after the install; and the
- * daily pass has two hours of history to work through here, not a day's.
+ * the other hours repeated the routine. A scope prunes its outbox at an hour of the day hashed from its id,
+ * so the id is fixed to one that prunes in the second hour (`SCOPE_ID`). Not seen with two hours: work tied
+ * to another hour of the day; the directory's routine counts moving by a few per cent over its first hours;
+ * and the daily pass has two hours of history to work through here, not a day's.
  *
  * Switches: production's, as its deploy configuration states them. The control plane gets the top-level
  * `vars` of `wrangler.jsonc` (workerd reads the file) and the pipelines of `wrangler.deploy.json`. A switch
@@ -26,7 +33,9 @@
  * requests between Durable Objects, the start of the shared platform objects (`SHARED`), a delivery broker
  * (the app sends and receives no events and none is supplied), and whatever runs only with a production
  * secret. Eviction is its assumption too: it drops an object after the idle time Cloudflare documents, which
- * workerd does not do on a faked clock.
+ * workerd does not do on a faked clock. The app's entry is a stand-in (`worker.ts`): of
+ * `tools/platform-entry-emit.mts` it follows the sweeper's interval and option names, so another change to
+ * that emitter is not seen. The meter does not count `getAlarm` or `deleteAll`.
  */
 import {
   createExecutionContext,
@@ -41,7 +50,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
-import { ulid } from '@substrat-run/kernel';
+import { outboxPruneHour, ulid } from '@substrat-run/kernel';
 import deployBindings from '../../wrangler.deploy.json?raw';
 import wranglerSource from '../../wrangler.jsonc?raw';
 import { Meter, type Tally } from './meter.js';
@@ -55,7 +64,7 @@ import worker, { app, appEnvOf, IDLE_APP, suppliedSweeper, track, world } from '
  */
 const BUDGET: { objects: Record<string, Tally>; calls: Record<string, number> } = {
   objects: {
-    'app scope':       { read:   6076, written:  194, alarms: 13, wakes: 137 },
+    'app scope':       { read:   6096, written:  202, alarms: 13, wakes: 137 },
     'app sweeper':     { read:    144, written:   84, alarms: 60, wakes:  60 },
     'directory':       { read: 54_084, written: 1060, alarms:  0, wakes:  17 },
     'drain kick':      { read:    124, written:  172, alarms: 24, wakes:  64 },
@@ -118,6 +127,8 @@ const MIDNIGHT = Date.parse('2031-03-04T00:00:00.000Z');
 const INSTALLED = MIDNIGHT - HOUR;
 /** Where each counted hour starts: the routine, then the once-a-day work. */
 const COUNTED = [MIDNIGHT, INSTALLED + DAY];
+/** Not drawn: its outbox prune hour is 23, the second counted hour, so every run holds the same prune. */
+const SCOPE_ID = '01J0000000000000000000001V';
 
 const crons = (() => {
   const list = /"triggers":\s*\{\s*"crons":\s*\[([^\]]*)\]/.exec(wranglerSource);
@@ -261,7 +272,8 @@ beforeAll(async () => {
     controlPlane: bindings.CONTROL_PLANE as DurableObjectNamespace,
   });
   const tenant = tenantId.parse(ulid());
-  const scope = scopeId.parse(ulid());
+  const scope = scopeId.parse(SCOPE_ID);
+  expect(outboxPruneHour(scope), 'the prune runs in a counted hour').toBe(new Date(COUNTED[1]!).getUTCHours());
   const version = ulid();
   await host.admin.createTenant(staff, { id: tenant, slug: 'acme', name: 'Acme' });
   await host.admin.registerVertical(staff, { slug: IDLE_APP, name: 'Idle', source: 'cli', ownerTenant: tenant });

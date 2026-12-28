@@ -33,7 +33,7 @@ export { default } from '../../src/worker.js';
 
 export const IDLE_APP = 'acme/idle';
 
-/** What the platform's own sweeper is built with, read from its emitter so a change to it moves the day. */
+/** The supplied sweeper's interval and option names, read from its emitter. Nothing else of that emitter is followed. */
 export const suppliedSweeper = (() => {
   const call = /`export const \$\{SWEEPER_CLASS\} = defineScopeSweeperDO\(\{`,([\s\S]*?)host\(env\)/.exec(sweeperSource);
   const interval = /const SWEEPER_INTERVAL_MS = ([\d_]+);/.exec(sweeperSource);

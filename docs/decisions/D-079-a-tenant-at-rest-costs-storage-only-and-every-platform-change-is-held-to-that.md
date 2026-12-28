@@ -28,8 +28,9 @@ tracking: ["#3316"]
 > **What the test does not say.** Its world is one tenant, one app and one scope, with the platform's own
 > fixed work in the same numbers, so they are not one tenant's share and not money. It runs on local
 > workerd with a faked clock, which measures no duration, CPU, memory or stored bytes and no rows inside
-> D1, and it does not run what needs a production secret. It counts two hours, not a day, so what grows
-> with a day of history is smaller there than in use. The test itself leaves out requests between Durable
+> D1, and it does not run what needs a production secret. It counts two hours, not a day: work tied to
+> another hour of the day is not seen, and what grows with a day of history is smaller there than in
+> use. The test itself leaves out requests between Durable
 > Objects, the delivery broker and the start of the objects every tenant shares, and evicting an idle
 > object is its assumption. A custom domain, a per-tenant database or bucket,
 > and logs kept from earlier use are not in its world.
