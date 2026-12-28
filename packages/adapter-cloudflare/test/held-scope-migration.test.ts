@@ -26,7 +26,7 @@ const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName
 // A fresh stub each time: a restart poisons the one it was made through.
 const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
 /** The object's own calls, past the host's door: that one refuses a held scope before it asks the object. */
-type Direct = Record<'attachmentTextRecheckPage' | 'revokeScopeRolesBoundedFor' | 'applyScopeMembershipFor' | 'revokeBecomeCapabilityFor', (...args: unknown[]) => Promise<{ revoked?: string[] }>>;
+type Direct = Record<'attachmentTextRecheckPage' | 'revokeScopeRolesBoundedFor' | 'applyScopeMembershipFor' | 'revokeBecomeCapabilityFor' | 'unbindEntityHolderBoundedFor', (...args: unknown[]) => Promise<{ revoked?: string[] }>>;
 const direct = (s: ScopeId) => scopeDo(s) as unknown as Direct;
 const storage = <T>(s: ScopeId, run: (state: DurableObjectState) => T | Promise<T>): Promise<T> =>
   runInDurableObject(scopeDo(s), (_i, state) => run(state));
@@ -148,6 +148,10 @@ describe('a held scope runs no pending migration', () => {
     expect(await direct(s).applyScopeMembershipFor(tenant, s, { ...change, op: 'remove' })).toBeDefined();
     await expect(() => direct(s).applyScopeMembershipFor(tenant, s, { ...change, op: 'add' })).rejects.toThrow('its data waits to be migrated');
     expect(await direct(s).revokeBecomeCapabilityFor(tenant, s, ulid(), owner)).toBeDefined();
+    // An unbind clears a column of the app's own table, so it alone waits, and says so.
+    await expect(() => direct(s).unbindEntityHolderBoundedFor(tenant, s, owner, { entityType: 'tbox', entityId: ulid() })).rejects.toThrow(
+      'scope not active (status: archived); nothing was unbound: ask again once the scope is active',
+    );
     expect(await migrated(s)).toBe(false);
 
     await deliver(s, 'active');

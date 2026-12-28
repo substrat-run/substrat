@@ -11828,9 +11828,10 @@ function scopeClass(
       caller: PrincipalId,
       entity: EntityRef,
     ): Promise<BoundedUnbind> {
-      // The one withdrawal that writes the app's own table (the record's column), so it is refused on a held scope
-      // with a migration pending, with nothing half done; it is asked again once the scope is active.
-      await this.ensureMigrations();
+      // The one withdrawal that writes the app's own table (the record's column), so it waits for the scope.
+      if (await this.heldBehind()) {
+        throw substratError('conflict', `${this.heldRefusal() ?? 'scope not active'}; nothing was unbound: ask again once the scope is active, since it writes the app's own data`, { reason: SCOPE_GATE_REASONS.notActive });
+      }
       const by = principalId.parse(caller);
       return await this.queue.enqueue(async (): Promise<BoundedUnbind> => {
         const liveSince = this.liveHighWaterMark();
