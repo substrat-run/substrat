@@ -107,4 +107,36 @@ describe('a stage that has taken no part for a while may be replaced by a new lo
     await quiet(sid, STAGE_IDLE_MS * 10);
     await expect(stage(sid, ulid(), 0, rowsFor('b', 0, 3))).rejects.toThrow(/in progress/);
   });
+
+  it('the replaced stage\'s rows go in the same step that takes the new first part: a first part that fails keeps the old stage whole, and a stop after it leaves only the new', async () => {
+    /** Which stage the scope holds, and the ids of every row staged under it. */
+    const held = (sid: ScopeId) =>
+      runInDurableObject(object(sid), (_, state) => {
+        const sql = state.storage.sql;
+        const head = sql.exec(`SELECT name FROM sqlite_master WHERE name = '_substrat_stage'`).toArray().length
+          ? (sql.exec(`SELECT stage_id FROM _substrat_stage`).toArray()[0] as { stage_id: string } | undefined)?.stage_id ?? null
+          : null;
+        const tables = sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_stage_rows_*'`).toArray() as { name: string }[];
+        const rows = tables.flatMap(({ name }) => sql.exec(`SELECT c0 FROM "${name}"`).toArray().map((r) => String((r as { c0: unknown }).c0)));
+        return { head, rows: rows.sort() };
+      });
+    const sid = await seeded();
+    const dead = ulid();
+    await stage(sid, dead, 0, rowsFor('dead', 0, 2));
+    await stage(sid, dead, 1, rowsFor('dead', 2, 2));
+    await quiet(sid, STAGE_IDLE_MS + 1000);
+    // A first part that is refused after the old stage was dropped: the whole step rolls back.
+    const next = ulid();
+    await expect(host.stageScopePageLocal(sid, next, 0, [{ ...page(rowsFor('new', 0, 2)), rowids: [1] }])).rejects.toThrow(/rowids/);
+    expect(await held(sid)).toEqual({ head: dead, rows: ['dead0', 'dead1', 'dead2', 'dead3'] });
+    // It is still replaceable (the failed step recorded no part), and the next first part replaces it.
+    await stage(sid, next, 0, rowsFor('new', 0, 2));
+    await runInDurableObject(object(sid), (_, state) => state.abort('restart')).catch(() => undefined);
+    expect(await held(sid)).toEqual({ head: next, rows: ['new0', 'new1'] });
+    // The replaced stage's discard, arriving now, finds nothing of its own and leaves the new stage alone.
+    expect(await runInDurableObject(object(sid), async (instance) => (instance as unknown as { discardStagedDump(id: string): { discarded: boolean } }).discardStagedDump(dead))).toEqual({ discarded: false });
+    await stage(sid, next, 1, rowsFor('new', 2, 1));
+    await commit(sid, next);
+    expect(await ids(sid)).toEqual(['new0', 'new1', 'new2']);
+  });
 });
