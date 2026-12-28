@@ -204,6 +204,8 @@ describe('the readiness report', () => {
     await host.admin.bindScopeVersion(person, tenant, id, versionId);
     return id;
   };
+  /** The script whose signed lines the fixtures' counts carry: one of the fleet's own, set once a vertical is pushed. */
+  const signedBy = { ref: 'any' };
   const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`, everyMinutes?: number) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
@@ -244,6 +246,7 @@ describe('the readiness report', () => {
     const served = await release();
     const preview = await push();
     const s = served.verticalSlug;
+    signedBy.ref = stableDeploymentRefFor(s);
     return { slug: s, release, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
   };
   const post = (app: ReturnType<typeof createControlPlaneApi>, path: string, body: unknown, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) =>
@@ -716,7 +719,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -764,7 +767,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (read.fleet++, {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -798,7 +801,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -830,7 +833,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),

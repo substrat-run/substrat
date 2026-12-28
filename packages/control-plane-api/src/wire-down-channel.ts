@@ -156,11 +156,18 @@ export const WIRE_DOWN_CHANNEL_HOLDS = {
   noPlatformStandby: 'WIRE_PLATFORM_PUBLIC_KEYS lists no standby key beside the key in use',
   noReader: 'this control plane reads no wire counts, so the cutover criterion cannot be judged',
   unread: 'the cutover counts could not be read',
+  fleetTooLarge: 'the environment’s own scripts are more than one request lists, so the cutover counts cannot be told from other services’ lines',
+  fleetUnread: 'the environment’s own scripts could not be listed, so the cutover counts cannot be told from other services’ lines',
   sampled: 'the cutover counts are estimated from sampled lines, so a zero may hide a line',
   incomplete: 'the cutover counts do not hold every group of lines',
   noSigned: 'no signed call was accepted in the window, so the counts show nothing yet',
   notAdmitted: 'no applied fleet walk has given signed-only yet: the flip is a walk a person runs',
 } as const;
+
+/** The counts of the named scripts alone: a line of another service, or naming none, is not among them. */
+export function wireCountsOfScripts(counts: WireCounts, scripts: ReadonlySet<string>): WireCounts {
+  return { ...counts, rows: counts.rows.filter((r) => r.deploymentRef !== null && scripts.has(r.deploymentRef)) };
+}
 
 /** Why the counts judge nothing: they were not read, are estimated, or are not all there. Empty when they can be used. */
 export function wireCountsUnusable(counts: WireCounts | { readonly unread: string }): string[] {

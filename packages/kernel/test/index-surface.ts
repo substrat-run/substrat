@@ -1464,8 +1464,10 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
-  // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
+  // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
+  'outboxAlarmPruned',
   'outboxPruneAlarmAnswer',
+  'outboxPruneHandOffAnswer',
   'outboxPruneHour',
   'outboxPruneHourStart',
   'outboxPruneLapOpen',

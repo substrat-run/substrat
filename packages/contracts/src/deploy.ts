@@ -3910,6 +3910,13 @@ export const storedDeployManifest = deployManifest.extend({
    * A reader that does not know it reads `platformBroker: false` and counts the version as owed, which is the careful direction.
    */
   platformKernelScope: z.literal(false).optional(),
+  /**
+   * K-69 (#3540): recorded at push beside `platformBrokerSweepHandOff`, whether this version's scopes can
+   * take the outbox prune over from the pass, read from the bundle ({@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}).
+   * Only such a version's scopes may be left out of the pass's visits (`LAKE_PASS_NET=on`). ABSENT: a version
+   * pushed before it, which the pass keeps visiting.
+   */
+  platformLakePruneHandOff: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

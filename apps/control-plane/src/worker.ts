@@ -183,6 +183,8 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  outboxPruneHour,
+  type OutboxAlarmPruned,
   type ServingPointer,
 } from '@substrat-run/kernel';
 import {
@@ -646,6 +648,15 @@ import {
 } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
+  LAKE_BEHIND_KEY,
+  lakeBehindApply,
+  lakeBehindToday,
+  lakeBehindVisits,
+  type LakeBehindChange,
+  type LakeBehindState,
+  type LakeBehindStore,
+} from './lake-behind.js';
+import {
   GAUGE_HANDOFF_FRESH_MS,
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
@@ -658,6 +669,7 @@ import {
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
+  LAKE_PRUNE_HANDOFF_LEASE_MS,
   INTENT_DRAIN_NET_CLEARS,
 } from './constants.js';
 
@@ -972,6 +984,18 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   async listPassSummaries(): Promise<KeptAccessSummary[]> {
     return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
   }
+
+  /** #3540 (c): today's `LAKE_PASS_NET=on` behind set, in the scheduled pass's instance (`lake-behind.ts`). */
+  async readLakeBehind(): Promise<LakeBehindState> {
+    return lakeBehindToday(await this.ctx.storage.get<LakeBehindState>(LAKE_BEHIND_KEY), Date.now());
+  }
+
+  /** #3540 (c): one pass's changes to it, read and written with no other call between. */
+  async applyLakeBehind(change: LakeBehindChange): Promise<LakeBehindState> {
+    const next = lakeBehindApply(await this.ctx.storage.get<LakeBehindState>(LAKE_BEHIND_KEY), change, Date.now());
+    await this.ctx.storage.put(LAKE_BEHIND_KEY, next);
+    return next;
+  }
 }
 
 meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
@@ -1233,10 +1257,39 @@ export function eventDrainBacklogFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): Pla
  * kicked for its events and the pass ships nothing for it. A lost kick is still the object's: the
  * broker retries its ask, and the next pass kicks again, so no two runners ever ship one scope.
  */
-export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise<boolean> {
+export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { due: boolean }): Promise<boolean> {
   if (!(await brokerOwnsLakeOf(env, scope))) return false;
+  // #3540 (c): under `on`, a marked scope outside its hour and not behind is not visited at all: its own
+  // wake asks for this kick (`lakeBackstopSelects`), and its hour's visit kicks it.
+  if (await passLakeKickSkipped(env, scope, at?.due)) return true;
   await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
   return true;
+}
+
+/**
+ * #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. The
+ * version's mark is not read: an unmarked scope's ask then adds a kick the pass's own coalesces with, at
+ * most hourly, which costs about what the directory read to tell them apart would.
+ */
+function lakeBackstopSelects(env: Env, vertical: string): boolean {
+  const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
+  return net.state === 'selected' && net.mode === 'on' && lakePassNetSelects(net, vertical);
+}
+
+/**
+ * #3540 (c): whether this pass leaves out the drain-object kick for a scope, by the rule its prune is left
+ * out by: under `on`, owned, its version marked, outside its own hour and not behind today.
+ */
+async function passLakeKickSkipped(env: Env, rec: Scope, due: boolean | undefined): Promise<boolean> {
+  const net = env[PASS_LAKE_NET];
+  if (!net || net.net.mode !== 'on' || !lakePassNetSelects(net.net, rec.vertical)) return false;
+  // Its own hour is the one its prune is judged `due` in, by the phase's one instant: the prune visits it then,
+  // and so does the kick, however late in the pass the clock now reads. A pass that hands no `due` reads its own.
+  const ownHour = due ?? outboxPruneHour(rec.id) === new Date().getUTCHours();
+  if (ownHour || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
+  if (skipped) net.tally.kickSkipped();
+  return skipped;
 }
 
 /**
@@ -1813,10 +1866,19 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * whose lake the broker owns (by the switch above and its version's census verdict), the pass's prune
    * also asks the scope to judge its own alarm prune beside it, and one `lake-pass-net` line a pass
    * counts what a pass leaving such scopes to their alarms would have skipped. Visits and deletes are
-   * unchanged: the scope's alarm judges and deletes nothing. `on:` is not built and reads as off, with a
-   * line saying so. Unset (the default): none.
+   * unchanged: the scope's alarm judges and deletes nothing. `on:` (#3540 c) hands such a scope whose
+   * version carries the push mark its prune in its own hour and makes no call outside it; the scope's alarm
+   * then deletes, up to the retention the pass hands over, and the next visit answers what it deleted, which
+   * the host records as its own admin row. Honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`; without it `on:` reads as `compare:`,
+   * with a line saying so. Unset (the default): none.
    */
   LAKE_PASS_NET?: string;
+  /**
+   * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
+   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
+   * before. Unset (the default): `on:` reads as `compare:`.
+   */
+  LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
    * A6 (#3472): the tenants or exact `<tenant id>:<registry app slug>` pairs whose named environments'
    * lakes are their brokers' too, where the app is also live and in `DELIVERY_BROKER_LAKE`. A second
@@ -4784,13 +4846,54 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       // lake the broker owns. Every other scope's plain prune forgets an alarm prune it held.
       if (net && lakePassNetSelects(net.net, rec.vertical)) {
         const owned = await passLakeOwned(env, net, rec);
+        // #3540 (c): under `on`, a scope whose version carries the push mark is called in its own hour only,
+        // and handed its prune there; outside the hour no call, so its alarm's prune is the only one.
+        const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
+        // The hour recorded is the one the kernel judged `due` by (its `sweptAt`), read off a due scope.
+        net.touched = true;
+        if (a.due) net.pruneHour ??= outboxPruneHour(a.scopeId);
+        // Outside the hour, a scope that took no hand-over in its own hour today, or whose hour had no pass,
+        // gets a plain visit, as does every one where the behind set is full or cannot be read.
+        const behind = handOff && !a.due ? lakeBehindVisits(await passLakeBehind(env, net), { scopeId: a.scopeId, hour: outboxPruneHour(a.scopeId) }, Date.now()) : null;
+        if (handOff && !a.due && behind === null) {
+          net.tally.add({ scopeId: a.scopeId, owned, on: 'skipped' });
+          return 0;
+        }
+        if (handOff && a.due) {
+          // Behind until it says it took it: a call that throws leaves the scope in today's set too.
+          net.behindAdd.add(a.scopeId);
+          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS, ...(a.retentionDays === undefined ? {} : { retentionDays: a.retentionDays }) }, a.drainedBefore, a.limit, a.due);
+          // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
+          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
+            net.behindAdd.delete(a.scopeId);
+            net.behindRemove.add(a.scopeId);
+          }
+          net.tally.add({ scopeId: a.scopeId, owned, on: taken });
+          return taken ? withAlarmPruned(taken.pruned, taken.alarmPruned) : null;
+        }
         const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due) : undefined;
-        net.tally.add({ scopeId: a.scopeId, owned, ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }) });
-        if (owned) return answer ? answer.pruned : null;
+        net.tally.add({
+          scopeId: a.scopeId,
+          owned,
+          ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }),
+          ...(behind !== null ? { on: { behind } } : owned && net.net.mode === 'on' ? { on: 'unmarked' as const } : {}),
+        });
+        if (owned) return answer ? withAlarmPruned(answer.pruned, typeof answer.alarm === 'object' ? answer.alarm.alarmPruned : undefined) : null;
       }
-      return client.pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due);
+      // A plain visit forgets the scope's alarm prune, so it answers what that alarm deleted: the pass records it.
+      const plain = await client.pruneDrainedEventsReporting(a.scopeId, a.drainedBefore, a.limit, a.due);
+      return plain ? withAlarmPruned(plain.pruned, plain.alarmPruned) : null;
+    },
+    // (c) #3540: after the admin row for what a scope's alarm deleted is written, the scope may forget it.
+    acknowledgePruneReport: async (a) => {
+      await (await clientFor(a.tenantId, a.scopeId, a.vertical)).acknowledgeOutboxPruneReport(a.scopeId, a.upTo);
     },
   };
+}
+
+/** (c) #3540: a prune's count, with what the scope's own alarm deleted under a hand-over when a visit answered it. */
+function withAlarmPruned(pruned: number, alarmPruned: OutboxAlarmPruned | undefined): number | { pruned: number; alarmPruned: OutboxAlarmPruned } {
+  return alarmPruned === undefined ? pruned : { pruned, alarmPruned };
 }
 
 /**
@@ -5020,7 +5123,7 @@ async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: 
 const PASS_ACCESS_SUMMARY = Symbol('pass access summary');
 
 /** The env one scheduled pass runs on: the worker's, and the summary its hosts share. */
-function passEnvOf(env: Env): Env {
+export function passEnvOf(env: Env): Env {
   const ns = env.PLATFORM_DRAIN_KICK;
   const keeper = ns
     ? passSummaryKeeper(() => ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as PassSummaryStore)
@@ -5029,20 +5132,83 @@ function passEnvOf(env: Env): Env {
   return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper), ...(lake ? { [PASS_LAKE_NET]: lake } : {}) };
 }
 
-/** K-69 (#3540): one pass's `LAKE_PASS_NET` compare: its setting, its line, and each version's census verdict, read once. */
+/**
+ * K-69 (#3540): one pass's `LAKE_PASS_NET`: its setting, its line, and each version's census verdict and
+ * push mark, read once.
+ */
 interface PassLakeNet {
   net: LakePassNet & { state: 'selected' };
   tally: LakePassNetTally;
   verdicts: Map<string, Promise<BrokerRetirementVerdict>>;
+  handOffs: Map<string, Promise<{ versionId: string } | false>>;
+  /** #3540 (c), under `on`: today's behind set, read once when first needed, and this pass's changes to it. */
+  behind?: Promise<LakeBehindState | 'unreadable'>;
+  behindAdd: Set<string>;
+  behindRemove: Set<string>;
+  /** The UTC hour this pass's prune phase judged `due` by, read off a due scope and recorded in the set when it ends. */
+  pruneHour?: number;
+  /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
+  touched?: boolean;
 }
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
 const PASS_LAKE_NET = Symbol('pass lake net');
 
 function passLakeNetOf(env: Env): PassLakeNet | undefined {
-  const net = lakePassNetOf(env.LAKE_PASS_NET);
+  const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
-  return net.state === 'selected' ? { net, tally: new LakePassNetTally(), verdicts: new Map() } : undefined;
+  if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
+  return net.state === 'selected'
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
+    : undefined;
+}
+
+/** #3540 (c): the scheduled pass's instance, which keeps the behind set; undefined where it is not bound. */
+function lakeBehindStoreOf(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): LakeBehindStore | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as LakeBehindStore) : undefined;
+}
+
+/** #3540 (c): today's behind set, read once a pass; one that cannot be read is `unreadable`, so every owned scope is visited. */
+function passLakeBehind(env: Env, net: PassLakeNet): Promise<LakeBehindState | 'unreadable'> {
+  net.behind ??= (async () => {
+    const store = lakeBehindStoreOf(env);
+    return store ? await store.readLakeBehind() : ('unreadable' as const);
+  })().catch(() => 'unreadable' as const);
+  return net.behind;
+}
+
+/**
+ * #3540 (c): at the end of a pass under `on`, its changes written to the behind set in one call, with the
+ * hour its prune phase ran in, and what the line says of the set. A write that fails changes nothing kept:
+ * the scopes it would have added then take their next hour, and the hour reads as missed, so its scopes
+ * are visited.
+ */
+async function finishLakeBehind(env: Env, net: PassLakeNet): Promise<{ behindSet?: Record<string, unknown> }> {
+  if (net.net.mode !== 'on' || !net.touched) return {};
+  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1 };
+  try {
+    const store = lakeBehindStoreOf(env);
+    if (!store) return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
+    const kept = await store.applyLakeBehind(change);
+    return { behindSet: { size: kept.scopes.length, full: kept.full, hours: kept.hours.length, added: change.add.length, removed: change.remove.length } };
+  } catch {
+    return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
+  }
+}
+
+/**
+ * #3540 (c): whether this owned scope's running version carries the push mark that lets the pass hand it
+ * its prune, read once per version for the pass; a failed read is no mark, so the scope is compared instead.
+ */
+async function passLakeHandOff(env: Env, net: PassLakeNet, rec: Scope): Promise<{ versionId: string } | false> {
+  const key = verdictKeyOf(rec);
+  let handOff = net.handOffs.get(key);
+  if (!handOff) {
+    handOff = hostFor(env).lakePruneHandOff(rec).catch(() => false as const);
+    net.handOffs.set(key, handOff);
+  }
+  return handOff;
 }
 
 /**
@@ -6798,6 +6964,20 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
     if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
     return Response.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
   }
+  // #3540 (c): under `LAKE_PASS_NET=on`, the pass no longer kicks a marked scope's drain object outside
+  // the scope's hour, so a scope's own wake asking for its lake is that backstop: the same kick, which
+  // leaves a young event to the broker and ships the older ones. Still answered `pass`, so the scope
+  // asks at most once an hour. A kick that cannot land puts the scope in today's behind set, where the
+  // pass visits and kicks it as before for the rest of the day.
+  if (kick.events && body.source === 'scope' && delivery.lake && modeRec?.vertical && modeRec.status === 'active' && lakeBackstopSelects(env, modeRec.vertical)) {
+    const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']);
+    if (lakeBackstop === 'lost' || lakeBackstop === 'unwired') {
+      await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [sids.data], remove: [], hour: -1 }).catch((err: unknown) => {
+        console.error('lake backstop: the behind set could not take the scope; its own hour is its next kick', { scopeId: sids.data, err });
+      });
+    }
+    report = { ...report, lakeBackstop } as typeof report;
+  }
   if (intentScopes) {
     const [routed, named] = intentScopes;
     // D-90 (§5): what a broker's kick says of the scope's queued peer calls, where they are the broker's.
@@ -7873,7 +8053,7 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
-  directoryObjectBookmarks(target: string): Promise<unknown>;
+  directoryObjectBookmarks(target: string, at?: string): Promise<unknown>;
   rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string; refill: { asked: boolean } }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
   restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
@@ -8590,7 +8770,7 @@ export default {
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
-        ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
+        ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope, at: { due: boolean }) => delegateLakeToDrainObject(env, scope, at) } : {}),
         // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
         ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
         // K-69: no `eventDrainCheck`. The lake is the pass's (`LAKE_DRAIN_OWNER`), so it ships every scope.
@@ -9167,7 +9347,7 @@ export default {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
       const lakeNet = env[PASS_LAKE_NET];
-      if (lakeNet) console.log(JSON.stringify(lakeNet.tally.line()));
+      if (lakeNet) console.log(JSON.stringify({ ...lakeNet.tally.line(), ...(await finishLakeBehind(env, lakeNet)) }));
       await pass.release();
     }
   },
@@ -10597,6 +10777,10 @@ export default {
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const after = c.req.query('after') ?? undefined;
       const owner = c.req.query('owner') ?? undefined;
+      // An owner is named as the comparison stores it. Anything else matches no row and reads as "not compared".
+      if (owner !== undefined && owner !== 'registry' && !(owner.startsWith('tenant:') && tenantId.safeParse(owner.slice('tenant:'.length)).success)) {
+        return refuse('validation_failed', `owner is "registry" or "tenant:<tenant id>"${tenantId.safeParse(owner).success ? `: for this tenant, owner=tenant:${owner}` : ''}`);
+      }
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(
         await directorySplit(c.env).directoryVerifyStatus({ ...(after ? { after } : {}), ...(owner ? { owner } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
@@ -10655,15 +10839,16 @@ export default {
 
     // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
     // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
-    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // changed and its storage's bookmark now, and with `?at=` the bookmark Cloudflare gives for that time
+    // and the recorded ones it sorts before (restoring nothing); the rewind restores the object's whole storage, audited
     // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
-    // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
+    // 24 hours, and never a tenant cut over; with it, any bookmark Cloudflare holds (a time is held). The
     // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
     app.get('/api/directory-split/objects/:object/bookmarks', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
-      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'), c.req.query('at') ?? undefined);
       if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
       return c.json(result);
     });

@@ -493,6 +493,14 @@ export function kernelScopeOf(
   return { kernelScope: false };
 }
 /**
+ * K-69 (#3540): the name of the scope object's method that takes the outbox prune over from the pass
+ * under a hand-over the pass grants (`LAKE_PASS_NET=on`). A bundle that carries it has scopes that can
+ * prune their own outbox from their alarm; the push route records it (`platformLakePruneHandOff`) as it
+ * records {@link PLATFORM_BROKER_SWEEP_HANDOFF_MARK}. A method's name survives minification.
+ * adapter-cloudflare's suite holds its scope object to this name.
+ */
+export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass
