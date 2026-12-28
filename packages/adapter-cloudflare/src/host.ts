@@ -18707,6 +18707,17 @@ export class CloudflareScopeHost implements ScopeHost {
     return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
   }
 
+  /**
+   * K-74: whether this scope's running version was recorded at push as one whose scopes ask for their own outbox
+   * prune (`platformLakePruneAsk`), with that version's id; read as {@link lakePruneHandOff} reads. `false` for anything else.
+   */
+  async lakePruneAsk(scope: Scope): Promise<{ versionId: string } | false> {
+    const running = await this.runningManifestOf(scope);
+    if (typeof running === 'string') return false;
+    const recorded = storedDeployManifest.shape.platformLakePruneAsk.safeParse(Reflect.get(running.manifest, 'platformLakePruneAsk'));
+    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+  }
+
   /** The stored manifest of the version this scope runs, or why it cannot be placed (`brokerRetirementVerdict`). */
   private async runningManifestOf(scope: Scope): Promise<{ versionId: string; manifest: object } | 'exempt' | 'unreadable'> {
     if (!scope.vertical || scope.vertical.split('/').at(-1) === 'auth-server') return 'exempt';

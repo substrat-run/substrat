@@ -704,6 +704,7 @@ import {
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneAskDecision,
   platformLakePruneHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
@@ -21012,6 +21013,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
     // K-69 (#3540): whether its scopes can take the outbox prune over from the pass, so the pass may leave them.
     const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
+    // K-74: and whether they ask for it themselves, so the pass may leave them for good.
+    const lakePruneAsk = platformLakePruneAskDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
@@ -21264,7 +21267,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply,
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply, platformLakePruneAsk: lakePruneAsk.supply,
             platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {

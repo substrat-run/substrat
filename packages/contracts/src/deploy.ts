@@ -3911,6 +3911,12 @@ export const storedDeployManifest = deployManifest.extend({
    * pushed before it, which the pass keeps visiting.
    */
   platformLakePruneHandOff: z.boolean().optional(),
+  /**
+   * K-74: recorded at push beside `platformLakePruneHandOff`, whether this version's scopes ask the control plane
+   * for their outbox prune from their own alarm, read from the bundle ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}).
+   * Only such a version's scopes may be left out of the pass's visits for good. ABSENT: a version pushed before it.
+   */
+  platformLakePruneAsk: z.boolean().optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

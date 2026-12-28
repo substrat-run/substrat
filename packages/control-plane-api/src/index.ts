@@ -629,6 +629,7 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneAskDecision,
   platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,

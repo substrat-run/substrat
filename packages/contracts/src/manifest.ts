@@ -440,6 +440,14 @@ export const PLATFORM_BROKER_SWEEP_HANDOFF_MARK = 'handOffPlatformIntent';
  */
 export const PLATFORM_LAKE_PRUNE_HANDOFF_MARK = 'takeOutboxPruneHandOff';
 /**
+ * K-74: the name of the scope object's method that asks the control plane for its outbox prune from its own
+ * alarm (`askOutboxPrune`), instead of waiting for the pass to hand it over. A bundle that carries it has
+ * scopes that ask; the push route records it (`platformLakePruneAsk`). It is not the hand-over's mark
+ * ({@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}): a version with the hand-over and no ask must stay in the pass's
+ * visits. A method's name survives minification; adapter-cloudflare's suite holds its scope object to this name.
+ */
+export const PLATFORM_LAKE_PRUNE_ASK_MARK = 'askOutboxPrune';
+/**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container
  * reaches at `run.substrat.internal`, which forwards to the vertical's own scope host, so the pass
