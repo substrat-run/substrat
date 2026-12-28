@@ -416,6 +416,13 @@ export const BUILD_READS = [
     packages: ['@substrat-run/builder'],
     suite: 'apps/dashboard/test/deployments-role-gate.test.ts',
   },
+  // The kernel-scope suite reads the built adapter, and the platform host's prebuilt module, off disk (#5613).
+  // Not devDependencies: each of them depends on control-plane-api for its own tests, which would be a cycle.
+  {
+    reader: '@substrat-run/control-plane-api',
+    packages: ['@substrat-run/adapter-cloudflare', '@substrat-run/platform-host'],
+    suite: 'packages/control-plane-api/test/kernel-scope-bundle.test.ts',
+  },
 ];
 
 /**

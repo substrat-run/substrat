@@ -2,7 +2,7 @@
  * What the conversation screen shows, named (#4361 row 8). `@substrat-run/app-client` asks for all of
  * it in one request, again when the scope signals that one of the reads changed, and on its poll when
  * it cannot hear signals. A write goes through `after`, and everything shown is asked for again once
- * it has ended. `views/legacy/conversation-data.ts` is the old path behind `?live=feed`.
+ * it has ended.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { act, api, reads, useLive, type Contact, type Conversation, type Message } from '../api.js';
