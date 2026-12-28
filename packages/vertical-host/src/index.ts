@@ -345,6 +345,8 @@ import {
   type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
   SCOPE_DUMP_PAGE_MAX_BYTES,
+  uncarriedCell,
+  uncarriedCellMessage,
 } from '@substrat-run/contracts';
 
 /** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
@@ -1479,6 +1481,12 @@ const attachmentTextTakeBody = z.object({
   expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).optional(),
 });
 
+/** A dump, or a page or change batch of one, as JSON: refused (409) if a cell has no form there. */
+const answerDump = (c: Context, dump: ScopeDumpTable[] | { tables: ScopeDumpTable[] }): Response => {
+  const cell = uncarriedCell(Array.isArray(dump) ? dump : dump.tables);
+  return cell ? refuse(c, 'conflict', uncarriedCellMessage(cell)) : c.json(dump);
+};
+
 const dumpTable = z.object({
   name: z.string(),
   ddl: z.string(),
@@ -2320,12 +2328,12 @@ export function mountPlatformSurface<Env extends object>(
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = await signedHostFor(c);
     if (c.req.query('stamp') !== '1' || !host.exportScopeStampedLocal) {
-      return c.json(await host.exportScopeLocal(scopeId));
+      return answerDump(c, await host.exportScopeLocal(scopeId));
     }
     const { tables, loadStamp, revision } = await host.exportScopeStampedLocal(scopeId);
     if (loadStamp) c.header(LOAD_STAMP_HEADER, loadStamp);
     if (revision) c.header(WRITE_REVISION_HEADER, revision);
-    return c.json(tables);
+    return answerDump(c, tables);
   });
 
   // The write half (§8): load a dump into one scope, replacing its data — the governed
@@ -2407,7 +2415,8 @@ export function mountPlatformSurface<Env extends object>(
     const capture = c.req.query('capture');
     // #3232 `sample=<json>`: a sampled copy, its plan (`{ rows }` on the first page, the floors after).
     const sample = sampleQuery(c.req.query('sample'));
-    return c.json(
+    return answerDump(
+      c,
       await host.exportScopePageLocal(scopeId, cursor ? cursor : null, {
         stamp: c.req.query('stamp') === '1',
         ...(capture ? { capture } : {}),
@@ -2459,7 +2468,7 @@ export function mountPlatformSurface<Env extends object>(
     const body = z
       .object({ scopeId: scopeIdOf, copyId: z.string().min(1), seq: z.number().int().nonnegative(), sample: scopeDumpSample.optional() })
       .parse(await c.req.json());
-    return c.json(await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {}));
+    return answerDump(c, await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {}));
   });
 
   app.post('/internal/capture/end', async (c) => {

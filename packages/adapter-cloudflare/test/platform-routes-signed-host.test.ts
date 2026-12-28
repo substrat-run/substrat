@@ -99,7 +99,7 @@ function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: st
   const proofs: unknown[] = [];
   const answering = (into: string[]) =>
     new Proxy({} as Record<string, unknown>, {
-      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : {}))),
+      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : { tables: [] }))),
     });
   const signedHost = answering(signed);
   const host = new Proxy({} as Record<string, unknown>, {

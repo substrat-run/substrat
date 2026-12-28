@@ -87,6 +87,7 @@ import {
   substratError,
   errorCodeOf,
   assertReplayableDump,
+  assertStorableCells,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
   dumpObjectsPlan,
@@ -15487,6 +15488,8 @@ function scopeClass(
       destScopeId?: ScopeId,
       opts: ImportDumpOptions = {},
     ): Promise<SwitchedOff[]> {
+      // The load below reads its rows lazily, so they are judged here; a staged load's were as each page was staged.
+      assertStorableCells(tables);
       return this.loadTables(
         tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, rows: () => t.rows })),
         destScopeId,

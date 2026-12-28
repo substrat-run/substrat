@@ -248,6 +248,25 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(record).toMatchObject({ actor: staff, after: { acknowledged: { ...ack, withoutCopy: true } } });
   });
 
+  it('an install holding bytes refuses the release naming the column; `withoutCopy` goes on', async () => {
+    const w = await world();
+    const s = await w.install();
+    at(w.stable).set(s, [{ name: 'files', ddl: 'CREATE TABLE files(body)', columns: ['body'], rows: [[new Uint8Array([1])]] }]);
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    events.length = 0;
+    const refused = await w.promote(v2.id, ack);
+    expect(refused.status).toBe(412);
+    expect(await refused.json()).toMatchObject({
+      reason: 'pre_promote_copy_failed',
+      detail: expect.stringContaining(`the safety copy of install ${s} could not be taken (table "files", column "body" holds bytes, which a copy cannot carry yet)`),
+    });
+    expect(events.filter((e) => e.startsWith('serve'))).toEqual([]);
+    expect(await backupsOf(w.t, s)).toEqual([]);
+    expect((await w.promote(v2.id, { ...ack, withoutCopy: true })).status).toBe(200);
+    expect(events.at(-1)).toBe(`serve ${w.stable}`);
+  });
+
   it('a version that would be refused is refused first, and copies nothing', async () => {
     const w = await world();
     await w.install();

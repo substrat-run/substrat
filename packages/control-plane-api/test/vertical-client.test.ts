@@ -2020,6 +2020,47 @@ describe('the paged copy verbs answer within PAGE_CALL_DEADLINE_MS (#2450)', () 
   });
 });
 
+describe('a dump that did not cross whole is refused, in and out', () => {
+  const files = (cell: unknown) => ({ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [['a'], [cell]] });
+  const answering = (answer: () => Response) => {
+    const asked: string[] = [];
+    const client = new VerticalClient({
+      fetch: (async (url: string) => {
+        asked.push(new URL(url).pathname);
+        return answer();
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    return { client, asked };
+  };
+  const reads: [string, (c: VerticalClient) => Promise<unknown>, (cell: unknown) => unknown][] = [
+    ['whole', (c) => c.exportScope(s), (cell) => [files(cell)]],
+    ['whole and stamped', (c) => c.exportScopeStamped(s), (cell) => [files(cell)]],
+    ['a page', (c) => c.exportScopePage(s, null), (cell) => ({ tables: [files(cell)], next: null, loadStamp: null, revision: null })],
+    ['a change batch', (c) => c.exportScopeChanges(s, 'copy-1', 0), (cell) => ({ tables: [{ ...files(cell), deleted: [] }], final: true, revision: null })],
+  ];
+  // Without a `body`, so the promote's answer may show the sentence.
+  const refusal = { status: 409, body: undefined, message: 'table "files", column "body" holds bytes, which a copy cannot carry yet' };
+
+  it.each(reads)('%s: from a deployment that answers bytes as JSON, and from one that refuses them itself', async (_what, read, body) => {
+    await expect(read(answering(() => Response.json(body({}))).client)).rejects.toMatchObject(refusal);
+    await expect(read(answering(() => Response.json({ detail: refusal.message }, { status: 409 })).client)).rejects.toMatchObject(refusal);
+    // Any other refusal keeps the body it was read from; a cell that is text is carried.
+    await expect(read(answering(() => Response.json({ detail: `${refusal.message}!` }, { status: 409 })).client)).rejects.toMatchObject({ body: expect.any(String) });
+    await expect(read(answering(() => Response.json(body('{}'))).client)).resolves.toBeDefined();
+  });
+
+  it.each<[string, (c: VerticalClient) => Promise<unknown>]>([
+    ['a restore', (c) => c.restoreScope(t, s, [files({})])],
+    ['a staged page', (c) => c.stageScopePage(s, 'stage-1', 0, [files({})])],
+    ['a staged change batch', (c) => c.stageScopeChanges(s, 'stage-1', 1, [{ ...files({}), deleted: [] }])],
+  ])('%s holding a value no column can hold is refused before the deployment is asked', async (_what, send) => {
+    const { client, asked } = answering(() => Response.json({ staged: true, tables: 1 }));
+    await expect(send(client)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('table "files", column "body" holds a value no database column can hold') });
+    expect(asked).toEqual([]);
+  });
+});
+
 /**
  * #2446: the role-state read a promote judges a release against. A 404 (no route) and the
  * deployment's own 501 (no host method) are its proof that it predates the read (`'predates'`, which

@@ -214,7 +214,11 @@ import {
   moduleObjectsRecord,
   MODULE_OBJECTS_NOT_CARRIED,
   type ModuleObjectsRecord,
+  isUncarriedCellMessage,
   scopeDumpPage,
+  uncarriedCell,
+  uncarriedCellMessage,
+  unstorableCellMessage,
   scopeCopyEstimate,
   type ScopeCopyEstimate,
   type ScopeDumpSample,
@@ -2707,9 +2711,9 @@ export class VerticalClient {
    * checked. Everything else on this surface stays byte-free by design.
    */
   async exportScope(scopeId: ScopeId): Promise<ScopeDumpTable[]> {
-    return this.getInternal<ScopeDumpTable[]>(
+    return carriedWhole(await this.getInternal<ScopeDumpTable[]>(
       `/internal/export?scopeId=${encodeURIComponent(scopeId)}`,
-    );
+    ));
   }
 
   /**
@@ -2725,7 +2729,7 @@ export class VerticalClient {
     const res = await this.getInternalResponse(path);
     const loadStamp = res.headers.get(LOAD_STAMP_HEADER) || null;
     const revision = res.headers.get(WRITE_REVISION_HEADER) || null;
-    return { tables: await this.parseInternal<ScopeDumpTable[]>('introspection', path, res), loadStamp, revision };
+    return { tables: carriedWhole(await this.parseInternal<ScopeDumpTable[]>('introspection', path, res)), loadStamp, revision };
   }
 
   /**
@@ -2792,6 +2796,7 @@ export class VerticalClient {
       throw substratError('validation_failed', 'restore: `exact` needs `sourceScopeId`, the scope the dump came from');
     }
     const staged = !Array.isArray(tables);
+    if (!staged) refuseUnstorable(tables);
     // A list longer than one restore body carries goes ahead in pages, staged under one id the restore
     // names. A deployment that cannot stage takes none of it, and answers no `erasuresOwed`: the
     // platform then erases each subject after the load (`finishOwedOnOlderDeployment`).
@@ -2896,6 +2901,7 @@ export class VerticalClient {
     if (answer === PREDATES) return 'predates';
     const page = scopeDumpPage.safeParse(answer);
     if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
+    carriedWhole(page.data.tables);
     return page.data;
   }
 
@@ -2910,6 +2916,7 @@ export class VerticalClient {
     seq: number,
     tables: ScopeDumpPageTable[],
   ): Promise<{ staged: boolean } | 'predates'> {
+    refuseUnstorable(tables);
     const answer = await withDeadline('stage', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('stage', FENCED, () => this.postRaw('/internal/stage', { scopeId, stageId, seq, tables }, signal)));
     if (answer === PREDATES) return 'predates';
@@ -2982,6 +2989,7 @@ export class VerticalClient {
     if (answer === PREDATES) return 'predates';
     const changes = scopeDumpChanges.safeParse(answer);
     if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the app answered something that is not a change batch');
+    carriedWhole(changes.data.tables);
     return changes.data;
   }
 
@@ -3022,6 +3030,7 @@ export class VerticalClient {
     seq: number,
     tables: ScopeDumpChange[],
   ): Promise<{ staged: boolean } | 'predates'> {
+    refuseUnstorable(tables);
     const answer = await withDeadline('stage-changes', PAGE_CALL_DEADLINE_MS, (signal) =>
       this.routeAnswer('stage-changes', FENCED, () => this.postRaw('/internal/stage-changes', { scopeId, stageId, seq, tables }, signal)));
     if (answer === PREDATES) return 'predates';
@@ -3851,6 +3860,8 @@ export class VerticalClient {
       // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
       const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
       const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
+      // A copy's own refusal, in the platform's words: carried without the body, as one written here.
+      if (said !== undefined && isUncarriedCellMessage(said)) return new ControlPlaneError(409, said);
       if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
@@ -4678,6 +4689,23 @@ export async function abandonCopy(
 
 /** How long a copy's first request catches up before it leaves the rest to a step, ms. */
 const BEGIN_CATCH_UP_MS = 20_000;
+
+/**
+ * `tables` as a deployment answered them, refused if a cell did not cross whole: bytes read from
+ * JSON are an object. Judged here too, for a deployment built before it refused such a copy itself.
+ */
+function carriedWhole<T extends ScopeDumpTable[]>(tables: T): T {
+  // Anything but a list is left to the reader that expects one.
+  const cell = Array.isArray(tables) ? uncarriedCell(tables) : null;
+  if (cell) throw new ControlPlaneError(409, uncarriedCellMessage(cell));
+  return tables;
+}
+
+/** Refuse to send a load holding a value no column can: a deployment built before the rule would store it as text. */
+function refuseUnstorable(tables: readonly ScopeDumpTable[]): void {
+  const cell = uncarriedCell(tables);
+  if (cell) throw new ControlPlaneError(409, unstorableCellMessage(cell));
+}
 
 /** Whether `e` is the source's capture refusing for one of `kinds` (`CAPTURE_REFUSALS`), not another 412. */
 const captureRefusal = (e: unknown, ...kinds: (keyof typeof CAPTURE_REFUSALS)[]): boolean =>

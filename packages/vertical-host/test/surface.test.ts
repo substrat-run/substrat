@@ -4285,6 +4285,32 @@ describe('mountPlatformSurface — the paged copy verbs (#2450)', () => {
     ]);
   });
 
+  it('an export holding a value JSON has no form for is refused on every read, naming where it is', async () => {
+    const tables = (cell: unknown) => [{ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [[cell]] }];
+    const ask = async (cell: unknown) => {
+      const host = fakeHost({
+        exportScopeLocal: async () => tables(cell),
+        exportScopeStampedLocal: async () => ({ tables: tables(cell), loadStamp: null, revision: null }),
+        exportScopePageLocal: async () => ({ ...page, tables: tables(cell) }),
+        exportScopeChangesLocal: async () => ({ tables: [{ ...tables(cell)[0]!, deleted: [] }], final: true, revision: null }),
+      });
+      const get = (path: string) => appWith(host).request(path, { headers: authed() }, ENV);
+      return Promise.all([
+        get(`/internal/export?scopeId=${SCOPE}`),
+        get(`/internal/export?scopeId=${SCOPE}&stamp=1`),
+        get(`/internal/export-page?scopeId=${SCOPE}`),
+        appWith(host).request('/internal/export-changes', json({ scopeId: SCOPE, copyId: 'copy-1', seq: 0 }), ENV),
+      ]);
+    };
+    for (const [cell, holds] of [[new Uint8Array([1]).buffer, 'bytes'], [Infinity, 'a number too large']] as const) {
+      for (const res of await ask(cell)) {
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ detail: `table "files", column "body" holds ${holds}, which a copy cannot carry yet` });
+      }
+    }
+    expect((await ask('text')).map((r) => r.status)).toEqual([200, 200, 200, 200]);
+  });
+
   it('a stage page is parsed and forwarded whole', async () => {
     const seen: unknown[] = [];
     const host = fakeHost({

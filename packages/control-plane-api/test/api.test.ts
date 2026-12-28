@@ -3510,6 +3510,20 @@ describe('control-plane API', () => {
     expect(((await full.json()) as { masked: boolean }).masked).toBe(false);
   });
 
+  it('a scope holding bytes is not exported, masked or full: the refusal names the column', async () => {
+    const sB = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sB });
+    await host.admin.activateScope(staff, t1, sB);
+    const dump = await host.admin.exportScope(staff, t1, sB);
+    const files = { name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [[new Uint8Array([0, 255])]] };
+    await host.restoreScope(staff, t1, sB, { ...dump, tables: [...dump.tables, files] });
+    for (const query of ['', '?full=true']) {
+      const res = await req(`/tenants/${t1}/scopes/${sB}/export${query}`);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ detail: 'table "files", column "body" holds bytes, which a copy cannot carry yet' });
+    }
+  });
+
   it('restores a full dump into an existing scope; unknown scope 404s', async () => {
     const sR = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t1, scopeId: sR });

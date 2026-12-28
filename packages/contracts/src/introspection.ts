@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { eventId } from './ids.js';
 import { isRuntimeTable } from './runtime-tables.js';
+import { assertStorableCells } from './dump-cells.js';
 import { namesSpineTable, referencedTables, tokenizeSql, type SqlToken } from './sql-tokens.js';
 
 /**
@@ -350,7 +351,8 @@ export const scopeDumpTable = z.object({
   columns: z.array(z.string()),
   /**
    * Every row, as positional arrays. Cells are SQLite text/int/real/null; blobs are
-   * preserved as bytes (never nulled as in a UI read) so the dump reloads faithfully.
+   * bytes (never nulled as in a UI read) so the dump reloads faithfully. JSON cannot carry
+   * those, so a dump holding one is refused where it is written as JSON (`uncarriedCell`).
    */
   rows: z.array(z.array(z.unknown())),
   /**
@@ -1026,7 +1028,8 @@ function assertNoSpineParent(ddl: string, name: string): void {
 
 /**
  * Everything a dump must satisfy before any of it reaches SQL: its identifiers, one
- * `CREATE TABLE` per table, and no foreign key from a replayed table to the spine. The single
+ * `CREATE TABLE` per table, no foreign key from a replayed table to the spine, and no cell a
+ * column cannot hold. The single
  * entry point a replay site calls, so a new one cannot pick up half the rules.
  */
 export function assertReplayableDump(
@@ -1036,6 +1039,7 @@ export function assertReplayableDump(
   assertDumpIdentifiers(tables);
   for (const t of tables) assertSingleCreateTable(t.ddl, t.name);
   for (const t of tables) assertNoSpineParent(t.ddl, t.name);
+  assertStorableCells(tables);
   const objects = dumpObjectsPlan(tables);
   // #1811: a Durable Object cannot hold a table past its column cap, and no change to the replay
   // can help — the `CREATE TABLE` itself is refused. Said here, before any of it runs, so a
@@ -1060,8 +1064,8 @@ export function assertReplayableDump(
   return objects;
 }
 
-/** What `assertReplayableDump` judges: a dumped table, rows aside. */
-export type ReplayableTable = { name: string; ddl: string; columns?: string[]; objects?: ScopeDumpObject[] };
+/** What `assertReplayableDump` judges: a dumped table, its rows where they are at hand (a list, not a reader of them). */
+export type ReplayableTable = { name: string; ddl: string; columns?: string[]; rows?: unknown; objects?: ScopeDumpObject[] };
 
 /**
  * ## A module's own invariants come back with a restore (#2820)

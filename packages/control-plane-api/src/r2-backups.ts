@@ -21,6 +21,8 @@ import {
   scopeDumpChange,
   scopeDumpPageTable,
   scopeDumpTable,
+  uncarriedCell,
+  uncarriedCellMessage,
   z,
   type DirectoryBackup,
   type DirectoryCopyTableSize,
@@ -37,6 +39,7 @@ import type {
   ScopeBackupStore,
 } from './backups.js';
 import { CopyReadBackOverBudget, CopyUnverified } from './backups.js';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** The sha256 of a body as hex: written beside each entry when it is stored, and read against when the copy is read back. */
 async function digestOf(body: string): Promise<string> {
@@ -244,6 +247,8 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       };
       return {
         async put(stageId, seq, entry) {
+          const cell = uncarriedCell('tables' in entry ? entry.tables : [entry]);
+          if (cell) throw new ControlPlaneError(409, uncarriedCellMessage(cell));
           await fileEnd();
           const body = JSON.stringify(entry);
           await r2.put(entryKey(tenantId, scopeId, capturedAt, stageId, seq), body, {
