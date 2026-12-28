@@ -25,6 +25,7 @@ describe('a held install is copied before its data is migrated', () => {
   let app: ReturnType<typeof createControlPlaneApi>;
   const backups = createR2BackupStore(fakeBucket().bucket);
   const calls: string[] = [];
+  const erased: string[] = [];
   const answer = <T>(v: T | Error): T => {
     if (v instanceof Error) throw v;
     return v;
@@ -37,10 +38,14 @@ describe('a held install is copied before its data is migrated', () => {
     exportScope: async () => (calls.push('copy'), answer(runs!.dump)),
     exportScopeStamped: async () => (calls.push('copy'), { tables: answer(runs!.dump), loadStamp: null }),
     readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
-    redactSubject: async () => {
+    // A fork inside the app's own script, for a scope whose data may not leave its region.
+    snapshotScope: async () => void calls.push('fork'),
+    redactSubject: async (s: string) => {
       calls.push('erase');
+      erased.push(s);
       return { events: 0, intents: 0, jobRuns: 0, idempotencyResults: 0, intentIds: [], vertical: { verticalRows: [], hookRows: [], unreachedEntities: [] } };
     },
+    readSubject: async () => (calls.push('read'), { events: [], records: [], unreachedEntities: [], hookEntities: [], nextCursor: null }),
   } as unknown as VerticalClient;
 
   beforeAll(() => {
@@ -62,6 +67,7 @@ describe('a held install is copied before its data is migrated', () => {
   });
   beforeEach(() => {
     calls.length = 0;
+    erased.length = 0;
     runs = { ledger: LEDGER, tables: ['_substrat_migrations', 'notes'], dump: NOTES };
   });
 
@@ -82,10 +88,10 @@ describe('a held install is copied before its data is migrated', () => {
     expect(promoted.status, await promoted.text()).toBe(200);
     return { t, slug: v.verticalSlug, version: v.id };
   })());
-  const held = async (status: 'suspended' | 'archived') => {
+  const held = async (status: 'suspended' | 'archived', jurisdiction?: 'eu') => {
     const { t, slug, version } = await served();
     const s = scopeId.parse(ulid());
-    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(jurisdiction ? { jurisdiction } : {}) });
     await host.admin.activateScope(staff, t, s);
     await host.admin.bindScopeVersion(staff, t, s, version);
     await host.admin.setScopeServingRef(staff, t, s, stableDeploymentRefFor(slug));
@@ -162,7 +168,10 @@ describe('a held install is copied before its data is migrated', () => {
     breaks(w.s);
     for (const body of [undefined, { acknowledge: { withoutCopy: true } }]) {
       const res = await post(w, 'unarchive', body);
-      expect([res.status, ((await res.json()) as { reason?: string }).reason]).toEqual([status, reason]);
+      const said = (await res.json()) as { reason?: string; error: string };
+      expect([res.status, said.reason]).toEqual([status, reason]);
+      // Said plainly only where it is so: the others may answer otherwise when asked again.
+      expect(said.error.includes('There is nothing to bring back, and trying again does not change that')).toBe(status === 409);
     }
     expect([await statusOf(w), calls, await copies(w)]).toEqual(['archived', [], []]);
   });
@@ -194,5 +203,40 @@ describe('a held install is copied before its data is migrated', () => {
     expect(row?.before).toMatchObject({ copy: typeof copy === 'string' ? copy : expect.objectContaining(copy) });
     expect([receipt, row?.after]).toEqual([expect.not.objectContaining({ copy: expect.anything() }), expect.not.objectContaining({ copy: expect.anything() })]);
     expect(await statusOf(w)).toBe('suspended');
+  });
+
+  it.each([
+    ['behind', 'copied first, then read', () => { runs!.ledger = []; }, ['copy', 'read'], 200],
+    ['behind and its copy failing', 'refused with nothing read', () => { runs!.ledger = []; runs!.dump = new Error('locked'); }, ['copy'], 412],
+    ['with nothing owed', 'read and not copied', () => {}, ['read'], 200],
+  ] as const)("a person's access read from a held scope %s: %s", async (_state, _what, set, order, status) => {
+    const w = await held('archived');
+    set();
+    const read = () => post(w, `subjects/${dataSubjectId.parse(ulid())}/access`, { reference: 'request 1', requesterVerified: true });
+    const res = await read();
+    expect(res.status, await res.clone().text()).toBe(status);
+    expect(calls).toEqual(order);
+    expect(await statusOf(w)).toBe('archived');
+    if (status === 200) return;
+    const said = await res.text();
+    expect(said).toMatch(/nothing was read: .* Try again/);
+    expect(said).not.toContain('withoutCopy');
+    // Tried again once the copy can be taken, it is answered.
+    runs!.dump = NOTES;
+    expect((await read()).status).toBe(200);
+  });
+
+  it("an erasure from a held scope pinned to a region reaches the copy it has just made of it there", async () => {
+    const w = await held('archived', 'eu');
+    runs!.ledger = [];
+    const res = await post(w, `subjects/${dataSubjectId.parse(ulid())}/shred`);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { copy } = (await audited(w, 'shredSubject'))!.before as { copy: { kind: string; snapshotScopeId: ScopeId } };
+    expect(copy).toMatchObject({ kind: 'snapshot', scopeId: w.s });
+    // The person is in the copy, made before the erasure: it is erased from too, and the receipt names it.
+    expect(calls).toEqual(['fork', 'erase', 'erase']);
+    expect(erased).toEqual([w.s, copy.snapshotScopeId]);
+    expect(await res.json()).toMatchObject({ forks: [{ scopeId: copy.snapshotScopeId, outcome: 'erased' }] });
+    expect(await copies(w)).toEqual([]);
   });
 });

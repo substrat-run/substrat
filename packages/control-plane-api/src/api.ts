@@ -8718,6 +8718,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   const ownCopyFailure = (cause: unknown): string | null =>
     cause instanceof ControlPlaneError && cause.body === undefined && (cause.status < 500 || cause.status === 501) ? cause.message : null;
 
+  /** A held install's copy failed, and what waited for it is refused: `sentence` is handed why, or the reference staff look it up by. */
+  const refuseHeldCopy = (c: Context<{ Variables: Vars }>, scope: Scope, cause: unknown, operation: string, sentence: (why: string) => string) => {
+    const ours = ownCopyFailure(cause);
+    const says = (reference: string): string => sentence(ours ?? `reference ${reference}`);
+    const { reference } = withheldFailure(c, {
+      operation, stage: 'held-copy', tenantId: scope.tenantId, scopeId: scope.id,
+      vertical: scope.vertical, version: scope.verticalVersionId, status: 412, message: messageOfThrow(cause),
+    }, cause, says);
+    return refuse(c, 'precondition_failed', says(reference), { reason: HELD_SCOPE_COPY_REASON, reference });
+  };
+
   /**
    * After a prod in-place serve, own the owned-scope adopt+rebind the host cascade
    * delegated to us for a dispatch-backed vertical (#321): adopt any still-legacy scope
@@ -12052,22 +12063,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (answer !== 'held') {
               const { says, retry } = NOT_HELD[answer];
               return refuse(c, retry ? 'unavailable' : 'conflict',
-                `${action} refused: ${says}. ${retry ? 'Redeploy the app if it is old or gone, then retry' : 'A backup of it, if one was taken, restores into a new scope of the tenant'}; the scope stays as it was`,
+                `${action} refused: ${says}. ${retry ? 'Redeploy the app if it is old or gone, then retry' : 'There is nothing to bring back, and trying again does not change that. A backup of it, if one was taken, restores into a new scope of the tenant'}; the scope stays as it was`,
                 { reason: `scope_${answer.replace('-', '_')}` });
             }
           }
           try {
             copy = await copyHeldIfBehind(c, rec, body.data.acknowledge?.withoutCopy);
           } catch (cause) {
-            const ours = ownCopyFailure(cause);
-            const sentence = (reference: string): string =>
-              `nothing was changed: the app's data waits to be migrated, and the safety copy taken before that failed (${ours ?? `reference ${reference}`}). ` +
-              `The scope is still ${heldAs}. Try again, or ${action} it without a copy (acknowledge.withoutCopy)`;
-            const { reference } = withheldFailure(c, {
-              operation: `scope.${action}`, stage: 'held-copy', tenantId, scopeId,
-              vertical: rec.vertical, version: rec.verticalVersionId, status: 412, message: messageOfThrow(cause),
-            }, cause, sentence);
-            return refuse(c, 'precondition_failed', sentence(reference), { reason: HELD_SCOPE_COPY_REASON, reference });
+            return refuseHeldCopy(c, rec, cause, `scope.${action}`, (why) =>
+              `nothing was changed: the app's data waits to be migrated, and the safety copy taken before that failed (${why}). ` +
+              `The scope is still ${heldAs}. Try again, or ${action} it without a copy (acknowledge.withoutCopy)`);
           }
         }
       }
@@ -14677,6 +14682,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             `scope ${scopeId}'s store '${dropped.binding}' was declared by an earlier version of '${scope.vertical}' and still ` +
               'holds data, which a subject access request cannot read yet; nothing was read',
           );
+        }
+      }
+      // K-79: the read migrates a suspended or archived app, as an erasure does, so its data is copied first.
+      // Unlike an erasure it can wait: a copy that fails refuses it, with nothing read.
+      if (scope.status === 'suspended' || scope.status === 'archived') {
+        try {
+          await copyHeldIfBehind(c, scope);
+        } catch (cause) {
+          return refuseHeldCopy(c, scope, cause, 'subject.access', (why) =>
+            `nothing was read: the app's data waits to be migrated, and the safety copy taken before that failed (${why}). ` +
+            `The scope is still ${scope.status}. Try again`);
         }
       }
       // The serving deployment's copy, when the scope's data lives in one; else this host's own.

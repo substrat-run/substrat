@@ -7,10 +7,11 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-  capabilityId, dataSubjectId, permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type ScopeLifecycle,
+  capabilityId, dataSubjectId, permissionKey, platformActorId, principalId, scopeId, tenantId, SCOPE_DUE_HOST_KEY, type ScopeId, type ScopeLifecycle,
 } from '@substrat-run/contracts';
 import { DUE_MODULE_ID, TBOX_PURGE_DAYS } from '@substrat-run/contract-tests';
 import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
+import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { purgeDueHost } from './worker.js';
@@ -24,6 +25,9 @@ const staff = platformActorId.parse(ulid());
 const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
 // A fresh stub each time: a restart poisons the one it was made through.
 const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+/** The object's own calls, past the host's door: that one refuses a held scope before it asks the object. */
+type Direct = Record<'attachmentTextRecheckPage' | 'revokeScopeRolesBoundedFor' | 'applyScopeMembershipFor' | 'revokeBecomeCapabilityFor', (...args: unknown[]) => Promise<{ revoked?: string[] }>>;
+const direct = (s: ScopeId) => scopeDo(s) as unknown as Direct;
 const storage = <T>(s: ScopeId, run: (state: DurableObjectState) => T | Promise<T>): Promise<T> =>
   runInDurableObject(scopeDo(s), (_i, state) => run(state));
 const migrated = (s: ScopeId) =>
@@ -73,17 +77,25 @@ describe('a held scope runs no pending migration', () => {
     await deliver(s, status);
     await restart(s);
 
-    // What reads the app's own tables is refused in the lifecycle's words…
-    await expect(host.readSubjectLocal(s, dataSubjectId.parse(ulid()))).rejects.toThrow(`scope not active (status: ${status}); its data waits to be migrated`);
+    // What needs the app's own tables is refused in the lifecycle's words…
+    await expect(() => direct(s).attachmentTextRecheckPage(null)).rejects.toThrow(`scope not active (status: ${status}); its data waits to be migrated`);
     // …and what needs only the platform's own goes on: an operator's reads, a settle's gate, a revoke.
     expect((await host.listCapabilitiesLocal(s)).entries).toEqual([]);
     expect(await host.revokeCapabilityLocal(s, capabilityId.parse(ulid()), staff)).toBeNull();
     expect(await host.listPlatformRequests(tenant, s)).toEqual([]);
     expect(await host.jobRuns(tenant, s)).toEqual([]);
     expect(await host.importStateLocal(tenant, s)).toMatchObject({ cursors: [] });
+    // No error is logged for it: there is nothing to arm until it is active.
+    const logged = vi.spyOn(console, 'error');
+    vi.stubGlobal(Symbol.for(SCOPE_DUE_HOST_KEY) as never, () => host);
     expect(await host.noteServedLocal(tenant, s)).toEqual({ noted: true });
+    vi.unstubAllGlobals();
+    expect(logged.mock.calls).toEqual([]);
+    logged.mockRestore();
     expect(await migrated(s)).toBe(false);
 
+    // Its daily prune is due as well as its purge.
+    await storage(s, ({ storage: held }) => held.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: 1 }));
     expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
     expect(await migrated(s)).toBe(false);
     expect(await boxes(s)).toBe(1);
@@ -104,6 +116,61 @@ describe('a held scope runs no pending migration', () => {
     expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
     // The run met the lifecycle at the host's door and waits its cadence: it was not stood still.
     expect((await storage(s, ({ storage: held }) => held.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.notBefore).toBeGreaterThan(Date.now());
+  });
+
+  it('an arm that fails as it is made active again is made good by the next delivery of the same lifecycle', async () => {
+    const s = await world();
+    await deliver(s, 'archived');
+    await restart(s);
+    await runDurableObjectAlarm(scopeDo(s));
+    await storage(s, ({ storage: held }) => {
+      vi.spyOn(held, 'setAlarm').mockRejectedValueOnce(new Error('no alarm now'));
+    });
+    await expect(deliver(s, 'active')).rejects.toThrow('no alarm now');
+    expect(await storage(s, ({ storage: held }) => held.getAlarm())).toBeNull();
+    // The lifecycle was stored all the same, so the platform's next delivery of it is no news.
+    revision -= 1;
+    expect(await deliver(s, 'active')).toMatchObject({ changed: false });
+    await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
+  }, 30_000);
+
+  it("a person's access is taken away while it is held, with nothing migrated; giving it waits", async () => {
+    const s = await world();
+    const person = principalId.parse(ulid());
+    await host.assignScopeRole(s, person, 'boxer');
+    const box = () => host.getScope(person, tenant, s).then((stub) => stub.invoke('trash/add-box', { id: ulid(), name: 'theirs' }));
+    await box();
+    await deliver(s, 'archived');
+    await restart(s);
+
+    expect((await direct(s).revokeScopeRolesBoundedFor(tenant, s, owner, person)).revoked).toEqual(['boxer']);
+    const change = { principal: person, roleKey: 'boxer', boundedBy: owner, request: ulid(), door: 'test', actor: 'test' } as const;
+    expect(await direct(s).applyScopeMembershipFor(tenant, s, { ...change, op: 'remove' })).toBeDefined();
+    await expect(() => direct(s).applyScopeMembershipFor(tenant, s, { ...change, op: 'add' })).rejects.toThrow('its data waits to be migrated');
+    expect(await direct(s).revokeBecomeCapabilityFor(tenant, s, ulid(), owner)).toBeDefined();
+    expect(await migrated(s)).toBe(false);
+
+    await deliver(s, 'active');
+    await expect(box()).rejects.toThrow(/denied|not allowed|permission/i);
+  }, 30_000);
+
+  it('an active scope with nothing pending pays no read for being asked whether it is held', async () => {
+    const s = await world({ behind: false });
+    await deliver(s, 'active');
+    await restart(s);
+    const asked = await storage(s, ({ storage: { sql } }) => vi.spyOn(sql, 'exec'));
+    await host.listCapabilitiesLocal(s);
+    expect(asked.mock.calls.length).toBeGreaterThan(0);
+    expect(asked.mock.calls.filter((bound) => bound.includes('scope_lifecycle'))).toEqual([]);
+    asked.mockRestore();
+  });
+
+  it("a person's access read migrates a held scope and reads", async () => {
+    const s = await world();
+    await deliver(s, 'archived');
+    await restart(s);
+    expect((await host.readSubjectLocal(s, dataSubjectId.parse(ulid()))).events).toEqual([]);
+    expect(await migrated(s)).toBe(true);
   });
 
   it("a person's erasure migrates a held scope and runs, and so do the erasures a load left owing", async () => {

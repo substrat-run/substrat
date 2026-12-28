@@ -26,7 +26,7 @@ export async function askWhetherHeld(client: Pick<VerticalClient, 'appliedMigrat
 
 /** Each answer but `held`, in the words of the refusal it is. `retry`: asking again may answer otherwise. */
 export const NOT_HELD: Record<Exclude<HeldAnswer, 'held'>, { says: string; retry: boolean }> = {
-  empty: { says: 'the app holds none of its data any more: its storage has no migration on record, or no table of the app’s own', retry: false },
+  empty: { says: 'the app holds none of its data: its storage has no migration on record, or no table of the app’s own', retry: false },
   'not-held': { says: 'the app answers that it does not hold it', retry: false },
   refused: { says: 'the app refused to say whether it still holds its data', retry: true },
   'no-answer': { says: 'the app did not answer whether it still holds its data', retry: true },
