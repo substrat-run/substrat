@@ -924,6 +924,8 @@ export {
 } from './peer-call-read.js';
 export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
+export { LOG_COUNT_NAMES, readLogCountsInParts } from './log-counts-read.js';
+export type { LogCount, LogCountName, LogCountRead, LogCountRow, LogCountsPart, LogCountsRead, LogCountUnread } from './log-counts-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
 
