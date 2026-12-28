@@ -458,6 +458,41 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(writes).toEqual(['put scope-wake']);
   });
 
+  it.each([
+    ['an empty wake: events due, none undrained, no lake ask kept', 'empty', 0],
+    ['a wake with only intents due', 'intents', 0],
+    ['a wake with events due and one undrained', 'event', 1],
+  ] as const)('K-74: the delivery mode is read only where it can change the wake: %s', async (_name, kind, reads) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    if (kind === 'intents') await stub.invoke('platform/request', { kind: 'test.wake', payload: {} });
+    else await stub.invoke('test/emit-event', { subject: ulid() });
+    await runInDurableObject(stubOf(s), async (_i, state) => {
+      // Empty: whatever the scope emitted is shipped already, so a due events look finds nothing.
+      if (kind === 'empty') state.storage.sql.exec(`UPDATE _substrat_outbox SET drained_at = ? WHERE drained_at IS NULL`, new Date().toISOString());
+      const w = (await state.storage.get<ScopeWakeState>(SCOPE_WAKE_KEY)) ?? { tenantId: t, scopeId: s, due: {}, retries: {} };
+      const now = Date.now() - 1;
+      const due = kind === 'intents' ? { intents: now } : { events: now };
+      await state.storage.put(SCOPE_WAKE_KEY, { ...w, due, retries: {} });
+    });
+    const keys: unknown[] = [];
+    await runInDurableObject(stubOf(s), async (instance, state) => {
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const real = storage['get']!.bind(storage);
+      storage['get'] = (...a: unknown[]) => {
+        keys.push(a[0]);
+        return real(...a);
+      };
+      try {
+        await (instance as unknown as { alarm(): Promise<void> }).alarm();
+      } finally {
+        delete storage['get'];
+      }
+    });
+    expect(keys.filter((k) => k === DELIVERY_MODE_KEY)).toHaveLength(reads);
+  });
+
   it("K-74: a scope whose lake its broker owns asks for it only once its oldest event is past the hold", async () => {
     answer = { platformRequests: 'pass', events: 'scope', broker: 'live', brokerLake: true };
     const s = scopeId.parse(ulid());
