@@ -103,6 +103,22 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
     expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+    // The subjects the directory has erased, owed by the load, are held to the body the same way: the signed list
+    // is taken, a list the body does not name or another one is refused, and so is one left out though signed.
+    const owedList = ['subject-1', 'subject-2'];
+    const owing = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, owedErasures: owedList }));
+    await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: ['subject-1'] })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(owing).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).toMatchObject({ tables: tables.length, erasuresOwed: 2 });
+    // A longer list goes ahead staged, and the load names its stage: the signed stage is taken, and no other.
+    const owedStage = ulid();
+    const staging = await signed(t, s, post('/internal/owe-erasures', { scopeId: s, tenantId: t, stageId: owedStage, subjects: owedList }));
+    expect(await host.withPlatformProof(staging).stageOwedErasuresLocal(s, owedStage, owedList)).toEqual({ staged: 2 });
+    const staged = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, owedStage }));
+    await expect(host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedStage: ulid() })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedErasures: owedList })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(staged).restoreScopeLocal(s, tables, { tenantId: t, owedStage })).tables).toBe(tables.length);
     // A person's reason to load past a schema loss is held to the body too, and once signed it loads a dump
     // that cannot say what its tables had.
     const unsaid = tables.map(({ objects: _objects, objectKinds: _kinds, ...table }) => table);
