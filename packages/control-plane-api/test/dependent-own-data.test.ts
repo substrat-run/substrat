@@ -17,12 +17,13 @@ import {
   shredStatusNoteOf,
   tenantId,
   type ErasureRemainder,
+  type OwedErasureList,
   type ScopeId,
   type SubjectShredReceipt,
   type SubjectShredStatus,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, ownDataOfReceipt, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
-import { ownDataSeenAt } from '../src/dependent-people.js';
+import { ownDataRoundReason, ownDataSeenAt, ownDataWaitReason } from '../src/dependent-people.js';
 
 describe("a dependent's own data on the receipt (K-63)", () => {
   it("is never 'not-found' where the app's erasure removed store records, intents or job runs under the id", () => {
@@ -721,6 +722,83 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const rowsOf = (r: SubjectShredReceipt) => [...r.verticalRows, ...r.hookRows].reduce((n, x) => n + x.rows, 0);
     // The line's own counts are the newest round's (nothing); allRounds holds all three.
     expect(line).toMatchObject({ outcome: 'erased', eventsRedacted: 0, rowsErased: 0, allRounds: { rounds: 3, eventsRedacted: earlier.eventsRedacted + 3, rowsErased: rowsOf(earlier) + 2 } });
+  });
+
+  /** A receipt at `scope` for the person, planted `ms` from now: a round of its own data that erased `events` and `rows`. */
+  const roundAt = (tn: string, scope: ScopeId, subject: string, events: number, rows: number, ms: number) => {
+    const db = new Database(join(dir, '_directory.sqlite'));
+    let base: SubjectShredReceipt;
+    try {
+      base = JSON.parse((db.prepare("SELECT after FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ? ORDER BY at DESC LIMIT 1").get(scope) as { after: string }).after);
+    } finally {
+      db.close();
+    }
+    const at = new Date(Date.now() + ms).toISOString();
+    plantRow({ action: 'shredSubject', tenant: tn, scope, at, after: { ...base, subjectId: subject, eventsRedacted: events, intentsRedacted: 0, jobRunsRedacted: 0,
+      verticalRows: [{ module: 'notes', entityType: 'note', mode: 'delete', rows }], hookRows: [], storeErasures: [] } });
+    return at;
+  };
+
+  it.each([
+    // 1060's two shapes (TEST): an app with no people door, whose data went in its first round, and one out of reach
+    // until its last round, which took it all.
+    ['no people door', [[1, 1], [0, 0]], 'door-missing: 404 no people door', { rounds: 2, eventsRedacted: 1, rowsErased: 1 }, { eventsRedacted: 0, rowsErased: 0 }],
+    ['out of reach', [[1, 1]], 'door-down: 503 Service Unavailable', undefined, { eventsRedacted: 1, rowsErased: 1 }],
+  ] as const)('gives an owed line its rounds so far as numbers and a done line every round, and says when the last part finished: %s', async (_name, [first, ...rest], doorReason, soFar, last) => {
+    const { tn, at, post, read } = await tenantOfItsOwn(`rounds-${_name.replace(/ /g, '-')}`);
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    const lineOf = async () => {
+      const s = await read(m, subject);
+      return { s, own: s.state === 'done' || s.state === 'done-here' ? s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData : undefined };
+    };
+    // Still owed after a round that landed (the no-door case) or after none (out of reach).
+    await host.admin.holdOwedErasure!(staff, tn as never, dep, subject, null);
+    const landed = soFar !== undefined;
+    if (landed) roundAt(tn, dep, subject, first[0], first[1], 500);
+    // Out of reach, the door itself is owed too, and its row has the 503: the own data waits on it.
+    const door = { vertical: 'notes', scopeId: dep };
+    if (!landed) {
+      await host.admin.holdDependentErasures!(staff, tn as never, subject, [door]);
+      await host.admin.recordDependentErasures!(staff, tn as never, subject, [{ ...door, outcome: 'outstanding', attempts: 1, error: doorReason }]);
+    }
+    await host.admin.recordOwedErasure!(staff, tn as never, dep, subject, { outcome: 'owed', reason: landed ? ownDataRoundReason(1, null, doorReason) : ownDataWaitReason(doorReason) });
+    const owed = (await lineOf()).own;
+    expect(owed).toMatchObject({ outcome: 'owed', kind: landed ? 'door-missing' : 'door-down' });
+    // The fixture's own first receipt (nothing) is a round too: the numbers so far are every landed round's.
+    if (landed) expect(owed).toMatchObject({ erasedSoFar: { eventsRedacted: soFar.eventsRedacted, rowsErased: soFar.rowsErased } });
+    else expect(owed?.outcome === 'owed' ? (owed.erasedSoFar?.eventsRedacted ?? 0) : 0).toBe(0);
+    // The door answers, the last round lands and the row settles.
+    if (!landed) await host.admin.recordDependentErasures!(staff, tn as never, subject, [{ ...door, outcome: 'erased', logins: 1, seats: 1, attempts: 2 }]);
+    let finalAt = '';
+    for (const [i, [e, r]] of (landed ? rest : [first]).entries()) finalAt = roundAt(tn, dep, subject, e, r, 1000 + i * 500);
+    await host.admin.recordOwedErasure!(staff, tn as never, dep, subject, { outcome: 'done' });
+    const { s, own } = await lineOf();
+    expect(own).toMatchObject({ outcome: 'erased', ...last, allRounds: { eventsRedacted: 1, rowsErased: 1 } });
+    // at stays when the erasure landed at this scope; finishedEverywhereAt is the last part, the dependent's final round.
+    expect(s).toMatchObject({ state: 'done', finishedEverywhereAt: finalAt });
+    expect(s.state === 'done' && s.at < finalAt).toBe(true);
+  });
+
+  it("shows the newest own-data answer, kind and reason together, over a row held and never tried, in the status and the owed list", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('own-not-asked');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    // Right after the request: the own-data row held, never tried ("not asked yet"), and the receipt's line, written
+    // since, saying the door was down.
+    await host.admin.holdOwedErasure!(staff, tn as never, dep, subject, null);
+    const waiting = ownDataWaitReason('door-down: 503 Service Unavailable');
+    plantRow({ action: 'eraseAtDependents', tenant: tn, at: new Date(Date.now() + 1000).toISOString(), after: { subjectId: subject, dependents: [
+      { vertical: 'notes', scopeId: dep, outcome: 'erased', logins: 1, seats: 1, attempts: 1, ownData: { outcome: 'owed', kind: 'door-down', reason: waiting } },
+    ] } });
+    const s = await read(m, subject);
+    expect(s.state === 'done-here' && s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData).toMatchObject({ outcome: 'owed', kind: 'door-down', reason: waiting });
+    const list = (await (await app.request(`/tenants/${tn}/erasures/owed`, { headers: auth })).json()) as OwedErasureList;
+    expect(list.erasures.find((e) => e.scopeId === dep && e.subjectId === subject)?.reason).toBe(waiting);
   });
 
   it('says not-found only when the earlier records were read in full: one row below their limit, and not at it', async () => {

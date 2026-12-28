@@ -216,6 +216,19 @@ export const ownDataAllRounds = z.object({
 });
 export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
 
+/**
+ * K-63: what the rounds of a dependent's own data that already landed erased, while the line is still owed (an app with
+ * no people door is erased at once, and its line stays owed for the round after its door first answers). Summed over the
+ * app's receipts since the master's receipt of the erasure, as `ownDataAllRounds`. Absent when no round has landed yet.
+ */
+export const ownDataErasedSoFar = z.object({
+  rounds: z.number().int().min(1),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataErasedSoFar = z.infer<typeof ownDataErasedSoFar>;
+
 export const dependentOwnData = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('erased'),
@@ -254,6 +267,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      * Absent on an answer from before it.
      */
     kind: z.enum(['door-missing', 'door-down', 'erasure']).optional(),
+    /** The rounds that landed so far, as numbers (`ownDataErasedSoFar`); the reason may say them in words too. */
+    erasedSoFar: ownDataErasedSoFar.optional(),
   }),
   /**
    * An app further down the chain (one with `via`) whose door knew no login and no seat under the person's id, and whose

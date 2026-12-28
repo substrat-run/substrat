@@ -914,7 +914,18 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
    * reached. `note` (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events
    * were not counted when they were not. Optional only so a status read before it parses.
    */
-  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
+  z.object({
+    state: z.literal('done'),
+    at: instant,
+    receipt: subjectShredReceipt,
+    note: z.string().optional(),
+    /**
+     * When the last part of the erasure finished: the newest of this scope's receipt (`at`), each dependent's door row that
+     * erased the person and each dependent's own-data receipt. `at` is when the erasure landed at this scope only; the
+     * dependents can finish much later. Read from rows already stored. Absent on an answer from before it.
+     */
+    finishedEverywhereAt: instant.optional(),
+  }),
   /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. `note` as on `done`. */
   z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed, note: z.string().optional() }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */

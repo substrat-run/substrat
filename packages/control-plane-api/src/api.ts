@@ -13989,35 +13989,47 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scopeId: ScopeId,
     subjectId: string,
     doorAt: string | undefined,
-    owedNow: readonly { subjectId: string; scopeId: string; reason: string }[],
+    owedNow: readonly { subjectId: string; scopeId: string; reason: string; attempts?: number; firstAt?: string }[],
     /** When the erasure the line belongs to began here (the master's receipt), the bound of `allRounds`; else the door row. */
     since?: string,
-  ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean }> => {
+    /** The newest door line's own data and when its row was written: a newer answer than an own-data row never tried. */
+    line?: { ownData?: DependentOwnData; at?: string },
+  ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean; at?: string }> => {
     const owed = owedNow.find((o) => o.subjectId === subjectId && o.scopeId === scopeId);
-    if (owed) return { ownData: { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) }, complete: true };
     const bound = since ?? doorAt;
-    // The scope's erasures back to the erasure's start (every round of it, for `allRounds`), page by page. Where the
-    // person has no receipt since then, or no bound is known, back to the person's newest, as before: a scope with many
-    // erasures of other people since then still finds the person's, or says it could not read back that far.
-    const rounds = bound !== undefined ? await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => e.at < bound }) : undefined;
-    const ofRounds = (rounds?.rows ?? []).filter((e) => subjectOf(e) === subjectId && e.at >= bound!);
-    const read = ofRounds.length > 0 ? rounds! : await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
-    const row = ofRounds[0] ?? read.rows.find((e) => subjectOf(e) === subjectId);
-    const receipt = row && !(doorAt !== undefined && row.at < doorAt) ? subjectShredReceipt.safeParse(row.after) : undefined;
-    if (!receipt?.success) return { ownData: undefined, complete: read.complete };
-    const ownData = ownDataOfReceipt(receipt.data);
-    // Every round, summed, where there was more than one and the read reached the erasure's start.
-    const all = rounds?.complete ? ofRounds.map((e) => subjectShredReceipt.safeParse(e.after)).filter((x) => x.success).map((x) => x.data) : [];
-    if (all.length > 1 && ownData.outcome !== 'owed' && ownData.outcome !== 'not-found') {
+    /** The person's receipts at the scope since the erasure began, newest first, and whether the read reached that far. */
+    const roundsRead = bound !== undefined ? await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => e.at < bound }) : undefined;
+    const ofRounds = (roundsRead?.rows ?? []).filter((e) => subjectOf(e) === subjectId && e.at >= bound!);
+    const landed = ofRounds.map((e) => subjectShredReceipt.safeParse(e.after)).filter((x) => x.success).map((x) => x.data);
+    const sumOf = (all: readonly SubjectShredReceipt[]) => {
       const sum = (f: (r: SubjectShredReceipt) => number) => all.reduce((n, r) => n + f(r), 0);
-      ownData.allRounds = {
+      return {
         rounds: all.length,
         eventsRedacted: sum((r) => r.eventsRedacted),
         rowsErased: sum((r) => [...r.verticalRows, ...r.hookRows].reduce((n, x) => n + x.rows, 0)),
         alsoErased: sum((r) => (r.intentsRedacted ?? 0) + (r.jobRunsRedacted ?? 0) + (r.storeErasures ?? []).reduce((n, e) => n + e.erased, 0)),
       };
+    };
+    if (owed) {
+      // The newest answer wins, kind and reason together (read side only): a row held and never tried ("not asked yet")
+      // gives way to the own data the door line written since then carries.
+      const fresh = owed.attempts === 0 && line?.ownData?.outcome === 'owed' && line.at !== undefined && (owed.firstAt === undefined || line.at >= owed.firstAt);
+      const base: DependentOwnData = fresh ? { ...line!.ownData! } : { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) };
+      // The rounds that landed so far, as numbers, where the read reached the erasure's start.
+      if (base.outcome === 'owed' && roundsRead?.complete && landed.length > 0) base.erasedSoFar = sumOf(landed);
+      return { ownData: base, complete: true };
     }
-    return { ownData, complete: read.complete };
+    // The scope's erasures back to the erasure's start (every round of it, for `allRounds`), read above. Where the person
+    // has no receipt since then, or no bound is known, back to the person's newest, as before: a scope with many erasures
+    // of other people since then still finds the person's, or says it could not read back that far.
+    const read = ofRounds.length > 0 ? roundsRead! : await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+    const row = ofRounds[0] ?? read.rows.find((e) => subjectOf(e) === subjectId);
+    const receipt = row && !(doorAt !== undefined && row.at < doorAt) ? subjectShredReceipt.safeParse(row.after) : undefined;
+    if (!receipt?.success) return { ownData: undefined, complete: read.complete };
+    const ownData = ownDataOfReceipt(receipt.data);
+    // Every round, summed, where there was more than one and the read reached the erasure's start.
+    if (roundsRead?.complete && landed.length > 1 && ownData.outcome !== 'owed' && ownData.outcome !== 'not-found') ownData.allRounds = sumOf(landed);
+    return { ownData, complete: read.complete, at: row!.at };
   };
 
   /**
@@ -14047,7 +14059,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     tenantId: TenantId,
     subjectId: string,
     owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string; firstAt?: string }[],
-  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; complete: boolean }> => {
+  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; lineAt: Map<string, string>; complete: boolean }> => {
     // Every row of the tenant's, page by page: other people's erasures and retries do not push the person's lines out
     // of reach. A read that reaches the cap first says so.
     const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
@@ -14085,7 +14097,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
         : d;
     });
-    return { lines, doorAt, complete: read.complete };
+    return { lines, doorAt, lineAt: newestAt, complete: read.complete };
   };
 
   /** #37: whether the scope's key for the person is a tombstone, read through the subject-ordered pages of `listShreddedSubjects`. */
@@ -14168,8 +14180,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const shallow = new Set<string>();
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
       const unknownOwn: DependentErasure[] = [];
+      /** When each part finished: this scope's receipt, each door row that erased the person, each own-data receipt. */
+      const finished: string[] = [done.at, ...doors.doorAt.values()];
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, done.at);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, done.at, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) });
+        if (own.at !== undefined) finished.push(own.at);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
@@ -14200,10 +14215,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
       // On done-here it opens with what is still open, so the note alone is never read as finished.
       if (stillOwedIsOpen(stillOwed)) {
-        const note = shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed));
+        const note = shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed), true);
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt) } as SubjectShredStatus);
+      // `at` is when the erasure landed here; the dependents can finish much later, so done also says when the last did.
+      const finishedEverywhereAt = finished.reduce((a, b) => (b > a ? b : a));
+      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt, 'scope', undefined, true), finishedEverywhereAt } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost, or is further back than was read.
@@ -14216,7 +14233,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const unconfirmedApps: ShredUnconfirmedApp[] = [];
       const shallow = new Set<string>();
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, undefined, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) });
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (own.ownData) {
           if ((await seenAt(c, tenantId, subjectId, d, own.ownData, shallow)).outcome === 'not-found') {
@@ -14283,8 +14300,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // door row held and never tried by the door line written since it was held (read only when there is such a row).
     const raw = await c.var.admin.owedErasures(c.get('actor'), tenantId);
     let dependents = raw.dependents;
-    if (dependents.some((d) => d.attempts === 0)) {
+    let erasures = raw.erasures;
+    if (dependents.some((d) => d.attempts === 0) || erasures.some((e) => e.attempts === 0)) {
       const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
+      /** The newest door line for a person and scope written at or after `since`, and its row's time. */
+      const newestLine = (subjectId: string, scopeId: string, since: string | undefined) => {
+        for (const row of read.rows) {
+          if (since !== undefined && row.at < since) return undefined;
+          const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
+          if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
+          const line = after.dependents.map((x) => dependentErasure.safeParse(x)).find((x) => x.success && x.data.scopeId === scopeId);
+          if (line?.success) return { line: line.data, at: row.at };
+        }
+        return undefined;
+      };
       dependents = dependents.map((d) => {
         if (d.attempts !== 0) return d;
         for (const row of read.rows) {
@@ -14299,8 +14328,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         return d;
       });
+      // An own-data row held and never tried gives way to the own data a door line written since carries: that line is
+      // an answer, where a door row's absence says no more than that the door answered at some time. Applied after the
+      // door rows' reading, so the line wins here as it does on the status.
+      erasures = owedLedgersNow({ erasures, dependents }).erasures.map((e) => {
+        if (e.attempts !== 0) return e;
+        const own = newestLine(e.subjectId, e.scopeId, e.firstAt)?.line.ownData;
+        return own?.outcome === 'owed' ? { ...e, reason: own.reason } : e;
+      });
+      return c.json({ erasures, dependents });
     }
-    return c.json(owedLedgersNow({ ...raw, dependents }));
+    return c.json(owedLedgersNow({ erasures, dependents }));
   });
 
   // -- subject access (D-74, GDPR Art. 15) ------------------------------------

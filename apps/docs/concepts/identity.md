@@ -544,6 +544,14 @@ A dependent line's own-data counts are its newest round's. Where the erasure too
 there (an app with no people door is erased at once, again, and once more when its door first answers),
 `ownData.allRounds` adds them up: every receipt at that app since the master's receipt of the erasure.
 A try that failed before its receipt left no counts, so it is not in the sum.
+A line still owed carries the rounds that have landed so far as `ownData.erasedSoFar`, with the
+same fields, and the kind and reason of the newest answer: a row held and never tried gives way to a
+door line written since. The master's own receipt is its last try's: if an earlier try failed partway,
+what that try erased is in no count, and the note says so.
+
+`at` on a status is when the erasure landed at that scope, also once it is `done`. A `done` status adds
+`finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each dependent's door
+answer and each own-data receipt of the erasure.
 
 Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
 its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
