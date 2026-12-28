@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
-import { LIVE_MODE_HEADER, PROBLEM_CONTENT_TYPE, problemForStatus, toWireFailure as wireFailureOf } from '@substrat-run/contracts';
+import { LIVE_MODE_HEADER, PROBLEM_CONTENT_TYPE, integerKindOf, plainIntegers, problemForStatus, toWireFailure as wireFailureOf } from '@substrat-run/contracts';
 import { expiresAfter, watchConnection, type WatchedConnection } from './read-signals.js';
 import {
   PRODUCTION_ENVIRONMENT,
@@ -1389,7 +1389,7 @@ import {
   type DeclaredEntitlementSource,
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
-import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
+import { COLUMN_TYPES_SQL, GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -16576,8 +16576,11 @@ export class SqliteScopeHost implements ScopeHost {
           const stmt = db
             .prepare(name === ATTACHMENT_SWEEP_LICENCE_TABLE ? `SELECT ${select} FROM "${name}" WHERE 0` : `SELECT ${select} FROM "${name}"`)
             .raw(true);
-          const rows = stmt.all() as unknown[][];
           const columns = stmt.columns().map((c) => c.name);
+          if (isSpineTable(name)) return { name, ddl: sql, columns, rows: stmt.all() as unknown[][], ...objects(name) };
+          // A number past 2^53 would be read rounded, so a module's integers are read whole.
+          const types = new Map((db.prepare(COLUMN_TYPES_SQL).all(name) as { name: string; type: string }[]).map((c) => [c.name, c.type]));
+          const rows = plainIntegers(stmt.safeIntegers(true).all() as unknown[][], columns.map((c) => integerKindOf(types.get(c) ?? '')));
           return { name, ddl: sql, columns, rows, ...objects(name) };
         });
         this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);

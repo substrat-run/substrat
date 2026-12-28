@@ -23,11 +23,13 @@ export interface ExportBudget {
 
 export const exportBudget = (max: number = EXPORT_MAX_BYTES): ExportBudget => ({ bytes: 0, max });
 
-/** About what a cell weighs held here: its text; a number at most 8; a blob, which arrives as JSON, the JSON it is. */
+/** About what a cell weighs held here: its text; a number at most 8; bytes, the base64 they are written as. */
 const cellSize = (cell: unknown): number => {
   if (typeof cell === 'string') return cell.length;
   if (cell === null || cell === undefined) return 1;
-  if (typeof cell === 'object') return JSON.stringify(cell).length;
+  if (typeof cell === 'object') return Math.ceil((cell as Uint8Array).byteLength / 3) * 4;
+  // A `bigint` goes out tagged: its digits in `{"$int":""}`.
+  if (typeof cell === 'bigint') return String(cell).length + 11;
   return Math.min(8, String(cell).length);
 };
 const rowSize = (row: readonly unknown[]): number => row.reduce<number>((n, cell) => n + cellSize(cell), 0);

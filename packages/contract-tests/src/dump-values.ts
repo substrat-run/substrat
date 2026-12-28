@@ -22,8 +22,11 @@ export const DUMP_VALUES_ROWS = [
     (3, NULL, NULL, NULL, NULL, NULL),
     (4, 9e999, 'text in a blob column', 0, 1e300, 'åäö😀' || char(0) || 'x'),
     (5, 1.5, zeroblob(70000), 7, -0.1, '{}'),
-    (6, 'X''00''', x'7b7d', 1, 5, '1')`,
-  `INSERT INTO val_keyed VALUES (x'01', x'02'), (x'', 'an empty key'), ('text', NULL)`,
+    (6, 'X''00''', x'7b7d', 1, 5, '1'),
+    (7, 5, 9007199254740993, 9007199254740993, 9007199254740993, '9007199254740993'),
+    (8, 5.0, 5, 9223372036854775807, 0, '5'),
+    (9, -9223372036854775807 - 1, 5.0, -9223372036854775807 - 1, 1, '')`,
+  `INSERT INTO val_keyed VALUES (x'01', x'02'), (x'', 'an empty key'), ('text', NULL), (9007199254740993, 9007199254740993), (6, 6.0)`,
 ];
 
 const exact = (c: string) => `typeof(${c}) || ':' || coalesce(length(${c}), '') || ':' || CASE typeof(${c}) WHEN 'text' THEN hex(${c}) ELSE quote(${c}) END AS ${c}`;

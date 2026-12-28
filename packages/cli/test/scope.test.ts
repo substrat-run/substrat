@@ -92,10 +92,10 @@ describe('scope restore backup provenance (#1880)', () => {
   it.each([
     ['.sqlite', []],
     ['.dump.json', [{ binding: 'GRAPH', driver: 'graph', tables: [{ name: 'nodes', ddl: 'CREATE TABLE nodes (body BLOB)', columns: ['body'], rows: { tagged: [[{ $bytes: 'AQ==' }]] } }] }]],
-  ])('bytes and an infinite real survive a pull to %s and a restore from it', async (ext, stores) => {
+  ])('bytes, an infinite real and a large integer survive a pull to %s and a restore from it', async (ext, stores) => {
     const files = {
-      name: 'files', ddl: 'CREATE TABLE files (id INTEGER PRIMARY KEY, body BLOB, r REAL)', columns: ['id', 'body', 'r'],
-      rows: { tagged: [[1, { $bytes: 'AP8H' }, { $real: 'Infinity' }], [2, { $bytes: '' }, 1.5], [3, null, null]] },
+      name: 'files', ddl: 'CREATE TABLE files (id INTEGER PRIMARY KEY, body BLOB, r REAL, n INTEGER)', columns: ['id', 'body', 'r', 'n'],
+      rows: { tagged: [[1, { $bytes: 'AP8H' }, { $real: 'Infinity' }, { $int: '9007199254740993' }], [2, { $bytes: '' }, 1.5, 7], [3, { $int: '5' }, null, null]] },
     };
     globalThis.fetch = (async () =>
       Response.json({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, masked: false, tables: [files], stores })) as unknown as typeof fetch;
@@ -106,8 +106,8 @@ describe('scope restore backup provenance (#1880)', () => {
     if (ext === '.sqlite') {
       const { DatabaseSync } = await import('node:sqlite');
       const db = new DatabaseSync(file);
-      expect(db.prepare('SELECT typeof(body) AS t, hex(body) AS body, r FROM files ORDER BY id').all()).toMatchObject([
-        { t: 'blob', body: '00FF07', r: Infinity }, { t: 'blob', body: '', r: 1.5 }, { t: 'null', r: null },
+      expect(db.prepare('SELECT typeof(body) AS t, hex(body) AS body, r, CAST(n AS TEXT) AS n FROM files ORDER BY id').all()).toMatchObject([
+        { t: 'blob', body: '00FF07', r: Infinity, n: '9007199254740993' }, { t: 'blob', body: '', r: 1.5, n: '7' }, { t: 'integer', r: null },
       ]);
       db.close();
     }

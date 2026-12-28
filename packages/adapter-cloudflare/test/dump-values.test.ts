@@ -133,15 +133,16 @@ describe('every value a scope stores crosses to the platform and back', () => {
     let pages = 0;
     // Bytes changed once their page is read: only a batch of changes carries them.
     afterPage = async () => {
-      if (++pages === 2) await sql('v1', s, `UPDATE val_items SET free = x'ff00ff', body = x'', r = -9e999 WHERE id = 1`);
-      if (pages === 2) await sql('v1', s, `UPDATE val_keyed SET v = x'0a' WHERE k = x''`);
+      if (++pages === 2) await sql('v1', s, `UPDATE val_items SET free = x'ff00ff', body = x'', n = 9007199254740995, r = -9e999 WHERE id = 1`);
+      if (pages === 2) await sql('v1', s, `UPDATE val_keyed SET v = x'0a' WHERE k = x'' OR k = 9007199254740993`);
     };
     try {
       await move('v1', 'v2');
       const moved = await read('v2', s);
       expect(moved).toEqual(await read('v1', s));
       if (size !== undefined) {
-        expect(moved[0]![0]).toMatchObject({ free: `blob:3:X'FF00FF'`, body: `blob:0:X''` });
+        expect(moved[0]![0]).toMatchObject({ free: `blob:3:X'FF00FF'`, body: `blob:0:X''`, n: 'integer:16:9007199254740995' });
+        expect(moved[1]).toContainEqual({ k: 'integer:16:9007199254740993', v: `blob:1:X'0A'` });
         expect(moved[1]!.at(-2)).toMatchObject({ v: `blob:1:X'0A'` });
         expect(paths).toEqual(expect.arrayContaining(['/internal/stage', '/internal/export-changes', '/internal/stage-changes']));
       }

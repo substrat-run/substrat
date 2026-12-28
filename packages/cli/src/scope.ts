@@ -14,6 +14,8 @@ import {
   tablesFromJson,
   tenantId,
   type MigrationDiff,
+  integerKindOf,
+  plainIntegers,
 } from '@substrat-run/contracts';
 /**
  * `substrat scope pull <scopeId>` — bring a scope's data to the local inner loop
@@ -254,10 +256,15 @@ async function readDump(file: string): Promise<Backup> {
       // `sqlite_master` is data in the file we were handed, so its names are as
       // untrusted as a JSON dump's — check before interpolating, not after.
       assertSqlIdentifier(t.name, 'table name');
-      const cols = (db.prepare(`PRAGMA table_info("${t.name}")`).all() as { name: string }[]).map((c) => c.name);
+      const held = db.prepare(`PRAGMA table_info("${t.name}")`).all() as { name: string; type: string }[];
+      const cols = held.map((c) => c.name);
       for (const c of cols) assertSqlIdentifier(c, `column name in table ${JSON.stringify(t.name)}`);
-      const data = db.prepare(`SELECT * FROM "${t.name}"`).all() as Record<string, unknown>[];
-      tables.push({ name: t.name, ddl: t.sql, columns: cols, rows: data.map((r) => cols.map((c) => r[c])), ...objects(t.name) });
+      const read = db.prepare(`SELECT * FROM "${t.name}"`);
+      // Read as numbers, an integer past 2^53 fails the read.
+      read.setReadBigInts(true);
+      const data = read.all() as Record<string, unknown>[];
+      const kinds = held.map((c) => (/^_substrat_/i.test(t.name) ? null : integerKindOf(c.type)));
+      tables.push({ name: t.name, ddl: t.sql, columns: cols, rows: plainIntegers(data.map((r) => cols.map((c) => r[c])), kinds), ...objects(t.name) });
     }
     // A file holding none (a pull from before they were written, or a masked one) carries no
     // `objects` at all, so the restore records them as not carried rather than as none.

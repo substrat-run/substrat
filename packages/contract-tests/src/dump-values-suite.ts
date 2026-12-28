@@ -1,6 +1,6 @@
 /**
  * Contract suite for the values a scope's dump carries: each kind SQLite stores comes back from a
- * restore, a copy and a snapshot as the value it was, bytes as bytes and an infinite real as one, and
+ * restore, a copy and a snapshot as the value it was, bytes as bytes, an infinite real as one and an integer to its last digit, and
  * the same when the dump was written as JSON in between, as a backup and an exported file are.
  * The fixture is `dumpValuesMod`.
  */
@@ -48,8 +48,11 @@ export function dumpValuesContractSuite(adapterName: string, makeFixture: () => 
           { free: expect.stringMatching(/^real:/) },
           { body: expect.stringMatching(/^blob:70000:/) },
           { free: expect.stringMatching(/^text:/), r: 'real:3:5.0' },
+          { free: 'integer:1:5', body: 'integer:16:9007199254740993', n: 'integer:16:9007199254740993' },
+          { free: 'real:3:5.0', body: 'integer:1:5', n: 'integer:19:9223372036854775807' },
+          { free: 'integer:20:-9223372036854775808', body: 'real:3:5.0', n: 'integer:20:-9223372036854775808' },
         ],
-        [{ k: `text:4:${'text'.split('').map((c) => c.charCodeAt(0).toString(16)).join('')}` }, { k: `blob:0:X''` }, { k: `blob:1:X'01'` }],
+        [{ k: 'integer:1:6', v: 'real:3:6.0' }, { k: 'integer:16:9007199254740993', v: 'integer:16:9007199254740993' }, { k: `text:4:${'text'.split('').map((c) => c.charCodeAt(0).toString(16)).join('')}` }, { k: `blob:0:X''` }, { k: `blob:1:X'01'` }],
       ]);
     });
 

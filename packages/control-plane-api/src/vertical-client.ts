@@ -4724,7 +4724,7 @@ async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Pro
     if (!(e instanceof ControlPlaneError) || e.status !== 400 || !holdsTags(tables)) throw e;
     throw new ControlPlaneError(
       409,
-      'the data holds bytes or an infinite number, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
+      'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
       undefined,
       { cause: e },
     );
