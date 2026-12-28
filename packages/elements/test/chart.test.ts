@@ -64,7 +64,7 @@ describe('the chart', () => {
   it('draws a donut as one patterned slice per category, named with its value in the legend', async () => {
     const el = await chart(async () => ({ series: [series('Orders', [['open', '1000'], ['done', '250'], ['late', '0']])] }), { kind: 'donut' });
     const svg = el.shadowRoot!.querySelector('svg.plot.donut')!;
-    expect(svg.getAttribute('aria-label')).toContain('Donut chart, 3 slices');
+    expect(svg.getAttribute('aria-label')).toContain('Donut chart, 2 slices');
     const fills = [...svg.querySelectorAll(':scope > path')].map((p) => p.getAttribute('fill')!);
     expect(fills).toHaveLength(2);
     expect(new Set(fills).size).toBe(2);

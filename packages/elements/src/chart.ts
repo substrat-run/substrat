@@ -415,10 +415,12 @@ export class SubChart extends SubstratElement {
   #donut(data: ChartData, words: ChartLabels, lang: string) {
     const slices = donutOf(data);
     const fill = (i: number) => (i === 0 ? this.#colour(i) : `url(#${this.#id}-p${i})`);
+    // A gap or a zero has no slice: the legend lists it, and the ring's name does not count it.
+    const drawn = slices.filter((s) => s.path).length;
     // A lone slice has no neighbour to be separated from, and a stroke would cut the ring at the top.
-    const separated = slices.filter((s) => s.path).length > 1;
+    const separated = drawn > 1;
     return html`
-      <svg class="plot donut" viewBox="0 0 200 200" role="img" aria-label=${words.donutSummary(slices.length)}>
+      <svg class="plot donut" viewBox="0 0 200 200" role="img" aria-label=${words.donutSummary(drawn)}>
         <defs>
           ${slices.map((_, i) => this.#pattern(i))}
         </defs>
