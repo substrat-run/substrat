@@ -27320,14 +27320,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
     const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
-    // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
+    // What the relay's caller requirement covers, and the unproven relay calls per route and app, of this environment's own scripts: on the first page only.
     const relayCaller =
       cursor !== null
         ? undefined
         : relayCallerReport(
             options.relayCaller,
             await cachedWireCounts(options, ['relayUnproven', hours], () =>
-              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours),
+              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours, fleetScripts),
             ),
           );
     return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });

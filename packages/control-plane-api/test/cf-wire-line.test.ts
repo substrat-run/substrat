@@ -602,6 +602,7 @@ describe('the unproven relay calls: per route and app, every origin, and what na
     '$metadata.service': 'substrat-control-plane',
     path,
     vertical,
+    deploymentRef: vertical === null ? null : `${vertical}-script`,
     ...extra,
   });
   const LINES = [
@@ -645,10 +646,10 @@ describe('the unproven relay calls: per route and app, every origin, and what na
     });
     const order = (r: { path: string; vertical: string | null }) => `${r.path} ${r.vertical ?? ''}`;
     expect([...counts.rows].sort((x, y) => order(x).localeCompare(order(y)))).toEqual([
-      { path: '/internal/drain-scope', vertical: null, count: 1 },
-      { path: '/internal/email/send', vertical: null, count: 1 },
-      { path: '/internal/email/send', vertical: 'app-a', count: 2 },
-      { path: '/internal/email/send', vertical: 'app-b', count: 1 },
+      { path: '/internal/drain-scope', vertical: null, deploymentRef: null, count: 1 },
+      { path: '/internal/email/send', vertical: null, deploymentRef: null, count: 1 },
+      { path: '/internal/email/send', vertical: 'app-a', deploymentRef: 'app-a-script', count: 2 },
+      { path: '/internal/email/send', vertical: 'app-b', deploymentRef: 'app-b-script', count: 1 },
     ]);
     expect(counts).toMatchObject({ sampled: false, complete: true });
   });

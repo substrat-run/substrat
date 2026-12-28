@@ -43,6 +43,7 @@ import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
+import { WireFleetTooLarge, type WireFleetScripts } from './wire-faults.js';
 import { wireSettingsRefusal, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
 
@@ -172,36 +173,58 @@ export async function readWireUpCallCounts(
 
 /**
  * Over a window, the relay calls the control plane let in with no proven caller (`up-call` lines with
- * `proven: false`, any origin), by route path and by the app serving the scope each named; `vertical`
- * is `null` for those that named a scope no app was found serving, or that were not attributed (the
- * platform's own call over a binding). What `RELAY_REQUIRE_CALLER` would refuse on a route it named.
+ * `proven: false`, any origin), by route path and by the app and script serving the scope each named;
+ * `vertical` and `deploymentRef` are `null` for those that named a scope no app was found serving, or
+ * that were not attributed (the platform's own call over a binding). What `RELAY_REQUIRE_CALLER` would
+ * refuse on a route it named.
  */
 export interface RelayUnprovenCounts {
   readonly since: string;
   readonly until: string;
-  readonly rows: readonly { readonly path: string; readonly vertical: string | null; readonly count: number }[];
+  readonly rows: readonly { readonly path: string; readonly vertical: string | null; readonly deploymentRef: string | null; readonly count: number }[];
   readonly sampled: boolean;
   readonly complete: boolean;
+}
+
+/** The unproven relay calls of this environment's own scripts, and how many named a script of no fleet of its own. */
+export interface RelayUnprovenFleetCounts extends RelayUnprovenCounts {
+  /** Lines naming a script that is not this environment's own: counted here, never in the rows. */
+  readonly notThisFleet: number;
 }
 
 /** Reads the unproven relay calls over a window. */
 export type RelayUnprovenCountsReader = (window: { readonly since: string; readonly until: string }) => Promise<RelayUnprovenCounts>;
 
-/** The unproven relay calls over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
+/**
+ * The unproven relay calls over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws.
+ * `fleet` lists this environment's own scripts: a line naming any other script is counted in `notThisFleet`, and a
+ * line naming none stays in the rows, unattributed.
+ */
 export async function readRelayUnprovenCounts(
   reader: RelayUnprovenCountsReader | undefined,
   now: Date,
-  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
-): Promise<RelayUnprovenCounts | { readonly unread: string }> {
+  hours: number,
+  fleet: WireFleetScripts,
+): Promise<RelayUnprovenFleetCounts | { readonly unread: string }> {
   if (!reader) return { unread: WIRE_READINESS_REASONS.relayUnprovenNoReader };
   const until = now.toISOString();
   const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
+  let read: RelayUnprovenCounts;
   try {
-    return await reader({ since, until });
+    read = await reader({ since, until });
   } catch (error) {
     // The log store's own text is not echoed: it is not ours to vouch for.
     return { unread: wireUnreadReason(WIRE_READINESS_REASONS.relayUnprovenUnread, error) };
   }
+  let own: ReadonlySet<string>;
+  try {
+    own = await fleet();
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_READINESS_REASONS.relayUnprovenFleetTooLarge : WIRE_READINESS_REASONS.relayUnprovenFleetUnread };
+  }
+  const rows = read.rows.filter((r) => r.deploymentRef === null || own.has(r.deploymentRef));
+  const notThisFleet = read.rows.reduce((n, r) => (r.deploymentRef !== null && !own.has(r.deploymentRef) && Number.isFinite(r.count) && r.count > 0 ? n + r.count : n), 0);
+  return { ...read, rows, notThisFleet };
 }
 
 /**
@@ -236,6 +259,8 @@ export interface RelayCallerReport {
         readonly complete: boolean;
         /** What the figure cannot say, in words: sampled or incomplete counts, and lines from before routes were named by their match. */
         readonly notes: readonly string[];
+        /** Lines naming a script that is not this environment's own, left out of the routes. */
+        readonly notThisFleet: number;
         readonly routes: readonly {
           readonly path: string;
           /** Whether the setting refuses an unproven call to it now; `null` when the setting is unread. */
@@ -243,7 +268,7 @@ export interface RelayCallerReport {
           readonly count: number;
           /** By the app serving the named scope. */
           readonly apps: Readonly<Record<string, number>>;
-          /** Those that named a scope no app was found serving, or that were not attributed. */
+          /** Those that named a scope no app was found serving, or that were not attributed: they name no script, so no fleet's own is told from another's. */
           readonly unattributed: number;
         }[];
       }
@@ -251,7 +276,7 @@ export interface RelayCallerReport {
 }
 
 /** The relay caller part of the report, from the setting the control plane reads and the counts read. */
-export function relayCallerReport(coverage: RelayCallerCoverage | undefined, counts: RelayUnprovenCounts | { readonly unread: string }): RelayCallerReport {
+export function relayCallerReport(coverage: RelayCallerCoverage | undefined, counts: RelayUnprovenFleetCounts | { readonly unread: string }): RelayCallerReport {
   const setting = coverage ? coverage.setting : { unread: WIRE_READINESS_REASONS.relayCallerSettingUnread };
   if ('unread' in counts) return { setting, unproven: counts };
   const byPath = new Map<string, { count: number; apps: Record<string, number>; unattributed: number }>();
@@ -271,7 +296,10 @@ export function relayCallerReport(coverage: RelayCallerCoverage | undefined, cou
     ...(counts.complete ? [] : [WIRE_READINESS_REASONS.relayUnprovenIncomplete]),
     WIRE_READINESS_REASONS.relayUnprovenSpelling,
   ];
-  return { setting, unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, routes } };
+  return {
+    setting,
+    unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, notThisFleet: counts.notThisFleet, routes },
+  };
 }
 
 /** The family a route path belongs to (`WIRE_UP_CALLS`), or the path itself for one no family lists. */
@@ -427,6 +455,8 @@ export const WIRE_READINESS_REASONS = {
   upCallsUnattributed: 'up-calls arrived on the shared credential naming a scope no script was found serving',
   relayUnprovenNoReader: 'this control plane reads no up-call lines, so the relay calls that arrived with no proven caller are unknown',
   relayUnprovenUnread: 'the counts of relay calls with no proven caller could not be read',
+  relayUnprovenFleetTooLarge: 'the unproven relay calls were not counted: the fleet is larger than one request lists',
+  relayUnprovenFleetUnread: 'the unproven relay calls could not be read: this fleet\'s scripts could not be listed to tell its lines from others\'',
   relayCallerSettingUnread: 'this control plane does not say what its relay caller requirement covers',
   relayUnprovenSampled: 'the unproven relay call counts are estimated from sampled lines, so a route showing none may have had some',
   relayUnprovenIncomplete: 'the unproven relay call counts do not hold every route and app: the log store answered its first page of groups only',
