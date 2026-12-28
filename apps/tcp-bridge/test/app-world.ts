@@ -5,7 +5,7 @@
  */
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, openSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import net from 'node:net';
@@ -29,6 +29,7 @@ export class AppConn {
   socketClosed: Promise<void>;
   streaming = false;
   closeOnEof = false;
+  readonly createdAt = performance.now();
   private buf = Buffer.alloc(0);
   constructor(readonly s: net.Socket, private readonly answer: Answer) {
     // The end of the connection from the bridge's side: a FIN, a reset or a close. The app itself never ends it unless the test says so.
@@ -119,7 +120,7 @@ export interface ClientConn {
   ended: Promise<void>;
 }
 
-export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { signIn?: 'required' | 'none'; ipv6?: boolean; inspectorPort?: number } = {}) {
+export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { signIn?: 'required' | 'none'; ipv6?: boolean; inspectorPort?: number; logFile?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'tcp-bridge-app-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', join(dir, 'k.pem'), '-out', join(dir, 'c.pem'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' });
   const conns = new Map<number, AppConn>(); // by the client's own port
@@ -152,7 +153,7 @@ export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { 
       limits,
     },
   });
-  const bridge: ChildProcess = spawn(WORKERD, ['serve', ...(opts.inspectorPort ? [`--inspector-addr=127.0.0.1:${opts.inspectorPort}`] : []), capnp, '--verbose'], { stdio: 'ignore' });
+  const bridge: ChildProcess = spawn(WORKERD, ['serve', ...(opts.inspectorPort ? [`--inspector-addr=127.0.0.1:${opts.inspectorPort}`] : []), capnp, '--verbose'], { stdio: opts.logFile ? ['ignore', openSync(opts.logFile, 'w'), openSync(opts.logFile, 'a')] : 'ignore' });
   const health = async () => (await (await fetch(`http://127.0.0.1:${admin}/health`)).json()) as { open: number; buffered: number; freePlaces: number };
   for (let i = 0; ; i++) {
     try {
@@ -164,6 +165,7 @@ export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { 
     }
   }
   const connect = async (which: boolean | 'six' = false): Promise<ClientConn> => {
+    const start = performance.now();
     const c = tls.connect(which === 'six' ? { port: pc, host: '::1', rejectUnauthorized: false } : { port: which ? pb : pa, host: '127.0.0.1', rejectUnauthorized: false });
     c.on('error', () => {});
     const ended = new Promise<void>((r) => c.once('close', () => r()));
@@ -172,8 +174,10 @@ export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { 
       c.once('close', () => j(new Error('refused')));
     });
     const port = c.localPort!;
+    // A client port is reused after a while: only a connection made since this one began is this one's.
+    const known = conns.get(port);
     const a =
-      conns.get(port) ??
+      (known && known.createdAt >= start ? known : undefined) ??
       (await new Promise<AppConn>((r, j) => {
         waiting.set(port, r);
         c.once('close', () => j(new Error('refused')));
