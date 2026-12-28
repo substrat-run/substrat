@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { LIST_PAGE_MAX, type PlatformActorId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { readWireFaults, WireFleetTooLarge, WIRE_FAULT_REASONS as R } from '../src/wire-faults.js';
-import { wireFleetScriptNames, WIRE_FLEET_LIMITS } from '../src/wire-walk.js';
+import { wireFleetScriptNames, WIRE_FLEET_LIMITS, WIRE_FLEET_RPCS_PER_CALL } from '../src/wire-walk.js';
 
 const actor = 'actor' as PlatformActorId;
 
@@ -23,6 +23,14 @@ function directory(verticals: number, scopes: number) {
   } as unknown as HostAdmin;
   return { admin, calls: () => calls };
 }
+
+describe('what one listing may spend', () => {
+  it('stays within a third of a request’s default subrequests, and writes at most one access row a call', () => {
+    const PLATFORM_SUBREQUESTS = 10_000; // Cloudflare's default per invocation, Workers limits
+    expect(WIRE_FLEET_LIMITS.calls * WIRE_FLEET_RPCS_PER_CALL).toBeLessThanOrEqual(PLATFORM_SUBREQUESTS / 3);
+    expect(WIRE_FLEET_LIMITS.calls).toBeLessThanOrEqual(2000);
+  });
+});
 
 describe('the fleet is listed within a bound, and past it is not listed', () => {
   it('stops on what the listing spends — directory calls, time, scripts — and a fleet it lists in full is named whole', async () => {

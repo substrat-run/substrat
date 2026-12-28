@@ -648,13 +648,20 @@ export interface WireFleetLimits {
   readonly scripts: number;
 }
 /**
- * A request may make 10,000 subrequests by default (Cloudflare's documentation, Workers limits; a directory call is one),
- * and the worker's configuration sets no other. The readiness page spends its own beside the list: the log store's counts
- * (two queries an hour of the window), the faults, the page's scripts, a few hundred at most. The calls are bound to well
- * under what is left, and the time to what a request may wait. The calls grow with the apps (about three each), and with
- * the scripts a scope runs on that no other holds, not with the scopes.
+ * What a directory call costs on the hosted host: the call itself, and the access-log row it records for the actor, which
+ * is a second call that writes. A listing of N directory calls is up to 2N subrequests and N rows written.
  */
-export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 4000, ms: 20_000, scripts: 2000 };
+export const WIRE_FLEET_RPCS_PER_CALL = 2;
+
+/**
+ * A request may make 10,000 subrequests by default (Cloudflare's documentation, Workers limits), and the worker's
+ * configuration sets no other. The readiness page spends its own beside the list: the log store's counts (two queries an
+ * hour of the window), the faults, the page's scripts, a few hundred at most. So the calls are bound to 1500: up to 3000
+ * subrequests and 1500 access rows written for one listing, kept a few minutes with the counts. The time (20 s) is
+ * untested against real latency and may be the one that binds; both fail closed. The calls grow with the apps (about
+ * three each), and with the scripts a scope runs that no other holds, not with the scopes.
+ */
+export const WIRE_FLEET_LIMITS: WireFleetLimits = { calls: 1500, ms: 20_000, scripts: 2000 };
 
 /**
  * The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told
