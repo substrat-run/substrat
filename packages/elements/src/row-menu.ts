@@ -122,9 +122,12 @@ export class SubRowMenu extends SubstratElement {
       const box = menu.getBoundingClientRect();
       const next = placeMenu({ x: this.x, y: this.y }, { width: box.width, height: box.height }, { width: window.innerWidth, height: window.innerHeight });
       if (!this.at || this.at.x !== next.x || this.at.y !== next.y) this.at = next;
-      if (changed.has('entries')) this.#focusItem(0);
     }
-    if (changed.has('confirming')) this.renderRoot.querySelector<HTMLElement>(this.confirming ? '[data-cancel]' : '[role=menuitem]')?.focus();
+    // The menu is hidden until it is placed, and a browser gives a hidden element no focus: ask again once it shows.
+    const shown = changed.has('at') && changed.get('at') === null;
+    if (shown || changed.has('entries') || changed.has('confirming')) {
+      this.renderRoot.querySelector<HTMLElement>(this.confirming ? '[data-cancel]' : '[role=menuitem]')?.focus();
+    }
   }
 
   protected willUpdate(changed: PropertyValues): void {
