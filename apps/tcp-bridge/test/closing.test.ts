@@ -7,7 +7,10 @@
  * more than the node's places. Judged from the client's and the app's side of the sockets, the bridge's
  * descriptors and /health, never from the log.
  */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appWorld, sleep, stick, type Answer, type AppWorld, type ClientConn } from './app-world.js';
 
@@ -344,12 +347,22 @@ describe('the node as a whole', () => {
 });
 
 describe('a clean end still delivers every byte', () => {
-  it.each([['a client that reads slowly'], ['a client that is still sending'], ['after the client half-closed']] as const)('%s', { timeout: 20_000 }, async (kind) => {
-    const w = await appWorld({ ...LIMITS, stallMs: 4000 }, 'answer');
+  // On a bad result the bridge's own close line says which side ended it: its reason and the bytes it sent.
+  const bridgeClose = (logFile: string) => readFileSync(logFile, 'utf8').split('\n').filter((l) => l.includes('"event":"close"')).join('\n');
+  it.each([
+    ['a client that reads slowly'],
+    ['a client that is still sending'],
+    ['after the client half-closed'],
+    ['a client with much unread data on its way, still sending'],
+  ] as const)('%s', { timeout: 20_000 }, async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-end-'));
+    const logFile = join(dir, 'bridge.log');
+    const w = await appWorld({ ...LIMITS, stallMs: 4000 }, 'answer', { logFile });
     try {
       const x = await w.connect();
       const N = 6;
-      if (kind.includes('slowly')) {
+      const unread = kind.includes('unread');
+      if (kind.includes('slowly') || unread) {
         x.c.pause();
         setTimeout(() => x.c.resume(), 1500);
       }
@@ -359,11 +372,16 @@ describe('a clean end still delivers every byte', () => {
       }
       for (let i = 0; i < N; i++) x.app.data(32768);
       if (kind.includes('sending')) for (let i = 0; i < 20; i++) x.c.write(Buffer.alloc(3000));
+      // Hundreds of kB the client has already written when the app ends: at the close, inbound data is certainly unread.
+      if (unread) for (let i = 0; i < 40; i++) x.c.write(Buffer.alloc(16384));
       x.app.close();
       await within(x.ended, 6000, 'the end');
-      expect([x.got(), x.end()]).toEqual([N * 32768, 'clean']);
+      const result = [x.got(), x.end()];
+      if (result[0] !== N * 32768 || result[1] !== 'clean') console.error(`bridge close lines:\n${bridgeClose(logFile)}`);
+      expect(result).toEqual([N * 32768, 'clean']);
     } finally {
       await w.stop();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
