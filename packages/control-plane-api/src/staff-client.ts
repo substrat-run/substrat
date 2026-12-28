@@ -96,6 +96,8 @@ import type {
   VerticalChannel,
   VerticalSource,
   VerticalVersion,
+  HeldScopeAcknowledgement,
+  HeldScopeCopy,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
@@ -109,6 +111,9 @@ import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
 /** A backup whose stores a job is still moving (D-69): the 202 response. */
+/** What a person accepted to make a suspended or archived app active all the same. */
+export type HeldScopeAcknowledged = { [A in HeldScopeAcknowledgement]?: true };
+
 export interface ScopeCopying {
   status: 'copying';
   capturedAt: string;
@@ -658,7 +663,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // provisioning → active: the vertical has confirmed the scope exists (K-31).
   activateScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/activate`);
   suspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/suspend`);
-  unsuspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unsuspend`);
+  // K-79: a suspended or archived app whose data waits to be migrated is copied before it is active again. A refusal
+  // a person may go on past names what it asks them to accept (`heldScopeAsks`), all of it sent in one request.
+  unsuspendScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unsuspend`, opts && { acknowledge: opts });
   /**
    * Re-run the vertical's provision for a scope that already has one — NOT a status
    * transition, which is why it sits outside the ladder above and outside
@@ -678,7 +686,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
   archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
     this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
-  unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
+  unarchiveScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unarchive`, opts && { acknowledge: opts });
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a
   // type-to-confirm dialog because, unlike archive, there is no restore.

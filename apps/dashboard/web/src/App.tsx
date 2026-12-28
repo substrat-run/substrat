@@ -8,7 +8,7 @@ import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBER
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
-import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type SkippedSafetyCopy } from './lib/promote-review';
+import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type HeldInstalls, type SkippedSafetyCopy } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
@@ -764,6 +764,7 @@ export function App() {
       // K-79: the installs the promote took no safety copy of, named in the toast.
       let skipped: SkippedSafetyCopy[] = [];
       let notMoved: SkippedSafetyCopy[] = [];
+      let held: HeldInstalls | undefined;
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -786,6 +787,7 @@ export function App() {
               const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
               skipped = answer?.safetyCopiesSkipped ?? [];
               notMoved = answer?.installsNotMoved ?? [];
+              held = answer?.heldInstalls;
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -805,7 +807,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped, notMoved));
+        setToast(promotedToast(slug, channel, skipped, notMoved, held));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
