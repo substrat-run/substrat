@@ -3,7 +3,7 @@
  * it and why, and for each setting the target document waits on whether it is on. Never a raw value: only a state from the
  * setting's own reader, and for a list the number of entries. Staff read it with the old build paths (`/api/old-build-paths`).
  */
-import type { TenantDueKind } from '@substrat-run/adapter-cloudflare';
+import { reconcileOwnedByTenant, type TenantDueKind } from '@substrat-run/adapter-cloudflare';
 import {
   executorFirstDueApps,
   intentDrainNetOf,
@@ -57,7 +57,7 @@ const RULES: Record<TenantDueKind, Rule> = {
   studio: { setting: null, needs: DUE_ONLY },
 };
 
-export type DueSettingValue = 'tenant' | 'on' | 'unset' | 'unrecognised' | 'none';
+export type DueSettingValue = 'tenant' | 'on' | 'unset' | 'unrecognised';
 
 export interface DueWorkOwner {
   readonly kind: TenantDueKind;
@@ -65,33 +65,30 @@ export interface DueWorkOwner {
   readonly owner: 'tenant' | 'pass';
   /** The setting that decides, or null where none does. */
   readonly setting: string | null;
-  /** What the setting says, never its value: `none` where no setting decides. Anything but the one exact word is `unrecognised`. */
-  readonly value: DueSettingValue;
+  /** What the setting says, never its value: null where no setting decides. Anything but the one exact word, trimmed or cased differently included, is `unrecognised`. */
+  readonly value: DueSettingValue | null;
   /** The bindings this kind needs that are not bound here. */
   readonly missing: readonly string[];
 }
 
-/** The settings already said to be unrecognised, so a typo is logged once per isolate and not on every read. */
-const unrecognisedLogged = new Set<string>();
-
 /**
  * Who runs a kind of due work, and why: the one rule behind `tenantOwnsDueWork`, so the answer a staff read gives and the work
  * that is done cannot part. The tenant's alarm owns a kind when every binding it needs is bound and, where a setting decides,
- * the setting is exactly its one word (`tenant`, or `on` for the meter): `Tenant` or `tenant ` is not, and says so once.
+ * the setting is exactly its one word (`tenant`, or `on` for the meter), with no trimming and no change of case: `Tenant` or
+ * `tenant ` is `unrecognised` and the pass keeps the kind, as before. Nothing is logged here: it runs in every pass, and only
+ * the read says a value is unrecognised. Reconcile asks the shared predicate the directory also reads, never a copy of it.
  */
 export function dueWorkOwner(env: DueWorkEnv, kind: TenantDueKind): DueWorkOwner {
   const rule = RULES[kind];
   const missing = rule.needs.filter((name) => !env[name]);
-  let value: DueSettingValue = 'none';
+  let value: DueSettingValue | null = null;
   if (rule.setting !== null) {
     const raw = env[rule.setting];
     value = raw === undefined || raw === '' ? 'unset' : raw === rule.on ? rule.on! : 'unrecognised';
-    if (value === 'unrecognised' && !unrecognisedLogged.has(rule.setting)) {
-      unrecognisedLogged.add(rule.setting);
-      console.error(`${rule.setting}: unrecognised value (${String(raw).length} characters); read as not set, only "${rule.on}" gives ${kind} to the tenant's alarm`);
-    }
   }
-  const tenant = missing.length === 0 && (rule.setting === null || value === rule.on);
+  const tenant = kind === 'reconcile'
+    ? reconcileOwnedByTenant(env as never)
+    : missing.length === 0 && (rule.setting === null || value === rule.on);
   return { kind, owner: tenant ? 'tenant' : 'pass', setting: rule.setting, value, missing };
 }
 

@@ -10627,6 +10627,10 @@ export default {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      // What the switches say here, from the environment alone and never as values: who owns each kind of due work, and
+      // the settings the target document waits on. `?only=switches` answers with these and walks no directory.
+      const switchState = { dueWorkOwners: dueWorkOwners(c.env), switches: switchesInForce(c.env) };
+      if (c.req.query('only') === 'switches') return c.json(switchState);
       const host = hostFor(c.env);
       const admin = host.admin;
       const scopes = await admin.listScopes(actor, { status: 'active' });
@@ -10648,8 +10652,7 @@ export default {
       });
       const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
       console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
-      // What the switches say here, never their values: who owns each kind of due work, and the settings the target document waits on.
-      return c.json({ ...result, dueWorkOwners: dueWorkOwners(c.env), switches: switchesInForce(c.env) });
+      return c.json({ ...switchState, ...result });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

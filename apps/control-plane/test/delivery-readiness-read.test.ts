@@ -3,7 +3,7 @@
  * evidence, bounded, with coverage. The directory and the journal are fakes that count their reads.
  */
 import { SELF, env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isUndecodablePlatformRequest, platformActorId, type PlatformRequestEntry, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, mintTenantToken } from '@substrat-run/control-plane-api';
 import { mintSession, type OidcEnv } from '@substrat-run/oidc-rp';
@@ -610,5 +610,18 @@ describe('the read of which apps hold back which old path, to staff alone', () =
     const { dueWorkOwners, switches } = body as unknown as { dueWorkOwners: { kind: string; owner: string }[]; switches: { setting: string; state: string }[] };
     expect(dueWorkOwners.map((o) => o.kind)).toContain('hostname');
     expect(switches.map((s) => s.setting)).toEqual(expect.arrayContaining(['WAITED_DEPLOYS', 'LAKE_PASS_NET']));
+  });
+
+  it('answers `?only=switches` from the environment alone, to staff alone, and walks no directory', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const only = (headers: Record<string, string>) => worker.fetch(new Request(`${url}?only=switches`, { headers }), env as never);
+    expect((await only({})).status).toBe(401);
+    expect((await only({ [SERVICE_TOKEN_HEADER]: 'test-service-token' })).status).toBe(403);
+    const res = await only({ [DEV_ACTOR_HEADER]: ulid() });
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object).sort()).toEqual(['dueWorkOwners', 'switches']);
+    // The full read writes its counts line after it has walked the directory; this one never gets that far.
+    expect(log.mock.calls.filter((c) => String(c[0]).startsWith('old-build-paths'))).toEqual([]);
+    log.mockRestore();
   });
 });

@@ -9,7 +9,7 @@ describe('who owns each kind of due work, and why', () => {
   it('answers every kind, and a binding that is missing is named', () => {
     expect(DUE_KINDS).toHaveLength(13);
     expect(dueWorkOwners({}).map((o) => o.owner)).toEqual(DUE_KINDS.map(() => 'pass'));
-    expect(dueWorkOwner({ ...bound, DISPATCH: undefined }, 'copies')).toEqual({ kind: 'copies', owner: 'pass', setting: null, value: 'none', missing: ['DISPATCH'] });
+    expect(dueWorkOwner({ ...bound, DISPATCH: undefined }, 'copies')).toEqual({ kind: 'copies', owner: 'pass', setting: null, value: null, missing: ['DISPATCH'] });
     expect(dueWorkOwner({ TENANT_DUE_WORK: {} }, 'hostname')).toMatchObject({ owner: 'pass', value: 'unset', missing: ['CF_API_TOKEN', 'CF_SAAS_ZONE_ID'] });
     expect(dueWorkOwner(bound, 'studio')).toMatchObject({ owner: 'tenant', missing: [] });
   });
@@ -23,18 +23,14 @@ describe('who owns each kind of due work, and why', () => {
     expect(dueWorkOwner({ ...bound, HOSTNAME_OWNER: raw }, 'hostname')).toMatchObject({ owner, value });
   });
 
-  it('says an unrecognised value once, never the value, and the answer holds none', async () => {
-    // A fresh module, since "once" is once per isolate and this suite retries.
-    vi.resetModules();
-    const fresh = await import('../src/switches-in-force.js');
+  it('says an unrecognised value in the answer only, without the value, and writes no log line', () => {
     const marker = 'tenant-MARKER-7431';
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const env: DueWorkEnv = { ...bound, HOSTNAME_HEAL_OWNER: marker, METER_ON_WAKE: 'yes' };
-    const answer = JSON.stringify(fresh.dueWorkOwners(env));
-    fresh.dueWorkOwners(env);
-    expect(answer).not.toContain(marker);
-    expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
-    expect(log.mock.calls.map((c) => String(c[0]).split(':')[0])).toEqual(['METER_ON_WAKE', 'HOSTNAME_HEAL_OWNER']);
+    const log = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')].map((spy) => spy.mockImplementation(() => {}));
+    const owners = dueWorkOwners({ ...bound, HOSTNAME_HEAL_OWNER: marker, METER_ON_WAKE: 'yes', ORPHAN_ATTACHMENT_OWNER: 'Tenant', HOSTNAME_OWNER: 'tenant ' });
+    expect(owners.filter((o) => o.value === 'unrecognised').map((o) => o.kind)).toEqual(['meter', 'hostname', 'hostname-heal', 'orphans']);
+    expect(owners.filter((o) => o.value === 'unrecognised').map((o) => o.owner)).toEqual(['pass', 'pass', 'pass', 'pass']);
+    expect(JSON.stringify(owners)).not.toContain(marker);
+    for (const spy of log) expect(spy).not.toHaveBeenCalled();
   });
 
   it('places reconcile as the directory and the due-work object do', () => {
