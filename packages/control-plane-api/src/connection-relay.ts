@@ -550,6 +550,10 @@ async function upsertConnection(
   // standing grants are that release's manifest's, never the caller's. A rotation is held to the release
   // the connection already runs; a new connection to the provider's current one. Refused before any write.
   let outside: { digest: string; approvalId: string } | undefined;
+  // Where releases are not read, a connection that runs one is not written: its fields and grants are the release's.
+  if (!isVerticalConnectorProvider(input.provider) && !options.outsideRelease && live.some((c) => c.releaseDigest)) {
+    throw new ConnectionRelayError(`'${input.provider}' runs an approved release, and this control plane is not reading releases now; try again when it is`, 503);
+  }
   if (!isVerticalConnectorProvider(input.provider) && options.outsideRelease) {
     const heldDigest = live.length === 1 ? (live[0]!.releaseDigest ?? undefined) : undefined;
     const release = await options.outsideRelease(input.provider, heldDigest);

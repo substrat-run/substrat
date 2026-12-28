@@ -1,3 +1,4 @@
+import { outsideConnectorReleasesStopped } from './outside-releases-setting.js';
 import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
@@ -3261,6 +3262,8 @@ function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRe
   const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
   if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
   if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
+  // Releases not read while their bucket is bound: the event waits for them, and is not settled as an unknown kind.
+  if (outsideConnectorReleasesStopped(env)) return async () => ({ status: 'deferred' as const });
   const releases = outsideConnectorReleasesFor(env);
   const namespace = releases?.namespace;
   if (!releases || !namespace) return undefined;
