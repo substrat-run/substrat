@@ -2699,6 +2699,10 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
     expect(claimed.filter((c) => c.tenant_id === t).map((c) => c.script_ref)).toEqual(['script-3']);
     expect(await directory.settleScopeScriptCopy(t, a, 'script-3', 'move-2', 'done', null, null, 'someone-else')).toBe(false);
     expect(await directory.settleScopeScriptCopy(t, a, 'script-3', 'move-2', 'done', null, null, 'sweep')).toBe(true);
+    // #5537: a reap's stranded entry for a script no move named lands in the object too, with its class, and stays.
+    expect(await directory.settleScopeScriptCopy(t, a, 'script-4', 'stranded:5537', 'stranded', null, null, undefined, 'ScopeDO')).toBe(true);
+    expect(await directory.settleScopeScriptCopy(t, a, 'script-4', 'stranded:5537', 'done', null, null)).toBe(false);
+    expect((await directory.listScopeScriptCopies({ tenantId: t, state: 'stranded' })).map((c) => c.stranded_class)).toEqual(['ScopeDO']);
     const audit = entry(t, 'backfillScopeCopy');
     expect(await directory.backfillScopeScriptCopy(t, a, 'script-0', audit as never)).toBe('recorded');
     expect(await adminIds(directory, [audit.id])).toEqual([audit.id]);
@@ -2706,7 +2710,7 @@ describe('directory cut-over, script copies (K-68 step 3e)', () => {
 
     // The reads are the object's, not the copy's.
     const held = await copiesIn(tenantObject(t), t);
-    expect(held).toHaveLength(4);
+    expect(held).toHaveLength(5);
     expect(await copiesIn(directory, t)).toEqual(held);
     await asFallback(directory, (sql) => sql.exec(`UPDATE scope_script_copies SET revision = 'drift' WHERE tenant_id = ?`, t));
     expect((await directory.listScopeScriptCopies({ tenantId: t })).filter((c) => c.revision === 'drift')).toEqual([]);
