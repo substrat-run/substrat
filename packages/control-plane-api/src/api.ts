@@ -1429,12 +1429,6 @@ export interface ControlPlaneApiOptions {
    */
   managedTenantUsage?: 'on';
   /**
-   * D-88 (#3186): whether a team's month against its free allowance is read
-   * (`GET /tenants/:tenantId/billing/allowance`), at the platform's price. Absent ⇒ the route answers
-   * 501 (the default), and Billing shows no allowance.
-   */
-  billingAllowance?: 'on';
-  /**
    * D-88 (#3186): whether a team past its month's free allowance with no card on file (the
    * `payment-method` entitlement) is refused changes: a push, a deploy, a promote, a preview, an
    * environment, an install (`POST /scopes` with `install: true`) or a new site (`POST
@@ -5920,9 +5914,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // D-88 (#3186): a team's month against its free allowance. The month's closed days of platform
   // usage (the fold above) plus its model calls so far (the ledger, as `/model-usage/summary` prices
   // them, a zero-rated review at nothing), both at the platform's price. `?month=YYYY-MM`, default the
-  // current UTC month, back `ALLOWANCE_MONTHS_BACK` months. Price only. Behind `billingAllowance`.
+  // current UTC month, back `ALLOWANCE_MONTHS_BACK` months. Price only.
   app.get('/tenants/:tenantId/billing/allowance', async (c) => {
-    if (options.billingAllowance !== 'on') return refuseStatus(c, 501, 'a team\u2019s monthly allowance is not switched on');
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
     const now = new Date();
@@ -25486,10 +25479,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       cursor: c.req.query('cursor'),
       order: c.req.query('order'),
     });
-    // K-70: the window from the directory, history before it from the lake when the switch says so.
+    // K-70: the window from the directory, history before it from the lake when the switch says so. K-68, K-70: where
+    // the lake half was not read and the directory no longer holds those rows, the page says so (`notRead`), and a
+    // lake that fails answers the window's rows with it rather than failing the read a person is looking at.
     const page = await readAdminLogHistoryPage(
       adminLogHistoryDeps(c.var.admin, c.get('actor')),
       filter as Parameters<typeof c.var.admin.auditLog>[1] & { limit: number },
+      { windowOnLakeFailure: true },
     );
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
@@ -25504,7 +25500,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // The cursor IS the last entry's id (ULID order is chronological), so the
     // page carries its own continuation and the console never assembles one.
-    return c.json(historyPageOf({ entries: resolved, resume: page.resume }, filter.limit, (e) => e.id));
+    return c.json(historyPageOf({ ...page, entries: resolved }, filter.limit, (e) => e.id));
   });
 
   // The recorded operational failures (#559) — the console's failures view, and the

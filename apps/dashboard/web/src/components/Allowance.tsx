@@ -16,8 +16,8 @@ export const coveredThrough = (until: string) => monthName(new Date(until).toISO
 const dayName = (day: string) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 
 /**
- * D-88: this month's usage at the platform's price against the team's free allowance. A plane with the
- * allowance switched off (501) shows nothing, so Billing reads as before. Usage over the allowance is charged monthly from January 2027 (D-88).
+ * D-88: this month's usage at the platform's price against the team's free allowance. A plane that answers 501 (it keeps no cost
+ * rollup or markup schedule) shows nothing, so Billing reads as before. Usage over the allowance is charged monthly from January 2027 (D-88).
  */
 export function Allowance({ teamId }: { teamId: string }) {
   const [result, setResult] = useState<Result | null>(null);
