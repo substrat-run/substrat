@@ -782,8 +782,11 @@ export const shredStatusUnreadNoteOf = (rows: number): string =>
  * - `own-data-unknown`: the app's own data is not known to be erased: no receipt of an erasure there since its newest door
  *   row that erased the person, and no owed row, while its scope is still installed (as on an erasure from before
  *   dependents' own data was erased).
+ * - `earlier-record-not-read`: as `not-found` now, but the records that would show an earlier erasure finding the person
+ *   there were not read in full (only their newest rows are read), so an earlier find may lie beyond them. The status's
+ *   `recordUnread` names that read.
  */
-export const SHRED_UNCONFIRMED_REASONS = ['not-found', 'own-data-unknown'] as const;
+export const SHRED_UNCONFIRMED_REASONS = ['not-found', 'own-data-unknown', 'earlier-record-not-read'] as const;
 export const shredUnconfirmedReason = z.enum(SHRED_UNCONFIRMED_REASONS);
 export type ShredUnconfirmedReason = z.infer<typeof shredUnconfirmedReason>;
 
@@ -791,10 +794,15 @@ export type ShredUnconfirmedReason = z.infer<typeof shredUnconfirmedReason>;
 export const SHRED_UNCONFIRMED_NEXT: Readonly<Record<ShredUnconfirmedReason, string>> = {
   'not-found':
     'Do not wait for done: nothing retries this app, and the status names it until a newer erasure confirms the person there. ' +
-    'If the app it takes its people from (via) knows the person by an id of its own, erase the person at this app under that id.',
+    'Check the id first: the app it takes its people from (via) may know the person by an id of its own, and an erasure under ' +
+    'this id does not reach that one.',
   'own-data-unknown':
-    "Ask the erasure again at this scope: it erases the app's own data and records the receipt that confirms it. " +
-    'An app uninstalled since is no longer named.',
+    "Ask the erasure again at the scope this status is about: it erases the app's own data and records the receipt that " +
+    'confirms it. An app uninstalled since is no longer named.',
+  'earlier-record-not-read':
+    'Nothing was found there now, and an earlier find may lie beyond the records read (recordUnread). Check the person\'s ' +
+    "earlier erasure receipts at the app's scope, or the admin log for this person, for an erasure that found them there; " +
+    'this status names the app until a newer erasure confirms the person there.',
 };
 
 /** K-63: one app named under `unconfirmed`, with its slug, why, and what to do next. No personal data and no other app's error text. */
@@ -867,6 +875,11 @@ export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
  * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
  * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
  */
+/** An `erased` status's note when something is still open: the opening (`shredStillOwedNoteOf`), then `SHRED_STATUS_ERASED_NOTE`. */
+export function shredErasedNoteOf(open: string): string {
+  return `${open} Here, ${SHRED_STATUS_ERASED_NOTE}.`;
+}
+
 export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   const slugs = (lines: readonly { vertical: string }[]) => [...new Set(lines.map((l) => l.vertical))].join(', ');
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -880,6 +893,8 @@ export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
   const unknownOwn = apps.filter((a) => a.reason === 'own-data-unknown');
   if (notFound.length > 0) parts.push(`it is not confirmed at ${slugs(notFound)}: nothing was found there under the person's id (unconfirmedApps)`);
   if (unknownOwn.length > 0) parts.push(`it is not confirmed at ${slugs(unknownOwn)}: the app's own data is not known to be erased (unconfirmedApps)`);
+  const shallow = apps.filter((a) => a.reason === 'earlier-record-not-read');
+  if (shallow.length > 0) parts.push(`it is not confirmed at ${slugs(shallow)}: nothing was found there now, and an earlier find may lie beyond the records read (unconfirmedApps, recordUnread)`);
   if (apps.length === 0 && (s.unconfirmed ?? []).length > 0) parts.push(`it is not confirmed at ${count(s.unconfirmed!.length, 'app', 'apps')} (unconfirmed)`);
   if ((s.notReached ?? []).length > 0) parts.push(`it did not reach ${slugs(s.notReached!)}, and nothing retries them (notReached)`);
   if (s.notReachedUnread !== undefined) parts.push("what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)");

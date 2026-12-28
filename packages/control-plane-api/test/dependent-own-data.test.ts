@@ -532,7 +532,7 @@ describe("an erasure at the master erases each dependent's own data, after its d
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
          INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at)
          SELECT ? || printf('%012d', i), ?, ?, ?, ?, json_object('subjectId', 'other-' || i, 'dependents', json_array()), ? FROM n`,
-      ).run(count, `${ulid().slice(0, 10)}ZZZZ`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
+      ).run(count, `${ulid().slice(0, 10)}Z${ulid().slice(-3)}`, staff, row.action, row.tenant, row.scope ?? null, new Date().toISOString());
     } finally {
       db.close();
     }
@@ -680,6 +680,70 @@ describe("an erasure at the master erases each dependent's own data, after its d
     expect(short).toMatchObject({ state: 'done-here', stillOwed: { recordUnread: expect.stringContaining("this scope's erasure rows back to its receipt") } });
   });
 
+  /** The tenant's door rows (`eraseAtDependents`), which the earlier-find read takes the newest 200 of. */
+  const doorRows = (tn: string): number => {
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      return (db.prepare("SELECT count(*) AS n FROM _substrat_admin_log WHERE action = 'eraseAtDependents' AND tenant_id = ?").get(tn) as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  };
+
+  it('says not-found only when the earlier records were read in full: one row below their limit, and not at it', async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('earlier-limit');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    knowsNone.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      const reasonOf = async () => {
+        const s = await read(m, subject);
+        return s.state === 'done-here' ? { reason: s.stillOwed.unconfirmedApps?.map((a) => a.reason), recordUnread: s.stillOwed.recordUnread, note: s.note } : s.state;
+      };
+      // 199 door rows: the read came back short of its 200, so it saw every row there is.
+      plantOthers(199 - doorRows(tn), { action: 'eraseAtDependents', tenant: tn });
+      expect(await reasonOf()).toEqual({ reason: ['not-found'], recordUnread: undefined, note: expect.stringContaining("nothing was found there under the person's id") });
+      // 200: the read came back full, so an earlier find may lie beyond it, and recordUnread names that read.
+      plantOthers(1, { action: 'eraseAtDependents', tenant: tn });
+      expect(await reasonOf()).toEqual({
+        reason: ['earlier-record-not-read'],
+        recordUnread: expect.stringContaining(`whether an earlier erasure found the person at scope ${end} is not known: only the newest 200 rows`),
+        note: expect.stringMatching(/it is not confirmed at board: nothing was found there now, and an earlier find may lie beyond the records read \(unconfirmedApps, recordUnread\)/),
+      });
+    } finally {
+      knowsNone.delete(end);
+    }
+  });
+
+  it('does not call a person found long ago not-found once newer rows push that find past what is read', async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('found-long-ago');
+    const m = await at('todo');
+    await at('notes', { master: 'todo' });
+    const end = await at('board', { master: 'notes' });
+    onceOnly.add(end);
+    try {
+      const subject = dataSubjectId.parse(ulid());
+      await post(m, subject);
+      await post(m, subject);
+      // The earlier find is in reach: confirmed.
+      expect(await read(m, subject)).toMatchObject({ state: 'done' });
+      // Other people's erasures, newer than it, fill both reads.
+      plantOthers(200, { action: 'eraseAtDependents', tenant: tn });
+      plantOthers(200, { action: 'shredSubject', tenant: tn, scope: end });
+      const s = await read(m, subject);
+      expect(s).toMatchObject({
+        state: 'done-here',
+        stillOwed: { unconfirmed: [end], unconfirmedApps: [{ vertical: 'board', scopeId: end, reason: 'earlier-record-not-read', next: SHRED_UNCONFIRMED_NEXT['earlier-record-not-read'] }] },
+      });
+      expect(SHRED_UNCONFIRMED_NEXT['earlier-record-not-read']).not.toMatch(/id of its own/);
+    } finally {
+      onceOnly.delete(end);
+    }
+  });
+
   it("keeps a dependent line unconfirmed while its own data is not known to be erased, and not where its scope is gone", async () => {
     const { tn, at, post, read } = await tenantOfItsOwn('no-own-receipt');
     const m = await at('todo');
@@ -714,6 +778,8 @@ describe("an erasure at the master erases each dependent's own data, after its d
     const lost = await read(m, subject);
     expect(lost.state === 'erased' && [...(lost.stillOwed.unconfirmed ?? [])].sort()).toEqual([silent, direct].sort());
     expect(ownUnknown(lost)).toEqual(expected);
+    // Erased, not done: its note says first what is still open, then that the receipt is lost.
+    expect(lost.state === 'erased' && lost.note).toMatch(/^This scope is done, but the erasure is not finished: it is not confirmed at .*\. Here, this person's key at this scope is recorded as destroyed/);
 
     // Its twin: the only line is a scope no longer in the directory, which holds nothing to erase.
     const twin = dataSubjectId.parse(ulid());

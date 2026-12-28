@@ -542,9 +542,13 @@ An app uninstalled since, or a scope gone from the directory, holds nothing, and
 
 Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
 its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
-`not-found` (nothing was found there under the person's id: do not wait for `done`, and erase the
-person at that app under the id the app between knows them by, if it has one of its own) or
-`own-data-unknown` (the app's own data is not known to be erased: ask the erasure again at this scope).
+`not-found` (nothing was found there under the person's id, and the newest records that would show
+an earlier find were read in full: do not wait for `done`, and check the id first, since the app between
+may know the person by an id of its own), `earlier-record-not-read` (nothing was found there now, but
+those records came back at their limit, so an earlier find may lie beyond them: `recordUnread` says so,
+and the person's earlier receipts or the admin log are where to look) or `own-data-unknown` (the app's
+own data is not known to be erased: ask the erasure again at the scope the status is about). An
+`erased` status opens its note the same way when something is still open.
 `unconfirmed` keeps its bare ids for a reader that knows only them. A `done-here` status's `note` opens
 with the same facts in words: that this scope is done, that the erasure is not finished, and what is
 still owed, not confirmed or not known, each with the `stillOwed` field that has the detail.

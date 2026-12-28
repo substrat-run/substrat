@@ -105,6 +105,8 @@ describe('a done-here note', () => {
       "it is not confirmed at board: nothing was found there under the person's id (unconfirmedApps)"],
     ['own-data-unknown', { ...none, unconfirmed: [s1 as never], unconfirmedApps: [shredUnconfirmedAppOf({ vertical: 'tock', scopeId: s1 }, 'own-data-unknown')] },
       "it is not confirmed at tock: the app's own data is not known to be erased (unconfirmedApps)"],
+    ['earlier-record-not-read', { ...none, unconfirmed: [s1 as never], unconfirmedApps: [shredUnconfirmedAppOf({ vertical: 'board', scopeId: s1, via: 'notes' }, 'earlier-record-not-read')] },
+      'it is not confirmed at board: nothing was found there now, and an earlier find may lie beyond the records read (unconfirmedApps, recordUnread)'],
     ['an answer with the bare ids only', { ...none, unconfirmed: [s1 as never, s2 as never] }, 'it is not confirmed at 2 apps (unconfirmed)'],
     ['notReached', { ...none, notReached: [{ vertical: 'crm', scopeId: s1 as never, via: 'notes', reason: 'r' }] }, 'it did not reach crm, and nothing retries them (notReached)'],
     ['notReachedUnread', { ...none, notReachedUnread: 'x' }, "what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)"],

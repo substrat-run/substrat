@@ -419,7 +419,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -13505,20 +13505,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * K-63: a line's own data as `ownDataSeenAt` reads it, except that a line an earlier erasure of the person at that scope
    * confirmed stays confirmed: a repeat finds the person gone from the door and the app alike, and its zero counts are
    * not a sign that they were never there. Read only for a line that would otherwise say `not-found`.
+   *
+   * `shallow`, when given, collects the scope of a `not-found` line whose earlier records were not read in full (either
+   * read of `foundBefore` came back at its limit without a find): an earlier find may lie beyond them, so the status
+   * names that read in `recordUnread` and the line's reason is `earlier-record-not-read`, never `not-found`.
    */
-  const seenAt = async (c: ReqCtx, tenantId: TenantId, subjectId: string, door: DependentErasure, ownData: DependentOwnData): Promise<DependentOwnData> => {
+  const seenAt = async (c: ReqCtx, tenantId: TenantId, subjectId: string, door: DependentErasure, ownData: DependentOwnData, shallow?: Set<string>): Promise<DependentOwnData> => {
     const seen = ownDataSeenAt(door, ownData);
     if (seen.outcome !== 'not-found') return seen;
-    return (await foundBefore(c, tenantId, door.scopeId, subjectId)) ? ownData : seen;
+    const before = await foundBefore(c, tenantId, door.scopeId, subjectId);
+    if (before.found) return ownData;
+    if (!before.complete) shallow?.add(door.scopeId);
+    return seen;
   };
 
   /**
    * K-63: whether any erasure of the person at a dependent scope found them there: its door removed a login, a seat or a
    * profile (the tenant's `eraseAtDependents` rows), or its own erasure removed anything (the scope's `shredSubject`
    * receipts). Either record can be out of reach (a directory restore, or more rows than are read): the line then says
-   * `not-found`, which keeps the status from done, never the other way.
+   * `not-found`, which keeps the status from done, never the other way. `complete` is false when either read came back
+   * at its limit without a find, so a find older than what was read cannot be told from none.
    */
-  const foundBefore = async (c: ReqCtx, tenantId: TenantId, scopeId: string, subjectId: string): Promise<boolean> => {
+  const foundBefore = async (c: ReqCtx, tenantId: TenantId, scopeId: string, subjectId: string): Promise<{ found: boolean; complete: boolean }> => {
     const doors = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: 'eraseAtDependents', order: 'desc', limit: SHRED_STATUS_ROWS });
     for (const row of doors) {
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
@@ -13526,18 +13534,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       for (const d of after.dependents) {
         const line = dependentErasure.safeParse(d);
         if (line.success && line.data.scopeId === scopeId && line.data.outcome === 'erased'
-          && (line.data.logins > 0 || line.data.seats > 0 || (line.data.profiles ?? 0) > 0)) return true;
+          && (line.data.logins > 0 || line.data.seats > 0 || (line.data.profiles ?? 0) > 0)) return { found: true, complete: true };
       }
     }
     const shreds = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId: scopeId as ScopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS });
-    return shreds.some((row) => {
+    const found = shreds.some((row) => {
       const receipt = subjectShredReceipt.safeParse(row.after);
       if (!receipt.success || receipt.data.subjectId !== subjectId) return false;
       const r = receipt.data;
       return r.eventsRedacted + r.intentsRedacted + r.jobRunsRedacted > 0
         || [...r.verticalRows, ...r.hookRows, ...r.storeErasures.map((e) => ({ rows: e.erased }))].some((x) => x.rows > 0);
     });
+    return { found, complete: found || (doors.length < SHRED_STATUS_ROWS && shreds.length < SHRED_STATUS_ROWS) };
   };
+
+  /** The `recordUnread` words: the paged reads that reached the cap, and the earlier finds not read in full (`seenAt`'s `shallow`). */
+  const recordUnreadFor = (unread: readonly string[], shallow: ReadonlySet<string>): string | undefined => {
+    const parts = [
+      ...(unread.length > 0 ? [recordUnreadOf(unread)] : []),
+      ...(shallow.size > 0
+        ? [`whether an earlier erasure found the person at scope ${[...shallow].join(', ')} is not known: only the newest ${SHRED_STATUS_ROWS} rows of the tenant's door rows and of that scope's erasures were read, and they hold no find`]
+        : []),
+    ];
+    return parts.length > 0 ? parts.join('; ') : undefined;
+  };
+
+  /** Whether a status's `stillOwed` leaves anything open, which keeps it from `done`. */
+  const stillOwedIsOpen = (s: SubjectShredStillOwed): boolean =>
+    s.forks.length > 0 || s.dependents.length > 0 || (s.ownData ?? []).length > 0 || (s.unconfirmed ?? []).length > 0
+    || s.notReached !== undefined || s.notReachedUnread !== undefined || s.recordUnread !== undefined;
 
   const ownDataAt = async (
     c: ReqCtx,
@@ -14110,13 +14135,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const dependents: DependentErasure[] = [];
+      /** `not-found` lines whose earlier records were not read in full (`seenAt`). */
+      const shallow = new Set<string>();
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
       const unknownOwn: DependentErasure[] = [];
       for (const d of doors.lines) {
         const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
-        dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData) } : d);
+        dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
@@ -14128,7 +14155,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // both are unconfirmed.
       // Each named with its app, the reason code and what to do next (`unconfirmedApps`), beside the bare ids.
       const unconfirmedApps = [
-        ...dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => shredUnconfirmedAppOf(d, 'not-found')),
+        ...dependents.filter((d) => d.ownData?.outcome === 'not-found')
+          .map((d) => shredUnconfirmedAppOf(d, shallow.has(d.scopeId) ? 'earlier-record-not-read' : 'not-found')),
         ...unknownOwn.map((d) => shredUnconfirmedAppOf(d, 'own-data-unknown')),
       ];
       const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
@@ -14138,13 +14166,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
         ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
-        ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        ...(() => { const recordUnread = recordUnreadFor(unread, shallow); return recordUnread ? { recordUnread } : {}; })(),
       };
       // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
       // On done-here it opens with what is still open, so the note alone is never read as finished.
-      const open = stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
-        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined || stillOwed.recordUnread !== undefined;
-      if (open) {
+      if (stillOwedIsOpen(stillOwed)) {
         const note = shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed));
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
@@ -14159,21 +14185,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const unconfirmedApps: ShredUnconfirmedApp[] = [];
+      const shallow = new Set<string>();
       for (const d of doors.lines) {
         const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (own.ownData) {
-          if ((await seenAt(c, tenantId, subjectId, d, own.ownData)).outcome === 'not-found') unconfirmedApps.push(shredUnconfirmedAppOf(d, 'not-found'));
+          if ((await seenAt(c, tenantId, subjectId, d, own.ownData, shallow)).outcome === 'not-found') {
+            unconfirmedApps.push(shredUnconfirmedAppOf(d, shallow.has(d.scopeId) ? 'earlier-record-not-read' : 'not-found'));
+          }
         } else if (!(await scopeLeftNothing(c, tenantId, d.scopeId))) unconfirmedApps.push(shredUnconfirmedAppOf(d, 'own-data-unknown'));
       }
       const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
-      const stillOwed = {
+      const recordUnread = recordUnreadFor(unread, shallow);
+      const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
         ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
-        ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        ...(recordUnread ? { recordUnread } : {}),
       };
-      return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
+      // As on done-here: what is still open comes first, so the note alone does not read as nothing left.
+      const note = stillOwedIsOpen(stillOwed) ? shredErasedNoteOf(shredStillOwedNoteOf(stillOwed)) : SHRED_STATUS_ERASED_NOTE;
+      return c.json({ state: 'erased', receipt: null, note, stillOwed } satisfies SubjectShredStatus);
     }
     // The record read above is the directory's admin log, which a directory restore replaces with the copy's:
     // an erasure asked between the copy and the restore is not in it. Each restore says so, on the
