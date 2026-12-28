@@ -2327,14 +2327,23 @@ async function appEventsPage(host: CloudflareScopeHost, node: DashboardNode, app
  * `list-apps`, so a foreign scope id is a 404, and the read goes through the tenant-narrowed plane.
  * Whole, it is the team's Audit page (#1447), entries naming no scope included.
  */
+/**
+ * K-70: a customer is told only from when the page is whole (`before`); why the platform did not read the rest is
+ * the platform's own reason, kept for staff.
+ */
+function customerAuditPage<P extends { entries: unknown[]; nextCursor: string | null; notRead?: { before: string } }>(page: P) {
+  const { notRead, ...rest } = page;
+  return { ...rest, ...(notRead ? { notRead: { before: notRead.before } } : {}) };
+}
+
 async function auditLogOf(c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, node: DashboardNode, page: ListPageQuery, asked?: string) {
-  if (!asked) return controlPlaneFor(c.env, node.tenantId, node.principal).auditLogPage({ limit: page.limit, cursor: page.cursor });
+  if (!asked) return customerAuditPage(await controlPlaneFor(c.env, node.tenantId, node.principal).auditLogPage({ limit: page.limit, cursor: page.cursor }));
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const appRow = await appByScopeId(dash, asked);
   if (!appRow) throw new HTTPException(404, { message: 'app not found' });
   // After the lookup: a foreign scope id is a 404 whether or not a control plane is bound.
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
-  return cp.auditLogPage({ limit: page.limit, cursor: page.cursor }, scopeId.parse(appRow.app_scope_id));
+  return customerAuditPage(await cp.auditLogPage({ limit: page.limit, cursor: page.cursor }, scopeId.parse(appRow.app_scope_id)));
 }
 
 /**

@@ -25,6 +25,7 @@ import {
   MEMBERSHIP_FENCE_SINCE_SQL,
   memberAddedAudit,
   orgChangeBound,
+  relationPrefixRange,
   RAISE_MEMBERSHIP_FENCE_SQL,
   reservedRoleRefusal,
   tenantCoverage,
@@ -120,10 +121,10 @@ export function tenantTupleRows(sql: SqlStorage, tenantId: string, subject: stri
   return sql
     .exec(
       `SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples
-       WHERE tenant_id = ? AND subject = ? AND relation LIKE ?`,
+       WHERE tenant_id = ? AND subject = ? AND relation >= ? AND relation < ?`,
       tenantId,
       subject,
-      `${relationPrefix}%`,
+      ...relationPrefixRange(relationPrefix),
     )
     .toArray() as unknown as PermissionTupleRow[];
 }

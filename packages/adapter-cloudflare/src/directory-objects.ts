@@ -145,6 +145,7 @@ import {
   rewindDirectoryObjectStorage,
   schemaDigestOf,
   DIRECTORY_OBJECT_REWIND_REFUSED,
+  type DirectoryObjectBookmarkForTime,
   type DirectoryObjectBookmarks,
   type DirectoryObjectRewindInput,
   type DirectoryObjectRewound,
@@ -277,8 +278,9 @@ abstract class DirectoryObjectBase extends DurableObject {
   }
 
   /** D-78: the bookmarks this object recorded before its schema changes, and its storage's bookmark now. */
-  bookmarks(): Promise<DirectoryObjectBookmarks> {
-    return listDirectoryObjectBookmarks(this.ctx.storage);
+  /** With `at`: also what Cloudflare answers for that time, restoring nothing (`listDirectoryObjectBookmarks`). */
+  bookmarks(at?: string): Promise<DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }> {
+    return listDirectoryObjectBookmarks(this.ctx.storage, at);
   }
 
   /**

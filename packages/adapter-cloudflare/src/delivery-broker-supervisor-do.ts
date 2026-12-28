@@ -45,6 +45,7 @@
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
 import {
   PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_DELIVERY_BROKER_KEY,
   PRODUCTION_ENVIRONMENT,
   RELAY_IMPORTS_BINDING,
@@ -714,6 +715,32 @@ export function defineDeliveryBrokerSupervisorDO(
   return DeliveryBrokerSupervisor;
 }
 
+/** What `registerSupervisedDeliveryBroker` may be told beside the supervisor. */
+export interface SupervisedDeliveryBrokerOptions {
+  /**
+   * An app that runs both scope classes (`substrat.entry.scopes: "new-supervised"`): a broker object that
+   * already holds rows and no supervisor ever served keeps running as an object, through the broker
+   * `defineScopeDO` registered before this call; every other broker runs through the supervisor. Chosen
+   * per object, once, when it is constructed (`chooseBrokerForm`). Absent: every broker through the
+   * supervisor, whose forward fence refuses one holding rows, as before.
+   */
+  readonly keepObjectBrokers?: boolean;
+}
+
+type BrokerClass = new (ctx: DurableObjectState, env: never) => object;
+
+/**
+ * Which form one broker object runs in, read from its own storage before anything is written: the object
+ * form for one that holds a broker's rows (`holdsBrokerData`) and carries no supervisor marker, the
+ * supervisor for every other. The supervisor writes its marker on its first construction and the object
+ * form writes broker rows, so neither choice is ever reversed by the object itself. One lookup on a
+ * marked object (`servedBySupervisor`), and the fence's own read on an unmarked one.
+ */
+export function chooseBrokerForm(storage: Parameters<typeof holdsBrokerData>[0]): 'object' | 'supervisor' {
+  if (servedBySupervisor(storage)) return 'supervisor';
+  return holdsBrokerData(storage) ? 'object' : 'supervisor';
+}
+
 /**
  * #3466: hand the platform's supplied broker class (`SubstratDeliveryBrokerDO`, contracts'
  * `PLATFORM_BROKER_CLASS`) this supervisor to forward to, in place of the broker object
@@ -721,9 +748,30 @@ export function defineDeliveryBrokerSupervisorDO(
  * it, so an upload that supplies the platform's broker (and its relay, lake and telemetry bindings, which
  * follow that decision) runs every broker of the script through the supervisor. It wins over an object
  * registration made before it, and one made after it is ignored (`registerPlatformDeliveryBroker`).
+ *
+ * With `keepObjectBrokers` (an entry declaring `scopes: "new-supervised"`) the object registration made
+ * before it is kept for the brokers that already hold rows (`chooseBrokerForm`). With none made before it,
+ * there is no object form to keep, and every broker runs through the supervisor.
  */
 export function registerSupervisedDeliveryBroker(
   supervisor: new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv>,
+  opts: SupervisedDeliveryBrokerOptions = {},
 ): void {
-  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_DELIVERY_BROKER_KEY)] = () => supervisor;
+  const slot = globalThis as unknown as Record<symbol, (() => BrokerClass) | undefined>;
+  const key = Symbol.for(PLATFORM_DELIVERY_BROKER_KEY);
+  const objectForm = opts.keepObjectBrokers ? slot[key] : undefined;
+  if (!objectForm) {
+    slot[key] = () => supervisor as unknown as BrokerClass;
+    return;
+  }
+  // A constructor that returns the instance of the form it chose: the supplied class forwards to whatever
+  // `new` gives it, so both forms keep their own class, fences and alarms.
+  const chooser = function TwoFormDeliveryBroker(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv): object {
+    return chooseBrokerForm(ctx.storage) === 'object'
+      ? new (objectForm())(ctx, env as never)
+      : new supervisor(ctx, env);
+  } as unknown as BrokerClass;
+  slot[key] = () => chooser;
+  // What the push route reads from the bundle's text: this adapter keeps the broker objects.
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_BROKER_TWO_FORMS_KEY)] = true;
 }

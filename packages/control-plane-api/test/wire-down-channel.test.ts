@@ -61,7 +61,7 @@ describe('the cutover window setting', () => {
 describe('the cutover counts (RFC §8)', () => {
   it('hold nothing over signed traffic, and leave out the noise of clients that sent nothing', () => {
     const clean = counts([row('signed-accepted', 'valid', 12), row('refused', 'absent', 4, { reason: 'missing' })]);
-    expect(wireCutoverTally(clean.rows)).toEqual({ signedAccepted: 12, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 4, unknown: 0 });
+    expect(wireCutoverTally(clean.rows)).toEqual({ signedAccepted: 12, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 4, unknown: 0, legacyAcceptedByKind: { route: 0, call: 0, unknown: 0 } });
     expect([wireCutoverHolds(clean), wireScriptCutoverHolds(clean, SCRIPT)]).toEqual([[], []]);
   });
 

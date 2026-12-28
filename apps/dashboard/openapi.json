@@ -23141,6 +23141,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "notRead": {
+                      "type": "object",
+                      "properties": {
+                        "before": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "before"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -27084,6 +27096,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "notRead": {
+                      "type": "object",
+                      "properties": {
+                        "before": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "before"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

@@ -1,14 +1,15 @@
 /**
  * #3540 (K-69, the lake phase): a scope judges its own outbox prune from its alarm, beside the pass's prune,
- * and deletes nothing. The pass's prune is what deletes, as before; `pruneDrainedEventsCompared` is that prune
+ * and, with no hand-over from the pass, deletes nothing (what it does under one is `outbox-prune-handoff.test.ts`). The pass's prune is what deletes, as before; `pruneDrainedEventsCompared` is that prune
  * with the alarm's judgement set beside it over the same rows, in the same transaction. The alarm names its
  * executors through the host its vertical registers (`SCOPE_DUE_HOST_KEY`), here the purge-due scope's.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { pinHour, unpinHour } from './pin-hour.js';
 import { permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, outboxPruneHourStart, OUTBOX_RETENTION_DAYS, ulid, type OutboxPruneAlarmAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
-import { OUTBOX_PRUNE_ALARM_KEY, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
+import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
 import { purgeDueHost } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
@@ -31,10 +32,12 @@ let executors: OutboxSubscriber[] = [];
 const slot = globalThis as unknown as Record<symbol, unknown>;
 const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
 beforeAll(async () => {
+  pinHour();
   slot[KEY] = (e: typeof env) => Object.assign(purgeDueHost(e.PURGE_DUE_SCOPE), { outboxExecutorSubscribers: () => executors });
   await warmDurableObject(() => runInDurableObject(scopeDo(scopeId.parse(ulid())), (_i, state) => state.storage.getAlarm()));
 });
 afterAll(() => {
+  unpinHour();
   delete slot[KEY];
 });
 
@@ -84,6 +87,13 @@ const retention = () => new Date(Date.now() - OUTBOX_RETENTION_DAYS * DAY).toISO
 const ID = (tail: string) => `01J00000000000000000000${tail}`;
 
 describe("a scope's alarm prune judges beside the pass's and deletes nothing (#3540)", () => {
+  it("reads a run as done only until an hour past the hour it is armed for, then waiting, then overdue past a day's grace", () => {
+    const armedFor = Date.UTC(2026, 0, 2, 5);
+    const ran = { armedFor, ranAt: armedFor - DAY };
+    const hour = 3_600_000;
+    expect([armedFor + hour, armedFor + hour + 1, armedFor + DAY + hour + 1].map((t) => outboxPruneAlarmStateOf(ran, t))).toEqual(['ran', 'armed', 'overdue']);
+  });
+
   it("takes what the pass takes, and keeps with it an executor's undelivered event past retention", async () => {
     executors = [MAIL];
     const s = await freshScope();

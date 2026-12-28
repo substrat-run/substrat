@@ -1,0 +1,50 @@
+{
+  "name": "studio-builder-offer-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "description": "A test fixture, pushed to TEST by hand: an app that offers @substrat/studio.builder@1, so the platform has something to ask whether a person who signs in at this app may build in the studio for a scope (D-94). Not a workspace member: it installs from npm, as a project made by `npm create substrat` does.",
+  "substrat": {
+    "slug": "studio-builder-offer",
+    "permissions": "src/provision.ts",
+    "outbound": [],
+    "runtimeNeeds": {
+      "entry": "src/worker.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat push --check",
+    "push": "substrat push"
+  },
+  "dependencies": {
+    "@substrat-run/adapter-cloudflare": "^0.306.0",
+    "@substrat-run/contracts": "^0.294.0",
+    "@substrat-run/kernel": "^0.306.0",
+    "@substrat-run/vertical-host": "^0.306.0",
+    "hono": "^4.12.30"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.112.3",
+    "@substrat-run/model-emit": "^0.41.5",
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.151.0"
+  }
+}
