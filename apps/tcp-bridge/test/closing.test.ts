@@ -399,7 +399,7 @@ describe('a clean end gives up on a client that never stops sending', () => {
       x.app.close();
       await within(x.ended, 5000, 'the end');
       expect([x.got(), x.end()]).toEqual([6 * 32768, 'clean']);
-      // The bridge read and discarded until the bound, and not a moment less; its close line is written when it is done with the connection.
+      // The bridge read and discarded until the bound: its close line's `ms` is the connection's whole age, and the `linger-bound` line is what shows the reading ran to its bound.
       let ms = 0;
       for (let i = 0; i < 50 && !ms; i++) {
         ms = Number(/"event":"close".*"ms":(\d+)/.exec(readFileSync(logFile, 'utf8'))?.[1] ?? 0);

@@ -329,8 +329,8 @@ function pump(
         try {
           got = await Promise.race([nextRead(), new Promise<null>((r) => (t = setTimeout(() => r(null), wait)))]);
         } catch (e) {
-          // A failed read is the client's end being gone: ordinary, and not logged. A programming error is said, by name.
-          if (e instanceof TypeError) log({ event: 'linger-error', connection: id, error: e.name });
+          // A failed read ends the reading. It is said by the error's name alone, so noise can be told from a bug later.
+          log({ event: 'linger-error', connection: id, error: e instanceof Error ? e.name : 'unknown' });
           return;
         } finally {
           if (t !== undefined) clearTimeout(t);
@@ -386,6 +386,11 @@ function pump(
           if (settled) return;
           if (closed === 'limit' || stopped()) return cutBy();
           settle(why);
+        })
+        .catch((e) => {
+          // Whatever threw, the place and the timer are released: a cut settles, and settling twice is a no-op.
+          log({ event: 'close-error', connection: id, error: e instanceof Error ? e.name : 'unknown' });
+          if (!settled) cutBy();
         });
     };
 
