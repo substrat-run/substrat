@@ -111,7 +111,10 @@ owns every other case, so the app keeps no signed-out code of its own.
     asks the issuer to sign in anew;
   - **no access**, someone signed in with no seat here: who they are, "Use another account",
     "Sign out", and "Ask for access" when `access-url` is set. This needs a session read that tells
-    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`;
+    it apart: `workerDoor({ unbound: true })` (a door module's `DOOR`), or `mountSession`'s `unbound`.
+    On an unclaimed owner seat reserved for another address it says so, without naming the address
+    (`seatReservedDetail`). The door ends such a sign-in on its own page unless the door module sets
+    `noAccessPage: false`, which an app showing this screen may;
   - **sign-in failed**: the login callback came back with `auth_error=<code>`. The gate says what
     happened in its own words and offers "Try again". Only the code is read, and only a code it
     knows; anything else reads as `failed`. It removes the marker from the address, so a reload

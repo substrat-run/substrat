@@ -233,6 +233,13 @@ export const ALLOWED = [
   },
   {
     area: 'vertical-host',
+    path: 'packages/vertical-host/src/no-access-page.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: 'a page for a person: where a browser sign-in that seats nobody ends, read by a person, never by a client',
+  },
+  {
+    area: 'vertical-host',
     path: 'packages/vertical-host/src/public-surface.ts',
     sites: 1,
     kind: 'protocol',
