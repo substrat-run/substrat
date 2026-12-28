@@ -29,7 +29,7 @@ export function schemaCarryContractSuite(
   /** The host migrates a module registered after its scopes exist (the pure host), so the app's next migration can run after a restore. */
   { lateModules = false }: { lateModules?: boolean } = {},
 ): void {
-  describe(`a copied scope keeps its tables, indexes, triggers and views: ${adapterName}`, () => {
+  describe(`a copied scope keeps its tables, indexes and triggers: ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
     const t = tenantId.parse(ulid());

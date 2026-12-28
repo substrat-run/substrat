@@ -1532,7 +1532,7 @@ bindingInviteContractSuite(
   },
 );
 
-// A copied scope keeps its tables, indexes, triggers and views.
+// A copied scope keeps its tables, indexes and triggers.
 schemaCarryContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-schema-carry-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });

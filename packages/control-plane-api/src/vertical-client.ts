@@ -38,7 +38,7 @@ import {
   type SourceReadRedeemed,
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
-import { DUMP_OBJECTS_QUERY, SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
+import { SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
 import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
@@ -1340,8 +1340,8 @@ export class VerticalClient {
    * that redacts secret columns on table reads) refuses with its own status, which
    * the ControlPlaneError relays verbatim.
    */
-  async queryScope(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
-    return this.postInternal<ScopeQueryResult>('/internal/query', { scopeId, sql: input.sql }, 'query');
+  async queryScope(scopeId: ScopeId, input: QueryScopeInput, opts: { deadlineMs?: number } = {}): Promise<ScopeQueryResult> {
+    return this.postInternal<ScopeQueryResult>('/internal/query', { scopeId, sql: input.sql }, 'query', opts.deadlineMs);
   }
 
   /**
@@ -2716,7 +2716,13 @@ export class VerticalClient {
    * checked. Everything else on this surface stays byte-free by design.
    */
   async exportScope(scopeId: ScopeId): Promise<ScopeDumpTable[]> {
-    return withDumpObjects(this, scopeId, await this.getInternal<ScopeDumpTable[]>(`/internal/export?scopeId=${encodeURIComponent(scopeId)}`));
+    return exportWithObjects(
+      this,
+      scopeId,
+      () => this.getInternal<ScopeDumpTable[]>(`/internal/export?scopeId=${encodeURIComponent(scopeId)}`),
+      (tables) => tables,
+      (_, tables) => tables,
+    );
   }
 
 
@@ -2730,11 +2736,13 @@ export class VerticalClient {
     scopeId: ScopeId,
   ): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null }> {
     const path = `/internal/export?scopeId=${encodeURIComponent(scopeId)}&stamp=1`;
-    const res = await this.getInternalResponse(path);
-    const loadStamp = res.headers.get(LOAD_STAMP_HEADER) || null;
-    const revision = res.headers.get(WRITE_REVISION_HEADER) || null;
-    const tables = await this.parseInternal<ScopeDumpTable[]>('introspection', path, res);
-    return { tables: await withDumpObjects(this, scopeId, tables), loadStamp, revision };
+    const once = async () => {
+      const res = await this.getInternalResponse(path);
+      const loadStamp = res.headers.get(LOAD_STAMP_HEADER) || null;
+      const revision = res.headers.get(WRITE_REVISION_HEADER) || null;
+      return { tables: await this.parseInternal<ScopeDumpTable[]>('introspection', path, res), loadStamp, revision };
+    };
+    return exportWithObjects(this, scopeId, once, (r) => r.tables, (r, tables) => ({ ...r, tables }));
   }
 
   /**
@@ -2913,7 +2921,7 @@ export class VerticalClient {
     const page = scopeDumpPage.safeParse(answer);
     if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
     // A page from an app between the paged export (#2450) and carried objects (#2820): every
-    // fragment gets them, and a stage keeps those of a table's first.
+    // fragment gets them, and a stage refuses a page whose objects differ from an earlier one's.
     return { ...page.data, tables: await withDumpObjects(this, scopeId, page.data.tables) };
   }
 
@@ -4746,33 +4754,88 @@ const foldMeta = (meta: ScopeDumpPageTable[], tables: readonly ScopeDumpChange[]
 /** What a finished copy reports of `_substrat_meta`: its rows, the rowids left behind. */
 const doneMeta = (meta: readonly ScopeDumpPageTable[]): ScopeDumpTable[] => meta.map(({ rowids: _, ...t }) => t);
 
+/** A module table whose objects the dump does not name: what an app from before #2820 exports. */
+const lacksObjects = (tables: readonly ScopeDumpTable[]): boolean =>
+  tables.some((t) => t.objects === undefined && !namesSpineTable(t.name));
+
+/** The statuses by which an app says it cannot answer the read-only query at all. Anything else is a failure, thrown and retried. */
+const CANNOT_SAY = new Set([400, 404, 501]);
+
+/** How often a whole export is read again when the scope's schema changed while it ran. */
+const OBJECT_READ_ATTEMPTS = 3;
+
 /**
- * A dump from an app whose own export predates carried objects (#2820) names no module table's
- * indexes or triggers, and a load of it puts none back. Such an app still answers the read-only
- * query (#517), so the platform reads them from the scope itself, the read the export would have
- * run, and files them under their tables. A refused or failed read leaves the dump as it was: a
- * load then judges what it is missing.
+ * The scope's indexes and triggers, read through the read-only query (#517), paged by rowid so an
+ * object dropped between two pages moves no other one past the cursor. `'cannot-say'` when the app
+ * refuses the query; any other failure throws.
  */
-async function withDumpObjects<T extends ScopeDumpTable>(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId, tables: T[]): Promise<T[]> {
-  if (!tables.some((t) => t.objects === undefined && !namesSpineTable(t.name))) return tables;
+async function readDumpObjects(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId): Promise<DumpObjectRow[] | 'cannot-say'> {
   const rows: DumpObjectRow[] = [];
-  try {
-    for (let offset = 0; ; offset += SCOPE_QUERY_ROW_MAX) {
-      const page = await client.queryScope(scopeId, {
-        sql: `${DUMP_OBJECTS_QUERY} LIMIT ${SCOPE_QUERY_ROW_MAX} OFFSET ${offset}`,
-      });
-      const at = (c: string) => page.columns.indexOf(c);
-      for (const r of page.rows) {
-        const [type, name, tbl, sql] = [r[at('type')], r[at('name')], r[at('tbl_name')], r[at('sql')]];
-        if ([type, name, tbl, sql].every((v) => typeof v === 'string')) {
-          rows.push({ type: type as string, name: name as string, tbl_name: tbl as string, sql: sql as string });
-        }
-      }
-      if (page.rows.length < SCOPE_QUERY_ROW_MAX) break;
+  for (let after = 0; ; ) {
+    let page: ScopeQueryResult;
+    try {
+      page = await client.queryScope(scopeId, {
+        sql: `SELECT rowid AS r, type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL AND rowid > ${after} ORDER BY rowid LIMIT ${SCOPE_QUERY_ROW_MAX}`,
+      }, { deadlineMs: PAGE_CALL_DEADLINE_MS });
+    } catch (err) {
+      if (rows.length === 0 && after === 0 && err instanceof ControlPlaneError && CANNOT_SAY.has(err.status)) return 'cannot-say';
+      throw err;
     }
-  } catch {
-    return tables;
+    const at = (c: string) => page.columns.indexOf(c);
+    for (const r of page.rows) {
+      const [rowid, type, name, tbl, sql] = [r[at('r')], r[at('type')], r[at('name')], r[at('tbl_name')], r[at('sql')]];
+      if (typeof rowid !== 'number') throw new ControlPlaneError(502, `query: the app answered the object read for scope ${scopeId} without rowids`);
+      after = rowid;
+      if ([type, name, tbl, sql].every((v) => typeof v === 'string')) {
+        rows.push({ type: type as string, name: name as string, tbl_name: tbl as string, sql: sql as string });
+      }
+    }
+    if (page.rows.length < SCOPE_QUERY_ROW_MAX) return rows;
   }
+}
+
+const sameObjects = (a: readonly DumpObjectRow[], b: readonly DumpObjectRow[]): boolean =>
+  JSON.stringify([...a].sort((x, y) => x.name.localeCompare(y.name))) === JSON.stringify([...b].sort((x, y) => x.name.localeCompare(y.name)));
+
+const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpObjectRow[]): T[] => {
   const objectsOf = dumpObjectsOf(rows);
   return tables.map((t) => (t.objects === undefined ? { ...t, ...objectsOf(t.name) } : t));
+};
+
+/**
+ * A page from an app whose own export predates carried objects (#2820) names no module table's
+ * indexes or triggers. Such an app still answers the read-only query, so the platform reads them
+ * from the scope and files them under their tables. A stage compares every page it takes, so one
+ * read per page is enough. An app that refuses the query leaves the page as it was, and the load
+ * judges it.
+ */
+async function withDumpObjects<T extends ScopeDumpTable>(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId, tables: T[]): Promise<T[]> {
+  if (!lacksObjects(tables)) return tables;
+  const rows = await readDumpObjects(client, scopeId);
+  return rows === 'cannot-say' ? tables : fillObjects(tables, rows);
+}
+
+/**
+ * A whole export from such an app: the objects are read before and after the export, and the
+ * export taken again when they differ, since a migration between the two reads would otherwise
+ * hand over an index without the journal row that made it.
+ */
+async function exportWithObjects<R>(
+  client: Pick<VerticalClient, 'queryScope'>,
+  scopeId: ScopeId,
+  exportOnce: () => Promise<R>,
+  tables: (r: R) => ScopeDumpTable[],
+  withTables: (r: R, tables: ScopeDumpTable[]) => R,
+): Promise<R> {
+  let answer = await exportOnce();
+  for (let attempt = 0; attempt < OBJECT_READ_ATTEMPTS; attempt++) {
+    if (!lacksObjects(tables(answer))) return answer;
+    const before = await readDumpObjects(client, scopeId);
+    if (before === 'cannot-say') return answer;
+    answer = await exportOnce();
+    if (!lacksObjects(tables(answer))) return answer;
+    const after = await readDumpObjects(client, scopeId);
+    if (after !== 'cannot-say' && sameObjects(before, after)) return withTables(answer, fillObjects(tables(answer), after));
+  }
+  throw new ControlPlaneError(503, `export: scope ${scopeId}'s indexes and triggers changed during each of ${OBJECT_READ_ATTEMPTS} exports; try again`);
 }

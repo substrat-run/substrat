@@ -526,6 +526,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
   'SCHEDULE_STATE_REBUILD',
+  // the staff schema check: what a scope holds against what its applied migrations make.
+  'SCHEMA_OBJECTS_QUERY',
   // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
   'SCOPE_ADMIN_LOG_TABLE',
   'SCOPE_COPY_LEASE_MS',
@@ -735,6 +737,7 @@ export const INDEX_VALUE_EXPORTS = [
   'appOwnerIn',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  'appliedSchemaObjects',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
   'applyContractBindings',
   'applyRegistryTenantSummaryIn',
@@ -770,6 +773,8 @@ export const INDEX_VALUE_EXPORTS = [
   // A module may not take the routing's system name as its id: its requests would pass for routed ones.
   'assertModuleIdNotReserved',
   'assertNoCallerPurge',
+  // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
+  'assertNoSchemaLoss',
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
@@ -927,8 +932,10 @@ export const INDEX_VALUE_EXPORTS = [
   // App contracts step 5: the union of the registered modules' `offers`; both adapters' doors read it.
   'collectOffers',
   'collectPeers',
+  'compareAppliedSchema',
   // K-69: the pass's snapshot beside the first wakes' readings; both adapters run it.
   'compareMeterDayRows',
+  'compareSchemaObjects',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
   // #3471 (A5): one kind of the comparison, recorder against drain.
   // #3684: a comparison's commit-time bound, as both sides store commit times.
@@ -1355,6 +1362,7 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDirectoryDump',
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
   'loadDropsRowsOf',
+  'loadSchemaLoss',
   // #3721: the sentence a restore's role refusal ends with when its data came from another scope,
   // shared by vertical-host's restore route and adapter-cloudflare's load so both name it alike.
   'loadedFromScopeNote',
@@ -1426,6 +1434,7 @@ export const INDEX_VALUE_EXPORTS = [
   'moveSwitch',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
   'namedEnvironmentScopeIn',
+  'namesCreatedBy',
   'newImpersonationSession',
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -1892,6 +1901,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
+  'schemaLossAccepted',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
@@ -2055,6 +2065,7 @@ export const INDEX_VALUE_EXPORTS = [
   'systemScheduleState',
   'systemSwitchedOff',
   'systemSwitchedOffMessage',
+  'tablesGivenObjectsBy',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'tablesNamed',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
