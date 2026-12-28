@@ -28,7 +28,7 @@ import { LogStream } from '../components/LogStream';
 import { sectionOf, type ObsSection } from '../lib/obs-sections';
 import { Findings } from './Findings';
 import { tabOf } from '../lib/findings';
-import { mockFindingsClient, type FindingsClient } from '../lib/mock-findings';
+import { previewFindings, type FindingsClient } from '../lib/mock-findings';
 import { teamApi } from '../lib/api';
 
 /**
@@ -169,7 +169,7 @@ export function Observability({
   const onPatternsCount = useCallback((n: number | null) => reportCount('patterns', n), [reportCount]);
 
   // The Findings client is per team and stable across renders, so its list is not re-read by a re-render.
-  const findingsClient = useMemo<FindingsClient>(() => (DEV_MOCK ? mockFindingsClient() : teamApi(teamId)), [teamId]);
+  const findingsClient = useMemo<FindingsClient>(() => (DEV_MOCK ? previewFindings : teamApi(teamId)), [teamId]);
 
   const app = scopeId ? apps.find((a) => a.app_scope_id === scopeId) : undefined;
   // Which menu child is open (#1767) — derived from the sub-view, never stored beside it.
