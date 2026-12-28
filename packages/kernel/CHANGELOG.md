@@ -1,5 +1,43 @@
 # @substrat-run/kernel
 
+## 0.307.0
+
+### Minor Changes
+
+- d54fb0e: Where the delivery broker carries a scope's queued peer calls, a call that starts a process in the other app is followed by the broker until the process ends, rather than by the drain. A receiver can now keep a message and ask for it again later (`DeliveryFailure`'s `waitMs`) without spending an attempt or slowing its other deliveries, and the control plane's answer to the broker can say that a started process is still running.
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- 686437a: The intent-journal read takes an optional `before` (an id, exclusive) and returns the rows older than it, newest first, so a reader can page back past one window.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 7b36667: kernel: a settle to `stranded` records the script's storage class (`strandedClass`), writes the entry under `STRANDED_MOVE_ID` for a script no move named, and no settle moves a stranded entry (`COPY_SETTLE_GUARD_SQL`); `forkedFromsOfRows` returns every `forkedFrom` a scope's admin rows name. contracts: a subject erasure's receipt and status name each removed copy of the scope whose storage was left (`stranded`), and say when such copies could not be read (`strandedUnread`, on both), and `stillOwedIsClear` decides from every field of `stillOwed` whether the status may say `done`. control-plane-api: a reap whose script cannot delete the scope leaves that script's entry stranded instead of done, once however often it is tried, and the erasure status is never `done` while it names such a copy or could not read them.
+
+### Patch Changes
+
+- ab0b09f: A permission check no longer reads every record shared with the person asking: it looks up their roles and the one grant that decides.
+- 34f87ae: A call no longer reads every kept event to find what its module consumers are owed: it reads the recent ones, all of them once a day, and none after a call that wrote nothing.
+- 77b86f0: A page deep in a list costs as the first page does: `ctx.page` seeks to its cursor instead of reading the list from the start. The order, the rows and the cursors are the same, and a cursor already handed out still works.
+- 1736fe1: An erasure held for a dependent's people door is due at the first retry (15 minutes on), not at once. The request asks each door itself straight after the hold, so a scheduled pass or tenant alarm that read the row in between no longer asks the same door beside it. The owed subject erasure already held this way. `dependentErasureContractSuite` holds it on both adapters.
+- 338a7dc: `ctx.page`: a list sorted by a column that may be empty hands out every row. After the first page it could leave rows out: the rows with no value in a descending walk, and the rest of them in an ascending one. A cursor already handed out continues as it did before.
+- 6ddc333: A named environment's queued call to another app is placed through the router to its pair by default; the control plane's `ENVIRONMENT_QUEUED_PEER_CALLS=off` stops it.
+- be85fdd: A watched read and an open socket no longer read every grant and parent link of the scope to find the next one that expires. A new partial index holds only the ones that do, and an existing scope builds it once, the next time it wakes.
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- 8393ef7: A dependent's own data put off because its people door is down counts no try and is due with the door's next try, so it is erased in the run the door answers in instead of a retry later (K-63).
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [7d695f3]
+- Updated dependencies [8393ef7]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/contracts@0.295.0
+
 ## 0.306.0
 
 ### Minor Changes
