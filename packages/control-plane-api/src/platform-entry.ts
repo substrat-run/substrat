@@ -328,7 +328,7 @@ export const INSTALLS_READ = 200;
 /** The most distinct unrecorded versions one check reads a stored bundle of; more is in doubt, and refused. */
 export const BUNDLES_READ = 10;
 /** Every status a scope can still hold rows in: all but the reaped tombstone. */
-const SCOPE_STATUSES_WITH_ROWS: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archiving', 'archived'];
+export const SCOPE_STATUSES_WITH_ROWS: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archiving', 'archived'];
 
 /** Whether a version's manifest records `platformKernelScope: false`, the platform's own mark of a version with none. */
 async function recordedKernelFree(admin: InstallsReader, actor: PlatformActorId, slug: string, versionId: string): Promise<boolean> {
@@ -376,9 +376,23 @@ export async function kernelScopeRunning(
 ): Promise<string | undefined> {
   const installs = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ });
   if (installs.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
-  if (installs.some((s) => !s.verticalVersionId)) return 'an install runs no recorded version';
+  return versionsNotKnownKernelFree(admin, actor, slug, installs.map((s) => s.verticalVersionId), fetchModules);
+}
+
+/**
+ * Why the versions the given scopes run are not ALL known to carry no kernel scope, or `undefined`: a scope on no version, more than
+ * {@link BUNDLES_READ} unrecorded versions, a missing or unreadable bundle, or a version with the scope are in doubt.
+ */
+export async function versionsNotKnownKernelFree(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  versionIds: readonly (string | null)[],
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (versionIds.some((id) => !id)) return 'an install runs no recorded version';
   const unrecorded: string[] = [];
-  for (const id of new Set(installs.map((s) => s.verticalVersionId!))) {
+  for (const id of new Set(versionIds as string[])) {
     if (!(await recordedKernelFree(admin, actor, slug, id))) unrecorded.push(id);
   }
   if (unrecorded.length > BUNDLES_READ) return `installs run ${unrecorded.length} versions with no record of a kernel scope, more than the platform reads the bundles of`;
@@ -389,14 +403,60 @@ export async function kernelScopeRunning(
   return undefined;
 }
 
+/**
+ * K-74, the check BEFORE anything is uploaded or a channel moves: serving `versionId` in place (a promote, a backout, an environment's
+ * serve) puts its code on the script the scopes in `scopes` run, and a bind comes last, so a refusal there would come after the
+ * kernel-free code already serves them. Refused when the version is recorded as carrying no kernel scope and any of those scopes
+ * runs a version not known to have none. A version not so recorded, and one already served (nothing moves), are never refused here.
+ */
+export async function kernelFreeServeRefusal(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  versionId: string,
+  scopes: readonly { verticalVersionId: string | null }[],
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (!(await recordedKernelFree(admin, actor, slug, versionId))) return undefined;
+  const why = await versionsNotKnownKernelFree(admin, actor, slug, scopes.map((s) => s.verticalVersionId).filter((id) => id !== versionId), fetchModules);
+  return why === undefined
+    ? undefined
+    : `this version carries no kernel scope, but installs of this app may run one (${why}): their undelivered messages would have nowhere to go. Nothing was uploaded and nothing moved. Keep the kernel scope in this version, or retire those installs first`;
+}
+
+/**
+ * Why binding one scope to `versionId` is refused, or `undefined`: the version is recorded as carrying no kernel scope and the version
+ * the scope runs now is not known to have none. A scope with no version yet, the same version, and a move onto any other version
+ * (a rollback away from an exempt one included) are free. Asked early by a move that copies data first, and again at the bind.
+ */
+export async function kernelFreeBindRefusal(
+  admin: BindGuardAdmin,
+  actor: PlatformActorId,
+  tenantId: never,
+  scopeId: never,
+  versionId: string,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
+  const slug = scope?.vertical;
+  const running = scope?.verticalVersionId;
+  const targetSlug = slug && running && running !== versionId ? (await admin.getVersion(actor, versionId))?.verticalSlug : undefined;
+  if (!slug || !running || !targetSlug || !(await recordedKernelFree(admin, actor, targetSlug, versionId))) return undefined;
+  const why = await notKnownKernelFree(admin, actor, slug, running, fetchModules);
+  return why
+    ? `this version carries no kernel scope, but the scope runs one or may (${why}): its undelivered messages would have nowhere to go. Keep it on a version with the kernel scope, or retire the scope first`
+    : undefined;
+}
+
 /** What {@link guardKernelFreeBinds} reads of the host. */
 export type BindGuardAdmin = InstallsReader & {
   getScopeRecord(actor: PlatformActorId, tenantId: never, scopeId: never): Promise<{ verticalVersionId?: string | null; vertical?: string | null } | undefined>;
 };
 
 /**
- * K-74, where a version comes INTO USE: `bindScopeVersion` is the one door every move of an install passes through (a promote's
- * adoption, adopt-serving of a scope or of a vertical, a pin, a rollback), and a push alone moves none. Binding a scope to a version
+ * K-74, where a version comes INTO USE: `bindScopeVersion` is the door an install's move passes through (adopt-serving of a scope or of a
+ * vertical, a pin, a rollback; NOT a provisioning path, which runs on the unwrapped admin and has no data yet), the LAST net: a
+ * serve in place uploads first, so it is judged before that by {@link kernelFreeServeRefusal}. A push alone moves none. Binding a scope to a version
  * recorded as carrying no kernel scope is refused unless the version the scope runs now is KNOWN to have none: its undelivered rows
  * would have nowhere to go. A move onto any other version, a rollback away from an exempt one included, is free, and so is a scope
  * with no version yet. Only where the plane requires the hand-off, like the push check.
@@ -416,18 +476,8 @@ export function guardKernelFreeBinds<A extends object>(
       }
       if (prop !== 'bindScopeVersion' || typeof value !== 'function') return value;
       return async (actor: PlatformActorId, tenantId: never, scopeId: never, versionId: string, ...rest: unknown[]) => {
-        const scope = await target.getScopeRecord(actor, tenantId, scopeId);
-        const slug = scope?.vertical;
-        const running = scope?.verticalVersionId;
-        const targetSlug = slug && running && running !== versionId ? (await target.getVersion(actor, versionId))?.verticalSlug : undefined;
-        if (slug && running && targetSlug && (await recordedKernelFree(target, actor, targetSlug, versionId))) {
-          const why = await notKnownKernelFree(target, actor, slug, running, fetchModules);
-          if (why) {
-            throw refuse(
-              `this version carries no kernel scope, but the scope runs one or may (${why}): its undelivered messages would have nowhere to go. Keep it on a version with the kernel scope, or retire the scope first`,
-            );
-          }
-        }
+        const why = await kernelFreeBindRefusal(target, actor, tenantId, scopeId, versionId, fetchModules);
+        if (why) throw refuse(why);
         return (value as (...a: unknown[]) => unknown).call(target, actor, tenantId, scopeId, versionId, ...rest);
       };
     },

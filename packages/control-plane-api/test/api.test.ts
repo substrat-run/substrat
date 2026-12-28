@@ -5865,6 +5865,41 @@ describe('control-plane API — deploy', () => {
     expect([await read(free), await read(kernel)]).toEqual(['none', 'unrecorded']);
   });
 
+  it('refuses to promote a version with no kernel scope over installs that run one before anything is uploaded or moved (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async (ref, bundle) => {
+        deployed.push({ ref, bundle: bundle as never });
+      },
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushR = (fd: FormData) => required.request('/verticals/fsm-prom/deploy', { method: 'POST', headers: auth, body: fd });
+    const promoteR = (versionId: string) =>
+      required.request('/verticals/fsm-prom/channels/prod/promote', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }) });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    const free = ((await (await pushR(form(manifest(), 'worker.js', 'export default { fetch() {} }'))).json()) as { id: string }).id;
+    const kernel = ((await (await pushR(form(manifest({ version: '0.2.0' }), 'worker.js', kernelBody))).json()) as { id: string }).id;
+    { const r = await promoteR(kernel); expect(r.status, await r.clone().text()).toBe(200); }
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `prom-${tenant.toLowerCase()}`, name: 'Prom' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-prom' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, kernel);
+    const uploads = deployed.length;
+    const refused = await promoteR(free);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded and nothing moved/);
+    // Nothing was uploaded, and the channel is where it was.
+    expect(deployed.length).toBe(uploads);
+    expect((await host.admin.listChannels(staff, 'fsm-prom')).find((ch) => ch.channel === 'prod')?.versionId).toBe(kernel);
+    // Serving the version already served is never refused by this check.
+    expect((await promoteR(kernel)).status).not.toBe(422);
+  });
+
   /**
    * #2071 (Codex r2): a reconcile tops holders up to the shapes in the REVIEWED registry of the
    * version it reaches, the object the permission digest covers, and nothing a vertical names

@@ -1,0 +1,141 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import { createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
+
+/**
+ * K-74: a version with no kernel scope is judged where it comes into use, BEFORE its code is uploaded or a channel moves. Driven
+ * through the real routes and the real uploader (Cloudflare stubbed at `fetch`), so "nothing was uploaded" is read off the script
+ * PUTs the runtime would have been sent, and where a scope's data is off the fake deployments' stores.
+ */
+describe('a version with no kernel scope, served over an install that runs a kernel scope (K-74)', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const t = tenantId.parse(ulid());
+  const BUILDER_HEADER = 'x-test-builder';
+  const builder = { actor: platformActorId.parse(ulid()), slug: 'acme' };
+  const asBuilder = { [BUILDER_HEADER]: t, 'content-type': 'application/json' };
+  const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+  const BODIES = {
+    free: 'export default { fetch() {} }',
+    kernel: `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`,
+  };
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const puts: string[] = [];
+  let slug = 'desk';
+  const bodyOfRef = new Map<string, string>();
+  const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
+  const storeOf = (ref: string) => {
+    if (!stores.has(ref)) stores.set(ref, new Map());
+    return stores.get(ref)!;
+  };
+  const deployment = (ref: string): VerticalClient =>
+    ({
+      exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      databaseSize: async () => 1024,
+      ...NO_SERVICE_ACCOUNTS,
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+        storeOf(ref).set(sid, tables);
+        return { tables: tables.length };
+      },
+      configureInstance: async () => undefined,
+      loadMarker: async () => 'unfenced',
+      wipeCarriedCopy: async () => 'unfenced',
+      keptCopy: async () => null,
+    }) as unknown as VerticalClient;
+  const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
+
+  const push = async (version: string, kind: keyof typeof BODIES): Promise<string> => {
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({
+      version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+      bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+      digests: { manifest: `m-${version}`, permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob([BODIES[kind]], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    const v = (await res.json()) as { id: string; verticalSlug: string };
+    slug = v.verticalSlug;
+    bodyOfRef.set(await archiveOf(slug, v.id), BODIES[kind]);
+    return v.id;
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-kernel-free-serve-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: (req: Request) => (req.headers.get(BUILDER_HEADER) === t ? { actor: builder.actor, tenantId: t, tenantSlug: builder.slug } : null),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref: string) => [
+        { name: 'worker.js', content: new TextEncoder().encode(bodyOfRef.get(ref) ?? BODIES.free), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async (ref: string) => deployment(ref),
+      resolveVerticalVersion: async (slug: string, versionId: string) => deployment(await archiveOf(slug, versionId)),
+      platformBaseDomains: ['global.substrat.run'],
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'acme' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is refused by an environment serve and by adopt-serving, with nothing uploaded and no data moved', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) puts.push(decodeURIComponent(String(url).split('/scripts/')[1] ?? ''));
+      return new Response('{}', { status: 200 });
+    }));
+    // Nothing is installed yet, so a version with no kernel scope is accepted and served; a kernel version follows.
+    const free = await push('1.0.0', 'free');
+    const kernel = await push('1.1.0', 'kernel');
+    const promoted = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId: free }) });
+    expect(promoted.status, await promoted.clone().text()).toBe(200);
+
+    // An environment's preview, and an install on its own script: both run the kernel version and hold data.
+    const stage: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'staging') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, kernel);
+    const install: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: install, vertical: slug });
+    await host.admin.activateScope(staff, t, install);
+    await host.admin.bindScopeVersion(staff, t, install, kernel);
+    // A scope provisioned before the app was served runs on its own script, which is what adopt-serving moves.
+    await host.admin.setScopeServingRef(staff, t, install, null);
+    const rows: ScopeDumpTable[] = [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: [['a']] }];
+    storeOf(await archiveOf(slug, kernel)).set(stage, rows);
+    storeOf(await archiveOf(slug, kernel)).set(install, rows);
+    expect((await app.request(`/verticals/${encodeURIComponent(slug)}/environments`, { method: 'POST', headers, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+
+    const uploads = puts.length;
+    const served = await app.request(`/verticals/${encodeURIComponent(slug)}/environments/staging/serve`, { method: 'POST', headers: asBuilder, body: JSON.stringify({ versionId: free }) });
+    expect(served.status).toBe(422);
+    expect(((await served.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded/);
+    const adopted = await app.request(`/tenants/${t}/scopes/${install}/adopt-serving`, { method: 'POST', headers, body: '{}' });
+    expect(adopted.status, await adopted.clone().text()).toBe(422);
+    expect(((await adopted.json()) as { detail: string }).detail).toMatch(/no kernel scope, but the scope runs one/);
+    // Nothing was uploaded, the scopes still run the kernel version, and the install's data did not move onto the serving script.
+    expect(puts.length).toBe(uploads);
+    expect((await host.admin.getScopeRecord(staff, t, stage))!.verticalVersionId).toBe(kernel);
+    expect((await host.admin.getScopeRecord(staff, t, install))!.verticalVersionId).toBe(kernel);
+    const serving = (await host.admin.verticalServing(staff, slug))!;
+    expect(storeOf(serving.ref).get(install)).toBeUndefined();
+  });
+});

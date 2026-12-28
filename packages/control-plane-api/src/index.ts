@@ -630,6 +630,8 @@ export {
   platformKernelScopeDecision,
   kernelScopeRunning,
   guardKernelFreeBinds,
+  kernelFreeServeRefusal,
+  versionsNotKnownKernelFree,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,
