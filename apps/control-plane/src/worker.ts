@@ -7872,7 +7872,7 @@ interface DirectorySplitDirectory {
   directoryCutoverParity(query: { after?: string; limit?: number }): Promise<unknown>;
   directoryTenantCutoverParity(tenantId: string): Promise<unknown>;
   directoryCutoverPreflight(tenantId: string): ReturnType<ControlPlaneDO['directoryCutoverPreflight']>;
-  directoryObjectBookmarks(target: string): Promise<unknown>;
+  directoryObjectBookmarks(target: string, at?: string): Promise<unknown>;
   rewindDirectoryObject(target: string, input: { bookmark?: string; at?: string; force?: boolean }, actor: string): Promise<{ refused: string } | { rewindingTo: string; undo: string; refill: { asked: boolean } }>;
   directoryObjectExports(tenantId: string): Promise<{ refused: string } | { exports: string[] }>;
   restoreDirectoryObject(tenantId: string, input: { key: string; force?: boolean }, actor: string): Promise<{ refused: string } | { epoch: number; undo: string | null; refill: { asked: boolean } }>;
@@ -10624,7 +10624,8 @@ export default {
 
     // D-78: point-in-time restore of a directory object (`registry`, or a tenant's id), the first
     // recovery tool. Staff only: the read lists the bookmarks an object recorded before its schema
-    // changed and its storage's bookmark now; the rewind restores the object's whole storage, audited
+    // changed and its storage's bookmark now, and with `?at=` the bookmark Cloudflare gives for that time
+    // and the recorded ones it sorts before (restoring nothing); the rewind restores the object's whole storage, audited
     // first in the directory's admin log. Without `force`, only a bookmark the object recorded within
     // 24 hours, and never a tenant cut over; with it, any bookmark or a time in the past 30 days. The
     // answer carries the bookmark that undoes it. Refused (409) where a rule refuses it.
@@ -10632,7 +10633,7 @@ export default {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
-      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'));
+      const result = await directorySplit(c.env).directoryObjectBookmarks(c.req.param('object'), c.req.query('at') ?? undefined);
       if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
       return c.json(result);
     });

@@ -58,13 +58,44 @@ describe('directory object point-in-time restore (D-78)', () => {
       await expect(rewind({ at: new Date(now - 31 * 24 * HOUR).toISOString(), force: true })).rejects.toThrow('older than the 30 days');
       expect(pitr.restored).toEqual([]);
 
-      expect(await rewind({ bookmark: 'bm-new' })).toEqual({ rewindingTo: 'bm-new', undo: 'bm-undo' });
-      expect(await rewind({ bookmark: 'bm-old', force: true })).toEqual({ rewindingTo: 'bm-old', undo: 'bm-undo' });
-      expect(await rewind({ at: new Date(now - 2 * HOUR).toISOString(), force: true })).toEqual({ rewindingTo: `bm-at-${now - 2 * HOUR}`, undo: 'bm-undo' });
-      expect(pitr.restored).toEqual(['bm-new', 'bm-old', `bm-at-${now - 2 * HOUR}`]);
+      expect(await rewind({ bookmark: 'bm-new' })).toEqual({ rewindingTo: 'bm-new', recordedAt: new Date(now - HOUR).toISOString(), undo: 'bm-undo' });
+      expect(await rewind({ bookmark: 'bm-old', force: true })).toEqual({ rewindingTo: 'bm-old', recordedAt: new Date(now - 25 * HOUR).toISOString(), undo: 'bm-undo' });
+      // A time before every recording: nothing says where Cloudflare's answer lies, and nothing is claimed.
+      expect(await rewind({ at: new Date(now - 26 * HOUR).toISOString(), force: true })).toEqual({ rewindingTo: `bm-at-${now - 26 * HOUR}`, recordedAt: null, undo: 'bm-undo' });
+      expect(pitr.restored).toEqual(['bm-new', 'bm-old', `bm-at-${now - 26 * HOUR}`]);
       // The restore completes on the restart the rewind schedules after answering.
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(pitr.aborted()).toBe(3);
+    });
+  });
+
+  it('a time whose bookmark sorts before one recorded at or before it is shown by the read and refused by the rewind', async () => {
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      const pitr = emulatePitr(state);
+      const now = Date.now();
+      const takenAt = new Date(now - 3 * HOUR).toISOString();
+      // Cloudflare's answer for a time is `bm-at-…`, which sorts before `bm-z`: it lies earlier than that recording.
+      recordDirectorySchema(state.storage.sql, 'digest-a', 'bm-z', takenAt);
+      const at = new Date(now - 2 * HOUR).toISOString();
+
+      expect(await instance.bookmarks(at)).toEqual({
+        recorded: [{ bookmark: 'bm-z', takenAt, reason: 'schema' }],
+        current: 'bm-now',
+        forTime: { at, bookmark: `bm-at-${now - 2 * HOUR}`, earlierThanRecorded: [{ bookmark: 'bm-z', takenAt, reason: 'schema' }] },
+      });
+      await expect(rewindDirectoryObjectStorage(state, { at, force: true }, now)).rejects.toThrow(`sorts before bm-z, which this object recorded at ${takenAt}`);
+      expect(pitr.restored).toEqual([]);
+    });
+  });
+
+  it('workerd carries the point-in-time calls and throws from them: the read for a time and the rewind refuse', async () => {
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global');
+    await runInDurableObject(stub, async (instance, state) => {
+      const at = new Date(Date.now() - HOUR).toISOString();
+      await expect(instance.bookmarks(at)).rejects.toThrow('point-in-time recovery is not available on this host');
+      await expect(rewindDirectoryObjectStorage(state, { bookmark: 'bm', force: true }, Date.now())).rejects.toThrow('point-in-time recovery is not available on this host');
+      await expect(rewindDirectoryObjectStorage(state, { at, force: true }, Date.now())).rejects.toThrow('point-in-time recovery is not available on this host');
     });
   });
 
