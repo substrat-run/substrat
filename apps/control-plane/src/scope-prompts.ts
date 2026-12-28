@@ -13,7 +13,7 @@ export interface ScopePromptDeps {
   /** The directory's record of the scope. Throws when it could not be read. */
   record(tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined>;
   /** The route's own answer (`drainScopeAnswer`), for a scope this door admitted. */
-  drain(ask: Record<string, unknown>, rec: Scope): Promise<Response>;
+  drain(ask: Record<string, unknown>, rec: Scope, prune?: unknown): Promise<Response>;
 }
 
 /**
@@ -46,7 +46,7 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
     );
     return refuse('unavailable', 'this binding names no app, so the control plane cannot tell who asks');
   }
-  const { namedScopeId: _named, exports: _exports, ...ask } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const { namedScopeId: _named, exports: _exports, prune, ...ask } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const t = tenantId.safeParse(ask.tenantId);
   const s = scopeId.safeParse(ask.scopeId);
   if (!t.success || !s.success) return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
@@ -59,7 +59,9 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   if (!rec || rec.id !== s.data || rec.tenantId !== t.data || rec.vertical !== props.data.app) {
     return refuse('forbidden', `not a scope of '${props.data.app}' in that tenant`);
   }
-  return deps.drain(ask, rec);
+  // K-74: a scope's ask for its outbox prune is honoured through this door alone: it is taken off the ask here, and
+  // handed on beside it, so the route's own body never carries one.
+  return prune === undefined ? deps.drain(ask, rec) : deps.drain(ask, rec, prune);
 }
 
 /**

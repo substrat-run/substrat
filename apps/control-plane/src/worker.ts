@@ -29,6 +29,7 @@ import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
 import { pruneReviews } from './review-store.js';
+import { answerPruneAsk } from './prune-ask.js';
 import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
@@ -186,6 +187,7 @@ import {
   outboxPruneHour,
   type OutboxAlarmPruned,
   type ServingPointer,
+  OUTBOX_RETENTION_DAYS,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -7090,6 +7092,28 @@ async function deliverBrokerPeerIntent(
 }
 
 /**
+ * K-74: a scope's ask for its outbox prune, judged by the pass's own rule: `LAKE_PASS_NET=on` selecting the app, the
+ * lake the broker's by its version's census verdict, and the version recorded at push as one whose scopes ask.
+ */
+function pruneAnswerFor(env: Env, rec: Scope, prune: unknown) {
+  const host = hostFor(env);
+  return answerPruneAsk(
+    {
+      selected: (r) => isPrimaryScope(r) && lakeBackstopSelects(env, r.vertical!),
+      lakeOwned: async (r) => deliveryOfScope(env, r).lake === true && (await host.brokerRetirementVerdict(r).catch(() => 'unreadable')) === 'leaves',
+      askMark: (r) => host.lakePruneAsk(r).catch(() => false as const),
+      recordReport: (r, report) => host.recordScopeReport(SWEEP_ACTOR, r.tenantId, r.id, report, Date.now()),
+      behind: async (r) => {
+        await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [r.id], remove: [], hour: -1 });
+      },
+      retentionDays: OUTBOX_RETENTION_DAYS,
+    },
+    rec,
+    prune,
+  );
+}
+
+/**
  * K-58 step 6 (#3374; owner decision 2026-12-11): the door a script's Durable Objects ask for a drain
  * through (`SCOPE_PROMPTS_BINDING`), instead of the credential every app shares. The app is the
  * binding's props, which only an upload sets; the tenant and the scope are the script's claim, and are
@@ -7103,7 +7127,11 @@ export class ScopePrompts extends WorkerEntrypoint<Env> {
       {
         props: this.ctx.props,
         record: (t, s) => hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
-        drain: (ask, rec) => drainScopeAnswer(this.env, ask, rec),
+        drain: async (ask, rec, prune) => {
+          const answered = await drainScopeAnswer(this.env, ask, rec);
+          if (prune === undefined || !answered.ok) return answered;
+          return Response.json({ ...(await answered.json<Record<string, unknown>>()), pruneHandOff: await pruneAnswerFor(this.env, rec, prune) });
+        },
       },
       request,
     );
