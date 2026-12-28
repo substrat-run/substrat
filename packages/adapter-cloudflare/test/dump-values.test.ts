@@ -32,7 +32,7 @@ describe('every value a scope stores crosses to the platform and back', () => {
   const paths: string[] = [];
   /** The pages a deployment serves (its own size unless set), and what runs after one that is not the last. */
   let pageBytes: number | undefined;
-  let afterPage: (() => Promise<void>) | undefined;
+  let afterPage: ((next: string) => Promise<void>) | undefined;
 
   const sql = (space: Space, id: ScopeId, query: string) =>
     (spaces[space].get(spaces[space].idFromName(id)) as unknown as TestStub).testSql(query);
@@ -42,7 +42,7 @@ describe('every value a scope stores crosses to the platform and back', () => {
     const host = Object.assign(Object.create(whole) as CloudflareScopeHost, {
       exportScopePageLocal: async (...[id, at, opts]: Parameters<CloudflareScopeHost['exportScopePageLocal']>) => {
         const page = await whole.exportScopePageLocal(id, at, { ...opts, ...(pageBytes === undefined ? {} : { maxBytes: pageBytes }) });
-        if (page.next !== null) await afterPage?.();
+        if (page.next !== null) await afterPage?.(page.next);
         return page;
       },
     });
@@ -150,6 +150,36 @@ describe('every value a scope stores crosses to the platform and back', () => {
       await emptied(s);
       await move('v2', 'v1');
       expect(await read('v1', s)).toEqual(moved);
+    } finally {
+      pageBytes = afterPage = undefined;
+    }
+  });
+
+  it.each([
+    ['before the copy', false],
+    ['once its table is read', true],
+  ])('a row whose key is past 2^53, written %s, refuses a copy by the table\'s name and leaves the scope as it was', async (_when, later) => {
+    const s = await seeded();
+    const row = `INSERT INTO val_items (id, t) VALUES (9007199254740993, 'far')`;
+    if (!later) await sql('v1', s, row);
+    pageBytes = 256;
+    // Only the batch of changes carries a row written after its table's last page.
+    let written = false;
+    afterPage = later
+      ? async (next) => {
+          if (!written && next.includes('val_keyed')) written = (await sql('v1', s, row), true);
+        }
+      : undefined;
+    try {
+      const before = later ? undefined : await read('v1', s);
+      await expect(transferScope(clients.v1, clients.v2, { from: s })).rejects.toMatchObject({
+        status: 409,
+        message: 'table "val_items" has a row whose key (its INTEGER PRIMARY KEY) is past 2^53, which a copy cannot carry, so nothing was copied',
+      });
+      if (before) expect(await read('v1', s)).toEqual(before);
+      expect(written).toBe(later);
+      // Its capture went with it.
+      expect(await sql('v1', s, `SELECT count(*) AS n FROM sqlite_master WHERE name = '_substrat_capture'`)).toEqual([{ n: 0 }]);
     } finally {
       pageBytes = afterPage = undefined;
     }

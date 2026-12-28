@@ -15,9 +15,6 @@ export const STORED_COLUMNS_SQL = `SELECT name FROM pragma_table_xinfo(?) WHERE 
 /** The generated columns (virtual or stored) of the table named by the one parameter. */
 export const GENERATED_COLUMNS_SQL = `SELECT name FROM pragma_table_xinfo(?) WHERE hidden IN (2, 3)`;
 
-/** The declared type of each column of the table named by the one parameter: what `integerKindOf` reads. */
-export const COLUMN_TYPES_SQL = `SELECT name, type FROM pragma_table_xinfo(?)`;
-
 /** A column list for a `SELECT`, each name quoted as an identifier. */
 export const quotedColumnList = (columns: readonly string[]): string => columns.map((c) => `"${c.replace(/"/g, '""')}"`).join(', ');
 

@@ -4428,8 +4428,13 @@ export async function beginTransfer(
   const first = typeof source.exportScopePage !== 'function'
     ? ('predates' as const)
     : ask
-      ? await retry(() => source.exportScopePage(from, null, { stamp, capture: stageId, ...asked })).catch((e: unknown) => {
-        if (!captureRefusal(e, 'expressionIndex')) throw e;
+      ? await retry(() => source.exportScopePage(from, null, { stamp, capture: stageId, ...asked })).catch(async (e: unknown) => {
+        if (!captureRefusal(e, 'expressionIndex')) {
+          // The capture opens with this page, so one refused as it is read here, or whose answer was lost, may
+          // have left it open: the source would log each of its writes to it until it expires.
+          await endCapture(ends, from, stageId);
+          throw e;
+        }
         refused = true;
         return retry(() => source.exportScopePage(from, null, { stamp, ...asked }));
       })
@@ -4714,14 +4719,31 @@ function loadable<T extends ScopeDumpTable>(tables: readonly T[]): T[] {
 }
 
 /**
- * Send a load. A deployment built before bytes were tagged expects a list where a table's tagged rows
- * are, and refuses the body (400) before it changes anything; that refusal is said for what it is.
+ * A deployment from before the tags, read by the one answer it gives them: its schema expects a list where a
+ * table's `rows` are, and refuses the body for that field. It names the field in the `errors` of a problem
+ * document, or (older still) in the parser's own issues, as the text of `error`. Any other 400 is a refusal
+ * of the load itself, and is relayed as it is.
  */
+function refusesTagsAsRows(e: ControlPlaneError): boolean {
+  const paths = (issues: unknown): string[] =>
+    Array.isArray(issues) ? issues.map((issue: { path?: unknown } | null) => (Array.isArray(issue?.path) ? issue.path.join('.') : String(issue?.path))) : [];
+  const read = (text: unknown): unknown => {
+    try {
+      return typeof text === 'string' ? (JSON.parse(text) as unknown) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const body = read(e.body) as { errors?: unknown; error?: unknown } | null | undefined;
+  return e.status === 400 && [...paths(body?.errors), ...paths(read(body?.error))].some((path) => /^tables\.\d+\.rows$/.test(path));
+}
+
+/** Send a load, and say a deployment's refusal of its tags for what it is. It is refused before anything is changed. */
 async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Promise<T>): Promise<T> {
   try {
     return await send();
   } catch (e) {
-    if (!(e instanceof ControlPlaneError) || e.status !== 400 || !holdsTags(tables)) throw e;
+    if (!(e instanceof ControlPlaneError) || !holdsTags(tables) || !refusesTagsAsRows(e)) throw e;
     throw new ControlPlaneError(
       409,
       'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',

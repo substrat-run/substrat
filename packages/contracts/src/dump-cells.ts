@@ -5,7 +5,7 @@ import { isRuntimeTable } from './runtime-tables.js';
  * ## A dump's cells as JSON
  *
  * SQLite stores text, integers, reals, null and bytes. A dump holds them as they are read: bytes as
- * a `Uint8Array` or an `ArrayBuffer`, and an integer a number cannot say (`IntegerKind`) as a `bigint`.
+ * a `Uint8Array` or an `ArrayBuffer`, and an integer past 2^53, which a number rounds, as a `bigint`.
  * JSON has no form for those, nor for an infinite real, so where a dump is written as JSON (over HTTP,
  * in the backup store, in a pulled file) such a cell is written as a tag, an object of one key:
  *
@@ -18,6 +18,11 @@ import { isRuntimeTable } from './runtime-tables.js';
  *
  * `jsonTables` writes and `scopeDumpRows` (or `tablesFromJson`, where nothing is parsed) reads. A
  * dump handed on in process or over a Durable Object call carries its cells as they are.
+ *
+ * Two things a copy does not say. An integer within 2^53 travels as a number, which both SQLite drivers
+ * write as a real: a column with a type makes it the integer it was, and one with none (or `BLOB`) holds
+ * `5.0` where `5` was. An infinite real a deployment from before the tags answered is null by the time it
+ * is read here, and cannot be told from one.
  */
 const plainRows = z.array(z.array(z.unknown()));
 
@@ -100,73 +105,50 @@ function bytesFromBase64(text: string): Uint8Array | null {
   return bytes;
 }
 
-/**
- * Which integers of a column a JavaScript number cannot say, by the column's declared type.
- *
- * - `large`: those past 2^53, which a number rounds. A smaller one is written back as a number, and the
- *   column makes it the integer it was.
- * - `any`: every integer. A column with no type (or `BLOB`, or a STRICT table's `ANY`) stores what it is
- *   given, and both SQLite drivers give a number as a real: `5` would come back as `5.0`.
- * - `null`: none. A text or a real column holds no integer.
- */
-export type IntegerKind = 'large' | 'any' | null;
-
-/** A column's `IntegerKind`, by SQLite's own rules of type affinity, in their order. */
-export function integerKindOf(declaredType: string): IntegerKind {
-  const type = declaredType.trim().toUpperCase();
-  if (type.includes('INT')) return 'large';
-  if (/CHAR|CLOB|TEXT/.test(type)) return null;
-  if (type === '' || type.includes('BLOB') || type === 'ANY') return 'any';
-  if (/REAL|FLOA|DOUB/.test(type)) return null;
-  return 'large';
-}
-
-const needsBigInt = (n: number | bigint, kind: IntegerKind): boolean =>
-  kind === 'any' || (kind === 'large' && (n > Number.MAX_SAFE_INTEGER || n < -Number.MAX_SAFE_INTEGER));
+const pastNumbers = (n: number | bigint): boolean => n > Number.MAX_SAFE_INTEGER || n < -Number.MAX_SAFE_INTEGER;
 
 /** Rows read with every integer a `bigint`, as a dump carries them: a number wherever one says it. In place. */
-export function plainIntegers<T extends unknown[]>(rows: T[], kinds: readonly IntegerKind[]): T[] {
+export function plainIntegers<T extends unknown[]>(rows: T[]): T[] {
   for (const row of rows) {
     for (let i = 0; i < row.length; i++) {
       const cell = row[i];
-      if (typeof cell === 'bigint' && !needsBigInt(cell, kinds[i] ?? null)) row[i] = Number(cell);
+      if (typeof cell === 'bigint' && !pastNumbers(cell)) row[i] = Number(cell);
     }
   }
   return rows;
 }
 
 /**
- * For a driver that reads every integer as a number: put back the ones a number does not say. Only
- * rows holding a whole number that may be one are read again, by `reread`: the same rows in the same
- * order, each doubted column as `exactIntegerColumns` selects it. A table with none costs no query.
+ * For a driver that reads every integer as a number: put back the ones a number rounds. Only rows
+ * holding a whole number that large are read again, by `reread`: the same rows in the same order, each
+ * column as `exactIntegerColumns` selects it. A table with none costs no query.
  */
 export function exactIntegers(
   rows: unknown[][],
-  kinds: readonly IntegerKind[],
   reread: () => unknown[][],
   /** Cells before the first column, as a leading rowid. */
   lead = 0,
 ): unknown[][] {
-  const doubted = kinds.flatMap((kind, i) => (kind ? [{ kind, i: i + lead }] : []));
-  const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
-  if (!rows.some((row) => doubted.some(({ kind, i }) => whole(row[i]) && needsBigInt(row[i] as number, kind)))) return rows;
+  const doubted = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && pastNumbers(v);
+  if (!rows.some((row) => row.some((v, i) => i >= lead && doubted(v)))) return rows;
   const exact = reread();
   if (exact.length !== rows.length) throw new Error(`a dump read ${rows.length} rows, and ${exact.length} when it read their integers`);
   for (const [n, row] of rows.entries()) {
-    for (const { kind, i } of doubted) {
+    for (let i = lead; i < row.length; i++) {
       const text = exact[n]![i];
-      if (whole(row[i]) && typeof text === 'string' && needsBigInt(BigInt(text), kind)) row[i] = BigInt(text);
+      // Null where the cell is a real: it was read as it is.
+      if (doubted(row[i]) && typeof text === 'string') row[i] = BigInt(text);
     }
   }
   return rows;
 }
 
-/** The column list `exactIntegers` reads again: a doubted column's integers as text, all else as it is read first. */
-export const exactIntegerColumns = (columns: readonly string[], kinds: readonly IntegerKind[]): string =>
+/** The column list `exactIntegers` reads again: each integer as text, and null for all else. */
+export const exactIntegerColumns = (columns: readonly string[]): string =>
   columns
-    .map((c, i) => {
+    .map((c) => {
       const name = `"${c.replace(/"/g, '""')}"`;
-      return kinds[i] ? `CASE typeof(${name}) WHEN 'integer' THEN CAST(${name} AS TEXT) END` : name;
+      return `CASE typeof(${name}) WHEN 'integer' THEN CAST(${name} AS TEXT) END`;
     })
     .join(', ');
 
@@ -194,6 +176,26 @@ export function withBigIntsAsText(sql: string, bindings: readonly unknown[]): { 
  */
 const isNeverLoaded = (name: string): boolean => isRuntimeTable(name) || name.toLowerCase().startsWith('_substrat_search_');
 
+/** The tables SQLite makes beside an fts5 index, by what each name adds to the index's and the rest of its statement. `_content` holds the app's text, and is judged. */
+const FTS5_SHADOWS: readonly (readonly [string, string])[] = [
+  ['_data', '(id INTEGER PRIMARY KEY, block BLOB)'],
+  ['_idx', '(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID'],
+  ['_docsize', '(id INTEGER PRIMARY KEY, sz BLOB)'],
+  ['_docsize', '(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)'],
+  ['_config', '(k PRIMARY KEY, v) WITHOUT ROWID'],
+];
+
+/**
+ * Whether a table is one SQLite wrote for an app's own fts5 index: bytes always, and none of the app's
+ * values. Known by the statement SQLite stores for it (its name in double quotes once the index was
+ * renamed) and not by name alone, since a page may hold it without its index and an app may own an `x_data`.
+ */
+const isFts5Shadow = ({ name, ddl }: { name: string; ddl?: string }): boolean =>
+  FTS5_SHADOWS.some(
+    ([suffix, body]) =>
+      name.endsWith(suffix) && (ddl === `CREATE TABLE '${name.replace(/'/g, "''")}'${body}` || ddl === `CREATE TABLE "${name.replace(/"/g, '""')}"${body}`),
+  );
+
 /** A name as a refusal may show it: a plain identifier, or `?` for anything else a dump calls itself. */
 const nameOf = (name: string | undefined): string => (name !== undefined && /^[A-Za-z_]\w{0,127}$/.test(name) ? name : '?');
 
@@ -206,9 +208,9 @@ export interface CellPlace {
  * The first cell of `tables` no SQLite column can hold, or null: an object that is not bytes, which
  * is what bytes became in JSON before they were tagged. Bound to a statement it would be stored as text.
  */
-export function strayCell(tables: readonly { name: string; columns?: readonly string[]; rows?: unknown }[]): CellPlace | null {
+export function strayCell(tables: readonly { name: string; ddl?: string; columns?: readonly string[]; rows?: unknown }[]): CellPlace | null {
   for (const t of tables) {
-    if (!Array.isArray(t.rows) || isNeverLoaded(t.name)) continue;
+    if (!Array.isArray(t.rows) || isNeverLoaded(t.name) || isFts5Shadow(t)) continue;
     for (const row of t.rows as readonly unknown[][]) {
       const at = row.findIndex((v) => typeof v === 'object' && v !== null && bytesOf(v) === null);
       if (at >= 0) return { table: nameOf(t.name), column: nameOf(t.columns?.[at]) };
@@ -222,6 +224,13 @@ export function assertStorableCells(tables: Parameters<typeof strayCell>[0]): vo
   const cell = strayCell(tables);
   if (cell) throw new Error(strayCellMessage(cell));
 }
+
+/**
+ * The refusal of a copy that meets a row whose rowid is past 2^53. A copy in pages names each row by its
+ * rowid as a number, which would name another row there. A table's rowid is its INTEGER PRIMARY KEY.
+ */
+export const largeRowidMessage = (table: string): string =>
+  `table "${nameOf(table)}" has a row whose key (its INTEGER PRIMARY KEY) is past 2^53, which a copy cannot carry, so nothing was copied`;
 
 /** The refusal of a load that meets a value no column can hold. */
 export function strayCellMessage({ table, column }: CellPlace): string {

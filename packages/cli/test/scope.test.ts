@@ -95,7 +95,7 @@ describe('scope restore backup provenance (#1880)', () => {
   ])('bytes, an infinite real and a large integer survive a pull to %s and a restore from it', async (ext, stores) => {
     const files = {
       name: 'files', ddl: 'CREATE TABLE files (id INTEGER PRIMARY KEY, body BLOB, r REAL, n INTEGER)', columns: ['id', 'body', 'r', 'n'],
-      rows: { tagged: [[1, { $bytes: 'AP8H' }, { $real: 'Infinity' }, { $int: '9007199254740993' }], [2, { $bytes: '' }, 1.5, 7], [3, { $int: '5' }, null, null]] },
+      rows: { tagged: [[1, { $bytes: 'AP8H' }, { $real: 'Infinity' }, { $int: '9007199254740993' }], [2, { $bytes: '' }, 1.5, 7], [3, { $int: '9007199254740995' }, null, null]] },
     };
     globalThis.fetch = (async () =>
       Response.json({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, masked: false, tables: [files], stores })) as unknown as typeof fetch;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
 import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
@@ -2060,20 +2060,28 @@ describe('bytes in a dump cross to a deployment and back, and one too old for th
     ['a staged page', (c, cell) => c.stageScopePage(s, 'stage-1', 0, [files(cell)])],
     ['a staged change batch', (c, cell) => c.stageScopeChanges(s, 'stage-1', 1, [{ ...files(cell), deleted: [] }])],
   ];
-  /** A deployment that reads a dump by the schema of before the tags. */
-  const old = (sent: unknown) =>
-    z.object({ tables: z.array(z.object({ rows: z.array(z.array(z.unknown())) })) }).safeParse(sent).success
-      ? Response.json({ staged: true, tables: 1 })
-      : Response.json({ detail: 'bad body' }, { status: 400 });
+  /** A deployment that reads a dump by the schema of before the tags, and refuses as its release did. */
+  const old = (refusal: (e: z.ZodError) => object) => (sent: unknown) => {
+    const read = z.object({ tables: z.array(z.object({ rows: z.array(z.array(z.unknown())) })) }).safeParse(sent);
+    return read.success ? Response.json({ staged: true, tables: 1 }) : Response.json(refusal(read.error), { status: 400 });
+  };
+  const olds = [old((e) => toProblem(e)), old((e) => ({ error: e.message }))];
 
   it.each(loads)('%s sends bytes tagged, and a deployment built before the tags takes none of it', async (_what, load) => {
     const now = answering(() => Response.json({ staged: true, tables: 1 }));
     await load(now.client, bytes);
     expect(now.asked.map((a) => (a.body as { tables: unknown }).tables)).toMatchObject([[{ rows: { tagged: [['a'], [{ $bytes: 'AP8H' }]] } }]]);
-    await expect(load(answering(old).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, message: expect.stringContaining('nothing was loaded: push the app again') });
-    await expect(load(answering(old).client, 'text')).resolves.toBeDefined();
-    // Its refusal of anything else is its own.
-    await expect(load(answering(() => Response.json({ detail: 'bad body' }, { status: 400 })).client, 'text')).rejects.toMatchObject({ status: 400 });
+    for (const deployment of olds) {
+      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, message: expect.stringContaining('nothing was loaded: push the app again') });
+      await expect(load(answering(deployment).client, 'text')).resolves.toBeDefined();
+    }
+    // Any other refusal is its own, whatever the load held.
+    const elsewhere = z.object({ tables: z.array(z.object({ rows: z.object({ tagged: z.array(z.array(z.string())) }) })) });
+    for (const refusal of [{ detail: 'UNIQUE constraint failed: files.body' }, { error: 'UNIQUE constraint failed: files.body' }]) {
+      await expect(load(answering(() => Response.json(refusal, { status: 400 })).client, bytes)).rejects.toMatchObject({ status: 400, message: 'UNIQUE constraint failed: files.body' });
+    }
+    const other = (sent: unknown) => Response.json(toProblem(elsewhere.safeParse(sent).error), { status: 400 });
+    await expect(load(answering(other).client, bytes)).rejects.toMatchObject({ status: 400 });
   });
 
   it.each(loads)('%s holding a value no column can hold is refused before the deployment is asked', async (_what, load) => {

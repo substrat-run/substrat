@@ -117,7 +117,6 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many differing ids a comparison names.
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
-  'COLUMN_TYPES_SQL',
   'CONNECTIONS_LIVE_INDEX',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',

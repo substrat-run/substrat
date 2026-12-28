@@ -1,7 +1,8 @@
 /**
  * Two tables holding each kind of value SQLite stores, and a read of them that tells every one apart:
  * the storage class, the length and the exact content. What a copy of a scope must bring back, whatever
- * way it took. `dumpValuesContractSuite` drives it through a host's own copies, and the hosted adapter's
+ * way it took, but for one thing: no small integer stands in the untyped columns, since a copy brings one
+ * back as a real (`dump-cells.ts` in contracts). `dumpValuesContractSuite` drives it through a host's own copies, and the hosted adapter's
  * `dump-values.test.ts` through the platform's client and a deployment's routes. Inert for every other
  * suite: no other reads `val_items`.
  */
@@ -23,10 +24,10 @@ export const DUMP_VALUES_ROWS = [
     (4, 9e999, 'text in a blob column', 0, 1e300, 'åäö😀' || char(0) || 'x'),
     (5, 1.5, zeroblob(70000), 7, -0.1, '{}'),
     (6, 'X''00''', x'7b7d', 1, 5, '1'),
-    (7, 5, 9007199254740993, 9007199254740993, 9007199254740993, '9007199254740993'),
-    (8, 5.0, 5, 9223372036854775807, 0, '5'),
+    (7, 9007199254740995, 9007199254740993, 9007199254740993, 9007199254740993, '9007199254740993'),
+    (8, 5.0, 5.5, 9223372036854775807, 0, '5'),
     (9, -9223372036854775807 - 1, 5.0, -9223372036854775807 - 1, 1, '')`,
-  `INSERT INTO val_keyed VALUES (x'01', x'02'), (x'', 'an empty key'), ('text', NULL), (9007199254740993, 9007199254740993), (6, 6.0)`,
+  `INSERT INTO val_keyed VALUES (x'01', x'02'), (x'', 'an empty key'), ('text', NULL), (9007199254740993, 9007199254740993), (6.5, 6.0)`,
 ];
 
 const exact = (c: string) => `typeof(${c}) || ':' || coalesce(length(${c}), '') || ':' || CASE typeof(${c}) WHEN 'text' THEN hex(${c}) ELSE quote(${c}) END AS ${c}`;

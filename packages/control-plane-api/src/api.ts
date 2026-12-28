@@ -8659,8 +8659,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return person !== null && person === p.actor;
   };
 
-  /** What a restore of this backup does not put back, for the promote's answer and its audit row. */
-  const leftOutOf = ({ backup, objects }: { backup: ScopeBackup; objects: () => DumpObjectsPlan }): string[] | 'not known' => {
+  /** What a restore of a copy does not put back, for the promote's answer and its audit row. Throws where it would refuse the copy. */
+  const leftOutOf = (objects: () => DumpObjectsPlan, unreadableIndexes: readonly { name: string }[] = []): string[] | 'not known' => {
     let plan: DumpObjectsPlan;
     try {
       plan = objects();
@@ -8669,7 +8669,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       throw new ControlPlaneError(409, `a restore would refuse it: ${messageOfThrow(cause)}`, undefined, { cause });
     }
     if (plan.carried === null) return 'not known';
-    const names = [...plan.skipped, ...(backup.unreadableIndexes ?? [])];
+    const names = [...plan.skipped, ...unreadableIndexes.map((u) => u.name)];
     return names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
   };
 
@@ -8690,11 +8690,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, restorable: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt, leftOut: leftOutOf(taken) };
+      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt, leftOut: taken.leftOut };
     }
     // Copied inside its own script in one call, so its time is judged when it returns: kept, with its
     // ordinary end date, and the budget is spent for the installs after it.
@@ -12926,10 +12926,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     jobs: StoreMoveJobs | undefined,
     /**
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
-     * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
+     * and a promote). `restorable` (a promote): refused, and nothing kept, where a restore would refuse the
+     * copy for one of its indexes or triggers; what a restore leaves out is answered as `leftOut`.
+     * `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
-  ): Promise<{ backup: ScopeBackup; objects: () => DumpObjectsPlan } | { job: StoreMoveJobRecord }> => {
+    opts: { refuseEmpty?: boolean; restorable?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
+  ): Promise<{ backup: ScopeBackup; leftOut?: string[] | 'not known' } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
       throw new ControlPlaneError(
@@ -13010,6 +13012,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             `${copyRefusal[opts.of ?? 'reap'].without[0]!.toUpperCase()}${copyRefusal[opts.of ?? 'reap'].without.slice(1)} to accept an unrecoverable wipe`,
         );
       }
+      // Before the commit, which lists it: a copy no restore takes would be listed as a good one.
+      const leftOut = opts.restorable ? leftOutOf(backup.objects, header.unreadableIndexes) : undefined;
       if (reach) {
         const what = `scope ${scope.id}'s stores`;
         const ends = backupEnds(reach.caller, reach.place, writer);
@@ -13051,7 +13055,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           stores = await moveStores(ends, reach.stores, what, options.storeMoveBudget);
         }
       }
-      return { objects: backup.objects, backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
+      return { ...(leftOut ? { leftOut } : {}), backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
     } catch (e) {
       await backup.discard();
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);

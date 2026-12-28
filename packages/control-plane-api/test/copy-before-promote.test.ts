@@ -231,6 +231,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     const refused = await w.promote(v3.id, await w.acked(v3.id));
     expect(refused.status).toBe(412);
     expect(((await refused.json()) as { detail: string }).detail).toContain('a restore would refuse it');
+    // Nor kept, where it would be listed as a good one.
+    expect((await backupsOf(w.t, s)).map((b) => b.capturedAt)).toEqual([(safetyCopies[0] as { capturedAt: string }).capturedAt]);
     expect(await w.prod()).toMatchObject({ versionId: v2.id });
   });
 

@@ -84,7 +84,7 @@ function sweepTables(tables: ScopeDumpTable[], visit: Visit): ScopeDumpTable[] {
     const rows = t.rows.map((row) =>
       row.map((cell, i) => {
         // Bytes are a photo or a signature as soon as anything else, and no column name says which: none is
-        // handed over. Empty rather than null, so a NOT NULL column still loads.
+        // handed over. Empty rather than null, so a NOT NULL column still loads (a unique one does not, past its first row).
         if (typeof cell === 'object' && cell !== null) return new Uint8Array(0);
         if (typeof cell !== 'string' || cell === '') return cell;
         const kind = kinds[i];

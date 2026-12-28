@@ -27,7 +27,8 @@ export const exportBudget = (max: number = EXPORT_MAX_BYTES): ExportBudget => ({
 const cellSize = (cell: unknown): number => {
   if (typeof cell === 'string') return cell.length;
   if (cell === null || cell === undefined) return 1;
-  if (typeof cell === 'object') return Math.ceil((cell as Uint8Array).byteLength / 3) * 4;
+  // Bytes an older app lost to JSON, as a search index of its own may hold: `{}`.
+  if (typeof cell === 'object') return Math.ceil(((cell as Uint8Array).byteLength ?? 0) / 3) * 4;
   // A `bigint` goes out tagged: its digits in `{"$int":""}`.
   if (typeof cell === 'bigint') return String(cell).length + 11;
   return Math.min(8, String(cell).length);

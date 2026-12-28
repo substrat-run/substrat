@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { assertReplayableDump, dumpFromJson, exactIntegers, holdsTags, integerKindOf, jsonDump, jsonTables, plainIntegers, scopeDump, scopeDumpJson, strayCell, tablesFromJson, withBigIntsAsText } from '../src/index.js';
+import { assertReplayableDump, dumpFromJson, exactIntegers, holdsTags, jsonDump, jsonTables, plainIntegers, scopeDump, scopeDumpJson, strayCell, tablesFromJson, withBigIntsAsText } from '../src/index.js';
 
 /** A dump is written as JSON where it leaves its process, and every cell a column can hold is read back as it was. */
 const DDL = 'CREATE TABLE files (id TEXT, body)';
@@ -63,22 +63,15 @@ describe('the cells of a dump through JSON', () => {
 });
 
 describe('integers a number cannot say', () => {
-  it.each([
-    ['INTEGER', 'large'], ['BIGINT', 'large'], ['CHARINT', 'large'], ['DECIMAL(10, 2)', 'large'], ['', 'any'], ['blob', 'any'], ['ANY', 'any'],
-    ['TEXT', null], ['VARCHAR(20)', null], ['REAL', null], ['DOUBLE', null],
-  ])('a column declared %j holds them as %s', (declared, kind) => {
-    expect(integerKindOf(declared)).toBe(kind);
+  it('read whole, a number stays one wherever it says the integer', () => {
+    expect(plainIntegers([[5n, -9007199254740991n], [9007199254740993n, null]])).toEqual([[5, -9007199254740991], [9007199254740993n, null]]);
   });
 
-  it('a number stays one where it says the integer, and an untyped column keeps its integers apart from reals', () => {
-    expect(plainIntegers([[5n, 5n, 5n], [9007199254740993n, 5, null]], ['large', 'any', null])).toEqual([[5, 5n, 5], [9007199254740993n, 5, null]]);
-  });
-
-  it('a driver that reads them rounded reads again only what it must', () => {
-    const again = () => [[7, null, '9007199254740993'], [8, '6', null]];
-    expect(exactIntegers([[7, 5, 9007199254740992], [8, 6, 1]], ['any', 'large'], again, 1)).toEqual([[7, 5, 9007199254740993n], [8, 6n, 1]]);
+  it('a driver that reads them rounded reads again only where one may be, and a real stays a real', () => {
+    const again = () => [[7, null, '9007199254740993'], [8, null, null]];
+    expect(exactIntegers([[7, 5, 9007199254740992], [8, 6, 1e300]], again, 1)).toEqual([[7, 5, 9007199254740993n], [8, 6, 1e300]]);
     const never = () => expect.unreachable();
-    expect(exactIntegers([[1.5, 1, 9007199254740992]], ['any', 'large', null], never)).toEqual([[1.5, 1, 9007199254740992]]);
+    expect(exactIntegers([[9007199254740992, 1.5, 1, 9007199254740991]], never, 1)).toEqual([[9007199254740992, 1.5, 1, 9007199254740991]]);
   });
 
   it('one is bound as text and cast where its parameter stands, numbered or not', () => {
@@ -109,6 +102,17 @@ describe('a cell no column can hold', () => {
     const shadow = (name: string) => [{ name, ddl: `CREATE TABLE "${name}" (id, block)`, columns: ['id', 'block'], rows: [[1, {}]] }];
     for (const name of ['_substrat_search_todo_items_data', '_cf_KV']) expect(strayCell(shadow(name))).toBeNull();
     expect(strayCell(shadow('_substrat_outbox'))).toEqual({ table: '_substrat_outbox', column: 'block' });
+  });
+
+  it("the tables SQLite makes beside an app's own fts5 index are not judged, and its text and an app's own table are", () => {
+    const at = (name: string, ddl: string) => strayCell([{ name, ddl, columns: ['id', 'block'], rows: [[1, {}]] }]);
+    const body = '(id INTEGER PRIMARY KEY, block BLOB)';
+    expect(at('notes_fts_data', `CREATE TABLE 'notes_fts_data'${body}`)).toBeNull();
+    expect(at('notes_fts_data', `CREATE TABLE "notes_fts_data"${body}`)).toBeNull();
+    expect(at('notes_fts_content', `CREATE TABLE 'notes_fts_content'(id INTEGER PRIMARY KEY, c0)`)).not.toBeNull();
+    // By the statement, not by the name alone.
+    expect(at('photo_data', `CREATE TABLE photo_data (id INTEGER PRIMARY KEY, block BLOB)`)).toEqual({ table: 'photo_data', column: 'block' });
+    expect(at('photo_data', `CREATE TABLE 'other_data'${body}`)).not.toBeNull();
   });
 
   it('a name that is not a plain identifier is not repeated', () => {
