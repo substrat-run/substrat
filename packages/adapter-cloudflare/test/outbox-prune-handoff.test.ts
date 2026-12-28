@@ -334,6 +334,25 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
     expect((await take(s)).alarmPruned).toMatchObject({ count: 1, upTo: kept.upTo + 1 });
   });
 
+  it('answers a grown report as the same one after a lost acknowledgement, and an old acknowledgement after a full one clears nothing newer', async () => {
+    const s = await handedScope();
+    await runAlarmPrune(s);
+    const first = (await take(s)).alarmPruned!;
+    // The acknowledgement was lost; the alarm deletes again; the report grows and keeps its base.
+    await plantB0(s);
+    await runAlarmPrune(s);
+    const grown = (await take(s)).alarmPruned!;
+    expect(grown).toMatchObject({ count: first.count + 1, upTo: first.upTo + 1 });
+    await stub(s).acknowledgeOutboxPruneReport(grown.upTo);
+    expect(await reportOf(s)).toMatchObject({ count: 0, upTo: grown.upTo });
+    // The total never goes back: more deleted continues it, and the first acknowledgement heard late changes nothing.
+    await plantB0(s);
+    await runAlarmPrune(s);
+    await stub(s).acknowledgeOutboxPruneReport(first.upTo);
+    await stub(s).acknowledgeOutboxPruneReport(grown.upTo);
+    expect(await reportOf(s)).toMatchObject({ count: 1, upTo: grown.upTo + 1 });
+  });
+
   it('removes only the part acknowledged when the alarm deleted again between the answer and the acknowledgement', async () => {
     const s = await handedScope();
     await runAlarmPrune(s);
