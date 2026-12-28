@@ -389,17 +389,25 @@ describe('a clean end still delivers every byte', () => {
 
 describe('a clean end gives up on a client that never stops sending', () => {
   it('ends at the linger bound, with every byte delivered', { timeout: 20_000 }, async () => {
-    const w = await appWorld({ ...LIMITS, lingerMs: 500 }, 'answer');
+    const logFile = join(mkdtempSync(join(tmpdir(), 'bridge-bound-')), 'bridge.log');
+    const w = await appWorld({ ...LIMITS, lingerMs: 500 }, 'answer', { logFile });
     let writer: ReturnType<typeof setInterval> | undefined;
     try {
       const x = await w.connect();
       writer = setInterval(() => x.c.write(Buffer.alloc(16384)), 10);
       for (let i = 0; i < 6; i++) x.app.data(32768);
       x.app.close();
-      const t0 = Date.now();
       await within(x.ended, 5000, 'the end');
       expect([x.got(), x.end()]).toEqual([6 * 32768, 'clean']);
-      expect(Date.now() - t0).toBeLessThan(500 + 2500);
+      // The bridge read and discarded until the bound, and not a moment less; its close line is written when it is done with the connection.
+      let ms = 0;
+      for (let i = 0; i < 50 && !ms; i++) {
+        ms = Number(/"event":"close".*"ms":(\d+)/.exec(readFileSync(logFile, 'utf8'))?.[1] ?? 0);
+        if (!ms) await sleep(100);
+      }
+      expect(readFileSync(logFile, 'utf8')).toContain('"event":"linger-bound"');
+      expect(ms).toBeGreaterThan(400);
+      expect(ms).toBeLessThan(500 + 2500);
     } finally {
       clearInterval(writer);
       await w.stop();

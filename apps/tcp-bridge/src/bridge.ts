@@ -305,9 +305,10 @@ function pump(
     };
     /**
      * After the last byte is written and before our own end: reads and discards what the client still sends, until it has sent
-     * nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have come. Ending our write side closes the
-     * socket in the runtime, and a socket closed with received data unread is reset: the client then loses what it had been
-     * sent and not yet read (the end of the last reply).
+     * nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have come. A socket closed with received
+     * data unread is reset by the system, and the client then loses what it had been sent and not yet read (the end of the
+     * last reply). The order is measured: a read after the write side has ended returns at once in the runtime, so the
+     * reading has to come first. Discarded bytes are not forwarded or kept.
      */
     // The runtime allows one pending read: the loop below and the end's linger share it.
     let pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
@@ -318,12 +319,12 @@ function pump(
     const linger = async () => {
       const start = Date.now();
       let discarded = 0;
-      let lastIn = start;;
+      let lastIn = start;
       const quiet = Math.max(1, Math.floor(limits.lingerMs / 8));
       try {
         while (!settled && discarded < limits.lingerBytes) {
           const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
-          if (wait <= 0) return;
+          if (wait <= 0) break;
           let t: ReturnType<typeof setTimeout> | undefined;
           const got = await Promise.race([
             nextRead(),
@@ -332,12 +333,15 @@ function pump(
             if (t !== undefined) clearTimeout(t);
           });
           if (got === null) continue;
-          if (got.done) return;
+          if (got.done) break;
           discarded += got.value.byteLength;
           lastIn = Date.now();
         }
-      } catch {
-        // the client's end of the connection is gone: nothing more to keep
+        if (!settled && (discarded >= limits.lingerBytes || Date.now() - start >= limits.lingerMs))
+          log({ event: 'linger-bound', connection: id, by: discarded >= limits.lingerBytes ? 'bytes' : 'time', discarded });
+      } catch (e) {
+        // The client's end of the connection going away is expected; anything else is said, never hidden.
+        log({ event: 'linger-error', connection: id, error: String(e).slice(0, 200) });
       }
     };
     /**
