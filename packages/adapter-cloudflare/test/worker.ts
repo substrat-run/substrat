@@ -538,11 +538,20 @@ const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTes
  * hand off (`SUBSTRAT_DELIVERY_HANDOFF=always`), so their prune keeps what the broker has not acknowledged. Read at construction only.
  */
 export const PRUNE_BROKER_FLAG = Symbol.for('substrat.test.prune-broker');
+/**
+ * outbox-prune-ask.test.ts: while a suite sets this global to a function, the scopes constructed over `PurgeDueScopeDO` have the
+ * control plane's drain door bound, and every ask over it is answered by that function with the ask's JSON body. Read at construction only.
+ */
+export const PRUNE_ASK_DOOR = Symbol.for('substrat.test.prune-ask-door');
 export class PurgeDueScopeDO extends PurgeDueBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace }) {
+    const door = (globalThis as Record<symbol, unknown>)[PRUNE_ASK_DOOR] as ((body: unknown) => unknown) | undefined;
     // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
     super(ctx, {
       ...env,
+      ...(typeof door === 'function'
+        ? { SUBSTRAT_SCOPE_PROMPTS: { fetch: async (_url: string, init: RequestInit) => Response.json(door(JSON.parse(String(init.body)))) } }
+        : {}),
       ...((globalThis as Record<symbol, unknown>)[PRUNE_BROKER_FLAG] === true
         ? { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always' as const }
         : {}),

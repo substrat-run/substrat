@@ -40,6 +40,7 @@ import {
   PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
+  PLATFORM_LAKE_PRUNE_ASK_MARK,
   PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
@@ -490,6 +491,19 @@ export function platformLakePruneHandOffDecision(
 ): { supply: boolean } {
   if (!broker.supply) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-74: whether a version's scopes ask for their own outbox prune ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}), decided once at
+ * push and recorded (`platformLakePruneAsk`). Only a version supplied the broker can. Never a refusal.
+ */
+export function platformLakePruneAskDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_ASK_MARK)) return { supply: true };
   return { supply: false };
 }
 

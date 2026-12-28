@@ -3,9 +3,10 @@
  * (`LAKE_PASS_NET=compare` in the control plane), it judges once a day, with the kernel's own condition
  * (`prunableOutbox`), what it would prune by itself, and each compare visit sets that beside what the pass's
  * prune really takes, in one transaction over the same rows. A plain prune visit forgets the state, so
- * switching compare off is the way back. It DELETES only under a hand-over the pass granted it
- * (`LAKE_PASS_NET=on`, below), by the retention the pass handed over with it, and what it deleted is kept in
- * the scope's own storage until the pass acknowledges it (`OUTBOX_PRUNE_REPORT_KEY`).
+ * switching compare off is the way back. It DELETES only under a grant: the pass's hand-over
+ * (`LAKE_PASS_NET=on`, below) or, for a version that asks (K-74), the one-run grant the control plane answered its own
+ * ask with. It deletes by the retention the grant carries, and what it deleted is kept in the scope's own storage until
+ * the control plane acknowledges it (`OUTBOX_PRUNE_REPORT_KEY`).
  *
  * The alarm shares the scope's one alarm slot (`armAlarmBy`, earliest wins). Its work is not
  * time-critical, so it asks for a wake of its own only when nothing else is due within a day
@@ -100,7 +101,7 @@ export const OUTBOX_PRUNE_HANDOFF_KEY = 'substrat:outbox-prune-handoff';
  * (c): what the scope's alarm deleted that the pass has not yet acknowledged, written in the same transaction as the
  * delete (synchronous key-value storage). A visit of the pass answers it without removing it; the pass acknowledges
  * what it recorded (`acknowledgeOutboxPruneReport`) and only then is that part removed. Absent: the alarm deleted
- * nothing unacknowledged (the key is kept at count 0 once acknowledged, so the running total `upTo` goes on). Nothing is ever sent for it: an idle scope makes no call and no wake on its account.
+ * nothing unacknowledged (the key is kept at count 0 once acknowledged, so the running total `upTo` goes on). It is told with the scope's next ask (K-74) or answered by a visit of the pass; no wake is made for it, so an idle scope makes no call on its account.
  */
 export const OUTBOX_PRUNE_REPORT_KEY = 'substrat:outbox-prune-alarm-report';
 
@@ -152,7 +153,17 @@ export interface OutboxPruneHandOff {
    * and never by a shorter one. Absent (a hand-over written before it was kept): the alarm deletes nothing.
    */
   retentionDays?: number;
+  /** K-74: a grant the scope asked for, good for ONE run: removed in the delete's own transaction, whatever that run decides. */
+  oneRun?: true;
+  /** K-74: the rows of the scope's report the control plane has recorded, taken off it in the delete's transaction before the delete. */
+  acknowledged?: { at: string; upTo: number };
 }
+
+/** K-74: where the app's own host notes, for one version, the digest of the subscribers it names (the alarm's second source). */
+export const SCOPE_SERVED_DIGEST_KEY = 'substrat:served-digest';
+
+/** K-74: how long a grant the scope asked for lasts: the run it was asked for. */
+export const OUTBOX_PRUNE_ASK_LEASE_MS = 5 * 60_000;
 
 /**
  * (c): how long a hand-over granted now lasts. Never past an hour after the end of the scope's next prune

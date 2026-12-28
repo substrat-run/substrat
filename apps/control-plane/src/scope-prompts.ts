@@ -13,7 +13,12 @@ export interface ScopePromptDeps {
   /** The directory's record of the scope. Throws when it could not be read. */
   record(tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined>;
   /** The route's own answer (`drainScopeAnswer`), for a scope this door admitted. */
-  drain(ask: Record<string, unknown>, rec: Scope): Promise<Response>;
+  drain(ask: Record<string, unknown>, rec: Scope, prune?: unknown): Promise<Response>;
+  /**
+   * K-74: why NO scope's ask for its outbox prune can be granted now, from the control plane's own setting alone, or null.
+   * Asked before the record is read, so a refusal that is the same for every scope costs no directory call.
+   */
+  pruneRefusal(): string | null;
 }
 
 /**
@@ -46,10 +51,18 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
     );
     return refuse('unavailable', 'this binding names no app, so the control plane cannot tell who asks');
   }
-  const { namedScopeId: _named, exports: _exports, ...ask } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const { namedScopeId: _named, exports: _exports, prune, ...ask } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const t = tenantId.safeParse(ask.tenantId);
   const s = scopeId.safeParse(ask.scopeId);
   if (!t.success || !s.success) return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  // K-74: an ask for the outbox prune that the setting refuses for every scope is answered before the directory is read: no
+  // record, no audited read, and nothing that says whether the scope exists. The scope hears only its own refusal.
+  // Only where the ask carries no drain work (both phases literally false, as the scope's own ask does): one that also asks for
+  // work is answered as before, so the work is not lost with the refusal.
+  if (prune !== undefined && ask.events === false && ask.platformRequests === false) {
+    const refused = deps.pruneRefusal();
+    if (refused !== null) return Response.json({ pruneHandOff: { refused } });
+  }
   let rec: Scope | undefined;
   try {
     rec = await deps.record(t.data, s.data);
@@ -59,7 +72,9 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   if (!rec || rec.id !== s.data || rec.tenantId !== t.data || rec.vertical !== props.data.app) {
     return refuse('forbidden', `not a scope of '${props.data.app}' in that tenant`);
   }
-  return deps.drain(ask, rec);
+  // K-74: a scope's ask for its outbox prune is honoured through this door alone: it is taken off the ask here, and
+  // handed on beside it, so the route's own body never carries one.
+  return prune === undefined ? deps.drain(ask, rec) : deps.drain(ask, rec, prune);
 }
 
 /**

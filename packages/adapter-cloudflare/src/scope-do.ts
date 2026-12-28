@@ -906,12 +906,15 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
+import { SCOPE_PROMPTS_BINDING } from '@substrat-run/contracts/wire-headers';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { rewindCrossesMove, rewindMovedRefusalText } from './rewind-moved.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
+  OUTBOX_PRUNE_ASK_LEASE_MS,
   OUTBOX_PRUNE_HANDOFF_KEY,
+  SCOPE_SERVED_DIGEST_KEY,
   OUTBOX_PRUNE_LAP_KEY,
   OUTBOX_PRUNE_REPORT_KEY,
   outboxPruneAlarmStateOf,
@@ -5192,11 +5195,75 @@ function scopeClass(
     }
 
     /**
+     * K-74 ({@link PLATFORM_LAKE_PRUNE_ASK_MARK}): the alarm run that is about to delete asks the control plane for the
+     * prune, over the app's door only. Everything it can know without an answer is checked first; if any check fails it sends
+     * `cannot` with the reason (the platform then keeps visiting the scope), else its version and the report of what it deleted
+     * and has not had acknowledged. A grant it gets is written as the one-run record the delete's own transaction checks and
+     * removes. No door, no answer, an error, an old control plane or a refusal: nothing is written, nothing is deleted.
+     */
+    private async askOutboxPrune(alarmIn: { digest: string } | { unavailable: string }, now: number): Promise<void> {
+      try {
+        const door = (this.env as ScopePromptEnv)[SCOPE_PROMPTS_BINDING];
+        if (!door || runtime === 'facet') return;
+        const ask = scopePromptOf(this.env);
+        const ids = scopeIdOf.safeParse(this.ctx.id.name);
+        const tenant = this.provisionedFor();
+        if (!ask || !ids.success || !tenant) return;
+        // A hand-over the pass granted that still holds is used as it is.
+        const held = this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY);
+        if (held && !held.oneRun && outboxPruneHandOffRefusal(held, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: 'digest' in alarmIn ? alarmIn.digest : null, nowMs: now }) === null) return;
+        const note = this.ctx.storage.kv.get<{ versionId: string | null; digest: string }>(SCOPE_SERVED_DIGEST_KEY);
+        const version = this.env.SUBSTRAT_VERSION_ID ?? null;
+        const cannot =
+          'unavailable' in alarmIn ? alarmIn.unavailable
+          : this.carriedAwayCopy ? 'this copy of the scope was carried away'
+          : version === null ? 'this script names no version'
+          : !note ? "the app's host has noted no digest of its subscribers"
+          : note.versionId !== version ? "the app's host noted its subscribers for another version"
+          : note.digest !== alarmIn.digest ? "the app's host and the alarm name different subscribers"
+          : lifecycleRefusal(readLifecycle(this.switchSql()));
+        const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+        const prune: NonNullable<WakeKick['prune']> =
+          cannot !== null
+            ? { cannot: cannot.slice(0, 300) }
+            : { versionId: version!, ...(report && report.count > 0 ? { report: { count: report.count, through: report.through, at: report.at, upTo: report.upTo } } : {}) };
+        // The limit is a timer that is cleared on every way out: a pending timer keeps this object from hibernating (and from
+        // being evicted) until it fires, which `AbortSignal.timeout` would do for the whole 15 seconds after the answer.
+        const limit = new AbortController();
+        const timer = setTimeout(() => limit.abort(), 15_000);
+        let answer: Awaited<ReturnType<typeof kickControlPlane>>;
+        try {
+          answer = await kickControlPlane(ask, { tenantId: tenant, scopeId: ids.data, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true, prune } as WakeKick, limit.signal);
+        } finally {
+          clearTimeout(timer);
+        }
+        const granted = answer?.pruneHandOff && 'granted' in answer.pruneHandOff ? answer.pruneHandOff.granted : undefined;
+        if (cannot !== null || !granted || 'unavailable' in alarmIn || granted.versionId !== version) {
+          if (answer?.pruneHandOff && 'refused' in answer.pruneHandOff) console.warn('substrat: the control plane refused the scope its own prune', { scopeId: ids.data, reason: answer.pruneHandOff.refused });
+          return;
+        }
+        // The answer can lengthen the retention window, never shorten it (a redrain depends on it).
+        this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, {
+          versionId: version!,
+          digest: alarmIn.digest,
+          leaseUntil: now + OUTBOX_PRUNE_ASK_LEASE_MS,
+          grantedAt: now,
+          retentionDays: Math.max(granted.retentionDays, OUTBOX_RETENTION_DAYS),
+          oneRun: true,
+          ...(granted.acknowledged ? { acknowledged: granted.acknowledged } : {}),
+        } satisfies OutboxPruneHandOff);
+      } catch (err) {
+        console.warn('substrat: the scope could not ask for its prune', err);
+      }
+    }
+
+    /**
      * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
      * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
-     * next compare visit. It deletes nothing, unless the pass handed this scope its prune (`LAKE_PASS_NET=on`,
-     * see `takeOutboxPruneHandOff`) and every check of that hand-over holds in the delete's own transaction;
-     * then it deletes by the retention the pass handed over, and keeps what it deleted for the next visit to answer.
+     * next compare visit. It deletes nothing, unless it holds a grant (the pass's hand-over, `LAKE_PASS_NET=on`, see
+     * `takeOutboxPruneHandOff`, or the one-run grant its own ask got, `askOutboxPrune`) and every check of that grant holds in
+     * the delete's own transaction; then it deletes by the retention the grant carries, and keeps what it deleted until the
+     * control plane acknowledges it.
      * Then it arms its next hour, a day on.
      */
     private async runOutboxPruneAlarm(): Promise<void> {
@@ -5213,6 +5280,9 @@ function scopeClass(
         }
         await this.ensureMigrations();
         const alarmIn = await this.alarmPruneSubscribers();
+        // K-74: asks for the prune where the version carries the ask (the mark is this very method), then reads the boundary
+        // just before the delete's transaction: the mark only moves forward, so an earlier read can only delete fewer rows.
+        await this.askOutboxPrune(alarmIn, now);
         const handedOffThrough = await this.pruneHandedOffThrough();
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
@@ -5241,6 +5311,13 @@ function scopeClass(
                   digest: alarmIn.digest,
                   nowMs: now,
                 });
+              // K-74: a grant the scope asked for is for this run only, whatever the run decides; and what the control plane
+              // recorded of the report comes off it BEFORE the delete, so a crash between them counts no row twice.
+              if (handOff?.oneRun) this.ctx.storage.kv.delete(OUTBOX_PRUNE_HANDOFF_KEY);
+              if (refused === null && handOff?.acknowledged) {
+                const held = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
+                if (held && held.at === handOff.acknowledged.at) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, outboxPruneReportAcknowledged(held, handOff.acknowledged.upTo));
+              }
               const used =
                 refused === null && handOff?.retentionDays !== undefined
                   ? { ...input, drainedBefore: new Date(now - handOff.retentionDays * 86_400_000).toISOString() }
@@ -5248,7 +5325,7 @@ function scopeClass(
               const ids = prunableOutbox(sql, used);
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
               const deleted = pruneDrainedOutbox(sql, used);
-              // Recorded here, with the delete, for the next visit of the pass to answer: no call or wake is made for it.
+              // Recorded here, with the delete, to be told with the next ask (or answered by the pass's next visit): no wake is made for it.
               if (deleted > 0) {
                 this.ctx.storage.kv.put(
                   OUTBOX_PRUNE_REPORT_KEY,
@@ -8369,13 +8446,23 @@ function scopeClass(
      * for a reaped scope, one a facet serves, or one provisioned for another tenant or for none. Then
      * arms the scope's alarm as a provision does, since with the switch on it waited for this word.
      */
-    async noteServed(tenantId: string): Promise<{ noted: boolean }> {
+    async noteServed(tenantId: string, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }> {
       if (runtime === 'facet' || (await this.isReaped())) return { noted: false };
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
       await this.ensureMigrations();
       if (this.provisionedFor() !== tenant) return { noted: false };
       this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
+      // K-74: the app's own fetch-path host names its executors here: the digest of those and this scope's own
+      // consumers, for the version that is running, is the second source the alarm's own digest is compared with.
+      if (executors !== undefined) {
+        try {
+          const digest = await outboxSubscriberDigest([...outboxSubscribersOf(this.modulesRun(), []), ...executors]);
+          this.ctx.storage.kv.put(SCOPE_SERVED_DIGEST_KEY, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest });
+        } catch (err) {
+          console.error('substrat: the served digest could not be noted', err);
+        }
+      }
       await this.armDueAtProjection(tenant);
       return { noted: true };
     }
