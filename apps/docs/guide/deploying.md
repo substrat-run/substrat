@@ -637,10 +637,12 @@ no team, and it asks again if either count has grown.
 
 If other teams have installs of your private app, those that run the version you replace are copied
 too, after your own. The release tells you how many, and never which. If they are too many to copy in
-one release, they are acknowledged in the same counts.
+one release, or you release without a copy, they are acknowledged in the same counts.
 
-**Suspended and archived installs are left as they are.** The release says how many there are of each.
-Such an install is copied, and then migrated, when it is made active again.
+**A release does not migrate suspended and archived installs.** It says how many there are: your own by
+status, and those of other teams as one number. An app built with Substrat's packages, from this
+release of Substrat on, keeps such an install's data as it is until the install is active again. It is
+copied first, and then migrated.
 
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is

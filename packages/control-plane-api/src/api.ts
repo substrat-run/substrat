@@ -2785,10 +2785,14 @@ class ReapBackupRefused extends ControlPlaneError {
  * copy (K-79) is skipped instead of refused (`copyBeforePromote`'s caller), since the promote that
  * meets one is how such a scope is served from its data again.
  */
-/** K-79: how many installs a release left as they are, suspended or archived, in every team. */
+/**
+ * K-79: how many suspended and archived installs a release did not migrate: the owner's by status, and those of
+ * other teams as one number, since an owner is not told what state another team keeps its install in.
+ */
 interface PromoteHeldInstalls {
   suspended: number;
   archived: number;
+  otherTeams: number;
 }
 
 /**
@@ -8608,8 +8612,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    *   and a platform-owned app's or other teams' past the cap. Suspended ones count too: an app built before a
    *   held scope waited for its migration migrates them when they wake.
    * - `otherTeams`: which of these a private app's owner may not be shown: said in numbers, never by id.
-   * - `held`: how many installs on that code are suspended or archived, so left as they are: each is copied, and
-   *   then migrated, when it is active again.
+   * - `held`: how many installs on that code are suspended or archived, so not migrated by this release.
    *
    * None where this control plane serves nothing in place (the promote changes no running code here),
    * and none for a listed app's new major, whose first serve moves no install.
@@ -8635,11 +8638,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     };
     const install = (s: Scope) => isPrimaryScope(s) && !s.forkedFrom && s.kind !== 'preview';
     const heldOf = async (left: (s: Scope) => boolean | Promise<boolean>): Promise<{ held?: PromoteHeldInstalls }> => {
-      const held: PromoteHeldInstalls = { suspended: 0, archived: 0 };
+      const held: PromoteHeldInstalls = { suspended: 0, archived: 0, otherTeams: 0 };
       for (const s of await c.var.admin.listScopes(actor, { vertical: slug, status: ['suspended', 'archived'] })) {
-        if (install(s) && (await left(s))) held[s.status as keyof PromoteHeldInstalls] += 1;
+        if (install(s) && (await left(s))) held[s.tenantId === v.ownerTenant ? (s.status as 'suspended' | 'archived') : 'otherTeams'] += 1;
       }
-      return held.suspended + held.archived > 0 ? { held } : {};
+      return held.suspended + held.archived + held.otherTeams > 0 ? { held } : {};
     };
     // K-65: a release into an earlier major migrates what runs on that major's script, when its digest moves.
     if (earlierMajor !== undefined) {
@@ -20478,6 +20481,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         message: skipOf(scope, mark).reason,
       });
     }
+    // An owner going on without a copy answers for their own installs. What other teams have goes without one
+    // only when it is acknowledged in counts, as past the cap.
+    if (acknowledge?.withoutCopy) uncopied.push(...migrated.filter((scope) => otherTeams.has(scope.id) && !uncopied.includes(scope)));
     const skipsUnacknowledged = skipRefusal();
     if (skipsUnacknowledged) return skipsUnacknowledged;
     // K-79 (amended 2026-12-26): installs migrated with no copy at all (a listed app's, an earlier

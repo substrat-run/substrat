@@ -294,6 +294,26 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect(JSON.stringify(body)).not.toMatch(new RegExp(theirs.join('|')));
   });
 
+  it('an owner going on without a copy does not answer for other teams’ installs: those are asked for in counts', async () => {
+    const w = await world({ private: true });
+    const [own, other] = w.teams as [TenantId, TenantId];
+    await w.install(own);
+    const theirs = await w.install(other);
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = { ...(await w.acked(v2.id)), withoutCopy: true };
+    const refused = await w.promote(v2.id, ack, asPerson);
+    const said = await refused.text();
+    expect(refused.status, said).toBe(412);
+    expect(JSON.parse(said)).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 1, teams: 1 } });
+    expect(await prodOf(w.slug)).toBe(w.v1.id);
+    const released = await w.promote(v2.id, { ...ack, noCopy: { installs: 1, teams: 1 } }, asPerson);
+    const answer = await released.text();
+    expect(released.status, answer).toBe(200);
+    expect(JSON.parse(answer)).toMatchObject({ noCopyTaken: { installs: 1, teams: 1 } });
+    expect(said + answer).not.toContain(theirs);
+    expect(await backups.list({ tenantId: other, scopeId: theirs })).toEqual([]);
+  });
+
   it('the copies’ budget stops at another team’s install of a private app, never at the owner’s', async () => {
     const w = await world({ private: true });
     const [own, other] = w.teams as [TenantId, TenantId];

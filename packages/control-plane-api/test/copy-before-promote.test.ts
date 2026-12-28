@@ -326,7 +326,6 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   });
 
   describe("another team's install of a private app", () => {
-    const asOwner = (w: World) => ({ 'content-type': 'application/json', [BUILDER_HEADER]: JSON.stringify({ tenantId: w.t, actor: platformActorId.parse(ulid()), person: 'owner' }) });
     const silent = (w: { team: TenantId; s: ScopeId }, said: string) => {
       expect(said).not.toContain(w.s);
       expect(said).not.toContain(w.team);
@@ -378,7 +377,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     });
   });
 
-  it('names how many suspended and archived installs it left as they are, in numbers, and only where the database changes', async () => {
+  it('names how many suspended and archived installs it did not migrate, other teams’ without their status, and only where the database changes', async () => {
     const w = await world();
     const mine = await w.install();
     const [paused, away] = [await w.install(), await w.install()];
@@ -396,7 +395,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     const res = await w.promote(v2.id, ack);
     const said = await res.text();
     expect(res.status, said).toBe(200);
-    expect(JSON.parse(said).heldInstalls).toEqual({ suspended: 1, archived: 2 });
+    expect(JSON.parse(said).heldInstalls).toEqual({ suspended: 1, archived: 1, otherTeams: 1 });
     expect(events).toEqual([`copy ${mine}`, `serve ${w.stable}`]);
     for (const s of [paused, away, theirs.s]) expect(said).not.toContain(s);
   });

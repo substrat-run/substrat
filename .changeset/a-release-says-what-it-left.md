@@ -4,4 +4,4 @@
 "@substrat-run/cli": patch
 ---
 
-A release that changes the database says how many suspended and archived installs it left as they are. Other teams' active installs of a private app are copied before it too, and are named in numbers only.
+A release that changes the database says how many suspended and archived installs it did not migrate. Other teams' active installs of a private app are copied before it too, are named in numbers only, and go without a copy only when acknowledged in those counts.

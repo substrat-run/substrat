@@ -302,9 +302,12 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const others = result.otherTeamsCopied
     ? [`  copied ${result.otherTeamsCopied.installs} install(s) in ${result.otherTeamsCopied.teams} other team(s) before the release`]
     : [];
-  const heldBy = Object.entries(result.heldInstalls ?? {}).filter(([, n]) => n > 0).map(([status, n]) => `${n} ${status}`);
-  const held = heldBy.length > 0
-    ? [`  left ${heldBy.join(' and ')} install(s) as they are: each is copied, and then migrated, when it is active again`]
+  const { suspended = 0, archived = 0, otherTeams = 0 } = result.heldInstalls ?? {};
+  const all = suspended + archived + otherTeams;
+  const own = [...(suspended > 0 ? [`${suspended} suspended`] : []), ...(archived > 0 ? [`${archived} archived`] : [])].join(', ');
+  const split = otherTeams === 0 ? own : `${own ? `${own}, ` : ''}${otherTeams} in other teams`;
+  const held = all > 0
+    ? [`  ${all === 1 ? '1 install is' : `${all} installs are`} suspended or archived and ${all === 1 ? 'was' : 'were'} not migrated by this release (${split})`]
     : [];
   return [...taken, ...others, ...skipped, ...none, ...held, ...(result.installsNotMoved ?? []).map(notMovedLine)];
 }
