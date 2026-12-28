@@ -722,7 +722,7 @@ async function readers(): Promise<void> {
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
   const problems = judge(figures, n);
   const stretches = stretchSlopes(figures, n).map((x) => `rounds ${x.from}-${x.to}: ${x.bytesPerReaderPerRound} bytes per reader per round`);
-  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, healthMisses, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to} and over the last stretch (round 17 on, once it has three rounds); the stretch between is printed, not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, healthMisses, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to}, over rounds ${RULE.from}-${figures.length}, and over the last stretch (round 17 on, once it has three rounds); the stretch between is printed, not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
   if (problems.length > 0) process.exitCode = 1;
 }
 
