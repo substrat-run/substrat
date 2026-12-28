@@ -1,5 +1,72 @@
 # @substrat-run/control-plane-api
 
+## 0.307.0
+
+### Minor Changes
+
+- b5f3381: The server half of an honest admin-log history: a page that reaches before a configured directory window says when the lake half was not read and why (`notRead`); `GET /admin-log` answers the window's rows that way when the lake fails, and the tenant export and `readAdminLogHistory` refuse, naming what has to change, rather than leave the earlier rows out. No console screen shows `notRead` yet.
+- 8dab69f: A team's month against its free allowance (`GET /tenants/:tenantId/billing/allowance`) is read without a switch: the `billingAllowance` option is gone. A plane that keeps no cost rollup or markup schedule still answers 501. A control plane that did not set `BILLING_ALLOWANCE` answers the read from this release on, and Billing shows each team its month against the free allowance. It is a read and a display: nothing is paused, refused or charged by it.
+- d54fb0e: Where the delivery broker carries a scope's queued peer calls, a call that starts a process in the other app is followed by the broker until the process ends, rather than by the drain. A receiver can now keep a message and ask for it again later (`DeliveryFailure`'s `waitMs`) without spending an attempt or slowing its other deliveries, and the control plane's answer to the broker can say that a started process is still running.
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- 25602b3: - adapter-cloudflare: `registerSupervisedDeliveryBroker(supervisor, { keepObjectBrokers: true })` runs each broker object in one form, chosen when it is constructed (`chooseBrokerForm`): one already holding rows stays the object broker, and every other runs through the supervisor.
+  - control-plane-api: the push refuses a two-class bundle whose adapter does not keep those brokers, and records `platformBrokerFacet`. A promote, a serve in place or an environment serve of a version without the broker facet, onto a script whose current version has it, is refused.
+  - contracts: `platformBrokerFacet` on the stored manifest, and `PLATFORM_BROKER_TWO_FORMS_KEY`.
+- 8393ef7: An erasure's `done-here` status opens its note with what is still open: that this scope is done, and what the erasure is still owed, not confirmed at or does not know, by app. "Done means" reads "Done here means" there. `stillOwed.unconfirmedApps` names each app under `unconfirmed` with its slug, a reason code (`not-found`, `earlier-record-not-read` or `own-data-unknown`) and what to do next; `unconfirmed` is unchanged. A dependent line's `ownData.allRounds` sums every round of the erasure beside the newest round's counts, an owed line's `ownData.erasedSoFar` gives the rounds landed so far, the status and the owed list show the newest answer, kind and reason together, and a `done` status says when the last part finished (`finishedEverywhereAt`); `at` is unchanged.
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- 686437a: The intent-journal read takes an optional `before` (an id, exclusive) and returns the rows older than it, newest first, so a reader can page back past one window.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 686437a: A version whose upload carries no kernel scope passes the delivery-broker gate: it has nothing to deliver. The platform decides it from every uploaded module (the spine's CREATE statement is the mark), records it with the version, and the fleet census gives such a version its own line. A version it cannot read is refused, and so is a kernel-free version over installs that run one.
+- 11c9349: The peer-call read takes a window wider than a day a day at a time, one after another, and adds the days into one answer. A day the log store does not answer is named with its cause, leaves the answer unclear, and names the window to continue from (`since`, `until`). The reader's log store failures now carry the store's own status and words, and its peer-call queries run three at a time.
+- 7b36667: kernel: a settle to `stranded` records the script's storage class (`strandedClass`), writes the entry under `STRANDED_MOVE_ID` for a script no move named, and no settle moves a stranded entry (`COPY_SETTLE_GUARD_SQL`); `forkedFromsOfRows` returns every `forkedFrom` a scope's admin rows name. contracts: a subject erasure's receipt and status name each removed copy of the scope whose storage was left (`stranded`), and say when such copies could not be read (`strandedUnread`, on both), and `stillOwedIsClear` decides from every field of `stillOwed` whether the status may say `done`. control-plane-api: a reap whose script cannot delete the scope leaves that script's entry stranded instead of done, once however often it is tried, and the erasure status is never `done` while it names such a copy or could not read them.
+- d57ed61: Every upload gives its deployment the wire key lists once the control plane holds both: the per-app `WIRE_KEYS_ROLLOUT` setting is gone, and a control plane holding no list gives none and records `unconfigured` without refusing.
+- 685964d: The wire cutover tally splits the requests accepted on the legacy credential by the endpoint class the entry judged each as (`legacyAcceptedByKind`: `route`, `call`, `unknown`), never by path. The cutover counts group by the line's `kind`, which every entry writes, in the same two queries.
+- fe50058: The wire readiness report says, for each script, whether its record holds values of its own in place of the shared credentials (`perDeployment`, a flag, never the digest), and counts them per page (`perDeployment.holding`, `shared`, `unknown`).
+- 8c0d419: The wire readiness report, asked with `bindings: true`, reads each of the page's scripts' settings (one call per script) and says whether signals for reads are bound on it (`readSignalsBound`, by the binding's name, never its value), with a count per page (`readSignals`).
+
+### Patch Changes
+
+- 3b355cc: `AdminLogPage` carries `notRead`, and `DirectoryHistoryNotRead` is exported from both entries, so the console and the dashboard can say an admin-log list is whole only from a date.
+- 7d695f3: The advice names `substrat.dependencies` in place of `substrat.calls` (D-89): the refusal of an undeclared peer call, and the words for a people master no call names. The control plane's warning on a delegation by app suggests the contract offer, in a form that parses.
+- 1fd5440: A connection pinned to an approved outside connector release is not rewritten while releases are not read (503), and its queued events wait instead of settling as an unknown kind.
+- 8393ef7: A dependent's own data put off because its people door is down counts no try and is due with the door's next try, so it is erased in the run the door answers in instead of a retry later (K-63).
+- 11c9349: A peer-call read continuation that starts before what the log store keeps is read from the oldest point kept, never clear, and says where it was cut (`clamped`). A log store error's words have an account id cut out before they reach the error or a read's parts.
+- c502ccb: A pinned outside connection holds the grants of its release: a connection made before its release was attached has its other keys on any scope taken back when it is pinned.
+- 5d9a47a: The wire readiness report's unproven relay calls count only the lines naming this environment's own scripts, as the wire faults and the cutover counts do; lines naming another script are counted apart in `notThisFleet`, and lines naming none stay unattributed.
+- fbbb258: The wire faults report counts only the scripts of the environment's own fleet; lines of any other service, or naming none, are counted apart as `notThisFleet`, and a fleet that cannot be listed leaves the faults unread.
+
+  The fleet-wide cutover counts, and the hold that no signed call was accepted, read the same scripts only; a fleet that cannot be listed leaves the counts unread, which hold the flip.
+
+  The readiness response's `counts.tally` now counts this fleet's scripts only, where it counted every service in the account's log.
+
+  The fleet is listed within a bound on the directory calls, the time and the scripts it spends; a fleet larger than one request lists leaves what is judged on it unread, with a reason of its own, and the flip stays held.
+
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [8393ef7]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
 ## 0.306.0
 
 ### Minor Changes

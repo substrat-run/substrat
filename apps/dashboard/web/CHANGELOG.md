@@ -1,5 +1,22 @@
 # @substrat-run/dashboard-web
 
+## 0.23.65
+
+### Patch Changes
+
+- 5b4fff8: The findings inbox is kept current by the same live reads as the rest of the dashboard, on the clock of the other failure reads (five minutes, nothing while the tab is hidden), instead of a refresh of its own. Opening the page asks for each tab's first page and the active rules once, as before. A page walked with "Load more" keeps its rows, and a change made while a look is in flight still wins over the look.
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [7d695f3]
+- Updated dependencies [8393ef7]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/contracts@0.295.0
+
 ## 0.23.64
 
 ### Patch Changes

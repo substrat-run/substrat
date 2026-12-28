@@ -1,5 +1,40 @@
 # @substrat-run/contract-tests
 
+## 0.307.0
+
+### Minor Changes
+
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- 686437a: The intent-journal read takes an optional `before` (an id, exclusive) and returns the rows older than it, newest first, so a reader can page back past one window.
+
+### Patch Changes
+
+- 1736fe1: An erasure held for a dependent's people door is due at the first retry (15 minutes on), not at once. The request asks each door itself straight after the hold, so a scheduled pass or tenant alarm that read the row in between no longer asks the same door beside it. The owed subject erasure already held this way. `dependentErasureContractSuite` holds it on both adapters.
+- 338a7dc: `ctx.page`: a list sorted by a column that may be empty hands out every row. After the first page it could leave rows out: the rows with no value in a descending walk, and the rest of them in an ascending one. A cursor already handed out continues as it did before.
+- 688e9df: The suite for work done as a connection before it ends gives only its hanging hook a short bound, so a slow machine no longer fails the other cases.
+- 8393ef7: A dependent's own data put off because its people door is down counts no try and is due with the door's next try, so it is erased in the run the door answers in instead of a retry later (K-63).
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [8393ef7]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
 ## 0.306.0
 
 ### Minor Changes
