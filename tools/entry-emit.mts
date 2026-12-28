@@ -171,11 +171,13 @@ for (const group of ['demos', 'apps']) {
 // where `@substrat-run/*` resolves, and the entry is written back into the template. The header
 // names `bikeshop`, which `create-substrat` replaces with the project's name, as `substrat entry`
 // in the scaffold would write it.
-// Every template `npm create substrat` writes (`templates()`).
+// Every template `npm create substrat` writes (`templates()`): the sample, and the blank one (#4590).
 for (const t of templates()) {
-  const pkg = JSON.parse(packageJson(t.name)) as Pkg;
+  const pkg = JSON.parse(packageJson(t.name, t.kind)) as Pkg;
   const decl = pkg.substrat?.entry;
-  if (decl) opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
+  // A template that declares no entry is not skipped: its generated entry is the file this tool exists to hold.
+  if (!decl) cannot(`${t.rel}: the package.json create-substrat writes for it declares no \`substrat.entry\``);
+  opted.push({ rel: t.rel, dir: t.dir, outDir: join(ROOT, t.rel), name: t.name, pkg, decl });
 }
 
 if (opted.length === 0) {

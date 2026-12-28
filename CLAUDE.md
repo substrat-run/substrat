@@ -88,8 +88,8 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/oidc-rp` | The relying-party half, shared by the platform apps | AGPL + commercial |
 | `packages/dev-issuer` | A real local OIDC provider you sign into by picking a name — so a vertical needs no dev auth branch. **Published**: the scaffold template imports it, so it must resolve from npm. Its signing key is checked in, which is why it is for dev only | AGPL + commercial |
 | `packages/cli` | `substrat push`, `dev`, `secrets` — the builder's command line | Apache-2.0 |
-| `packages/create-substrat` | `npm create substrat` + its template (the template is not a workspace member) | Apache-2.0 |
-| `packages/template-check` | The template, materialized as a member so the compiler sees it (#878) | private |
+| `packages/create-substrat` | `npm create substrat` + its template (the template is not a workspace member). `--template blank` (#4590) is `template-blank/`, the sample's files less the sample: its own `src/` and tests, the instruction layer shared. `tools/template-sync.mjs`'s `templates()` lists both and every tool that reads the template loops over it | Apache-2.0 |
+| `packages/template-check` | The template, and the blank one (`blank/`), materialized as a member so the compiler sees them (#878) | private |
 | `packages/model-emit` | `spec/model.ts` → `model.json`, `openapi.json`, migrations | Apache-2.0 |
 | `packages/model-view` | An emitted `model.json` → one self-contained HTML page (ER diagram, entity cards, declared lifecycles); behind `substrat model` and the dashboard's Model tab. Also the bump classifier (`@substrat-run/model-view/bump`, #3539): what `substrat changeset` writes and both hosts rank a listed app's promote by (K-65) | Apache-2.0 |
 | `packages/console-data` | The one contract the console's views read from (query-first, with capabilities each source declares), the local source over the working tree and a trace reader, and the contract suite every source passes (#2360). No React, Cloudflare or `node:*` | Apache-2.0, private |

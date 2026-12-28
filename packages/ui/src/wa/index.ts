@@ -20,6 +20,7 @@ export type {
   TabsProps,
   TextareaProps,
 } from './controls';
+export { AppearanceMenu } from './AppearanceMenu';
 export { AccountMenu } from './AccountMenu';
 export type { AccountMenuItem, AccountMenuProps } from './AccountMenu';
 export { Badge, Breadcrumbs, Card, Tag, Toast } from './display';

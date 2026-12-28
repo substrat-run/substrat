@@ -304,5 +304,7 @@ export const owedDependentErasure = z.object({
   scopeId,
   /** Tries so far. Zero is one held before the master's erasure ran and not asked yet. */
   attempts: z.number().int().nonnegative(),
+  /** When it is next asked about, as the ledger holds it: what a claim compares (K-69). Absent from an older host. */
+  nextAt: z.string().optional(),
 });
 export type OwedDependentErasure = z.infer<typeof owedDependentErasure>;
