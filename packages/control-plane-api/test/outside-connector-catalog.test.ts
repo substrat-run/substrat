@@ -149,6 +149,17 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     expect(stored.granted).toEqual(['files:land']);
     expect(await held(stored.connectionId)).toBe(v3);
 
+    // Where releases are not read, a connection that runs one is not written with the caller's own grants.
+    await expect(
+      relayConnectionUpsert(
+        host,
+        person,
+        { tenantId: acme, scopeId: scope, provider: PROVIDER, secret: { apiKey: 'k', accountId: 'a' }, grants: ['anything:else'], createdBy: principalId.parse(ulid()), externalAccountRef: 'acct-3' },
+        {},
+      ),
+    ).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/try again/) });
+    expect(await held(stored.connectionId)).toBe(v3);
+
     // A release that asks for no credential field is connected with none; an empty secret is still refused for a provider with no release.
     await release('3.1.0', { credentialFields: [] });
     await host.admin.revokeConnection(person, stored.connectionId);
