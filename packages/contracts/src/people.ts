@@ -248,7 +248,7 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      * there, and why its file events were not counted when they were not. Absent on a line written before it.
      */
     note: z.string().optional(),
-    /** The counts above are the newest round's; this is every round's (`ownDataAllRounds`). */
+    /** The counts above are the newest round's; this is every round's, and any erasure asked at the app directly since (`ownDataAllRounds`). */
     allRounds: ownDataAllRounds.optional(),
   }),
   z.object({
