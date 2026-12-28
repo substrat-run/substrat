@@ -15430,7 +15430,7 @@ function scopeClass(
      */
     private ensureRefusalsAdmitGuards(): void {
       // The rebuild is what adds `guard`, so a table with the column is current.
-      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD, (cols) => cols.has('guard'));
+      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD, 'guard', () => true);
     }
 
     /**
@@ -15443,7 +15443,7 @@ function scopeClass(
      * once the column probe below has not already shown `kind` first in the key.
      */
     private ensureScheduleStateKind(): void {
-      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD, (cols) => cols.get('kind') === 1);
+      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD, 'kind', (pk) => pk === 1);
     }
 
     /**
@@ -15451,22 +15451,22 @@ function scopeClass(
      * `isCurrent` — the one shape `ensureScheduleStateKind` and `ensureRefusalsAdmitGuards`
      * share, so the pure adapter's twin rebuilds byte-identically.
      *
-     * Every wake asks, so `columnsCurrent` answers first from the table's columns (name → its
-     * place in the primary key, 0 when none): a lookup by name, reading a row a column. The
-     * stored DDL is read only when that does not show the table current, because `sqlite_master`
-     * has no index and reading it reads every object in the schema (`table-exists.ts`).
+     * Every wake asks, so one `column` (lower case) answers first: `columnCurrent` is handed its place
+     * in the primary key, 0 when it has none. That lookup reads the table's columns up to that one. The
+     * stored DDL is read only when it does not show the table current, because `sqlite_master` has no
+     * index and reading it reads every object in the schema (`table-exists.ts`).
      */
     private rebuildIfStale(
       table: string,
       isCurrent: (tableSql: string) => boolean,
       script: string,
-      columnsCurrent: (columns: ReadonlyMap<string, number>) => boolean,
+      column: string,
+      columnCurrent: (pk: number) => boolean,
     ): void {
-      const columns = new Map(
-        (this.sql.exec(`SELECT name, pk FROM pragma_table_info(?, 'main')`, table).toArray() as { name: string; pk: number }[])
-          .map((c) => [c.name.toLowerCase(), Number(c.pk)]),
-      );
-      if (columns.size > 0 && columnsCurrent(columns)) return;
+      const held = this.sql
+        .exec(`SELECT pk FROM pragma_table_info(?, 'main') WHERE lower(name) = ? LIMIT 1`, table, column)
+        .toArray()[0] as { pk: number } | undefined;
+      if (held && columnCurrent(Number(held.pk))) return;
       const row = this.sql
         .exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table)
         .toArray()[0] as { sql: string } | undefined;
