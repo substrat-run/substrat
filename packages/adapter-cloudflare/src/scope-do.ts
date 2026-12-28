@@ -325,6 +325,7 @@ import {
   isWireNonceWrite,
   type WireNonceClaim,
   type WireNonceMemo,
+  consumerWalks,
   executorWalks,
   readDueExecutorRows,
   clearOrphanSweepLicence,
@@ -19066,30 +19067,42 @@ function scopeClass(
       }
     }
 
+    /**
+     * The write revision at which this object last looked for undelivered events and found none, or null:
+     * since it woke it has not, or it stopped partway. While the revision stands there, no event has been
+     * emitted, so a call that wrote nothing has nothing to look for. In memory, on purpose: an event whose
+     * tail was lost with its isolate is looked for by the next call, on an object that holds null.
+     */
+    private consumersSettledAt: number | null = null;
+
     private async dispatchRounds(
       tenantId: TenantId,
       scopeId: ScopeId,
       invocationId: string | null,
       lines: AsyncLinePass,
     ): Promise<void> {
+      // #2993 part 3: a module this scope's type does not run consumes nothing here.
+      const modules = this.modulesRun().filter((m) => m.consumers.length > 0);
+      if (modules.length === 0) return;
+      if (this.consumersSettledAt !== null && this.consumersSettledAt === this.revision.revisionNow()) return;
+      this.consumersSettledAt = null;
+      const pass = consumerWalks.pass(
+        executorWalks.inMeta(doSpineSql(this.sql)),
+        modules.flatMap((m) => m.consumers.map((c) => ({ moduleId: m.id, eventType: c.eventType }))),
+        Date.now(),
+      );
       for (let round = 0; round < 50; round++) {
         let deliveredAny = false;
-        // #2993 part 3: a module this scope's type does not run consumes nothing here.
-        for (const mod of this.modulesRun()) {
+        let owedAny = false;
+        for (const mod of modules) {
           for (const consumer of mod.consumers) {
             const rows = this.sql
-              .exec(
-                `SELECT * FROM _substrat_outbox o
-                 WHERE o.type = ? AND ${emittedHere('o.')}
-                   AND NOT EXISTS (
-                     SELECT 1 FROM _substrat_deliveries d
-                     WHERE d.event_id = o.id AND d.consumer_module = ?
-                   )
-                 ORDER BY o.id`,
-                consumer.eventType,
-                mod.id,
-              )
+              .exec(consumerWalks.owedSql, consumer.eventType, pass.after(round), mod.id)
               .toArray() as unknown as OutboxRow[];
+            if (rows.length > 0) {
+              owedAny = true;
+              pass.found(rows[0]!.id);
+            }
             for (const row of rows) {
               // #1901: this delivery's line — the call's id when it runs in one, else its own.
               const unit = {
@@ -19171,7 +19184,13 @@ function scopeClass(
             }
           }
         }
-        if (!deliveredAny) return;
+        if (!deliveredAny) {
+          // The stamp is bookkeeping, as an executor drain's is.
+          this.revision.bookkeeping(() => pass.ended());
+          // Only a round that ran no handler: a write can land while one runs, after its type was read.
+          if (!owedAny) this.consumersSettledAt = this.revision.revisionNow();
+          return;
+        }
       }
     }
 
