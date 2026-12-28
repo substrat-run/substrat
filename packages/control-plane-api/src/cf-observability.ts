@@ -1,6 +1,7 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
-import type { PeerCallCountRow, PeerCallQueuedRow, PeerCallUnnamedRow } from './peer-call-read.js';
+import { peerCallFailureOf, type PeerCallCountRow, type PeerCallQueuedRow, type PeerCallUnnamedRow } from './peer-call-read.js';
+import { withDerivedCounts, type LogCountRead, type LogCountRow, type LogCountsPart } from './log-counts-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -388,6 +389,16 @@ const GROUP_PAGE = 2000;
 
 /** D-90's peer-call read: how many of its queries one reader call has in flight at once. */
 const PEER_CALL_QUERIES_AT_ONCE = 3;
+
+/**
+ * The lines the fixed log counts read, as the code writes them: the kernel's read-signals messages
+ * (`read-signal-session.ts`; the pass message is the template, its numbers are fields) and the live
+ * feed's path (`LIVE_PATH` in vertical-host, which this package does not depend on).
+ */
+const READ_SIGNALS_PASS_TEMPLATE = 'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects';
+const READ_SIGNALS_MISSED_TEMPLATE = 'substrat: read signals missed a change an ask found';
+const READ_SIGNALS_DEFECT_TEMPLATE = 'substrat: read signals defect: a read the notes called clean changed';
+const LIVE_REQUEST_PATH = '/api/live';
 
 /** The tasks run `size` at a time, in order, their answers in the same order; the first failure is thrown. */
 async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]): Promise<T[]> {
@@ -1631,6 +1642,92 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
       const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
       return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
+    },
+    /**
+     * The fixed list of counts of `log-counts-read.ts`, each its own grouped query, counted and never
+     * fetched. Which line each counts is written here and nowhere a caller can reach. Each count is
+     * read on its own: one the log store refuses is `{ ok: false }` with the store's cause, and the
+     * others are still answered.
+     */
+    async logCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const eq = (key: string, value: string | number | boolean): TelemetryFilter => ({ key, operation: 'eq', type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string', value });
+      const line = (kind: string, ...more: TelemetryFilter[]): TelemetryFilter[] => [eq('substrat', kind), ...more];
+      const controlPlane: TelemetryFilter = {
+        kind: 'group',
+        filterCombination: 'or',
+        filters: CONTROL_PLANE_SCRIPT_NAMES.map((name) => eq('$metadata.service', name)),
+      };
+      const label = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
+      /**
+       * The lines matching `filters` grouped by the fields named (label <- field). A group-by drops a line
+       * whose field is null, so a count is of the lines naming every field it groups by. `fold` names a
+       * field to add up and leave out of the answer (a team's id is never part of one); the answer is then
+       * refused when the store's page of groups was full, since a sum over a cut-off page would be low.
+       */
+      const count = async (filters: TelemetryFilter[], by: Record<string, string>, fold?: string): Promise<LogCountRead> => {
+        try {
+          const fields = Object.values(by);
+          const calc = await queryCalculation(filters, timeframe, {
+            groupBys: [...fields, ...(fold ? [fold] : [])].map((value) => ({ type: 'string', value })),
+            granularity: 1,
+            chartType: 'timeseries',
+            limit: GROUP_PAGE,
+          });
+          const rows = new Map<string, LogCountRow>();
+          let points = 0;
+          let estimated = (calc.abrLevel ?? 1) > 1;
+          for (const point of calc.series ?? []) {
+            for (const d of point.data ?? []) {
+              points += 1;
+              const n = countOf(d);
+              if (n === 0) continue;
+              estimated ||= sampled(d);
+              const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+              const labels: Record<string, string> = {};
+              let whole = true;
+              for (const [as, field] of Object.entries(by)) {
+                const v = label(groups.get(field));
+                if (v === null) whole = false;
+                else labels[as] = v;
+              }
+              if (!whole || (fold && label(groups.get(fold)) === null)) continue;
+              const key = JSON.stringify(labels);
+              rows.set(key, { labels, count: (rows.get(key)?.count ?? 0) + n });
+            }
+          }
+          const complete = points < GROUP_PAGE;
+          if (fold && !complete) {
+            return { ok: false, failure: { cause: 'error', status: null, detail: 'more groups than the log store answers in one page, so a sum over them would be low' } };
+          }
+          return { ok: true, rows: [...rows.values()], sampled: estimated, complete };
+        } catch (err) {
+          return { ok: false, failure: peerCallFailureOf(err) };
+        }
+      };
+      const logLine = (template: string) => line('log', eq('template', template));
+      const byScript = { script: '$metadata.service' };
+      const buildBy = { build: 'build', asked: 'asked', client: 'client' };
+      const [pass, missed, defect, live, build, buildTeam, upCall, upCallAll] = await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
+        () => count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
+        () => count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
+        () => count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
+        () => count(line('invocation', eq('path', LIVE_REQUEST_PATH)), byScript),
+        () => count(line('deploy-build', controlPlane), buildBy),
+        () => count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
+        () => count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
+        () => count(line('up-call', controlPlane), { admitted: 'admitted' }),
+      ]);
+      return withDerivedCounts({
+        readSignalsPass: pass!,
+        readSignalsMissed: missed!,
+        readSignalsDefect: defect!,
+        liveRequests: live!,
+        deployBuild: build!,
+        deployBuildWithTeam: buildTeam!,
+        upCall: upCall!,
+        upCallAll: upCallAll!,
+      }) satisfies LogCountsPart;
     },
     async serviceMetrics({ hours }) {
       const to = new Date();
