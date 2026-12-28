@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import type { ScopeDumpTable } from '@substrat-run/contracts';
 import { maskDump, maskRecords } from '../src/mask.js';
@@ -276,6 +277,26 @@ describe('a masked dump', () => {
     const guard = { type: 'trigger', name: 'no_delete', ddl: "CREATE TRIGGER no_delete BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT, 'kept'); END" };
     const out = await maskDump([{ ...table!, objects: [{ type: 'index', name: 'ix', ddl }, guard] }], await createPseudonymizer('salt-a'));
     expect(out[0]!.objects).toEqual([{ type: 'index', name: 'ix', ddl: carried }, guard]);
+  });
+
+  it('a unique index made plain keeps its name: a later migration drops it, cannot make it unique over rows it breaks, and IF NOT EXISTS leaves it plain', async () => {
+    const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
+    const [out] = await maskDump([{ ...table!, objects: [{ type: 'index', name: 'one_note', ddl: 'CREATE UNIQUE INDEX one_note ON customers (note)' }] }], await createPseudonymizer('salt-a'));
+    const loaded = () => {
+      const db = new Database(':memory:');
+      db.exec(out!.ddl);
+      const insert = db.prepare(`INSERT INTO customers VALUES (${out!.columns.map(() => '?').join(', ')})`);
+      for (const row of out!.rows) insert.run(...(row as unknown[]));
+      for (const o of out!.objects!) db.exec(o.ddl);
+      return db;
+    };
+    const isUnique = (db: Database.Database) => (db.prepare(`SELECT "unique" FROM pragma_index_list('customers') WHERE name = 'one_note'`).get() as { unique: number }).unique;
+    expect(isUnique(loaded())).toBe(0);
+    expect(() => loaded().exec('DROP INDEX one_note')).not.toThrow();
+    expect(() => loaded().exec('DROP INDEX one_note; CREATE UNIQUE INDEX one_note ON customers (note)')).toThrow(/UNIQUE constraint failed/);
+    const db = loaded();
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS one_note ON customers (note)');
+    expect(isUnique(db)).toBe(0);
   });
 
   it('never mutates the input', async () => {
