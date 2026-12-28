@@ -1005,24 +1005,58 @@ export async function updatedPendingSecrets(
 }
 
 /**
- * The install's settings are sent with its provision, as they stood when it started. A value removed on
- * the Env tab meanwhile is taken off the app once the provision has answered, so the app holds nothing the
- * tab does not list. Best effort: a removal the app does not confirm leaves the value there, and the Env
- * tab's removal, asked again, tries it again. The bootstrap password is never a row, so never judged here.
+ * The one rule after a delivery of an app's Env tab settings, by a save, a removal or an install: read the
+ * rows again and correct ONCE where they no longer match what was delivered. A key delivered whose row is
+ * gone is removed from the app; a key removed whose row is back is delivered the row's value. A secret's
+ * value is never read back here, so one that came back is reported, not delivered. No lock and no loop:
+ * answers what it corrected and what it could not, and a caller says "not confirmed" for the second.
+ * Never throws, and never a value in what it answers.
  */
+export async function correctAppEnvDelivery(
+  dash: { invoke(op: string, input: unknown): Promise<unknown> },
+  controlPlane: Pick<TenantNarrowedControlPlane, 'configureInstance' | 'unconfigureInstance'>,
+  appScopeId: ScopeId,
+  delivered: { set: readonly string[]; removed: readonly string[] },
+): Promise<{ corrected: string[]; failed: string[] }> {
+  const set = delivered.set.filter((key) => key !== 'ADMIN_PASSWORD');
+  if (set.length === 0 && delivered.removed.length === 0) return { corrected: [], failed: [] };
+  let rows: Array<{ key: string; isSecret: boolean; value: string | null }>;
+  try {
+    rows = await walkAll(dash as Parameters<typeof walkAll>[0], 'dashboard/list-app-env', { appScopeId });
+  } catch {
+    return { corrected: [], failed: [...set, ...delivered.removed] };
+  }
+  const row = new Map(rows.map((r) => [r.key, r]));
+  const corrected: string[] = [];
+  const failed: string[] = [];
+  const gone = set.filter((key) => !row.has(key));
+  if (gone.length > 0) {
+    const removed = await controlPlane.unconfigureInstance(appScopeId, gone).then((r) => r.removed, () => [] as string[]);
+    for (const key of gone) (removed.includes(key) ? corrected : failed).push(key);
+  }
+  const back = delivered.removed.filter((key) => row.has(key));
+  const plain = back.flatMap((key) => {
+    const r = row.get(key)!;
+    return !r.isSecret && r.value ? [{ key, value: r.value }] : [];
+  });
+  failed.push(...back.filter((key) => !plain.some((e) => e.key === key)));
+  if (plain.length > 0) {
+    const ok = await controlPlane.configureInstance(appScopeId, plain).then(() => true, () => false);
+    (ok ? corrected : failed).push(...plain.map((e) => e.key));
+  }
+  return { corrected, failed };
+}
+
+/** An install's settings, as sent with its provision, held to the rows once the provision has answered. Never fails the install. */
 async function takeOffRemovedDuringInstall(
   host: ScopeHost, node: DashboardNode, controlPlane: TenantNarrowedControlPlane, appScopeId: ScopeId, sent: readonly InstallEntry[],
 ): Promise<void> {
-  const keys = sent.filter((e) => e.key !== 'ADMIN_PASSWORD').map((e) => e.key);
-  if (keys.length === 0) return;
-  // Never fails the install it follows: the install itself succeeded.
+  if (sent.length === 0) return;
   try {
     const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
-    const held = new Set((await walkAll(scope, 'dashboard/list-app-env', { appScopeId })).map((row) => row.key));
-    const gone = keys.filter((key) => !held.has(key));
-    if (gone.length > 0) await controlPlane.unconfigureInstance(appScopeId, gone);
+    await correctAppEnvDelivery(scope, controlPlane, appScopeId, { set: sent.map((e) => e.key), removed: [] });
   } catch {
-    // The Env tab's removal, asked again, tries the app again.
+    // The install itself succeeded; the Env tab's removal, asked again, tries the app again.
   }
 }
 

@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -3643,16 +3643,14 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
           `support and bind a version); save again to retry once it does.`
         : `Saved, but not applied: ${cause}`;
   }
-  // A value removed here while this save was delivering it is taken off the app again, so the app never
-  // holds a value the tab does not list. Unconfirmed, the save is not called applied.
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value removed here while this save was
+  // delivering it is taken off the app again. Unconfirmed, the save is not called applied.
   if (delivered) {
-    const stored = new Set((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).map((entry) => entry.key));
-    const gone = authored.filter((entry) => entry.value !== '' && !stored.has(entry.key)).map((entry) => entry.key);
-    const removed = gone.length > 0 ? (await takeAppEnvOff(ctx, appRow.app_scope_id, gone)).removed : [];
-    const kept = gone.filter((key) => !removed.includes(key));
-    if (kept.length > 0) {
+    const fix = await correctAppEnvDelivery(dash, cp, scopeId.parse(appRow.app_scope_id),
+      { set: authored.filter((entry) => entry.value !== '').map((entry) => entry.key), removed: [] });
+    if (fix.failed.length > 0) {
       delivered = false;
-      note = `${kept.join(', ')} was removed while it was being saved, and the running app may still hold it. Save it again to replace it.`;
+      note = `${fix.failed.join(', ')} was removed while it was being saved, and the running app may still hold it: not confirmed. Save it again to replace it.`;
     }
   }
   return { ...saved, delivered, ...(note ? { note } : {}) };
@@ -3670,23 +3668,12 @@ async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string)
   // An install that did not finish is retried under a new scope, built from the values held here.
   if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
   const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
-  // A newer value saved while this removal was delivered: a plain one is handed back to the app; a secret
-  // cannot be read back here, so the page asks for it again.
-  const newer = (await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).find((entry) => entry.key === key);
-  if (newer) {
-    let handedBack = false;
-    if (!newer.isSecret && newer.value) {
-      try {
-        await controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal).configureInstance(scopeId.parse(appRow.app_scope_id), [{ key, value: newer.value }]);
-        handedBack = true;
-      } catch {
-        // said below
-      }
-    }
-    return {
-      deleted: key, removedFromApp: false,
-      note: handedBack ? `A new ${key} was saved meanwhile, and the running app has it.` : `A new ${key} was saved meanwhile. Save it again so the running app has it.`,
-    };
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value saved again while this removal was
+  // delivered is handed back to the app.
+  if (taken.removed.includes(key)) {
+    const fix = await correctAppEnvDelivery(dash, controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal), scopeId.parse(appRow.app_scope_id), { set: [], removed: [key] });
+    if (fix.corrected.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app has it.` };
+    if (fix.failed.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app may not have it: not confirmed. Save it again so the running app has it.` };
   }
   if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
   return {

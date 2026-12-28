@@ -22862,6 +22862,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // is not delivered; `substrat environment ls` still lists it. Neither is a plain value for a key this
     // version declares secret: it was never sealed, so it waits to be set again. A sealed secret whose key
     // is declared plain is delivered. A secret that does not open fails the serve's delivery, naming it.
+    let settingsNote: string | null = null;
     const deliverOwnSettings = async (previewId: ScopeId): Promise<void> => {
       if (!environment) return;
       // Read when delivered, not when the serve began, so a setting removed meanwhile is not delivered again.
@@ -22881,14 +22882,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const deliverTo = target;
       if (!deliverTo) throw new ControlPlaneError(501, `no deployment resolves for this version to deliver the environment '${opts.tag}' its own settings`);
       await retryTransient(() => deliverTo.configureInstance({ tenantId, scopeId: previewId, entries }));
-      // A setting removed between the read above and this delivery, its retries included, is taken off
-      // again, as a save does: production's value for a carried key, otherwise removed.
-      const after = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
-      const gone = entries.map((e) => e.key).filter((key) => !(key in (after?.settings ?? {})) && !(after?.secrets ?? []).includes(key));
-      if (gone.length === 0) return;
+      // The one rule after a delivery (`correctEnvironmentDelivery`): a setting removed between the read
+      // above and this delivery, its retries included, is taken off again.
       const preview = await c.var.admin.getScopeRecord(actor, tenantId, previewId);
-      for (const key of gone) {
-        await takeSettingOffIn(c, tenantId, slug, { vertical: deliverTo, scopeId: previewId, versionId: opts.versionId, forkedFrom: preview?.forkedFrom ?? null }, key);
+      const fix = await correctEnvironmentDelivery(c, tenantId, slug, opts.tag,
+        { vertical: deliverTo, scopeId: previewId, versionId: opts.versionId, forkedFrom: preview?.forkedFrom ?? null },
+        { set: entries.map((e) => e.key), removed: [] });
+      if (fix.failed.length) {
+        settingsNote = `Settings: ${fix.failed.map((k) => `'${k}'`).join(', ')} was removed while this serve delivered it, and the ` +
+          'environment may still hold it: not confirmed. Unset it again.';
       }
     };
 
@@ -23079,6 +23081,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       ...(servicesNote ? [servicesNote] : []),
       ...(seatNote ? [seatNote] : []),
       ...(contractNote ? [contractNote] : []),
+      ...(settingsNote ? [settingsNote] : []),
     ];
 
     // The `--<tag>` URL's base — the source's canonical hostname (fork) or the tenant-app
@@ -24365,31 +24368,58 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
-  /** {@link takeSettingOffIn} for the scope a named environment serves, through the deployment it is bound to. */
-  const takeEnvironmentSettingOff = async (
-    c: ReqCtx, tenantId: TenantId, slug: string, name: string, key: string,
-  ): Promise<{ removedFromApp: boolean; fromProduction?: true; cause?: string }> => {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) return { removedFromApp: false };
+  /** Where a named environment's settings are delivered now: its scope, through the deployment it is bound to. */
+  const environmentTarget = async (
+    c: ReqCtx, tenantId: TenantId, slug: string, name: string,
+  ): Promise<{ vertical: VerticalClient; scopeId: ScopeId; versionId: string; forkedFrom: ScopeId | null } | { cause: string }> => {
     const actor = c.get('actor');
     const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
-    if (!scope?.verticalVersionId) return { removedFromApp: false, cause: `the environment '${name}' serves no version` };
+    if (!scope?.verticalVersionId) return { cause: `the environment '${name}' serves no version` };
     const vertical = await verticalForScope(c, scope);
-    if (!vertical) return { removedFromApp: false, cause: await diagnoseUnboundScope(c.var.admin, actor, scope) };
-    return takeSettingOffIn(c, tenantId, slug, { vertical, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null }, key);
+    if (!vertical) return { cause: await diagnoseUnboundScope(c.var.admin, actor, scope) };
+    return { vertical, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
   };
 
   /**
-   * The value a named environment holds of its own for a key now, plain or opened from its seal, to deliver
-   * again: what a removal that arrived after a newer save hands back. Undefined when it holds none.
+   * The one rule after a delivery of a named environment's own settings, by a save, a removal or a serve:
+   * read the environment again and correct ONCE where it no longer matches what was delivered. A key
+   * delivered whose value is gone is taken off (`takeSettingOffIn`); a key removed whose value is back is
+   * delivered that value. No lock and no loop: answers what it corrected and what it could not, and a
+   * caller says "not confirmed" for the second. Never a value.
    */
-  const environmentValueNow = async (c: ReqCtx, tenantId: TenantId, slug: string, name: string, key: string): Promise<string | undefined> => {
+  const correctEnvironmentDelivery = async (
+    c: ReqCtx, tenantId: TenantId, slug: string, name: string,
+    into: { vertical: VerticalClient; scopeId: ScopeId; versionId: string; forkedFrom: ScopeId | null },
+    delivered: { set: readonly string[]; removed: readonly string[] },
+  ): Promise<{ corrected: string[]; failed: string[] }> => {
     const actor = c.get('actor');
     const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
-    if (!env) return undefined;
-    if (key in (env.settings ?? {})) return env.settings![key];
-    if (!(env.secrets ?? []).includes(key)) return undefined;
-    return (await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name }, [key]))[key];
+    const settings = env?.settings ?? {};
+    const secrets = env?.secrets ?? [];
+    const holds = (key: string) => key in settings || secrets.includes(key);
+    const corrected: string[] = [];
+    const failed: string[] = [];
+    for (const key of delivered.set.filter((k) => !holds(k))) {
+      ((await takeSettingOffIn(c, tenantId, slug, into, key)).removedFromApp ? corrected : failed).push(key);
+    }
+    const back = delivered.removed.filter(holds);
+    if (back.length > 0) {
+      try {
+        const sealed = back.filter((key) => !(key in settings));
+        const opened = sealed.length ? await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name }, sealed) : {};
+        const entries = back.flatMap((key) => {
+          const value = key in settings ? settings[key] : opened[key];
+          return value === undefined ? [] : [{ key, value }];
+        });
+        if (entries.length) await into.vertical.configureInstance({ tenantId, scopeId: into.scopeId, entries });
+        for (const key of back) (entries.some((e) => e.key === key) ? corrected : failed).push(key);
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        failed.push(...back);
+      }
+    }
+    return { corrected, failed };
   };
 
   // D-83 (#3530): a named environment's own value for a setting the app declares, never production's.
@@ -24440,14 +24470,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         note = `held, but not delivered (${e.message}). The environment's next serve delivers it`;
       }
     }
-    // Removed while it was being delivered: taken off the app again, so the app holds nothing the
-    // environment does not list.
-    const now = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
-    if (delivered && now && !(key in (now.settings ?? {})) && !(now.secrets ?? []).includes(key)) {
-      const taken = await takeEnvironmentSettingOff(c, tenantId, slug, name, key);
-      delivered = false;
-      note = taken.removedFromApp ? 'removed while it was being saved, and taken off the running app again'
-        : `removed while it was being saved; the running app may still hold it${taken.cause ? ` (${taken.cause})` : ''}: set it again to replace it`;
+    if (delivered && vertical) {
+      const into = { vertical, scopeId: scope.id, versionId: scope.verticalVersionId, forkedFrom: scope.forkedFrom ?? null };
+      const fix = await correctEnvironmentDelivery(c, tenantId, slug, name, into, { set: [key], removed: [] });
+      if (fix.corrected.length) {
+        delivered = false;
+        note = 'removed while it was being saved, and taken off the running app again';
+      } else if (fix.failed.length) {
+        delivered = false;
+        note = 'removed while it was being saved, and the running app may still hold it: not confirmed. Set it again, or unset it again';
+      }
     }
     return c.json({ name, key, set: true, changed: out.changed, ...(secret ? { secret: true } : {}), delivered, ...(note ? { note } : {}) });
   });
@@ -24465,28 +24497,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const out = await c.var.admin.setEnvironmentSetting(actor, { tenantId, vertical: slug, name }, key, null);
     const secret = out.hadSecret ? { secret: true as const } : {};
-    const taken = await takeEnvironmentSettingOff(c, tenantId, slug, name, key);
-    // A newer value saved while this removal was delivered is handed back to the app, so it has what the
-    // environment lists.
-    const newer = await environmentValueNow(c, tenantId, slug, name, key);
-    if (newer !== undefined) {
-      const env = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
-      const scope = env?.scopeIds[0] ? await c.var.admin.getScopeRecord(actor, tenantId, env.scopeIds[0]) : undefined;
-      const vertical = scope ? await verticalForScope(c, scope) : undefined;
-      let handedBack = false;
-      try {
-        if (scope && vertical) {
-          await vertical.configureInstance({ tenantId, scopeId: scope.id, entries: [{ key, value: newer }] });
-          handedBack = true;
-        }
-      } catch (e) {
-        if (!(e instanceof ControlPlaneError)) throw e;
+    const target = await environmentTarget(c, tenantId, slug, name);
+    const taken: { removedFromApp: boolean; fromProduction?: true; cause?: string } = 'cause' in target
+      ? { removedFromApp: false, cause: target.cause }
+      : await takeSettingOffIn(c, tenantId, slug, target, key);
+    if (!('cause' in target) && !taken.cause) {
+      const fix = await correctEnvironmentDelivery(c, tenantId, slug, name, target, { set: [], removed: [key] });
+      if (fix.corrected.length || fix.failed.length) {
+        return c.json({
+          name, key, set: true, changed: out.changed, ...secret, removedFromApp: false,
+          note: fix.corrected.length ? `a new '${key}' was set meanwhile, and the running app has it`
+            : `a new '${key}' was set meanwhile, and the running app may not have it: not confirmed. Set it again to deliver it`,
+        });
       }
-      return c.json({
-        name, key, set: true, changed: out.changed, ...secret, removedFromApp: false,
-        note: handedBack ? `a new '${key}' was set meanwhile, and the running app has it`
-          : `a new '${key}' was set meanwhile, and the running app may not have it: set it again to deliver it`,
-      });
     }
     const note = taken.removedFromApp ? undefined
       : `removed here, but the running app still holds the '${key}' it was last given${taken.cause ? ` (${taken.cause})` : ''}: ` +

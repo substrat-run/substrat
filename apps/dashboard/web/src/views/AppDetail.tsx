@@ -3425,7 +3425,7 @@ function TablePage({
  * write-only: never sent back, shown as "set" and left blank to keep. Values are stored
  * on the account; saving also attempts live delivery to the running app.
  */
-function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
+export function EnvVars({ teamId, app }: { teamId: string; app: AppRow }) {
   const [view, setView] = useState<AppEnvView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});

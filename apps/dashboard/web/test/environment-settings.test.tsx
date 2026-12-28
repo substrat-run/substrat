@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AppEnvironmentRow, AppRow } from '../src/lib/api';
 import { MOCK_APP_ENV } from '../src/lib/demo';
-import { AppDetail, EnvironmentSettings } from '../src/views/AppDetail';
+import { AppDetail, EnvironmentSettings, EnvVars } from '../src/views/AppDetail';
 import { button, type } from './wa';
 import { goLive } from '../src/lib/live';
 
@@ -13,7 +13,7 @@ import { goLive } from '../src/lib/live';
  * never its value. A refusal from the plane is shown in its words.
  */
 
-const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn() }));
+const client = vi.hoisted(() => ({ getAppEnv: vi.fn(), setAppEnvironmentSetting: vi.fn(), deleteAppEnvironmentSetting: vi.fn(), setAppEnv: vi.fn(), deleteAppEnv: vi.fn() }));
 const teamApiStub = vi.hoisted(() => vi.fn());
 vi.mock('../src/lib/api', async (original) => ({
   ...(await original<typeof import('../src/lib/api')>()), teamApi: teamApiStub,
@@ -172,4 +172,22 @@ it('a save that lands after the tab was opened again is kept, and a later save d
   expect(row('EMAIL_FROM').textContent).toContain('own value');
   expect(row('PUBLIC_ORIGIN').textContent).toContain('own value');
   expect(button('Follow production', row('EMAIL_FROM'))).toBeTruthy();
+});
+
+it('shows on the Env tab when the running app did not confirm a save or a removal, in the answer’s words', async () => {
+  await act(async () => root.render(<EnvVars teamId="team" app={pageApp} />));
+  const fieldOf = (key: string) => [...container.querySelectorAll<HTMLElement>('div')].reverse().find((d) => d.querySelector('wa-input') && d.textContent?.includes(key))!;
+
+  client.setAppEnv.mockResolvedValue({ saved: 1, delivered: false, note: 'PUBLIC_ORIGIN was removed while it was being saved, and the running app may still hold it: not confirmed.' });
+  await act(async () => type(fieldOf('PUBLIC_ORIGIN').querySelector('wa-input')!, 'https://new.acme.com'));
+  await act(async () => button('Save configuration', container)!.click());
+  expect(client.setAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope', entries: [{ key: 'PUBLIC_ORIGIN', value: 'https://new.acme.com', secret: false }] });
+  expect(container.textContent).toContain('the running app may still hold it: not confirmed');
+  expect(container.textContent).not.toContain('Saved and applied');
+
+  client.deleteAppEnv.mockResolvedValue({ deleted: 'SMTP_PASSWORD', removedFromApp: false, note: 'Removed here, but the running app still holds the value it was last given.' });
+  const remove = fieldOf('SMTP_PASSWORD').querySelector<HTMLElement>('[label="Remove"], [aria-label="Remove"]')!;
+  await act(async () => remove.click());
+  expect(client.deleteAppEnv).toHaveBeenCalledWith({ scopeId: 'prod-scope', key: 'SMTP_PASSWORD' });
+  expect(container.textContent).toContain('the running app still holds the value it was last given');
 });
