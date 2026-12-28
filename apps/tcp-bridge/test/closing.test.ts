@@ -379,6 +379,7 @@ describe('a clean end still delivers every byte', () => {
       const result = [x.got(), x.end()];
       // A short delivery names which side ended it: the bridge's close line has its reason and the bytes it sent.
       if (!ended || result[0] !== N * 32768 || result[1] !== 'clean') console.error(`ended ${ended}, client saw ${JSON.stringify(result)}; bridge: ${bridgeClose(logFile)}`);
+      expect(ended, 'the connection ended').toBe(true);
       expect(result).toEqual([N * 32768, 'clean']);
     } finally {
       await w.stop();

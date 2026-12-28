@@ -239,6 +239,7 @@ function pump(
     // buffer budget can empty it at once: a chain holds each chunk until the write before it ends.
     const queue: Uint8Array[] = [];
     let sending: Promise<void> | undefined;
+    let clientFailed = false; // a write to the client failed
     const send = async () => {
       // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one empties the queue and ends the writer, which fails the write in progress.
       while (queue.length && !evicted) {
@@ -373,6 +374,7 @@ function pump(
           if (flushLimit !== undefined) clearTimeout(flushLimit);
           if (settled) return;
           if (outcome === 'limit' || stopped()) return cutBy();
+          if (clientFailed) return cutNow('client');
           await linger();
           if (settled) return;
           if (stopped()) return cutBy();
@@ -465,7 +467,10 @@ function pump(
       queue.push(chunk);
       if (!sending) {
         sending = send()
-          .catch(() => finish('client'))
+          .catch(() => {
+            clientFailed = true; // after the app's close `finish` is a no-op, so the end is cut with this reason below
+            finish('client');
+          })
           .finally(() => (sending = undefined));
         writes = sending;
       }
