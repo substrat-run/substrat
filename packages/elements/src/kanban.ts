@@ -965,6 +965,7 @@ export class SubKanban<T = any> extends SubstratElement {
       aria-describedby=${movable ? 'how' : nothing}
       aria-busy=${pending ? 'true' : nothing}
       @pointerdown=${(e: PointerEvent) => this.#onPointerDown(e, key)}
+      @touchmove=${this.#cardTouchMove}
       @click=${(e: MouseEvent) => this.#onClick(e, key)}
       @keydown=${(e: KeyboardEvent) => this.#onKey(e, key)}
       @contextmenu=${(e: MouseEvent) => this.#onContextMenu(e, key)}
@@ -1066,6 +1067,14 @@ export class SubKanban<T = any> extends SubstratElement {
   #onTouchMove = (e: TouchEvent) => {
     if (this.#motion) e.preventDefault();
   };
+
+  /**
+   * The same, on every card from its first draw. The lift takes the held card out of the
+   * document and its touchmoves still go to it, never reaching the window; and a listener
+   * added once the finger is down is too late to stop the scroll. The window's is still
+   * needed: what `mount` drew stays in the document, outside the card.
+   */
+  #cardTouchMove = { handleEvent: this.#onTouchMove, passive: false };
 
   #onPointerKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.#motion) {
