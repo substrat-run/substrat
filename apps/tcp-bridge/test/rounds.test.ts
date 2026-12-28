@@ -75,6 +75,14 @@ describe('a long run', () => {
     expect(judge(long((r) => 110 + (r <= 8 ? 0 : 5 * r)), READERS)).toEqual([]);
   });
 
+  it('judges what must hold in every settled round, not only the first eight', () => {
+    const at = (round: number, fix: (r: RoundFigures) => RoundFigures) => long(() => 110).map((r) => (r.round === round ? fix(r) : r));
+    expect(judge(at(20, (r) => ({ ...r, open: 23 })), READERS)).toEqual([expect.stringContaining('23 connections open after the close in round 20')]);
+    expect(judge(at(20, (r) => ({ ...r, open: undefined })), READERS)).toEqual([expect.stringContaining('open count missing in round 20')]);
+    expect(judge(at(25, (r) => ({ ...r, closed: scope({ sockMB: 45 }) })), READERS)).toEqual([expect.stringContaining('settled sock memory in round 25')]);
+    expect(judge(at(30, (r) => ({ ...r, closed: scope({ kernelMB: 60 }) })), READERS)).toEqual([expect.stringContaining('settled kernel memory in round 30')]);
+  });
+
   it('takes 32 rounds and an idle time up to 600 s, and refuses beyond them', () => {
     const spec: Record<string, OptionSpec> = { rounds: { kind: 'int', min: 1, max: 32, def: 1 }, 'idle-after': { kind: 'int', min: 0, max: 600, def: 0 } };
     expect(parseOptions(['--rounds', '32', '--idle-after', '600'], spec)).toEqual({ rounds: 32, 'idle-after': 600 });

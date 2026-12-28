@@ -150,7 +150,8 @@ export function judge(rounds: RoundFigures[], readers: number): string[] {
   if (perReader > RULE.bytesPerReaderPerRound)
     out.push(`settled anonymous memory rose ${Math.round(perReader)} bytes per reader per round over rounds ${RULE.from} to ${RULE.to} (allowed ${RULE.bytesPerReaderPerRound}); at ${RULE.closesPerDay} closes a day the ${Math.round((first.maxMB - peak) * 10) / 10} MB between the peak and MemoryMax would last ${days(perReader, first.maxMB - peak).toFixed(1)} days`);
   const base = rounds.find((r) => r.round === RULE.from)!.closed!;
-  for (const r of used) {
+  // The slope rule is over rounds 2 to 8 alone (the one the limit was set for); what must be true of every settled round is judged over all of them.
+  for (const r of rounds.filter((x) => x.round >= RULE.from)) {
     for (const k of ['sockMB', 'kernelMB'] as const)
       if (r.closed![k] - base[k] > RULE.settledMB) out.push(`settled ${k.replace('MB', '')} memory in round ${r.round} is ${Math.round((r.closed![k] - base[k]) * 10) / 10} MB over round ${RULE.from}'s (allowed ${RULE.settledMB})`);
     if (r.open === undefined) out.push(`open count missing in round ${r.round}: the bridge did not answer /health, so the round is not judged`);
