@@ -55,7 +55,7 @@ describe('a version with no kernel scope, served over an install that runs a ker
     }) as unknown as VerticalClient;
   const archiveOf = async (slug: string, id: string) => (await host.admin.getVersion(staff, id, slug))!.deploymentRef!;
 
-  const push = async (version: string, kind: keyof typeof BODIES): Promise<string> => {
+  const push = async (version: string, kind: keyof typeof BODIES, name = 'desk'): Promise<string> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
@@ -65,7 +65,7 @@ describe('a version with no kernel scope, served over an install that runs a ker
     })));
     fd.set('tenant', 'acme');
     fd.set('worker.js', new Blob([BODIES[kind]], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await app.request('/verticals/desk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     const v = (await res.json()) as { id: string; verticalSlug: string };
     slug = v.verticalSlug;
@@ -130,12 +130,52 @@ describe('a version with no kernel scope, served over an install that runs a ker
     expect(((await served.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded/);
     const adopted = await app.request(`/tenants/${t}/scopes/${install}/adopt-serving`, { method: 'POST', headers, body: '{}' });
     expect(adopted.status, await adopted.clone().text()).toBe(422);
-    expect(((await adopted.json()) as { detail: string }).detail).toMatch(/no kernel scope, but the scope runs one/);
+    expect(((await adopted.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded/);
     // Nothing was uploaded, the scopes still run the kernel version, and the install's data did not move onto the serving script.
     expect(puts.length).toBe(uploads);
     expect((await host.admin.getScopeRecord(staff, t, stage))!.verticalVersionId).toBe(kernel);
     expect((await host.admin.getScopeRecord(staff, t, install))!.verticalVersionId).toBe(kernel);
     const serving = (await host.admin.verticalServing(staff, slug))!;
     expect(storeOf(serving.ref).get(install)).toBeUndefined();
+  });
+
+  it('judges what a scope RUNS, not what it is bound to: bound to a kernel-free version, on a serving script that runs a kernel version', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) puts.push(decodeURIComponent(String(url).split('/scripts/')[1] ?? ''));
+      return new Response('{}', { status: 200 });
+    }));
+    // Kernel-free versions are pushed while nothing is installed; the app is served at the first, and an install joins it.
+    const first = await push('1.0.0', 'free', 'lag');
+    const second = await push('1.1.0', 'free', 'lag');
+    const kernel = await push('1.2.0', 'kernel', 'lag').catch(() => null);
+    expect(kernel).not.toBeNull();
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const promote = (versionId: string) => app.request(`${base}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId }) });
+    expect((await promote(first)).status).toBe(200);
+    const sid: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug });
+    await host.admin.activateScope(staff, t, sid);
+    await host.admin.bindScopeVersion(staff, t, sid, first);
+    // The kernel version is served: the install runs it from the serving script, though its own record may still name the first.
+    expect((await promote(kernel!)).status).toBe(200);
+    await host.admin.bindScopeVersion(staff, t, sid, first);
+    const record = (await host.admin.getScopeRecord(staff, t, sid))!;
+    expect(record.servingRef).toBeTruthy();
+    expect(record.verticalVersionId).toBe(first);
+    const uploads = puts.length;
+    // A kernel-free version over it is refused, by the promote and by the push, though every BOUND version is kernel-free.
+    const refused = await promote(second);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/Nothing was uploaded and nothing moved/);
+    expect(puts.length).toBe(uploads);
+    expect((await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId).toBe(kernel);
+    const pushed = await app.request(`/verticals/lag/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: (() => {
+      const fd = new FormData();
+      fd.set('manifest', JSON.stringify({ version: '1.3.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }], digests: { manifest: 'm-1.3.0', permission: 'p1', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] } }));
+      fd.set('tenant', 'acme');
+      fd.set('worker.js', new Blob([BODIES.free], { type: 'application/javascript+module' }), 'worker.js');
+      return fd;
+    })() });
+    expect(pushed.status, await pushed.clone().text()).toBe(422);
   });
 });

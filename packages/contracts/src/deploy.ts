@@ -1279,6 +1279,16 @@ export function devOutboundOf(raw: string | undefined): string[] | null {
  * null (unenforced) rather than fail. Null in ⇒ null out; malformed JSON reads as null,
  * because a manifest that never parsed also never served.
  */
+/** K-74: `false` when a stored manifest records `platformKernelScope: false` (the platform's own mark), null otherwise or when it does not parse. */
+export function kernelScopeOfManifestJson(manifestJson: string | null | undefined): false | null {
+  if (!manifestJson) return null;
+  try {
+    return (JSON.parse(manifestJson) as { platformKernelScope?: unknown }).platformKernelScope === false ? false : null;
+  } catch {
+    return null;
+  }
+}
+
 export function outboundOfManifestJson(manifestJson: string | null | undefined): string[] | null {
   if (!manifestJson) return null;
   try {

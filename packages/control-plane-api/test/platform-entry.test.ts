@@ -73,7 +73,7 @@ import {
   platformBrokerDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
-  guardKernelFreeBinds,
+  kernelFreeMoveRefusal,
   brokerHandOffRefusal,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
@@ -1024,7 +1024,8 @@ describe('the delivery-broker gate and a version with no kernel scope (K-74)', (
     const scopeless = { name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode('export default {}') };
     const kernel = { ...scopeless, content: new TextEncoder().encode(KERNEL_SCOPE_MARK) };
     const world = (rows: { v: string | null; kind?: string; forkedFrom?: string | null }[], manifests: Record<string, string | null>, refs: Record<string, string | null> = {}) => ({
-      listScopes: async () => rows.map((r) => ({ verticalVersionId: r.v, kind: r.kind ?? 'scope', forkedFrom: r.forkedFrom ?? null })),
+      listScopes: async () => rows.map((r) => ({ vertical: 'app', verticalVersionId: r.v, servingRef: null, kind: r.kind ?? 'scope', forkedFrom: r.forkedFrom ?? null })),
+      verticalServing: async () => undefined,
       versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
       getVersion: async (_a: never, id: string) => ({ deploymentRef: id in refs ? refs[id]! : `ref-${id}` }),
     });
@@ -1051,37 +1052,29 @@ describe('the delivery-broker gate and a version with no kernel scope (K-74)', (
     expect(await run(world(Array.from({ length: 200 }, () => ({ v: 'v1' })), { v1: exempt }))).toMatch(/200 or more installs/);
   });
 
-  it('guards the one door an install moves through: onto a kernel-free version only from one known to have none (K-74)', async () => {
+  it('judges, before anything moves, what a scope RUNS against a version recorded as having no kernel scope (K-74)', async () => {
     const actor = 'a' as never;
     const text = (t: string) => ({ name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode(t) });
     const exempt = JSON.stringify({ platformKernelScope: false });
-    const manifests: Record<string, string | null> = { free: exempt, free2: exempt, kernel: JSON.stringify({ platformBroker: true }), old: JSON.stringify({}) };
-    const bundles: Record<string, ReturnType<typeof text>[]> = { 'ref-kernel': [text(KERNEL_SCOPE_MARK)], 'ref-old': [text('export default {}')] };
-    const bound: string[] = [];
-    const make = (running: string | null) => {
-      const admin = {
-        listScopes: async () => [],
-        versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
-        getVersion: async (_a: never, id: string) => ({ deploymentRef: `ref-${id}`, verticalSlug: 'app' }),
-        getScopeRecord: async () => ({ vertical: 'app', verticalVersionId: running }),
-        bindScopeVersion: async (_a: never, _t: never, _s: never, v: string) => void bound.push(v),
-        attributed: () => admin,
-      };
-      return guardKernelFreeBinds(admin, true, async (ref) => (bundles[ref] ?? []) as never, (m) => new Error(m));
-    };
-    const bind = (running: string | null, to: string) => make(running).bindScopeVersion(actor, 't' as never, 's' as never, to);
-    // Onto a kernel-free version: from a kernel version refused; from a recorded or stored-bundle kernel-free one, or a scope with no version yet, free.
-    await expect(bind('kernel', 'free')).rejects.toThrow(/carries no kernel scope, but the scope runs one/);
-    await bind('free2', 'free');
-    await bind('old', 'free');
-    await bind(null, 'free');
-    // Away from a kernel-free version, onto a kernel one, or onto the same version: never refused.
-    await bind('free', 'kernel');
-    await bind('kernel', 'kernel');
-    expect(bound).toEqual(['free', 'free', 'free', 'kernel', 'kernel']);
-    // The attributed view of the admin is guarded too, and where the hand-off is not required nothing is.
-    await expect(make('kernel').attributed!({} as never).bindScopeVersion(actor, 't' as never, 's' as never, 'free')).rejects.toThrow(/no kernel scope/);
-    const open = guardKernelFreeBinds({ ...make(null), bindScopeVersion: async () => true } as never, false, undefined, (m) => new Error(m)) as { bindScopeVersion(): Promise<boolean> };
-    expect(await open.bindScopeVersion()).toBe(true);
+    const manifests: Record<string, string | null> = { v4: exempt, v2: exempt, v3: JSON.stringify({ platformBroker: true }), old: JSON.stringify({}) };
+    const bundles: Record<string, ReturnType<typeof text>[]> = { 'ref-v3': [text(KERNEL_SCOPE_MARK)], 'ref-old': [text('export default {}')] };
+    const world = (pointer: { ref: string; versionId: string; earlier?: { ref: string; versionId: string }[] } | undefined) => ({
+      listScopes: async () => [],
+      versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+      getVersion: async (_a: never, id: string) => ({ deploymentRef: `ref-${id}`, verticalSlug: 'app' }),
+      verticalServing: async () => pointer,
+    });
+    const run = (w: ReturnType<typeof world>, sc: { verticalVersionId: string | null; servingRef: string | null }[], to = 'v4') =>
+      kernelFreeMoveRefusal(w as never, actor, { slug: 'app', versionId: to }, sc.map((s) => ({ vertical: 'app', ...s })), async (ref) => (bundles[ref] ?? []) as never);
+    // Bound to a kernel version: refused. From a recorded or stored-bundle kernel-free one, free. A target not recorded as kernel-free is never judged.
+    expect(await run(world(undefined), [{ verticalVersionId: 'v3', servingRef: null }])).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded and nothing moved/);
+    expect(await run(world(undefined), [{ verticalVersionId: 'v2', servingRef: null }, { verticalVersionId: 'old', servingRef: null }])).toBeUndefined();
+    expect(await run(world(undefined), [{ verticalVersionId: 'v3', servingRef: null }], 'v3')).toBeUndefined();
+    // G2: bound to exempt v2, but on the serving script whose pointer is on kernel v3: v3 is what RUNS.
+    expect(await run(world({ ref: 'serving', versionId: 'v3' }), [{ verticalVersionId: 'v2', servingRef: 'serving' }])).toMatch(/carries a kernel scope/);
+    // On an earlier major's script it is that major's version that runs.
+    expect(await run(world({ ref: 'serving', versionId: 'v2', earlier: [{ ref: 'major1', versionId: 'v3' }] }), [{ verticalVersionId: 'v2', servingRef: 'major1' }])).toMatch(/carries a kernel scope/);
+    // A scope already running the target is no move, and an unreadable pointer is in doubt (it refuses, as the read does).
+    expect(await run(world({ ref: 'serving', versionId: 'v4' }), [{ verticalVersionId: 'v3', servingRef: 'serving' }])).toBeUndefined();
   });
 });

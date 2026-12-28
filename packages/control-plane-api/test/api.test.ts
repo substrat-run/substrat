@@ -5859,10 +5859,10 @@ describe('control-plane API — deploy', () => {
       required.request(`/tenants/${tenant}/scopes/${sid}/version`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }) });
     const refused = await pin(free);
     expect(refused.status).toBe(422);
-    expect(((await refused.json()) as { detail: string }).detail).toMatch(/carries no kernel scope, but the scope runs one/);
-    // The record is readable by staff, for the console's version list: only the platform's own mark reads `none`.
-    const read = async (id: string) => ((await (await required.request(`/verticals/fsm-pin/versions/${id}/kernel-scope`, { headers: auth })).json()) as { kernelScope: string }).kernelScope;
-    expect([await read(free), await read(kernel)]).toEqual(['none', 'unrecorded']);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
+    // The record rides the versions list, for the console: only the platform's own mark reads false.
+    const listed = await host.admin.listVersions(staff, 'fsm-pin');
+    expect([listed.find((v) => v.id === free)?.kernelScope, listed.find((v) => v.id === kernel)?.kernelScope ?? null]).toEqual([false, null]);
   });
 
   it('refuses to promote a version with no kernel scope over installs that run one before anything is uploaded or moved (K-74)', async () => {

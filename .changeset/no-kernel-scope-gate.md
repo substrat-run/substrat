@@ -1,6 +1,7 @@
 ---
 '@substrat-run/contracts': minor
 '@substrat-run/adapter-cloudflare': minor
+'@substrat-run/adapter-sqlite': minor
 '@substrat-run/control-plane-api': minor
 ---
 

@@ -704,9 +704,7 @@ import {
   platformBrokerSweepHandOffDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
-  guardKernelFreeBinds,
-  kernelFreeServeRefusal,
-  kernelFreeBindRefusal,
+  kernelFreeMoveRefusal,
   SCOPE_STATUSES_WITH_ROWS,
   INSTALLS_READ,
   platformPassesDecision,
@@ -4372,11 +4370,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // never a header or a body — and only the staff mint writes that claim.
     const view = viewOf(principal);
     c.set('host', view);
-    // K-74: an install moves onto a version with no kernel scope only from one known to have none (the last net: a serve in place is judged before its upload, by `kernelFreeServeGate`; a provisioning path runs on the unwrapped admin, with no data yet).
-    c.set(
-      'admin',
-      guardKernelFreeBinds(view.admin, options.brokerHandOffRequired === true, options.fetchVerticalModules, (m) => new ControlPlaneError(422, m)),
-    );
+    c.set('admin', view.admin);
     await next();
   });
 
@@ -8275,11 +8269,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       servingRef: serving.ref,
       acknowledge: opts.acknowledge,
     });
-    // K-74: onto a served version with no kernel scope only from one known to have none, said before the data moves.
-    if (options.brokerHandOffRequired === true) {
-      const why = await kernelFreeBindRefusal(c.var.admin, actor, tenantId as never, scopeId as never, serving.versionId, options.fetchVerticalModules);
-      if (why) throw new ControlPlaneError(422, why);
-    }
     const source = await verticalForScope(c, scope);
     const dest = await options.resolveVerticalRef?.(serving.ref, scope);
     if (!source || !dest) {
@@ -8952,6 +8941,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): ReturnType<VerticalClient['restoreScope']> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
+    // K-74: the version the scope will run on this script, judged before the data is restored or the route flips. The bind names it
+    // where there is one; otherwise it is what the script serves, or an earlier major's. A move onto another app's script is judged
+    // by that app's version against the scope's own (the scope's running version is read under its own app).
+    {
+      const bound = routeOpts.bind?.versionId;
+      const serving = bound ? undefined : scope.vertical ? await c.var.admin.verticalServing(actor, scope.vertical) : undefined;
+      const targetVersionId = bound ?? (serving?.ref === servingRef ? serving.versionId : serving?.earlier?.find((m) => m.ref === servingRef)?.versionId);
+      const targetSlug = targetVersionId ? (await c.var.admin.getVersion(actor, targetVersionId))?.verticalSlug : undefined;
+      if (targetVersionId && targetSlug) await kernelFreeGate(c.var.admin, actor, { slug: targetSlug, versionId: targetVersionId }, [scope]);
+    }
     const sourceRef = await routeOf(c, scope);
     const moveId = sourceRef !== servingRef ? ulid() : null;
     const restoredStamp = ulid();
@@ -16494,6 +16493,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // first (a version not admitted) the same way. An unknown scope has no impact to read, and
     // the bind below refuses it as it always has.
     if (scope) await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
+    // K-74: a version with no kernel scope only under a scope known to run none, before any carry, snapshot or bind.
+    if (scope) {
+      const pinned = await c.var.admin.getVersion(actor, versionId, scope.vertical ?? undefined);
+      if (pinned) await kernelFreeGate(c.var.admin, actor, { slug: pinned.verticalSlug, versionId }, [scope]);
+    }
     // A version whose archive script the retention deleted routes nowhere: refused after the
     // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
     {
@@ -17370,17 +17374,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const registry = json ? (storedDeployManifest.parse(JSON.parse(json)).registry ?? null) : null;
     return c.json({ registry });
-  });
-
-  // K-74: whether the platform recorded this version as carrying no kernel scope (`platformKernelScope: false`, written at push from
-  // the upload, never from what the app declares). `none` is that record; `unrecorded` is everything else, a kernel version and a
-  // version pushed before the record alike, and says nothing of the code. Staff-only by being absent from BUILDER_ROUTES, and read
-  // through the audited `admin.versionManifest` like `/connectors`.
-  app.get('/verticals/:slug/versions/:id/kernel-scope', async (c) => {
-    const slug = await resolveVerticalId(c, c.req.param('slug'));
-    const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
-    const recorded = json !== null && storedDeployManifest.parse(JSON.parse(json)).platformKernelScope === false;
-    return c.json({ kernelScope: recorded ? 'none' : 'unrecorded' });
   });
 
   // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):
@@ -18398,18 +18391,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * K-74: a version recorded as carrying no kernel scope is served in place only over installs known to have none, and this is judged
-   * BEFORE anything is uploaded or a channel moves (the bind comes last, after the code already serves the scopes). Where the plane
-   * requires the hand-off. Serving the version already served moves nothing and is never refused.
+   * K-74: a version recorded as carrying no kernel scope comes to run under scopes only over ones known to have none, judged BEFORE
+   * anything moves (`kernelFreeMoveRefusal`: what a scope RUNS, the serving pointer's version for one on a serving script). Where the
+   * plane requires the hand-off. With no `scopes`, every scope of the app counts (a promote or a serve in place), and a list that
+   * reaches its bound is refused. 422, so nothing was uploaded and nothing moved.
    */
-  const kernelFreeServeGate = async (admin: HostAdmin, actor: PlatformActorId, slug: string, versionId: string): Promise<void> => {
+  const kernelFreeGate = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    target: { slug: string; versionId: string },
+    scopes?: readonly Pick<Scope, 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+  ): Promise<void> => {
     if (options.brokerHandOffRequired !== true) return;
-    if ((await admin.verticalServing(actor, slug))?.versionId === versionId) return;
-    const installs = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ });
-    const why = installs.length >= INSTALLS_READ
-      ? `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`
-      : await kernelFreeServeRefusal(admin, actor, slug, versionId, installs, options.fetchVerticalModules);
-    if (why) throw new ControlPlaneError(422, why.startsWith('this version') ? why : `this version carries no kernel scope, but installs of this app may run one (${why}). Nothing was uploaded and nothing moved`);
+    const list = scopes ?? (await admin.listScopes(actor, { vertical: target.slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ }));
+    const why = !scopes && list.length >= INSTALLS_READ
+      ? `this version carries no kernel scope, but this app has ${INSTALLS_READ} or more installs, more than the platform lists at once. Nothing was uploaded and nothing moved`
+      : await kernelFreeMoveRefusal(admin, actor, target, list, options.fetchVerticalModules);
+    if (why) throw new ControlPlaneError(422, why);
   };
 
   /**
@@ -18483,8 +18481,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       );
     }
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
-    // K-74: before the upload, over every install the script serves (a promote has judged it earlier still, before the channel moved).
-    if (!opts.ownLegacyValues) await kernelFreeServeGate(admin, actor, slug, versionId);
     // D-81: a version whose connector binds a credential to no host is refused before it is uploaded.
     // Not on a re-wrap (the one caller handing its own values): it re-serves the version that already
     // runs, to replace that script's credentials, and puts nothing into service.
@@ -18511,6 +18507,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       }
     }
+    // K-74: before the upload, over every scope of the app (a promote has judged it earlier still, before the channel moved). Skipped
+    // when the script already serves this version, whatever the flags: a re-serve of it (rewrap, its own repair) puts no new code under anyone.
+    if (!opts.ownLegacyValues && (target ? target.versionId : serving?.versionId) !== versionId) await kernelFreeGate(admin, actor, { slug, versionId });
     const earlierBase = target
       ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
       : null;
@@ -18937,11 +18936,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
-    // K-74: the preview and its followers run this version from the upload: a version with no kernel scope only over ones known to have none.
-    if (options.brokerHandOffRequired === true && prior?.versionId !== versionId) {
-      const why = await kernelFreeServeRefusal(admin, actor, slug, versionId, [scope, ...following], options.fetchVerticalModules);
-      if (why) throw new ControlPlaneError(422, why);
-    }
+    // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
+    if (prior?.versionId !== versionId) await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following]);
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
     // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
@@ -19723,7 +19719,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
     if (pruned) throw pruned;
     // K-74: a version with no kernel scope over installs that run one, refused before the channel moves or anything is uploaded.
-    if (incoming) await kernelFreeServeGate(c.var.admin, c.get('actor'), slug, versionId);
+    if (incoming && (await c.var.admin.verticalServing(c.get('actor'), slug))?.versionId !== versionId) await kernelFreeGate(c.var.admin, c.get('actor'), { slug, versionId });
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
     // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback. A version
     // of another app is the host's to refuse, below.

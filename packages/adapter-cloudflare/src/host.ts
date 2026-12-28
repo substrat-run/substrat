@@ -331,6 +331,7 @@ import {
   type TenantStatus,
   type TenantStoreHandle,
   callsOfManifestJson,
+  kernelScopeOfManifestJson,
   outboundOfManifestJson,
   SCOPE_GATE_REASONS,
   substratError,
@@ -10370,13 +10371,14 @@ export class CloudflareScopeHost implements ScopeHost {
       }
     };
     const mapVersion = (r: VersionRow): VerticalVersion =>
-      versionRecord(r, outboundOfManifestJson(r.manifest_json), callsOfManifestJson(r.manifest_json));
+      versionRecord(r, outboundOfManifestJson(r.manifest_json), callsOfManifestJson(r.manifest_json), kernelScopeOfManifestJson(r.manifest_json));
     const mapListedVersion = (r: VersionListRow): VerticalVersion =>
-      versionRecord(r, stringListOfJson(r.outbound_json), stringListOfJson(r.calls_json));
+      versionRecord(r, stringListOfJson(r.outbound_json), stringListOfJson(r.calls_json), r.kernel_scope_json === 'false' ? false : null);
     const versionRecord = (
       r: Omit<VersionRow, 'manifest_json'>,
       outbound: string[] | null,
       calls: string[] | null,
+      kernelScope: false | null,
     ): VerticalVersion =>
       verticalVersion.parse({
         id: r.id,
@@ -10391,6 +10393,7 @@ export class CloudflareScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound,
         calls,
+        kernelScope,
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
         bundlePrunedAt: r.bundle_pruned_at ?? null,

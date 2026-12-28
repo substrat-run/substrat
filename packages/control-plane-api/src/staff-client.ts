@@ -583,9 +583,6 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // nothing here can ask for more. A plane predating the route, or an app running no broker, is a 404.
   brokerDeadLetters = (t: TenantId, s: ScopeId): Promise<BrokerDeadLettersPage> =>
     this.call(`/tenants/${t}/scopes/${s}/broker/dead-letters`);
-  // K-74: whether the platform recorded a version as carrying no kernel scope. `unrecorded` says nothing of the code.
-  versionKernelScope = (slug: string, versionId: string): Promise<{ kernelScope: 'none' | 'unrecorded' }> =>
-    this.call(`/verticals/${encodeURIComponent(slug)}/versions/${encodeURIComponent(versionId)}/kernel-scope`);
   // #3877: the same broker's queue: each receiver's share and pause, the oldest pending deliveries, no content.
   brokerQueue = (t: TenantId, s: ScopeId): Promise<BrokerQueuePage> => this.call(`/tenants/${t}/scopes/${s}/broker/queue`);
   // …end a receiver's pause now, or make a waiting message due now, audited under the staff actor.

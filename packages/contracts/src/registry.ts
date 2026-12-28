@@ -566,6 +566,12 @@ export const verticalVersion = z.object({
    * it, naming this date. Null or absent = the archive script is kept.
    */
   bundlePrunedAt: instant.nullish(),
+  /**
+   * K-74: `false` when the platform recorded, at push and from the upload, that this version carries no kernel scope (it has nothing
+   * to deliver). Lifted from the stored manifest as `outbound` is; null or absent says nothing of the code: a kernel version, and a
+   * version pushed before the record, read alike.
+   */
+  kernelScope: z.literal(false).nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;

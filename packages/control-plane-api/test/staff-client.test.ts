@@ -98,7 +98,6 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   listCapabilities: [(c) => c.listCapabilities(T as never, S as never, { includeRevoked: true, limit: 5 }), 'GET', `/tenants/${T}/scopes/${S}/capabilities?includeRevoked=true&limit=5`],
   revokeCapability: [(c) => c.revokeCapability(T as never, S as never, 'C' as never), 'POST', `/tenants/${T}/scopes/${S}/capabilities/C/revoke`],
   brokerDeadLetters: [(c) => c.brokerDeadLetters(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/broker/dead-letters`],
-  versionKernelScope: [(c) => c.versionKernelScope('app', 'v1'), 'GET', '/verticals/app/versions/v1/kernel-scope'],
   brokerQueue: [(c) => c.brokerQueue(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/broker/queue`],
   resumeBrokerReceiver: [(c) => c.resumeBrokerReceiver(T as never, S as never, { receiver: 'webhook' }), 'POST', `/tenants/${T}/scopes/${S}/broker/queue/resume`, { receiver: 'webhook' }],
   sendBrokerMessageNow: [(c) => c.sendBrokerMessageNow(T as never, S as never, { messageId: 'm1' }), 'POST', `/tenants/${T}/scopes/${S}/broker/queue/send-now`, { messageId: 'm1' }],
