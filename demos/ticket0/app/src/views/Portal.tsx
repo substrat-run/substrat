@@ -9,13 +9,8 @@ import { useEffect, useState } from 'react';
 import type { View } from '../App.js';
 import { Brand } from '../App.js';
 import { api, type Conversation, type Session } from '../api.js';
-import { LIVE_MODE } from '../live-mode.js';
 import { Avatar, Empty, EventDivider, StateBadge, ago, clock } from '../ui.js';
-import { useLegacyPortalData } from './legacy/portal-data.js';
 import { usePortalData } from './portal-data.js';
-
-/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
-const usePortalConversation = LIVE_MODE === 'feed' ? useLegacyPortalData : usePortalData;
 
 export function Portal({
   view,
@@ -116,7 +111,7 @@ function List({ go }: { go: (v: View) => void }) {
 }
 
 function One({ id, go }: { id: string; go: (v: View) => void }) {
-  const { conv, messages, error } = usePortalConversation(id);
+  const { conv, messages, error } = usePortalData(id);
   const [score, setScore] = useState<number | null>(null);
   const [comment, setComment] = useState('');
   const [rated, setRated] = useState(false);
