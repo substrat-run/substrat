@@ -130,7 +130,7 @@ describe("a scope asks for its outbox prune (K-74)", () => {
     const live = new Set<unknown>();
     let started = 0;
     const set = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
-      const id = real.set(fn, ms, ...rest);
+      const id = (real.set as (f: () => void, m?: number, ...a: unknown[]) => unknown)(fn, ms, ...rest);
       if (ms === 15_000) {
         started += 1;
         live.add(id);
