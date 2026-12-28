@@ -432,6 +432,7 @@ export {
   memberAddedAudit,
   orgChangeBound,
   reachesWithin,
+  relationPrefixRange,
   tenantCoverage,
 } from './permission-eval.js';
 export type {
