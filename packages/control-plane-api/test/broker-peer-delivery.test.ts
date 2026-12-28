@@ -13,7 +13,8 @@
  * - the authority is re-checked at delivery: a grant revoked after the call was queued refuses it;
  * - one effect through a crash between the target's write and the settle, and through the drain and the
  *   broker both delivering the same call: the target's write runs once and one outcome is written;
- * - a call that starts a process is settled accepted and handed to the drain, which follows the run;
+ * - a call that starts a process is settled accepted and followed by the broker to the run's end, without
+ *   the drain, a run still going asked again after the wait;
  * - who delivered each call is on its receipt: `broker` when the broker did, the drain's own path when
  *   the drain did (`deliveryPath`), so the switch can be judged on what ran;
  * - the platform's switch flipped either way with calls in flight: a call owed the broker when the
@@ -454,18 +455,22 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
     }
   });
 
-  it('a call that starts a process is settled accepted and handed to the drain, which follows the run to its end', async () => {
+  it('a call that starts a process is settled accepted and followed by the broker to the run’s end, never by the drain', async () => {
     const w = await world();
     asks.length = 0;
     const id = await send(w, 'proc/start', { job: 'proc-rename', instance: 'i1', docId: 'd1', title: 'B' });
     await deliverDue(w.t);
     expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
-    expect(asks).toEqual([id]);
+    // The run has not stepped yet: asked again, it is still running, and the call stays accepted.
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
 
     expect(await host.runDueJobs(w.t, w.target)).toMatchObject({ failed: 0 });
     expect(await title(w)).toBe('B');
-    expect(await drain(w)).toMatchObject({ done: 1 });
+    await deliverDue(w.t);
     expect(await answer(w, id)).toMatchObject({ outcome: 'done' });
     expect(await outcomes(w)).toEqual([[PEER_CALL_DONE, id, null]]);
+    expect((await paths(w))[id]).toBe('broker');
+    expect(asks).toEqual([]);
   });
 });

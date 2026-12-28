@@ -7,13 +7,14 @@ import { describe, expect, it } from 'vitest';
 import { brokerPeerAnswerOf } from '../src/index.js';
 
 describe('brokerPeerAnswerOf', () => {
-  it('takes each of the three answers and reads every other reply as the drain\'s', () => {
+  it('takes each of the four answers and reads every other reply as the drain\'s', () => {
     const settle = { status: 'done' as const, result: { invoked: 'x' } };
     expect(brokerPeerAnswerOf({ peer: { settle } })).toEqual({ settle });
     expect(brokerPeerAnswerOf({ peer: { settle: { status: 'pending', lastError: 'later' }, follow: true } })).toEqual({
       settle: { status: 'pending', lastError: 'later' },
       follow: true,
     });
+    expect(brokerPeerAnswerOf({ peer: { running: true } })).toEqual({ running: true });
     expect(brokerPeerAnswerOf({ peer: { deferred: true, reason: 'held' } })).toEqual({ deferred: true, reason: 'held' });
     expect(brokerPeerAnswerOf({ peer: { owned: false } })).toEqual({ owned: false });
     for (const reply of [
@@ -24,6 +25,8 @@ describe('brokerPeerAnswerOf', () => {
       { peer: { settle, extra: 1 } },
       { peer: { deferred: 'yes', reason: 'held' } },
       { peer: { owned: true } },
+      { peer: { running: false } },
+      { peer: { running: true, settle } },
       null,
       'done',
     ]) {

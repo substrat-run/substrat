@@ -9,8 +9,8 @@ import { PEER_INVOKE_KIND, type PlatformRequest, type PlatformRequestEntry } fro
 import { LIVE_RECEIVER, receiversFor, storedHandoffMode } from '../src/broker-modes.js';
 import { LAKE_RECEIVER } from '../src/broker-lake-receiver.js';
 import { RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
-import { PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
-import { BrokerStore, messagesOf, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
+import { PEER_FOLLOW_WAIT_MS, PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
+import { BrokerStore, messagesOf, runDeliveryPass, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import type { HandOffOptions } from '../src/broker-modes.js';
 import type { PlatformRequestSettle } from '../src/email-intent.js';
 import { ulid } from '../src/ulid.js';
@@ -140,6 +140,56 @@ describe('the peer receiver (D-90)', () => {
     await h.receiver.deliver(mail);
     expect(h.fellBack).toEqual([call.id, mail.id]);
     expect(h.settled).toEqual([]);
+  });
+
+  it('keeps a call that started a process: settled accepted, then asked again after its wait, never the drain’s', async () => {
+    const h = harness({ settle: { status: 'pending', result: { process: { runId: 'r1' } } }, follow: true });
+    await expect(h.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: PEER_FOLLOW_WAIT_MS });
+    expect(h.settled).toEqual([{ status: 'pending', result: { process: { runId: 'r1' } } }]);
+    expect(h.fellBack).toEqual([]);
+  });
+
+  it('a process still running is asked again after the wait, settling nothing', async () => {
+    const h = harness({ running: true });
+    await expect(h.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: PEER_FOLLOW_WAIT_MS });
+    expect(h.settled).toEqual([]);
+    expect(h.fellBack).toEqual([]);
+  });
+
+  it('following a process spends no attempt, never pauses the receiver, and writes no delivery event', async () => {
+    const sql = sqlOf();
+    let now = Date.parse(AT);
+    const store = new BrokerStore(sql, {
+      subscriptions: [{ name: LIVE_RECEIVER }, { name: PEER_RECEIVER, explicit: true, policy: { attempts: 2 } }],
+      timing: { pauseAfterFailures: 2 },
+      now: () => now,
+    });
+    const call = intentOf(PEER_INVOKE_KIND);
+    const other = intentOf(PEER_INVOKE_KIND);
+    store.accept([call, other], now, { mode: 'live', peer: true });
+    const tried: string[] = [];
+    const peer = peerIntentReceiver({
+      read: async (m) => ({ id: m.id, kind: PEER_INVOKE_KIND, payload: {}, status: 'pending', attempts: 0 }) as unknown as PlatformRequestEntry,
+      deliver: async (m) => {
+        tried.push(m.id);
+        return m.id === call.id ? { running: true } : { settle: { status: 'done' } };
+      },
+      settle: async () => {},
+      fallback: { deliver: async () => { throw new Error('not the drain'); } },
+    });
+    const pass = () => runDeliveryPass(store, { [PEER_RECEIVER]: peer }, () => now);
+    // More waits than the policy has attempts and than the receiver's run toward a pause.
+    for (let i = 0; i < 4; i++) {
+      await pass();
+      now += PEER_FOLLOW_WAIT_MS - 1;
+      await pass();
+      now += 1;
+    }
+    expect(tried.filter((id) => id === call.id)).toHaveLength(4);
+    expect(tried.filter((id) => id === other.id)).toHaveLength(1);
+    expect(sql.all('SELECT state, attempts FROM broker_deliveries WHERE message_id = ?', call.id)).toEqual([{ state: 'pending', attempts: 0 }]);
+    expect(sql.all('SELECT * FROM broker_receivers')).toEqual([]);
+    expect(sql.all('SELECT * FROM broker_delivery_events')).toEqual([]);
   });
 
   it('a delivery that throws (a crash before the settle) settles nothing and fails the attempt', async () => {

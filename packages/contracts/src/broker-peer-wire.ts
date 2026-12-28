@@ -42,12 +42,15 @@ export const brokerPeerSettle = z.object({
 });
 
 /**
- * The control plane's answer, under `peer` in its reply: settle it (and, with `follow`, hand the started
- * process to the drain), leave it to the drain because it is held (`deferred`), or leave it to the drain
- * because the platform does not deliver this scope's peer calls on the broker (`owned: false`).
+ * The control plane's answer, under `peer` in its reply: settle it (and, with `follow`, keep following the
+ * process it started), ask again later because that process is still running (`running`), leave it to the
+ * drain because it is held (`deferred`), or leave it to the drain because the platform does not deliver
+ * this scope's peer calls on the broker (`owned: false`). Read strictly: a broker from before `running`
+ * reads it as the drain's, which follows the run as it always has.
  */
 export const brokerPeerAnswer = z.union([
   z.object({ settle: brokerPeerSettle, follow: z.literal(true).optional() }).strict(),
+  z.object({ running: z.literal(true) }).strict(),
   z.object({ deferred: z.literal(true), reason: z.string() }).strict(),
   z.object({ owned: z.literal(false) }).strict(),
 ]);

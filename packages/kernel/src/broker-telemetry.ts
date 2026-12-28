@@ -65,6 +65,8 @@ export type BrokerOutcome =
   | 'scheduled'
   /** retry: the receiver asked to slow down; nothing spent, the next attempt waits (`wait_ms`). */
   | 'slowed'
+  /** retry: the receiver keeps the message and asks again later; nothing spent, nothing failed (`wait_ms`). */
+  | 'waiting'
   /** dead-letter: the message stops being retried (#3470). */
   | 'dead'
   /** pause-start / pause-end (#3470). */
@@ -385,9 +387,9 @@ export class BrokerTelemetry {
           this.write({
             ...this.about(m, d.receiver),
             step: 'retry',
-            outcome: outcome === 'slow' ? 'slowed' : 'scheduled',
+            outcome: outcome === 'slow' ? 'slowed' : outcome === 'wait' ? 'waiting' : 'scheduled',
             ...timing,
-            attempts: outcome === 'slow' ? d.attempts : d.attempts + 1,
+            attempts: outcome === 'retry' ? d.attempts + 1 : d.attempts,
             waitMs: next === null ? 0 : Math.max(0, next - at),
           });
         }
