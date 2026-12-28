@@ -1,18 +1,32 @@
 /**
- * D-79: a tenant at rest costs storage only, held as a number. One simulated day of an app nobody uses,
- * on the code as it is: both of the control plane's crons at every tick `wrangler.jsonc` gives them, every
- * alarm any object sets, and the app's own sweeper and scope. An object that belongs to one tenant, app or
- * scope is evicted once idle, so its next wake pays its constructor. The clock is faked and nothing is
- * timed: every number is a count.
+ * D-79: a tenant at rest costs storage only, held as numbers. An app nobody uses, on the code as it is:
+ * both of the control plane's crons at every tick `wrangler.jsonc` gives them, every alarm any object sets,
+ * and the app's own sweeper and scope. An object that belongs to one tenant, app or scope is evicted once
+ * idle, so its next wake pays its constructor. The clock is faked and nothing is timed: every number is a
+ * count.
  *
- * `BUDGET` is what the day costs today. A change that makes any number larger fails here. A smaller one
- * passes and prints what to lower; lower it in the same change.
+ * `BUDGET` is what it costs today. A change that makes any number larger fails here. A smaller one passes
+ * and prints what to lower; lower it in the same change.
+ *
+ * Counted: two hours, not a day (`COUNTED`). The hour after the install has the routine, and the clock
+ * jumps to the hour a day after the install, when the once-a-day work is due. Nothing is multiplied: a
+ * number is what those two hours did. The window was chosen by counting a whole day hour by hour, where
+ * the other hours repeated the routine. Not seen with two: the directory's routine counts move by a few per
+ * cent over its first hours; the app's scope did a few rows more once, nine hours after the install; and the
+ * daily pass has two hours of history to work through here, not a day's.
+ *
+ * Switches: production's, as its deploy configuration states them. The control plane gets the top-level
+ * `vars` of `wrangler.jsonc` (workerd reads the file) and the pipelines of `wrangler.deploy.json`. A switch
+ * those leave out is off, among them the ones only `env.test` turns on, and so is one set as a secret. The
+ * app gets what an upload binds on every script: `SUBSTRAT_PURGE_DUE=event`, `SUBSTRAT_CADENCE_DUE=alarm`,
+ * the supplied sweeper and the drain prompt; no `SUBSTRAT_READ_SIGNALS`.
  *
  * Not measured (D-79). Local workerd has no figure for duration, CPU, memory, stored bytes, the edge, what
  * a binding costs behind a call, or the rows a D1 statement reads. This suite leaves out the number of
- * requests between Durable Objects, the start of the shared platform objects (`SHARED`), and whatever runs
- * only with a production secret or a setting the repository does not hold. Eviction is its assumption too:
- * it drops an object after the idle time Cloudflare documents, which workerd does not do on a faked clock.
+ * requests between Durable Objects, the start of the shared platform objects (`SHARED`), a delivery broker
+ * (the app sends and receives no events and none is supplied), and whatever runs only with a production
+ * secret. Eviction is its assumption too: it drops an object after the idle time Cloudflare documents, which
+ * workerd does not do on a faked clock.
  */
 import {
   createExecutionContext,
@@ -35,39 +49,39 @@ import * as main from './worker.js';
 import worker, { app, appEnvOf, IDLE_APP, suppliedSweeper, track, world } from './worker.js';
 
 /**
- * One idle day, per Durable Object class and per call that leaves the platform's own code.
+ * The two counted hours, per Durable Object class and per call that leaves the platform's own code.
  * `read`/`written` are rows, `alarms` alarms fired, `wakes` instants in which an object did anything.
  * A fleet of one tenant, one app and one scope; the platform's own fixed work is in these numbers too.
  */
 const BUDGET: { objects: Record<string, Tally>; calls: Record<string, number> } = {
   objects: {
-    'app scope':       { read:  72_184, written:  2226, alarms: 145, wakes:  1633 },
-    'app sweeper':     { read:    1728, written:  1008, alarms: 720, wakes:   720 },
-    'directory':       { read: 165_411, written:  7834, alarms:   0, wakes:   193 },
-    'drain kick':      { read:    1488, written:  2064, alarms: 288, wakes:   768 },
-    'due index':       { read:     677, written:   203, alarms:   0, wakes:    97 },
-    'tenant due work': { read:      11, written:     9, alarms:   1, wakes:     2 },
+    'app scope':       { read:   6076, written:  194, alarms: 13, wakes: 137 },
+    'app sweeper':     { read:    144, written:   84, alarms: 60, wakes:  60 },
+    'directory':       { read: 54_084, written: 1060, alarms:  0, wakes:  17 },
+    'drain kick':      { read:    124, written:  172, alarms: 24, wakes:  64 },
+    'due index':       { read:     61, written:   27, alarms:  0, wakes:   9 },
+    'tenant due work': { read:     11, written:    9, alarms:  1, wakes:   2 },
   },
   calls: {
-    'cron */15 * * * *': 96,
-    'cron */3 * * * *': 480,
+    'cron */15 * * * *': 8,
+    'cron */3 * * * *': 40,
     'platform to app: GET /internal/attachment-size': 1,
     'platform to app: GET /internal/database-size': 1,
-    'platform to app: GET /internal/platform-requests': 384,
-    'platform to app: GET /internal/undrained-events': 96,
-    'platform to app: POST /internal/platform-requests/route-due': 144,
-    'platform to app: POST /internal/platform-requests/settle': 145,
-    'platform to app: POST /internal/prune-drained': 96,
-    'app to platform: drain prompt': 144,
+    'platform to app: GET /internal/platform-requests': 32,
+    'platform to app: GET /internal/undrained-events': 8,
+    'platform to app: POST /internal/platform-requests/route-due': 12,
+    'platform to app: POST /internal/platform-requests/settle': 13,
+    'platform to app: POST /internal/prune-drained': 8,
+    'app to platform: drain prompt': 12,
     'app schedule idle/daily': 1,
-    'AUTH_DB.all': 480,
+    'AUTH_DB.all': 40,
     'DIRECTORY_BACKUPS.get': 1,
-    'DIRECTORY_BACKUPS.list': 98,
-    'DIRECTORY_BACKUPS.put': 99,
-    'DIRECTORY_LAKE_STREAM.send': 96,
-    'SCOPE_BACKUPS.list': 96,
-    'REVIEW_SOURCES.list': 96,
-    'PLATFORM_OBJECT_WORK.writeDataPoint': 2976,
+    'DIRECTORY_BACKUPS.list': 10,
+    'DIRECTORY_BACKUPS.put': 11,
+    'DIRECTORY_LAKE_STREAM.send': 8,
+    'SCOPE_BACKUPS.list': 8,
+    'REVIEW_SOURCES.list': 8,
+    'PLATFORM_OBJECT_WORK.writeDataPoint': 248,
   },
 };
 
@@ -96,11 +110,14 @@ const IDLE_EVICT_MS = 10_000;
 declare const __AUTH_DDL__: string;
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 /** Far ahead of the real clock, so no alarm fires by itself. */
 const MIDNIGHT = Date.parse('2031-03-04T00:00:00.000Z');
-/** The install's own work is done in the hour before the day that is counted. */
-const INSTALLED = MIDNIGHT - 60 * MINUTE;
+/** The install's own work is done in the hour before the first counted one. */
+const INSTALLED = MIDNIGHT - HOUR;
+/** Where each counted hour starts: the routine, then the once-a-day work. */
+const COUNTED = [MIDNIGHT, INSTALLED + DAY];
 
 const crons = (() => {
   const list = /"triggers":\s*\{\s*"crons":\s*\[([^\]]*)\]/.exec(wranglerSource);
@@ -267,7 +284,7 @@ beforeAll(async () => {
   );
   expect(provisioned.status, await provisioned.clone().text()).toBe(201);
   await settle();
-}, 240_000);
+}, 120_000);
 
 afterAll(() => {
   meter.restore();
@@ -308,9 +325,9 @@ function behind(over: string[]): string {
     .join('\n');
 }
 
-// A whole day is run, tick by tick, so this is far over the two seconds a workerd test is allowed: under a
-// minute on a quiet machine, a few on a loaded one. The counts do not depend on how long it takes.
-describe('one day of an app nobody uses (D-79)', () => {
+// Three hours of ticks are run one instant at a time, so this is over the two seconds a workerd test is
+// allowed. The counts do not depend on how long it takes.
+describe('an app nobody uses (D-79)', () => {
   it('reads, writes, wakes and calls no more than its budget', async ({ annotate }) => {
     // The supplied sweeper is built with these options; a new one there has to be mirrored in this world.
     expect(suppliedSweeper.options).toEqual(['intervalMs', 'scriptPulse', 'sleepToNet', 'versionId']);
@@ -320,11 +337,11 @@ describe('one day of an app nobody uses (D-79)', () => {
     await run(INSTALLED, MIDNIGHT);
     meter.counting = true;
     meter.statements.clear();
-    await run(MIDNIGHT, MIDNIGHT + DAY);
+    for (const from of COUNTED) await run(from, from + HOUR);
     meter.counting = false;
     for (const spy of quiet) spy.mockRestore();
 
-    // The day happened: a meter that counts nothing would be under every budget.
+    // Both hours happened, the daily work among them: a meter that counts nothing would be under every budget.
     expect(meter.calls.get('app schedule idle/daily')).toBe(1);
     for (const owner of ['app scope', 'directory']) expect(meter.objects.get(owner)?.read ?? 0, owner).toBeGreaterThan(0);
 
@@ -333,7 +350,7 @@ describe('one day of an app nobody uses (D-79)', () => {
     console.log(`idle day: ${JSON.stringify(measured, null, 2)}`);
     const { over, under } = judge(meter.objects, meter.calls);
     if (under.length > 0) {
-      const ask = `The idle day costs less than its budget. Lower BUDGET in apps/control-plane/test/idle-day/idle-day.test.ts:\n${under.join('\n')}`;
+      const ask = `The idle app costs less than its budget. Lower BUDGET in apps/control-plane/test/idle-day/idle-day.test.ts:\n${under.join('\n')}`;
       console.log(ask);
       await annotate(ask, 'warning');
     }
@@ -341,5 +358,5 @@ describe('one day of an app nobody uses (D-79)', () => {
       over,
       `An app nobody uses got more expensive. D-79: a change that adds a cost at rest says so in its PR, with the cost at 100,000 tenants, and needs the owner's approval before BUDGET is raised.\n${over.join('\n')}\n\n${behind(over)}`,
     ).toEqual([]);
-  }, 600_000);
+  }, 180_000);
 });
