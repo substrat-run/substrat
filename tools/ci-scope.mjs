@@ -401,8 +401,9 @@ export const BUILD_READS = [
     packages: ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'],
     suite: 'packages/cli/test/push-attachment-store.test.ts',
   },
-  // The dev suite imports vertical-host's built `invocation-log`, and the push harness links the built kernel and
-  // adapter-sqlite into its fixture and skips its cases when they are absent. The CLI declares none of the three.
+  // The dev suite imports vertical-host's built `invocation-log`; the push harness (push-harness.ts, used by
+  // push-data-loss.test.ts) links the built kernel and adapter-sqlite into its fixture and skips its cases when
+  // they are absent. The CLI declares none of the three.
   {
     reader: '@substrat-run/cli',
     packages: ['@substrat-run/vertical-host', '@substrat-run/kernel', '@substrat-run/adapter-sqlite'],
@@ -603,16 +604,12 @@ export const READS = [
   },
   // The platform entry is bundled in workerd over the adapter's source, and the adapter and the control plane
   // depend on control-plane-api (for their own tests), so no edge selects the suites that read them back.
+  // This row names one suite for the whole of the adapter's source; other suites of the package that read
+  // part of it (the tombstone readers read host.ts) are selected by it too, since the reader is the package.
   {
     reader: '@substrat-run/control-plane-api',
     paths: /^packages\/adapter-cloudflare\/src\//,
     suite: 'packages/control-plane-api/test/platform-entry.workerd.test.ts',
-  },
-  // Which files define a carried-away scope's tombstone and which call the readers of it (the adapter's host among them).
-  {
-    reader: '@substrat-run/control-plane-api',
-    paths: /^packages\/adapter-cloudflare\/src\/host\.ts$/,
-    suite: 'packages/control-plane-api/test/tombstone-readers.test.ts',
   },
   // The source-build switches the control plane's worker reads, held to what the API names.
   {
@@ -632,10 +629,11 @@ export const READS = [
     paths: /^packages\/vertical-host\/src\//,
     suite: 'packages/cli/test/routes-facet-optin.test.ts',
   },
-  // The role-gate suite reads the control plane's project-clone source and the builder's project repository by path.
+  // The role-gate suite imports the control plane's project-clone and the builder's project repository by path,
+  // and each pulls in its siblings (problem.ts; chats.ts, progress.ts, repositories.ts).
   {
     reader: '@substrat-run/dashboard',
-    paths: /^apps\/(control-plane\/src\/project-clone|builder\/src\/project-repository)\.ts$/,
+    paths: /^apps\/(control-plane\/src\/(project-clone|problem)|builder\/src\/(project-repository|chats|progress|repositories))\.ts$/,
     suite: 'apps/dashboard/test/deployments-role-gate.test.ts',
   },
 ];

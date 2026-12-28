@@ -351,6 +351,8 @@ test('readersOf: what a suite reads by path with no declared edge selects that s
   assert.deepEqual(readersOf(['demos/ticket0/PERMISSIONS.md']), []);
   // The dashboard's role gate reads two files of two other apps; peer parity reads both demos' models.
   assert.deepEqual(readersOf(['apps/builder/src/project-repository.ts']), ['@substrat-run/contracts', '@substrat-run/dashboard']);
+  assert.ok(readersOf(['apps/builder/src/chats.ts']).includes('@substrat-run/dashboard'));
+  assert.ok(readersOf(['apps/control-plane/src/problem.ts']).includes('@substrat-run/dashboard'));
   assert.deepEqual(readersOf(['apps/builder/test/scope-studio.test.ts']), []);
   assert.deepEqual(readersOf(['demos/notes/model.json']), ['@substrat-run/adapter-cloudflare']);
 });
