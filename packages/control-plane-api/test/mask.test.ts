@@ -299,6 +299,23 @@ describe('a masked dump', () => {
     expect(isUnique(db)).toBe(0);
   });
 
+  it('carries a unique index over a column with a collation as a plain one: masked values equal under it load', async () => {
+    const mask = { prepare: async () => {}, valueFor: (_kind: string, v: string) => (v.startsWith('x') ? 'Anna@example.test' : 'anna@example.test') };
+    const table: ScopeDumpTable = {
+      name: 'people',
+      ddl: 'CREATE TABLE people (id TEXT PRIMARY KEY, email TEXT COLLATE NOCASE)',
+      columns: ['id', 'email'],
+      rows: [['1', 'x@a.test'], ['2', 'y@a.test']],
+      objects: [{ type: 'index', name: 'one_email', ddl: 'CREATE UNIQUE INDEX one_email ON people (email)' }],
+    };
+    const [out] = await maskDump([table], mask as unknown as Parameters<typeof maskDump>[1]);
+    expect(out!.objects).toEqual([{ type: 'index', name: 'one_email', ddl: 'CREATE INDEX one_email ON people (email)' }]);
+    const db = new Database(':memory:');
+    db.exec(out!.ddl);
+    for (const row of out!.rows) db.prepare('INSERT INTO people VALUES (?, ?)').run(...(row as unknown[]));
+    expect(() => db.exec(out!.objects![0]!.ddl)).not.toThrow();
+  });
+
   it('never mutates the input', async () => {
     const tables = dumpOf([[...ROW]]);
     await maskDump(tables, await createPseudonymizer('salt-a'));

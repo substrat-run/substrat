@@ -135,6 +135,8 @@ const UNIQUE_INDEX = /^\s*create\s+unique\s+index\s+(?:if\s+not\s+exists\s+)?[\w
 /** A unique index the masked rows still hold: plain columns, no WHERE, and no two rows alike on them (NULL never equals). */
 function uniqueHeldBy(o: { type: string; ddl: string }, t: ScopeDumpTable): boolean {
   if (o.type !== 'index' || !/^\s*create\s+unique\b/i.test(o.ddl)) return true;
+  // A collation decides which values are equal, and these rows compare bytes: under one, the index is made plain.
+  if (/\bcollate\b/i.test(o.ddl) || /\bcollate\b/i.test(t.ddl)) return false;
   const columns = UNIQUE_INDEX.exec(o.ddl)?.[1]?.split(',').map((c) => c.trim().replace(/^["`\[]|["`\]]$/g, '').toLowerCase());
   const at = columns?.map((c) => t.columns.findIndex((name) => name.toLowerCase() === c));
   if (!at || at.some((i) => i < 0)) return false;

@@ -15720,7 +15720,6 @@ function scopeClass(
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
       }
-      // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before the first drop: a staged load drops in this step and closes in a later
       // one, so its close is too late.
@@ -15733,6 +15732,7 @@ function scopeClass(
         throw e;
       }
       if (schemaLoss !== null) onSchemaLoss?.(schemaLoss);
+      // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
       this.revisionSuspended = true;
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.

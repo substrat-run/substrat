@@ -7581,10 +7581,11 @@ export interface ScopeHost {
    * re-erased and nothing missing (no store here, or no tombstone that applies) it returns
    * nothing, as a restore always did.
    *
-   * A load that would end without a table, index, trigger or view the scope has, or that the
-   * migrations the dump's journal names make, is refused before anything is dropped, naming them
-   * (`loadSchemaLoss`). `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a
-   * default: the load goes ahead, and the admin row records the reason and what was lost.
+   * A dump that does not say which indexes and triggers a module table had, or that names one a
+   * load cannot put back, is refused before anything is dropped, naming them (`loadSchemaLoss`).
+   * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
+   * ahead and the admin row records the reason. Every load's admin row names what the scope held
+   * that the dump does not.
    */
   restoreScope(
     actor: PlatformActorId,

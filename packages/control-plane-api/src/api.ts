@@ -15738,20 +15738,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   });
 
   /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
-  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional() }).strict();
-  /** The source a held backup's restore names, or why its body is refused. No body names none. */
-  const heldBackupSourceOf = async (c: Context<{ Variables: Vars }>): Promise<{ sourceScopeId?: ScopeId } | { refused: string }> => {
+  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
+  const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
+  /**
+   * The source a held backup's restore names, and a person's word past the schema guard, or why its
+   * body is refused. No body names neither. A restore whose stores a job stages is finished by a later
+   * call to this route, and that call's body is the one the load reads, so it carries the word again.
+   */
+  const heldBackupSourceOf = async (
+    c: Context<{ Variables: Vars }>,
+  ): Promise<{ sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss } | { refused: string }> => {
     const text = await c.req.text();
     if (text.trim() === '') return {};
     let raw: unknown;
     try {
       raw = JSON.parse(text);
     } catch {
-      return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
+      return { refused: HELD_BACKUP_BODY };
     }
     const parsed = heldBackupRestoreBody.safeParse(raw);
-    if (!parsed.success) return { refused: 'a backup restore takes no body, or { "sourceScopeId": "<scope>" }' };
-    return parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId };
+    if (!parsed.success) return { refused: HELD_BACKUP_BODY };
+    return {
+      ...(parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId }),
+      ...(parsed.data.acceptSchemaLoss === undefined ? {} : { acceptSchemaLoss: parsed.data.acceptSchemaLoss }),
+    };
   };
 
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
@@ -15914,7 +15924,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return started;
         }
       : undefined;
-    const jobInput = { ...(staged ? { staged } : {}), ...(handOff ? { handOff } : {}) };
+    const jobInput = {
+      ...(staged ? { staged } : {}),
+      ...(handOff ? { handOff } : {}),
+      ...(named.acceptSchemaLoss ? { acceptSchemaLoss: named.acceptSchemaLoss } : {}),
+    };
     /** A restore handed to a job answers 202; one that finished a job lets the job go, whatever its end. */
     const answer = async (load: () => Promise<Record<string, unknown> | { job: StoreMoveJobRecord }>) => {
       try {

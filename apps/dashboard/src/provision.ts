@@ -5,6 +5,7 @@ import {
   RESERVED_LABEL_SEPARATOR,
   DEFAULT_PLATFORM_BASE_DOMAIN,
   definePermissions,
+  dumpObjectsPlan,
   orgId as orgIdSchema,
   platformActorId,
   scopeId as scopeIdSchema,
@@ -22,7 +23,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
@@ -1599,7 +1600,7 @@ export async function exportAppData(
  * pre-restore state must survive as a fork the user can back out to (its id is in
  * the returned record and on the activity trail). The restore's own authorization
  * (a team owner's or admin's, #2573) is asked before the fork, so a refused caller
- * leaves no copy and no row behind.
+ * leaves no copy and no row behind, and so does an upload the load would refuse for its schema.
  */
 export async function restoreAppData(
   host: ScopeHost,
@@ -1617,6 +1618,8 @@ export async function restoreAppData(
 ): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
+  // The load judges the dump alone, so an upload it refuses is refused here, before the copy and the row.
+  withUploadAdvice(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: input.tables, plan: dumpObjectsPlan(input.tables) }), undefined));
   const safety = await snapshotApp(host, {
     node: input.node,
     appScopeId: input.appScopeId,
@@ -1629,17 +1632,17 @@ export async function restoreAppData(
     detail: `${input.tables.length} tables; safety copy ${safety.id}`,
   });
   if (input.controlPlane) {
-    await input.controlPlane.restoreScope(
+    await withUploadAdvice(() => input.controlPlane!.restoreScope(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
-    );
+    ));
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
     // is recorded to put back. The control-plane branch above restores through the route that does.
     const staff = platformActorId.parse(ulid());
-    await host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
+    await withUploadAdvice(() => host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
       tenantId: input.node.tenantId,
       scopeId: input.appScopeId,
       // boundary-lint-allow R6
@@ -1651,9 +1654,32 @@ export async function restoreAppData(
       // boundary-lint-end R6
       tables: input.tables,
       stores: input.stores ?? [],
-    }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined);
+    }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined));
   }
   return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id };
+}
+
+/** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
+export const UPLOAD_SCHEMA_ADVICE =
+  'Export the data again from an app on a current version, or ask support, who can load it with a written reason.';
+
+/**
+ * A load's refusal for the upload's schema, with the override it names replaced by what the person
+ * can do instead. Every other failure passes as it came.
+ */
+function withUploadAdvice<T>(load: () => T): T {
+  const advise = (e: unknown): never => {
+    if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
+      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+    }
+    throw e;
+  };
+  try {
+    const out = load();
+    return (out instanceof Promise ? out.catch(advise) : out) as T;
+  } catch (e) {
+    return advise(e);
+  }
 }
 
 /** Long enough to notice a bad restore; short enough that safety copies self-reap. */
