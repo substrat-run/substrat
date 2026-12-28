@@ -10,8 +10,13 @@ import {
   lakePassNetOf,
   scopeFacetMoveApps,
   sweepNetApps,
+  parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeReads,
   type AppSelection,
 } from '@substrat-run/control-plane-api';
+import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
+import { parseAppSwitch } from './delivery-broker-switch.js';
+import { lakeSealStateOf } from './lake-seal.js';
 
 /** What the control plane reads to place a kind of due work. A structural subset of `Env`, so this module imports none of it. */
 export interface DueWorkEnv {
@@ -114,6 +119,8 @@ export interface SwitchInForce {
   readonly mode?: string;
   /** For a list: `all`, or how many apps it names, never which. */
   readonly apps?: 'all' | number;
+  /** For a set of data sets: how many it names, never which. */
+  readonly datasets?: number;
   /** Where the setting is asked for and held as something else, in words. */
   readonly held?: string;
 }
@@ -149,6 +156,85 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  DELIVERY_BROKER_LAKE?: string;
+  DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
+  DELIVERY_DRAIN_RETIRED?: string;
+  DELIVERY_BROKER_RELAY?: string;
+  ENVIRONMENT_BROKER_RELAY?: string;
+  DELIVERY_BROKER_PEER?: string;
+  LAKE_PAYLOAD_SEAL?: string;
+  SECRET_BOX_KEY?: string;
+  SECRET_BOX_KEY_ID?: string;
+  DIRECTORY_LAKE_READS?: string;
+  DIRECTORY_LAKE_PRUNE?: string;
+  DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
+  DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
+}
+
+/**
+ * A delivery-broker list through the broker's own parser (`parseAppSwitch`: `off`, `all`, tenant ids, or `<tenant>:<app>` pairs;
+ * a refused value is the whole switch off in the worker, and `unrecognised` here). Called without `deliveryBrokerSwitchesOf`,
+ * which logs a refusal on every call. This is the setting, not whether a version is proven for a scope: `modeFor` and the proof
+ * decide that, per scope, and this read has no scope.
+ */
+function ofBrokerList(setting: string, value: string | undefined): SwitchInForce {
+  try {
+    const parsed = parseAppSwitch(setting, value);
+    if (parsed.tenants.all) return { setting, state: 'selected', apps: 'all' };
+    const n = parsed.tenants.tenants.size + parsed.apps.size;
+    return n === 0 ? { setting, state: 'off' } : { setting, state: 'selected', apps: n };
+  } catch {
+    return { setting, state: 'unrecognised' };
+  }
+}
+
+/** A setting that is exactly `on`, or unset, empty or `off`: anything else is `unrecognised`. `trimmed` says whether its reader trims first. */
+function ofOnOff(setting: string, value: string | undefined, trimmed: boolean): SwitchInForce {
+  const v = trimmed ? value?.trim() : value;
+  if (v === undefined || v === '' || v === 'off') return { setting, state: 'off' };
+  return { setting, state: v === 'on' ? 'on' : 'unrecognised' };
+}
+
+/** `LAKE_PAYLOAD_SEAL` through `lakeSealStateOf`: whether it seals and whether a wrapping key of the right size is held. Never a value, never the key or its id. */
+function ofSeal(env: SwitchesEnv): SwitchInForce {
+  const seal = lakeSealStateOf(env);
+  return {
+    setting: 'LAKE_PAYLOAD_SEAL',
+    state: seal.valueKnown ? (seal.sealing ? 'on' : 'off') : 'unrecognised',
+    ...(seal.sealing && !seal.wrappingKey ? { held: 'sealing with no usable wrapping key: the lake waits' } : {}),
+  };
+}
+
+function ofDirectoryReads(value: string | undefined): SwitchInForce {
+  const setting = 'DIRECTORY_LAKE_READS';
+  try {
+    const read = parseDirectoryLakeReads(value);
+    if (typeof read === 'string') return read === 'off' ? { setting, state: 'off' } : { setting, state: 'on', mode: read };
+    const named = Object.values(read).filter((m) => m !== 'off').length;
+    return named === 0 ? { setting, state: 'off' } : { setting, state: 'selected', mode: 'per data set', datasets: named };
+  } catch {
+    return { setting, state: 'unrecognised' };
+  }
+}
+
+/** The setting alone. Whether a data set is actually pruned also needs its reads on, the archive and the window; the pass decides that. */
+function ofDirectoryPrune(value: string | undefined): SwitchInForce {
+  const setting = 'DIRECTORY_LAKE_PRUNE';
+  try {
+    const sets = parseDirectoryLakeCapture(value);
+    return sets.length === 0 ? { setting, state: 'off' } : { setting, state: 'selected', datasets: sets.length };
+  } catch {
+    return { setting, state: 'unrecognised' };
+  }
+}
+
+function ofAdminWindow(value: string | undefined): SwitchInForce {
+  const setting = 'DIRECTORY_LAKE_ADMIN_WINDOW_DAYS';
+  try {
+    return { setting, state: parseDirectoryLakeAdminWindow(value) === null ? 'off' : 'on' };
+  } catch {
+    return { setting, state: 'unrecognised' };
+  }
 }
 
 /**
@@ -169,5 +255,16 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofSelection('VERTICAL_EXECUTOR_FIRST_DUE', executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE)),
     lakeRow,
     ofSelection('SCOPE_FACET_MOVE_APPS', scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS)),
+    ofBrokerList('DELIVERY_BROKER_LAKE', env.DELIVERY_BROKER_LAKE),
+    ofBrokerList('DELIVERY_BROKER_LAKE_ENVIRONMENTS', env.DELIVERY_BROKER_LAKE_ENVIRONMENTS),
+    ofBrokerList('DELIVERY_DRAIN_RETIRED', env.DELIVERY_DRAIN_RETIRED),
+    ofBrokerList('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY),
+    ofOnOff('ENVIRONMENT_BROKER_RELAY', env.ENVIRONMENT_BROKER_RELAY, false),
+    ofBrokerList('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER),
+    ofSeal(env),
+    ofDirectoryReads(env.DIRECTORY_LAKE_READS),
+    ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
+    ofOnOff('DIRECTORY_LAKE_ADMIN_ARCHIVE', env.DIRECTORY_LAKE_ADMIN_ARCHIVE, true),
+    ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
   ];
 }

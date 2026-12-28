@@ -51,7 +51,7 @@ describe('who owns each kind of due work, and why', () => {
 
 describe('the switches the target document waits on', () => {
   it('reads each by its own reader and never shows which apps or what day', () => {
-    expect(switchesInForce({}).map((s) => [s.setting, s.state])).toEqual([
+    expect(switchesInForce({}).slice(0, 6).map((s) => [s.setting, s.state])).toEqual([
       ['WAITED_DEPLOYS', 'off'], ['INTENT_DRAIN_NET', 'off'], ['VERTICAL_SWEEP_NET', 'off'],
       ['VERTICAL_EXECUTOR_FIRST_DUE', 'off'], ['LAKE_PASS_NET', 'off'], ['SCOPE_FACET_MOVE_APPS', 'off'],
     ]);
@@ -67,7 +67,7 @@ describe('the switches the target document waits on', () => {
       },
       Date.parse('2026-12-28T00:00:00Z'),
     );
-    expect(on).toEqual([
+    expect(on.slice(0, 6)).toEqual([
       { setting: 'WAITED_DEPLOYS', state: 'on' },
       { setting: 'INTENT_DRAIN_NET', state: 'selected', mode: 'compare', apps: 2 },
       { setting: 'VERTICAL_SWEEP_NET', state: 'selected', mode: 'on', apps: 'all' },
@@ -86,3 +86,52 @@ describe('the switches the target document waits on', () => {
     expect(waitedDeploysOf('Off')).toEqual({ state: 'unrecognised' });
   });
 });
+
+describe('the delivery broker, the lake seal and the directory lake, as their own readers say', () => {
+  const T1 = '01JABCDEFGHJKMNPQRSTVWXYZ0';
+  const T2 = '01JABCDEFGHJKMNPQRSTVWXYZ1';
+  const row = (env: Parameters<typeof switchesInForce>[0], setting: string) => switchesInForce(env).find((s) => s.setting === setting);
+
+  it('counts a broker list and never names a tenant or an app, and a refused list is unrecognised without a log line', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(row({}, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'off' });
+    expect(row({ DELIVERY_BROKER_LAKE: 'off' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'off' });
+    expect(row({ DELIVERY_BROKER_LAKE: 'all' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'selected', apps: 'all' });
+    expect(row({ DELIVERY_BROKER_PEER: `${T1}, ${T2}:todo` }, 'DELIVERY_BROKER_PEER')).toEqual({ setting: 'DELIVERY_BROKER_PEER', state: 'selected', apps: 2 });
+    expect(row({ DELIVERY_DRAIN_RETIRED: 'Not A Tenant' }, 'DELIVERY_DRAIN_RETIRED')).toEqual({ setting: 'DELIVERY_DRAIN_RETIRED', state: 'unrecognised' });
+    expect(JSON.stringify(switchesInForce({ DELIVERY_BROKER_RELAY: `${T1}:todo` }))).not.toMatch(new RegExp(`${T1}|todo`));
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('reads ENVIRONMENT_BROKER_RELAY as the exact word the broker reads', () => {
+    expect(row({ ENVIRONMENT_BROKER_RELAY: 'on' }, 'ENVIRONMENT_BROKER_RELAY')?.state).toBe('on');
+    expect(row({ ENVIRONMENT_BROKER_RELAY: ' on' }, 'ENVIRONMENT_BROKER_RELAY')?.state).toBe('unrecognised');
+    expect(row({}, 'ENVIRONMENT_BROKER_RELAY')?.state).toBe('off');
+  });
+
+  it('says the seal state: sealing by default, `off` the one escape, and a sealing switch with no key is held', () => {
+    expect(row({}, 'LAKE_PAYLOAD_SEAL')).toMatchObject({ state: 'on', held: expect.stringContaining('no usable wrapping key') });
+    expect(row({ LAKE_PAYLOAD_SEAL: 'off' }, 'LAKE_PAYLOAD_SEAL')).toEqual({ setting: 'LAKE_PAYLOAD_SEAL', state: 'off' });
+    expect(row({ LAKE_PAYLOAD_SEAL: 'maybe' }, 'LAKE_PAYLOAD_SEAL')?.state).toBe('unrecognised');
+    const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+    const sealed = row({ SECRET_BOX_KEY: key, SECRET_BOX_KEY_ID: 'marker-key-id' }, 'LAKE_PAYLOAD_SEAL');
+    expect(sealed).toEqual({ setting: 'LAKE_PAYLOAD_SEAL', state: 'on' });
+    expect(JSON.stringify(switchesInForce({ SECRET_BOX_KEY: key, SECRET_BOX_KEY_ID: 'marker-key-id' }))).not.toMatch(new RegExp(`${key}|marker-key-id`));
+  });
+
+  it('reads the directory lake settings through their parsers, as a state and a count only', () => {
+    expect(row({ DIRECTORY_LAKE_READS: 'on' }, 'DIRECTORY_LAKE_READS')).toEqual({ setting: 'DIRECTORY_LAKE_READS', state: 'on', mode: 'on' });
+    expect(row({ DIRECTORY_LAKE_READS: 'ops_failures:on,model_usage:compare' }, 'DIRECTORY_LAKE_READS')).toEqual({ setting: 'DIRECTORY_LAKE_READS', state: 'selected', mode: 'per data set', datasets: 2 });
+    expect(row({ DIRECTORY_LAKE_READS: 'nonsense' }, 'DIRECTORY_LAKE_READS')?.state).toBe('unrecognised');
+    expect(row({ DIRECTORY_LAKE_PRUNE: 'ops_failures,sweep_runs' }, 'DIRECTORY_LAKE_PRUNE')).toEqual({ setting: 'DIRECTORY_LAKE_PRUNE', state: 'selected', datasets: 2 });
+    expect(row({ DIRECTORY_LAKE_PRUNE: 'nonsense' }, 'DIRECTORY_LAKE_PRUNE')?.state).toBe('unrecognised');
+    expect(row({ DIRECTORY_LAKE_ADMIN_ARCHIVE: 'on' }, 'DIRECTORY_LAKE_ADMIN_ARCHIVE')?.state).toBe('on');
+    expect(row({ DIRECTORY_LAKE_ADMIN_ARCHIVE: 'yes' }, 'DIRECTORY_LAKE_ADMIN_ARCHIVE')?.state).toBe('unrecognised');
+    expect(row({ DIRECTORY_LAKE_ADMIN_WINDOW_DAYS: '397' }, 'DIRECTORY_LAKE_ADMIN_WINDOW_DAYS')).toEqual({ setting: 'DIRECTORY_LAKE_ADMIN_WINDOW_DAYS', state: 'on' });
+    expect(row({ DIRECTORY_LAKE_ADMIN_WINDOW_DAYS: '3' }, 'DIRECTORY_LAKE_ADMIN_WINDOW_DAYS')?.state).toBe('unrecognised');
+    expect(row({}, 'DIRECTORY_LAKE_ADMIN_WINDOW_DAYS')?.state).toBe('off');
+  });
+});
+
