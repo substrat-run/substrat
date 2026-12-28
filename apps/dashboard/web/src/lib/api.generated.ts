@@ -1029,7 +1029,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
    */
-  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: ({ key: string; description: string | null })[]; outbound: string[]; connectors: { name: string; description: string; asks: string[]; readable: string[]; typedHost: boolean; detail: string }[]; publicReadMaxBytes: number | null; apps: { app: string; people: boolean }[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
 
   /**
    * The outside apps this team lets reach one of its apps' API (#4395)
@@ -1204,7 +1204,7 @@ export interface DashboardClient {
    *
    * `GET /install/review` — `dashboard/install-review`
    */
-  installReview(input: { verticalSlug: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
+  installReview(input: { verticalSlug: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionsMd: string | null; registry: { name: string; rows: string[] }[]; ownerGrants: ({ key: string; description: string | null })[]; outbound: string[]; connectors: { name: string; description: string; asks: string[]; readable: string[]; typedHost: boolean; detail: string }[]; publicReadMaxBytes: number | null; apps: { app: string; people: boolean }[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409

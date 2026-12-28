@@ -7,11 +7,11 @@
  * The registry is what the platform holds for a version; the publisher's `PERMISSIONS.md` is not
  * uploaded. `test/review-permissions.test.ts` holds the two renderings together.
  */
-import type { EntityGrantShape, PermissionRegistry } from '@substrat-run/contracts';
+import { reviewLine, type EntityGrantShape, type PermissionRegistry } from '@substrat-run/contracts';
 
 const code = (s: string) => `\`${s}\``;
-/** A declared text as one table cell: one line, its pipes escaped. */
-const prose = (s: string) => s.replace(/\s+/g, ' ').trim().replaceAll('|', '\\|');
+/** A declared text as one table cell: one line, nothing in it invisible, its pipes escaped. */
+const prose = (s: string) => reviewLine(s.replace(/\s+/g, ' ').trim()).replaceAll('|', '\\|');
 const sorted = (keys: readonly string[]) => [...keys].sort((a, b) => a.localeCompare(b, 'en'));
 const codes = (keys: readonly string[]) => sorted(keys).map(code).join(', ');
 

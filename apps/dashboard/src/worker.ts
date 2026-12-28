@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
+import { credentialsTheAppSees, typedHostFieldOf, importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -3341,8 +3341,22 @@ const connectorLine = (c: unknown): string => {
   return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
 };
 
+/** A connector declaration as the review's screen words it, with its whole declaration line beside. */
+const connectorView = (c: NonNullable<InstallReview['connectors']>[number]) => {
+  const declared = { ...c, fields: c.fields ?? [] };
+  return {
+    name: reviewLine(c.label ?? c.provider),
+    description: reviewLine(c.description ?? ''),
+    asks: declared.fields.map((f) => reviewLine(f.label ?? f.key)),
+    readable: credentialsTheAppSees(declared).map((f) => reviewLine(f.label ?? f.key)),
+    typedHost: typedHostFieldOf(declared) !== undefined,
+    detail: connectorLine(c),
+  };
+};
+
 /** A plane's review as the install form and the move dialog draw it: every fact it has, in lines (#3614). */
 function reviewView(review: InstallReview) {
+  const allows = new Map<string, string>((review.permissions?.permissions ?? []).map((p) => [p.key, p.description]));
   const registryRows = (review.permissions ?? {}) as Record<string, unknown>;
   const registry = Object.entries(registryRows)
     // The permission half is `permissionsMd`; each other declaration is a line per row.
@@ -3359,11 +3373,11 @@ function reviewView(review: InstallReview) {
     digest: review.review.digest,
     permissionsMd: review.permissions ? permissionsMdOfRegistry(review.permissions) : null,
     registry,
-    ownerGrants: [...(review.ownerGrants ?? [])],
+    ownerGrants: (review.ownerGrants ?? []).map((key) => ({ key, description: allows.has(key) ? reviewLine(allows.get(key)!) : null })),
     outbound: [...(review.outbound ?? [])],
-    connectors: (review.connectors ?? []).map(connectorLine),
+    connectors: (review.connectors ?? []).map(connectorView),
     publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
-    apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
+    apps: review.apps.named.map((n) => ({ app: n.app, people: n.via.includes('people') })),
     dependencies: (review.dependencies ?? []).map(lineOf),
     contracts,
     // null is "not available", never "none" (InstallReviewFacts).

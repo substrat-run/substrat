@@ -505,12 +505,6 @@ importers:
       '@substrat-run/engine-absence':
         specifier: workspace:^
         version: link:../../engines/absence
-      '@substrat-run/model-emit':
-        specifier: workspace:^
-        version: link:../../packages/model-emit
-      '@substrat-run/model-view':
-        specifier: workspace:^
-        version: link:../../packages/model-view
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.8

@@ -72,6 +72,10 @@ beforeAll(async () => {
       appScopeId: appScope[i]!, verticalSlug: 'acme/widgets', name: `App ${i}`,
     });
   }
+  const outsiderScope = (await host.admin.listScopes(staff)).find((s) => s.tenantId === team[1] && s.id !== appScope[1])!.id;
+  const outsider = principalId.parse(ulid());
+  await host.admin.assignRole(staff, { principalId: outsider, roleKey: 'admin', node: { tenantId: team[1], scopeId: null } });
+  await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'outsider', principal: outsider, tenantId: team[1], scopeId: outsiderScope });
   planeCalls = [];
   restoreBodies = [];
   adoptBodies = [];
@@ -246,8 +250,9 @@ it('shows the install review of the newer major, and only when it is the review 
     review: {
       version: '2.0.0', major: 2, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
       // The permission half is `PERMISSIONS.md`'s own table (`review-permissions.test.ts`).
-      permissionsMd: expect.stringContaining('| `member` | `note:read`, `note:write` |'), ownerGrants: ['note:read'],
-      outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar) — asks for URL'], publicReadMaxBytes: null, apps: ['todo (calls)'], migrations: 0,
+      permissionsMd: expect.stringContaining('| `member` | `note:read`, `note:write` |'),  ownerGrants: [{ key: 'note:read', description: null }],
+      outbound: ['files.example.com'], connectors: [{ name: 'Calendar', description: 'd', asks: ['URL'], readable: [], typedHost: false, detail: 'Calendar (acme.calendar) — asks for URL' }], publicReadMaxBytes: null,
+      apps: [{ app: 'todo', people: false }], migrations: 0,
       versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [],
     },
   });
@@ -278,6 +283,24 @@ it('refuses a move without a review, one on another version or digest, and one w
   expect(problemDetail(await none.json())).toContain('cannot be read');
   reviewOfVersion = 'v2';
   expect(planeCalls.filter((c) => c.includes('/adopt-major')).length).toBe(before);
+});
+
+it('gives the install form its review to a member of the team alone (#3614)', async () => {
+  const review = (cookie: string | null) => app.request(`/api/teams/${team[0]}/install/review?verticalSlug=acme%2Fwidgets`, {
+    headers: cookie === null ? {} : { cookie },
+  }, env, { waitUntil: () => undefined, passThroughOnException: () => undefined });
+  const asked = () => planeCalls.filter((c) => c.endsWith('/install-review'));
+
+  expect((await review(null)).status).toBe(401);
+  // An admin of the other team, with that team in the cookie or this one named in it.
+  for (const cookieTeam of [team[1], team[0]]) {
+    expect((await review(`sb_session=outsider; sb_team=${cookieTeam}`)).status).toBe(404);
+  }
+  expect(asked()).toEqual([]);
+
+  const member = await review(`sb_session=member; sb_team=${team[1]}`);
+  expect(member.status, await member.clone().text()).toBe(200);
+  expect(asked()).toEqual([`GET /tenants/${team[0]}/install-review`]);
 });
 
 // An outage of the plane's review read is an outage, not "no review": it is not told as an empty answer.

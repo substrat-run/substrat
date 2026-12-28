@@ -582,7 +582,8 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
         {error && <div role="alert" style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
         <RequestIdNote id={errorRequestId} />
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+        {/* A review makes the form long: the actions then stay in view, so Create is not behind it. */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', ...(reviewed ? { position: 'sticky' as const, bottom: 0, paddingBottom: 8, background: 'var(--surface-card)', zIndex: 1 } : {}) }}>
           <Button onClick={submit} disabled={busy || disabled || externalIncomplete || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
           <Button variant="ghost" onClick={onBack}>Back</Button>
           <div style={{ flex: 1 }} />

@@ -1103,11 +1103,18 @@ export const installReviewView = z.object({
       // The registry beyond that: exports, imports, delegations, connection landings, connectors'
       // grants, stores, scope types, issuer scopes, each row as one line.
       registry: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
-      ownerGrants: z.array(z.string()),
+      // What the installing admin is granted, each key with what it allows where the version says.
+      ownerGrants: z.array(z.object({ key: z.string(), description: z.string().nullable() })),
       outbound: z.array(z.string()),
-      connectors: z.array(z.string()),
+      // `asks`: what a person types to connect it. `readable`: the secrets among them the app's own
+      // code is handed. `typedHost`: it may call the server whose address that person types.
+      connectors: z.array(z.object({
+        name: z.string(), description: z.string(), asks: z.array(z.string()), readable: z.array(z.string()),
+        typedHost: z.boolean(), detail: z.string(),
+      })),
       publicReadMaxBytes: z.number().nullable(),
-      apps: z.array(z.string()),
+      // The other apps of the team it names. `people`: it also takes its people from that one.
+      apps: z.array(z.object({ app: z.string(), people: z.boolean() })),
       dependencies: z.array(z.string()),
       contracts: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
       // null: the plane holds no migration set for it, which is not the same as none.
