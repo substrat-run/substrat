@@ -50,6 +50,13 @@ export const SCOPE_WAKE_BACKOFF_MS: readonly number[] = [60_000, 2 * 60_000, 4 *
  */
 export const SCOPE_WAKE_LAKE_HOLD_MS = 10 * 60_000;
 
+/**
+ * K-74: the longest a scope of a lake its broker owns goes without an answer, and the gap between asks that left the
+ * same oldest event: the pass's hold plus the commit window, which is the cadence a scope asked at before, so it
+ * never asks more often than it did.
+ */
+export const SCOPE_WAKE_LAKE_ASK_EVERY_MS = 65 * 60_000;
+
 /** How long a scope leaves its lake shipping to the pass once the control plane says the pass owns it. */
 export const SCOPE_WAKE_PASS_HOLD_MS = 60 * 60_000;
 
@@ -71,11 +78,12 @@ export interface CommitWork {
 export interface WakeWork extends CommitWork {
   pendingIntents: boolean;
   /**
-   * K-74: set only where the scope's lake is its broker's and its oldest undrained event is younger than the
-   * broker's hold: the instant it reaches it (epoch ms). Until then asking for the lake ships nothing, so the
-   * look moves to that instant and asks no one.
+   * K-74: set only where the scope's lake is its broker's and it holds an undrained event: the oldest one's id
+   * and the instant it reaches the broker's hold (epoch ms). Before it, asking for the lake ships nothing; and
+   * asking again while the same event is still the oldest ships nothing more, since the ask that could ship it has
+   * been made (a row the lake refuses stays the oldest for good).
    */
-  lakeYoungUntil?: number;
+  lake?: { oldest: string; youngUntil: number };
 }
 
 /** Who owns a phase's work, as the control plane answered (`scope`), or the pass still does. */
@@ -144,6 +152,13 @@ export interface ScopeWakeState {
   intentsMark?: string;
   /** Epoch ms until which lake shipping is left to the pass (`SCOPE_WAKE_PASS_HOLD_MS`). */
   eventsHeldUntil?: number;
+  /**
+   * K-74: the last answered ask for the lake: when, and which event was then the oldest undrained one. Kept
+   * (under this same key) for `SCOPE_WAKE_LAKE_ASK_EVERY_MS`: it is what lets a scope of a lake its broker owns
+   * wait out a young event, and wait between asks that left the same oldest event, with at most one ask an
+   * hour in either case — the hour is also how long a scope can go without hearing a switch (relay, peer calls).
+   */
+  lakeAsked?: { at: number; oldest: string | null };
 }
 
 /** The storage key a scope keeps its wake under. Storage KV, never SQL: dumps and module SQL cannot see it. */
@@ -215,12 +230,30 @@ export async function runWake(
   if (!due('intents') && !due('events')) return settled(next, now);
   const work = probe();
   // K-74: a young event of a lake the broker owns is the broker's to ship: look again when it is old enough.
-  const lakeYoung = due('events') && work.undrainedEvents && work.lakeYoungUntil !== undefined && work.lakeYoungUntil > now;
+  // Waited out, with no ask, while the last answer is under an hour old and either the oldest event is young or it
+  // is the one the last ask left: at an hour the ask is made anyway, so the scope hears every switch within it.
+  let waitUntil: number | undefined;
+  if (due('events') && work.undrainedEvents && work.lake) {
+    const last = state.lakeAsked;
+    const lastAskEnds = last !== undefined && last.at <= now ? last.at + SCOPE_WAKE_LAKE_ASK_EVERY_MS : undefined;
+    if (lastAskEnds !== undefined && lastAskEnds > now) {
+      if (work.lake.youngUntil > now) waitUntil = Math.min(work.lake.youngUntil, lastAskEnds);
+      else if (last!.oldest === work.lake.oldest) waitUntil = lastAskEnds;
+    } else if (work.lake.youngUntil > now && last === undefined) {
+      // Never asked: the wait starts the hour the scope may go without an answer, so a scope whose events the
+      // broker always ships first still asks (and hears any switch) within an hour of its first look.
+      waitUntil = work.lake.youngUntil;
+      next.lakeAsked = { at: now, oldest: null };
+    }
+  }
+  // A scope whose lake is not (any longer) its broker's has no use for the record.
+  if (!work.lake && next.lakeAsked !== undefined && due('events')) delete next.lakeAsked;
+  const lakeYoung = waitUntil !== undefined;
   const asks = {
     intents: due('intents') && work.pendingIntents,
     events: due('events') && work.undrainedEvents && !lakeYoung,
   };
-  if (lakeYoung) next.due.events = work.lakeYoungUntil!;
+  if (lakeYoung) next.due.events = waitUntil!;
   // Looked at: a later commit wakes the scope only for an intent newer than this, settled or not.
   // Advanced whatever the kick's fate, since a pending intent's retries are the back-off's, not a commit's.
   if (due('intents') && work.newestIntent !== null) next.intentsMark = work.newestIntent;
@@ -242,6 +275,7 @@ export async function runWake(
   }).catch(() => null);
   const owner = (p: WakePhase): WakeOwner | 'lost' =>
     answer === null ? 'lost' : ((p === 'intents' ? answer.platformRequests : answer.events) ?? 'pass');
+  if (asks.events && answer !== null && work.lake) next.lakeAsked = { at: now, oldest: work.lake.oldest };
   for (const p of ['intents', 'events'] as const) {
     if (!asks[p]) continue;
     const o = owner(p);
@@ -295,7 +329,7 @@ export function keepRegisteredMeanwhile(
 /** Drop what no longer says anything; null when the whole state says nothing. */
 function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
   if (state.eventsHeldUntil !== undefined && state.eventsHeldUntil <= now) delete state.eventsHeldUntil;
-  const keeps = wakeDueAt(state) !== null || state.eventsHeldUntil !== undefined || state.intentsMark !== undefined;
+  const keeps = wakeDueAt(state) !== null || state.eventsHeldUntil !== undefined || state.intentsMark !== undefined || state.lakeAsked !== undefined;
   if (!keeps) return null;
   // A mark with nothing armed is still worth keeping: without it the next commit would ask again for
   // an intent a kick already covered. It is one short string.

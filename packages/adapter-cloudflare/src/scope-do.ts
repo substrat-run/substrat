@@ -8724,10 +8724,10 @@ function scopeClass(
       if (lakeOwned && work.undrainedEvents) {
         // K-74: where the broker owns the lake, how long its oldest undrained event has waited, by the drain's own index.
         const oldest = this.sql
-          .exec(`SELECT occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)
-          .toArray()[0] as { occurred_at: string } | undefined;
+          .exec(`SELECT id, occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)
+          .toArray()[0] as { id: string; occurred_at: string } | undefined;
         const at = oldest ? Date.parse(oldest.occurred_at) : NaN;
-        if (Number.isFinite(at)) work.lakeYoungUntil = at + SCOPE_WAKE_LAKE_HOLD_MS;
+        if (oldest && Number.isFinite(at)) work.lake = { oldest: oldest.id, youngUntil: at + SCOPE_WAKE_LAKE_HOLD_MS };
       }
       return work;
     }
