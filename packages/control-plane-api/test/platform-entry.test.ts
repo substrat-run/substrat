@@ -72,7 +72,7 @@ import {
   platformEntryFlags,
   platformBrokerDecision,
   platformKernelScopeDecision,
-  kernelScopeStillRuns,
+  kernelScopeRunning,
   brokerHandOffRefusal,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
@@ -1018,17 +1018,34 @@ describe('the delivery-broker gate and a version with no kernel scope (K-74)', (
     expect(platformKernelScopeDecision(bundle([app, js('chunk.js', KERNEL_SCOPE_MARK)]))).toEqual({ kernelScope: true });
   });
 
-  it('sees a kernel scope still running in an install, and not in a copy, an exempt version or one that records nothing', async () => {
+  it('refuses a kernel-free version while any install runs a version not known to have none, and never passes on a cut list', async () => {
     const actor = 'a' as never;
-    const admin = (rows: { v: string | null; kind?: string; forkedFrom?: string | null }[], manifests: Record<string, string | null>) => ({
-      listScopes: async () => rows.map((r) => ({ verticalVersionId: r.v, kind: r.kind ?? 'install', forkedFrom: r.forkedFrom ?? null })),
+    const scopeless = { name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode('export default {}') };
+    const kernel = { ...scopeless, content: new TextEncoder().encode(KERNEL_SCOPE_MARK) };
+    const world = (rows: { v: string | null; kind?: string; forkedFrom?: string | null }[], manifests: Record<string, string | null>, refs: Record<string, string | null> = {}) => ({
+      listScopes: async () => rows.map((r) => ({ verticalVersionId: r.v, kind: r.kind ?? 'scope', forkedFrom: r.forkedFrom ?? null })),
       versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+      getVersion: async (_a: never, id: string) => ({ deploymentRef: id in refs ? refs[id]! : `ref-${id}` }),
     });
-    const kernel = JSON.stringify({ platformBroker: true });
-    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: kernel }), actor, 'app')).toBe(true);
-    expect(await kernelScopeStillRuns(admin([{ v: 'v1', kind: 'preview' }, { v: 'v1', forkedFrom: 'x' }], { v1: kernel }), actor, 'app')).toBe(false);
-    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: JSON.stringify({ platformBroker: false, platformKernelScope: false }) }), actor, 'app')).toBe(false);
-    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: JSON.stringify({ platformBroker: false }) }), actor, 'app')).toBe(false);
-    expect(await kernelScopeStillRuns(admin([], {}), actor, 'app')).toBe(false);
+    const bundles: Record<string, typeof scopeless[]> = { 'ref-old': [scopeless], 'ref-kernel': [kernel] };
+    const fetchModules = async (ref: string) => {
+      if (ref === 'ref-gone') throw new Error('no such script');
+      return (bundles[ref] ?? []) as never;
+    };
+    const exempt = JSON.stringify({ platformKernelScope: false });
+    const run = (w: ReturnType<typeof world>) => kernelScopeRunning(w, actor, 'app', fetchModules);
+    // Known to have none: the record, or a stored bundle that reads as having none (pushed before the key existed).
+    expect(await run(world([{ v: 'v1' }], { v1: exempt }))).toBeUndefined();
+    expect(await run(world([{ v: 'old' }], { old: JSON.stringify({ platformBroker: false }) }))).toBeUndefined();
+    expect(await run(world([], {}))).toBeUndefined();
+    // A kernel scope, or one it cannot tell: refused. A copy is no install.
+    expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: true }) }))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: false }) }))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'kernel', forkedFrom: 'x' }], {}))).toBeUndefined();
+    // Missing or unreadable bundle, an install on no version, and a cut list are in doubt.
+    expect(await run(world([{ v: 'gone' }], {}, { gone: 'ref-gone' }))).toMatch(/could not be read/);
+    expect(await run(world([{ v: 'nobundle' }], {}, { nobundle: null }))).toMatch(/no stored bundle/);
+    expect(await run(world([{ v: null }], {}))).toMatch(/no recorded version/);
+    expect(await run(world(Array.from({ length: 200 }, () => ({ v: 'v1' })), { v1: exempt }))).toMatch(/200 or more installs/);
   });
 });

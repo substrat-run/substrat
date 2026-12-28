@@ -703,7 +703,7 @@ import {
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
   platformKernelScopeDecision,
-  kernelScopeStillRuns,
+  kernelScopeRunning,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -20611,10 +20611,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const kernelScope = platformKernelScopeDecision({ modules });
     const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff, kernelScope);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
-    // The other way round: a version with no kernel scope over installs that run one. Their undelivered rows would have nowhere to go,
-    // and the plane cannot see them from here, so it is refused, in doubt. Only a plane that requires the hand-off asks.
-    if (options.brokerHandOffRequired === true && kernelScope.kernelScope === false && (await kernelScopeStillRuns(c.var.admin, c.get('actor'), slug))) {
-      return refuseStatus(c, 422, 'this version carries no kernel scope, but installs of this app run one: their undelivered messages would have nowhere to go. Keep the kernel scope in this version, or wait until those installs are retired, and push again');
+    // The other way round: a version with no kernel scope over installs that may run one. Their undelivered rows would have nowhere to
+    // go, and the plane cannot see them from here, so it is refused unless every install's version is known to have none. In doubt, refused.
+    if (options.brokerHandOffRequired === true && kernelScope.kernelScope === false && !manifest.provides?.includes('oidc-issuer')) {
+      const running = await kernelScopeRunning(c.var.admin, c.get('actor'), slug, options.fetchVerticalModules);
+      if (running !== undefined) {
+        return refuseStatus(c, 422, `this version carries no kernel scope, but installs of this app may run one (${running}): their undelivered messages would have nowhere to go. Keep the kernel scope in this version, or retire those installs first, and push again`);
+      }
     }
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });

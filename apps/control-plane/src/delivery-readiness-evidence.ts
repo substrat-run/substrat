@@ -240,7 +240,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   const copyPaths = intentPaths.filter((p) => p.path === 'drain' && p.why === 'copy-record-kinds');
   if (copyPaths.length > 0) limits.push(`${copyPaths.length} cop${copyPaths.length === 1 ? 'y' : 'ies'}: no outward effect (the drain refuses what it queues), but its model-usage and sweep-runs records still need the old path or its replacement`);
   const noScope = intentPaths.filter((p) => p.path === 'none');
-  if (noScope.length > 0) limits.push(`${noScope.length} scope${noScope.length === 1 ? '' : 's'} with no kernel scope (recorded by the platform at push): nothing to deliver, so neither owed nor delivered`);
+  if (noScope.length > 0) limits.push(`${noScope.length} scope${noScope.length === 1 ? '' : 's'} with no kernel scope (recorded by the platform at push): nothing to deliver, so neither owed nor delivered. The fleet census reads records only: whether such an install runs a kernel scope after all is shown by this per-app read, as an error on its journal`);
   const sleeping = intentPaths.filter((p) => p.path === 'drain' && p.why === 'inactive-needs-old-path');
   if (sleeping.length > 0) limits.push(`${sleeping.length} inactive install${sleeping.length === 1 ? '' : 's'}: inactive, needs the old path when it resumes (its version predates the hand-off)`);
   const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');

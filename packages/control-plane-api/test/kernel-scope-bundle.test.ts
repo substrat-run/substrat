@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
+import { PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE, PLATFORM_ROUTES_FACET_MODULE, PLATFORM_SCOPE_FACET_MODULE } from '@substrat-run/contracts';
 import { platformKernelScopeDecision } from '../src/platform-entry.js';
 
 /**
@@ -56,5 +58,32 @@ describe.each([false, true])('a real esbuild bundle (minify: %s)', (minify) => {
 
   it('an app with the scope object has one', async () => {
     expect(decide(await bundled(WITH_SCOPE, minify))).toEqual({ kernelScope: true });
+  });
+});
+
+/** The other shapes a release takes: the scope's code is not in the entry, and the platform's wrapper is left out of the read. */
+describe('a supervised, a routes-facet and a platform-host release', () => {
+  const mod = (name: string, text: string, contentType: string) => ({ name, content: new TextEncoder().encode(text), contentType });
+  const FACET = `
+import { defineScopeFacet } from ${JSON.stringify(adapter)};
+export default defineScopeFacet;
+`;
+  it('says a kernel scope where it lives in the scope facet, and none in a routes facet alone', async () => {
+    const facet = await bundled(FACET, true);
+    const supervisor = mod('worker.js', 'export class Supervisor {} export default {}', 'application/javascript+module');
+    expect(platformKernelScopeDecision({ modules: [supervisor, mod(PLATFORM_SCOPE_FACET_MODULE, facet, 'text/plain')] })).toEqual({ kernelScope: true });
+    // A routes facet is the app's routes: no scope in it. Beside the scope facet of the same release the release has one.
+    const routes = mod(PLATFORM_ROUTES_FACET_MODULE, 'export default { fetch() { return new Response("ok") } }', 'text/plain');
+    expect(platformKernelScopeDecision({ modules: [supervisor, routes] })).toEqual({ kernelScope: false });
+    expect(platformKernelScopeDecision({ modules: [supervisor, routes, mod(PLATFORM_SCOPE_FACET_MODULE, facet, 'text/plain')] })).toEqual({ kernelScope: true });
+  });
+
+  it('says a kernel scope for the prebuilt platform host, whose scopes run in their facets', () => {
+    const host = readFileSync(join(here, '..', '..', 'platform-host', 'dist', 'platform-host.js'));
+    const modules = [
+      { name: PLATFORM_HOST_MODULE, content: new Uint8Array(host), contentType: 'application/javascript+module' },
+      mod(PLATFORM_HOST_DATA_MODULE, '{}', 'text/plain'),
+    ];
+    expect(platformKernelScopeDecision({ modules })).toEqual({ kernelScope: true });
   });
 });

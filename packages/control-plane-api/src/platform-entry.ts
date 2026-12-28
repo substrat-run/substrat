@@ -64,6 +64,7 @@ import {
   type PlatformHostBuild,
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
+import { isPrimaryScope } from '@substrat-run/kernel';
 import type { VerticalBundle } from './deploy.js';
 import {
   PLATFORM_ENTRY_ALS_FALLBACK,
@@ -316,30 +317,56 @@ export function platformKernelScopeDecision(bundle: Pick<VerticalBundle, 'module
   return kernelScopeOf(bundle.modules, PLATFORM_MODULES);
 }
 
-/** What {@link kernelScopeStillRuns} reads of the host. */
+/** What {@link kernelScopeRunning} reads of the host. */
 export interface InstallsReader {
   listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly { verticalVersionId: string | null; kind: string; forkedFrom: string | null }[]>;
   versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
+  getVersion(actor: PlatformActorId, versionId: string, verticalSlug?: string): Promise<{ deploymentRef: string | null } | undefined>;
 }
 
+/** The most installs one check lists; a list that reaches it was cut, and is refused, never passed. */
+export const INSTALLS_READ = 200;
+/** The most distinct unrecorded versions one check reads a stored bundle of; more is in doubt, and refused. */
+export const BUNDLES_READ = 10;
+
 /**
- * Whether an install of `slug` runs a version recorded as supplied the platform's broker (`platformBroker: true`): the one record that
- * proves a kernel scope, since only a bundle carrying a scope object registers a broker. A version with no kernel scope that would
- * replace it leaves that scope's undelivered rows, and the drain's work for them, with nowhere to go, and the plane cannot see
- * those rows from here: so the push is refused, in doubt. It reads at most `INSTALLS_READ` installs and one manifest per distinct
- * version they run. A kernel app whose versions predate the broker records nothing of it, and passes: the plane cannot tell.
+ * K-74: why a version with no kernel scope may not replace what installs of `slug` run, or `undefined` when it may. Such a version
+ * leaves a kernel scope's undelivered rows, and the drain's work for them, with nowhere to go, and the plane cannot see those rows
+ * from here. So it is refused while any install runs a version not KNOWN to have none: recorded `platformKernelScope: false`, or a
+ * stored bundle `kernelScopeOf` reads as having none (an app that never had a scope, pushed before the key existed, is not locked
+ * out). A missing or unreadable bundle, an install on no version, and a list cut at {@link INSTALLS_READ} are all in doubt: refused.
  */
-export const INSTALLS_READ = 25;
-export async function kernelScopeStillRuns(admin: InstallsReader, actor: PlatformActorId, slug: string): Promise<boolean> {
+export async function kernelScopeRunning(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
   const scopes = await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archiving', 'archived'], limit: INSTALLS_READ });
-  const versions = new Set(scopes.filter((s) => s.kind === 'install' && s.forkedFrom === null && s.verticalVersionId).map((s) => s.verticalVersionId!));
-  for (const id of versions) {
+  if (scopes.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
+  // The drain's own test of a copy, so the two cannot drift.
+  const installs = scopes.filter((s) => isPrimaryScope({ kind: s.kind, forkedFrom: s.forkedFrom as never }));
+  if (installs.some((s) => !s.verticalVersionId)) return 'an install runs no recorded version';
+  const unrecorded: string[] = [];
+  for (const id of new Set(installs.map((s) => s.verticalVersionId!))) {
     const json = await admin.versionManifest(actor, slug, id);
-    if (json === null) continue;
-    const manifest: unknown = JSON.parse(json);
-    if (manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformBroker') === true) return true;
+    const manifest: unknown = json === null ? null : JSON.parse(json);
+    if (manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false) continue;
+    unrecorded.push(id);
   }
-  return false;
+  if (unrecorded.length > BUNDLES_READ) return `installs run ${unrecorded.length} versions with no record of a kernel scope, more than the platform reads the bundles of`;
+  for (const id of unrecorded) {
+    const ref = (await admin.getVersion(actor, id, slug))?.deploymentRef;
+    if (!ref || !fetchModules) return `version ${id} has no stored bundle the platform can read`;
+    let verdict: ReturnType<typeof kernelScopeOf>;
+    try {
+      verdict = kernelScopeOf(await fetchModules(ref), PLATFORM_MODULES);
+    } catch {
+      return `the stored bundle of version ${id} could not be read`;
+    }
+    if (verdict.kernelScope !== false) return `version ${id}, which installs run, carries a kernel scope or could not be told apart from one`;
+  }
+  return undefined;
 }
 
 /**

@@ -5806,6 +5806,35 @@ describe('control-plane API — deploy', () => {
     expect(await stored(loose, 'fsm-loose')).not.toHaveProperty('platformKernelScope');
   });
 
+  it('refuses a version with no kernel scope over an install that runs one, through the real push route (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async () => {},
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    // A current kernel app is accepted, and an install is bound to it.
+    const kernel = await pushRequired('fsm-flip', form(manifest(), 'worker.js', kernelBody));
+    expect(kernel.status).toBe(201);
+    const versionId = ((await kernel.json()) as { id: string }).id;
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `flip-${tenant.toLowerCase()}`, name: 'Flip' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-flip' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, versionId);
+    // The same app with no kernel scope: the install may hold undelivered rows, so it is refused, in the words for it.
+    const flip = await pushRequired('fsm-flip', form(manifest({ version: '0.2.0' }), 'worker.js', 'export default { fetch() {} }'));
+    expect(flip.status).toBe(422);
+    expect(((await flip.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
+    // An app that never had a scope, with no install in the way, is accepted; and the install of a kernel app is not what blocks another app.
+    expect((await pushRequired('fsm-never', form(manifest(), 'worker.js', 'export default { fetch() {} }'))).status).toBe(201);
+  });
+
   /**
    * #2071 (Codex r2): a reconcile tops holders up to the shapes in the REVIEWED registry of the
    * version it reaches, the object the permission digest covers, and nothing a vertical names
