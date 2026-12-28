@@ -253,6 +253,12 @@ const PLUS = svg`<path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.
 
 const slotOf = (key: string) => `card-${key}`.replace(/[^\w-]/g, '_');
 
+/** A card and the place it was drawn at: where the focus goes back to. */
+interface Held {
+  key: string;
+  spot: Spot;
+}
+
 /** A card in the air. `at` is where it would land; `over` the column under it, taking it or not. */
 interface Drag<T> {
   key: string;
@@ -346,6 +352,10 @@ export class SubKanban<T = any> extends SubstratElement {
   #said = '';
   /** The card to give focus back to once it is drawn again in another column. */
   #focusKey: string | null = null;
+  /** Its menu just closed: the card takes the focus back without the page scrolling to it. */
+  #focusStill = false;
+  /** Where the focus was as this render began, in case the render takes it away. */
+  #held: Held | null = null;
   /** Every card's place before this render, for sliding it from there to its new one. */
   #before = new Map<string, DOMRect>();
   #mounted = new Map<string, { el: HTMLElement; card: T; handle: CardHandle<T> | void }>();
@@ -364,6 +374,8 @@ export class SubKanban<T = any> extends SubstratElement {
   #refused = new Set<string>();
   /** What the last failed action came to, shown until dismissed or another is run. */
   #problem = '';
+  /** The card that action was on: where the focus goes when the note is dismissed. */
+  #problemAt: Held | null = null;
 
   constructor() {
     super();
@@ -432,6 +444,8 @@ export class SubKanban<T = any> extends SubstratElement {
 
   protected willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
+    // Read before `cards` rebuilds the board: a card that goes is looked for where it was.
+    this.#held = this.#holding();
     if (changed.has('cards') || changed.has('columns') || changed.has('keyOf') || changed.has('columnOf')) {
       this.#board = boardOf(this.cards, this.columns, this.keyOf, this.columnOf);
       this.#rank = new Map(this.cards.map((c, i) => [this.keyOf(c), i]));
@@ -466,9 +480,40 @@ export class SubKanban<T = any> extends SubstratElement {
     if (this.mount) this.#syncMounts();
     if (this.#focusKey) {
       const card = this.#cardEl(this.#focusKey);
-      if (card && this.shadowRoot!.activeElement !== card) card.focus({ preventScroll: false });
+      if (card && this.shadowRoot!.activeElement !== card) card.focus({ preventScroll: this.#focusStill });
       if (!this.#drag) this.#focusKey = null;
+      this.#focusStill = false;
     }
+    this.#keepFocus();
+  }
+
+  /** The card the focus is in or about to return to, and its place; the failed one's from the note. */
+  #holding(): Held | null {
+    const active = this.shadowRoot?.activeElement;
+    if (active?.classList.contains('dismiss')) return this.#problemAt;
+    const key = active?.closest<HTMLElement>('.list > .card')?.dataset['key'] ?? this.#focusKey ?? (active?.localName === 'sub-row-menu' ? this.#menu?.key : undefined);
+    const spot = key === undefined ? null : spotOf(this.#board, key);
+    return spot ? { key: key!, spot } : null;
+  }
+
+  /**
+   * A render can take away what held the focus (an action removed or moved its card, the note
+   * was dismissed). It stays on the card; with the card gone, on the next one in its column,
+   * else the one before, else the column.
+   */
+  #keepFocus() {
+    const held = this.#held;
+    this.#held = null;
+    if (!held || this.#drag || this.shadowRoot!.activeElement) return;
+    const { column, index } = held.spot;
+    const keys = this.#board.get(column) ?? [];
+    const key = spotOf(this.#board, held.key) ? held.key : keys[Math.min(index, keys.length - 1)];
+    let target = key === undefined ? null : this.#cardEl(key);
+    if (!target) {
+      target = this.shadowRoot!.querySelector<HTMLElement>(`.column[data-column="${CSS.escape(column)}"]`);
+      if (target) target.tabIndex = -1;
+    }
+    target?.focus({ preventScroll: true });
   }
 
   static css = css`
@@ -1367,6 +1412,7 @@ export class SubKanban<T = any> extends SubstratElement {
   #closeMenu() {
     if (!this.#menu) return;
     this.#focusKey = this.#menu.key;
+    this.#focusStill = true;
     this.#menu = null;
     this.requestUpdate();
   }
@@ -1392,7 +1438,8 @@ export class SubKanban<T = any> extends SubstratElement {
     // Asked again: the card may have changed since the menu opened.
     const action = this.#offered(key).find((a) => a.id === id);
     const card = this.#byKey.get(key);
-    if (!action || card === undefined) return;
+    const spot = spotOf(this.#board, key);
+    if (!action || card === undefined || !spot) return;
     this.#running.add(key);
     this.#problem = '';
     this.requestUpdate();
@@ -1404,6 +1451,7 @@ export class SubKanban<T = any> extends SubstratElement {
       if (forbidden) this.#refused.add(`${id}\0${key}`);
       const words = this.#words;
       this.#problem = (forbidden ? words.actionForbidden : words.actionFailed)(action.label, this.labelOf(card));
+      this.#problemAt = { key, spot };
       this.#say(this.#problem);
       this.#emit('sub-action-failed', { action: id, card, error });
     } finally {

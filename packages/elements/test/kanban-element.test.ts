@@ -15,6 +15,8 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeAll(async () => {
   vi.stubGlobal('CSS', { escape: (s: string) => s });
   await import('../src/kanban.js');
+  // The board loads its menu on first use; loaded here, a test need not wait for the import.
+  await import('../src/row-menu.js');
 });
 
 afterEach(() => document.body.replaceChildren());
@@ -297,5 +299,83 @@ describe('a card\'s menu', () => {
     expect(said(board)).toBe('You may not do “Archive” on Alpha.');
     expect(more(board, 'a')).toBeNull();
     expect(more(board, 'b')).not.toBeNull();
+  });
+});
+
+describe("a card's menu and the focus", () => {
+  const root = (board: Board) => board.shadowRoot!;
+  const settle = async (board: Board) => {
+    for (let i = 0; i < 2; i++) {
+      await flush();
+      await board.updateComplete;
+      await (root(board).querySelector('sub-row-menu') as { updateComplete?: Promise<unknown> } | null)?.updateComplete;
+    }
+  };
+  const card = (board: Board, key: string) => root(board).querySelector<HTMLElement>(`.card[data-key="${key}"]`)!;
+  const focused = (board: Board) => {
+    const el = root(board).activeElement as HTMLElement | null;
+    return el?.dataset['key'] ?? el?.dataset['column'];
+  };
+  const pick = async (board: Board, key: string) => {
+    card(board, key).focus();
+    card(board, key).dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, composed: true }));
+    await settle(board);
+    root(board).querySelector('sub-row-menu')!.shadowRoot!.querySelector<HTMLElement>('[role=menuitem]')!.click();
+    await settle(board);
+  };
+
+  it.each([
+    { when: 'at once', later: false },
+    { when: 'on a later read', later: true },
+  ])('moves to the next card, else the one before, else the column, when an action removes its card $when', async ({ later }) => {
+    let board: Board;
+    const drop = (key: string) => (board.cards = board.cards.filter((c) => c.id !== key));
+    ({ board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async (c) => void (later || drop(c.id)) }] }));
+    board.addEventListener('sub-action-done', (e) => later && setTimeout(() => drop((e as CustomEvent).detail.card.id)));
+    board.cards = [...board.cards, { id: 'd', title: 'Delta', status: 'todo' }];
+    await board.updateComplete;
+    const landed: (string | undefined)[] = [];
+    for (const key of ['b', 'd', 'c']) {
+      await pick(board, key);
+      landed.push(focused(board));
+    }
+    expect(landed).toEqual(['d', 'a', 'doing']);
+  });
+
+  it('stays on a card that a later read draws in another column', async () => {
+    const { board } = await boardWith({ actions: [{ id: 'finish', label: 'Finish', run: async () => {} }] });
+    await pick(board, 'a');
+    board.cards = board.cards.map((c) => (c.id === 'a' ? { ...c, status: 'done' } : c));
+    await settle(board);
+    expect(columns(board).done).toEqual(['a']);
+    expect(focused(board)).toBe('a');
+  });
+
+  it('gives the focus back to the card of a refused action when its note is dismissed', async () => {
+    const run = async () => Promise.reject(Object.assign(new Error('no'), { status: 403 }));
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run }] });
+    await pick(board, 'b');
+    const dismiss = root(board).querySelector<HTMLButtonElement>('.dismiss')!;
+    dismiss.focus();
+    dismiss.click();
+    await settle(board);
+    expect(focused(board)).toBe('b');
+  });
+
+  it('takes the focus back without scrolling the page when a menu closes, and scrolls to a card carried by keys', async () => {
+    const { board } = await boardWith({ actions: [{ id: 'archive', label: 'Archive', run: async () => {} }] });
+    const focus = vi.spyOn(card(board, 'a'), 'focus');
+    card(board, 'a').querySelector<HTMLButtonElement>('.more')!.click();
+    await settle(board);
+    root(board).querySelector('sub-row-menu')!.dispatchEvent(new CustomEvent('sub-menu-close'));
+    await settle(board);
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    await press(board, ' ');
+    // Lifted, the card is a new element.
+    const carried = vi.spyOn(card(board, 'a'), 'focus');
+    (root(board).activeElement as HTMLElement).blur();
+    card(board, 'a').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await settle(board);
+    expect(carried.mock.calls).toEqual([[{ preventScroll: false }]]);
   });
 });
