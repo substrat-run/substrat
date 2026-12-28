@@ -537,7 +537,18 @@ function doorFragment(table: unknown): unknown {
 }
 
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage']);
+
+/**
+ * The owed erasures a restore's body asks for, as the host hands them on (`owedLoadOptions`): the stage
+ * the body names, else its list when it has one, else none. A list longer than one call is staged by the
+ * platform before the restore, so the body names its stage; one the host would stage itself under an id
+ * of its own matches no body, and is refused.
+ */
+function signedOwed(body: Record<string, unknown>): { owedErasures?: unknown; owedStage?: unknown } {
+  if (typeof body.owedStage === 'string') return { owedStage: body.owedStage };
+  return Array.isArray(body.owedErasures) && body.owedErasures.length > 0 ? { owedErasures: body.owedErasures } : {};
+}
 
 /**
  * A restore's arguments against its signed body: the scope and the load options the door derives, and
@@ -578,6 +589,8 @@ function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>
       fence: body.fence,
       // #5260: present only when the door was told the text follows the load.
       ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+      // The subjects the directory has erased, owed by the load: the signed list or stage, and no other.
+      ...signedOwed(body),
     })
   ) {
     return false;
