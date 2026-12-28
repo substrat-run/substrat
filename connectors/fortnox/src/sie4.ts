@@ -132,6 +132,52 @@ export async function* decodeSieStream(chunks: AsyncIterable<Uint8Array>): Async
   }
 }
 
+/** A line longer than this is not taken for the `#GEN` record, so nothing longer can be left out. */
+export const GEN_RECORD_MAX_CHARS = 256;
+
+/**
+ * A SIE text without its `#GEN` record, for telling whether the books have changed. `#GEN` states
+ * the day the file was exported, so with it in, unchanged books read as changed every new day. Only
+ * for hashing: what is landed or parsed is the file as it came.
+ *
+ * Takes the text in pieces, cut anywhere; `push` and then `end` answer what is left of it, in order.
+ * The record is the first line that starts with `#GEN`, and its line break stays. Only the
+ * unfinished line that may be it is ever held back, at most {@link GEN_RECORD_MAX_CHARS} of it.
+ */
+export function sieWithoutGen(): { push(text: string): string; end(): string } {
+  let held = '';
+  let atLineStart = true;
+  let done = false;
+  return {
+    push(text) {
+      if (done) return text;
+      const buf = held + text;
+      held = '';
+      // A newline in front of a buffer that starts a line, so one pattern finds every line start.
+      const lines = atLineStart ? `\n${buf}` : buf;
+      const found = lines.search(/\n#GEN[ \t\r\n]/);
+      if (found === -1) {
+        // Hold back a last line that so far only spells the label, or the start of it.
+        const last = lines.lastIndexOf('\n');
+        const tail = last === -1 ? null : lines.slice(last + 1);
+        atLineStart = tail !== null && '#GEN'.startsWith(tail);
+        if (atLineStart) held = tail!;
+        return buf.slice(0, buf.length - held.length);
+      }
+      const start = found + 1 - (lines.length - buf.length);
+      const length = buf.slice(start, start + GEN_RECORD_MAX_CHARS + 1).search(/[\r\n]/);
+      if (length === -1 && buf.length - start <= GEN_RECORD_MAX_CHARS) {
+        held = buf.slice(start);
+        atLineStart = true;
+        return buf.slice(0, start);
+      }
+      done = true;
+      return length === -1 ? buf : buf.slice(0, start) + buf.slice(start + length);
+    },
+    end: () => held,
+  };
+}
+
 /** A parsed `#KONTO` — the chart of accounts. */
 export interface SieAccount {
   number: string;

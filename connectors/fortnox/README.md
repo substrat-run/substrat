@@ -230,7 +230,8 @@ to bind time rather than disappearing.
 6. **A sync is all-or-nothing per scope, by cursor.** The content hash is written only after every
    page has landed, so a failure part-way leaves the cursor at the previous hash and the next sweep
    retries the whole year — rather than resuming into a half-written ledger. The `syncId` is that
-   hash, so every page of one run shares it and a consumer can swap a whole run atomically.
+   hash, so every page of one run shares it and a consumer can swap a whole run atomically. The hash
+   leaves out the file's `#GEN` line, the day of the export, or every new day would read as a change.
 
 ## Testing
 
