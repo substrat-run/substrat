@@ -14180,7 +14180,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const shallow = new Set<string>();
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
       const unknownOwn: DependentErasure[] = [];
-      /** When each part finished: this scope's receipt, each door row that erased the person, each own-data receipt. */
+      /** When each part finished: this scope's receipt, each door row that erased the person, each own-data receipt (and, on done, each fork's receipt). */
       const finished: string[] = [done.at, ...doors.doorAt.values()];
       for (const d of doors.lines) {
         const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, done.at, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) });
@@ -14218,9 +14218,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const note = shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed), true);
         return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
       }
-      // `at` is when the erasure landed here; the dependents can finish much later, so done also says when the last did.
-      const finishedEverywhereAt = finished.reduce((a, b) => (b > a ? b : a));
-      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt, 'scope', undefined, true), finishedEverywhereAt } as SubjectShredStatus);
+      // `at` is when the erasure landed here; the forks and the dependents can finish much later, so done also says when
+      // the last did. A fork held as owed lands by the pass, after this scope's receipt: its own newest receipt for the
+      // person is when it finished (read on done only, one bounded read a fork, stopping at the first find). A fork whose
+      // receipt the read did not reach leaves the time unknown, so the field is left out rather than named too early.
+      let timeKnown = true;
+      for (const f of forks ?? []) {
+        const read = await readBack(c, { tenantId, scopeId: f.scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+        const landed = read.rows.find((e) => subjectOf(e) === subjectId);
+        if (landed) finished.push(landed.at);
+        else timeKnown = false;
+      }
+      const finishedEverywhereAt = timeKnown ? finished.reduce((a, b) => (b > a ? b : a)) : undefined;
+      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt, 'scope', undefined, true), ...(finishedEverywhereAt ? { finishedEverywhereAt } : {}) } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost, or is further back than was read.

@@ -550,8 +550,9 @@ door line written since. The master's own receipt is its last try's: if an earli
 what that try erased is in no count, and the note says so.
 
 `at` on a status is when the erasure landed at that scope, also once it is `done`. A `done` status adds
-`finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each dependent's door
-answer and each own-data receipt of the erasure.
+`finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each fork's receipt, each
+dependent's door answer and each own-data receipt of the erasure. It is left out when a fork's receipt
+was not within the rows read back, rather than named too early.
 
 Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
 its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:

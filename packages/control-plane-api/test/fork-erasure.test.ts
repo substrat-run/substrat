@@ -166,6 +166,20 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(await reasonOf()).toBe(OWN_DATA_DOOR_ANSWERED);
   });
 
+  it('says when the last part finished on done, a fork landed by the pass included, and leaves at as when it landed here', async () => {
+    const target = await scope();
+    const fork = await scope(target);
+    refusing.add(fork);
+    const subject = dataSubjectId.parse(ulid());
+    expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+    refusing.delete(fork);
+    await app.retryOwedErasures({ actor: staff, due: (await host.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject) });
+    const forkAt = (await host.admin.auditLog(staff, { tenantId: t, scopeId: fork, action: 'shredSubject' }))[0]!.at;
+    const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status).toMatchObject({ state: 'done', finishedEverywhereAt: forkAt });
+    expect(status.state === 'done' && status.at < forkAt).toBe(true);
+  });
+
   it("says 'done' only once no fork and no dependent app is still owed, and names the dependents on the receipt", async () => {
     const target = await scope();
     const fork = await scope(target);

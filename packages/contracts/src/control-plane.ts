@@ -920,9 +920,10 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
     receipt: subjectShredReceipt,
     note: z.string().optional(),
     /**
-     * When the last part of the erasure finished: the newest of this scope's receipt (`at`), each dependent's door row that
-     * erased the person and each dependent's own-data receipt. `at` is when the erasure landed at this scope only; the
-     * dependents can finish much later. Read from rows already stored. Absent on an answer from before it.
+     * When the last part of the erasure finished: the newest of this scope's receipt (`at`), each fork's receipt, each
+     * dependent's door row that erased the person and each dependent's own-data receipt. `at` is when the erasure landed
+     * at this scope only; the forks and the dependents can finish much later. Read from rows already stored. Absent on an
+     * answer from before it, and when a fork's receipt was not within the rows read back, so it is never named too early.
      */
     finishedEverywhereAt: instant.optional(),
   }),
