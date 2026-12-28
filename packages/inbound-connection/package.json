@@ -2,8 +2,7 @@
   "name": "@substrat-run/inbound-connection",
   "version": "0.0.0",
   "private": true,
-  "description": "The inbound-connection contract shared by the TCP bridge and the apps behind it (#5228): the signed wire between them, the handler contract, and the host that runs a handler over the bridge's WebSocket in a Durable Object. Source only, no build",
-  "license": "AGPL-3.0-only",
+  "description": "The inbound connection contract an app behind the TCP bridge implements, with the bridge's signed wire and the host that runs it in a Durable Object (#5228)",
   "type": "module",
   "exports": {
     "./wire": "./src/wire.ts",
