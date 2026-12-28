@@ -1489,7 +1489,7 @@ import {
   SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
-import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
   anyRequirementQuery,
@@ -2328,6 +2328,7 @@ const KERNEL_DDL = `
   );
   ${GRANT_CHILDREN_INDEX_DDL};
   ${SHAPE_MARKER_INDEX_DDL};
+  ${EXPIRING_TUPLES_INDEX_DDL};
   CREATE TABLE IF NOT EXISTS _substrat_deliveries (
     event_id TEXT NOT NULL,
     consumer_module TEXT NOT NULL,
