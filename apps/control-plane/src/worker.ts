@@ -118,6 +118,8 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
+import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
+import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -4615,16 +4617,6 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
 
-/** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
-function directoryLakeAdminArchiveOf(env: Env, log = true): boolean {
-  const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
-  if (value === 'on') return true;
-  if (log && value !== undefined && value !== '' && value !== 'off') {
-    console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
-  }
-  return false;
-}
-
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
 function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
@@ -5595,15 +5587,7 @@ function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
  * over. The kinds still switched are the ones not yet on for every tenant.
  */
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
-  if (!env.TENANT_DUE_WORK) return false;
-  const reach = !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge' || kind === 'erasures') return reach;
-  if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'reconcile') return reconcileOwnedByTenant(env);
-  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
-  if (kind === 'meter') return env.METER_ON_WAKE === 'on';
-  return true;
+  return dueWorkOwner(env, kind).owner === 'tenant';
 }
 
 /**
@@ -8121,7 +8105,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // The console's assistant: absent while its switch is off, and its routes say so.
     assistant: assistantFor(env),
     // D-66: off until set. `WAITED_DEPLOYS=refuse` refuses a deploy whose client does not ask to have the build accepted.
-    ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
+    ...(waitedDeploysOf(env.WAITED_DEPLOYS).refuse ? { waitedDeploys: 'refuse' as const } : {}),
     // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
     // edge reads `unavailable`.
     crossVertical: crossVerticalFor(env, apiHost),
@@ -10663,6 +10647,10 @@ export default {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      // What the switches say here, from the environment alone and never as values: who owns each kind of due work, and
+      // the settings the target document waits on. `?only=switches` answers with these and walks no directory.
+      const switchState = { dueWorkOwners: dueWorkOwners(c.env), switches: switchesInForce(c.env) };
+      if (c.req.query('only') === 'switches') return c.json(switchState);
       const host = hostFor(c.env);
       const admin = host.admin;
       const scopes = await admin.listScopes(actor, { status: 'active' });
@@ -10684,7 +10672,7 @@ export default {
       });
       const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
       console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
-      return c.json(result);
+      return c.json({ ...switchState, ...result });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
