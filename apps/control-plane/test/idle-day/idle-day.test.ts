@@ -64,7 +64,7 @@ import worker, { app, appEnvOf, IDLE_APP, suppliedSweeper, track, world } from '
  */
 const BUDGET: { objects: Record<string, Tally>; calls: Record<string, number> } = {
   objects: {
-    'app scope':       { read:   6096, written:  202, alarms: 13, wakes: 137 },
+    'app scope':       { read:   4362, written:  202, alarms: 13, wakes: 137 },
     'app sweeper':     { read:    144, written:   84, alarms: 60, wakes:  60 },
     'directory':       { read: 54_084, written: 1060, alarms:  0, wakes:  17 },
     'drain kick':      { read:    124, written:  172, alarms: 24, wakes:  64 },

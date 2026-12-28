@@ -182,6 +182,7 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | WebSocket upgrade | 10 seconds | the app not answering |
 | the app's close of its WebSocket | 3 seconds (`appCloseMs`) | the app answers the bridge's close with its own; one that does not has its connection ended from the bridge |
 | a connection's place while its socket closes | 3 seconds (`closeMs`) | the place is counted until the socket is closed, or until this runs out; then it is freed |
+| what a client still sends after a clean end | read and discarded after the last byte is flushed and before the bridge's own end, until the client is quiet for an eighth of 2 seconds, 2 seconds have passed or 1 MiB has come (`lingerMs`, `lingerBytes`); it is outside the flush limit, so a node's worst case for a connection already ending is `drainMs` + 2 × `stallMs` + `lingerMs` + `closeMs` (the flush, and the close, each within `stallMs`) | a socket closed with received data unread is reset, and the client loses what it had been sent and not yet read; connections linger in parallel |
 
 A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
 form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds

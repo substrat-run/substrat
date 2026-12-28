@@ -239,6 +239,7 @@ function pump(
     // buffer budget can empty it at once: a chain holds each chunk until the write before it ends.
     const queue: Uint8Array[] = [];
     let sending: Promise<void> | undefined;
+    let clientFailed = false; // a write to the client failed
     const send = async () => {
       // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one empties the queue and ends the writer, which fails the write in progress.
       while (queue.length && !evicted) {
@@ -283,6 +284,7 @@ function pump(
     const settle = (why: CloseReason) => {
       if (settled) return;
       settled = true;
+      reader.cancel().catch(() => {});
       clearInterval(timer);
       budget?.leave(id);
       counted = false;
@@ -298,8 +300,49 @@ function pump(
     };
     /** An end that cut or may cut what the client was owed: the writer is aborted, so the client sees a cut and never a finished delivery. */
     const cutNow = (why: CloseReason) => {
+      reader.cancel().catch(() => {});
       release(why);
       settle(why);
+    };
+    /**
+     * After the last byte is written and before our own end: reads and discards what the client still sends, until it has sent
+     * nothing for an eighth of `lingerMs`, `lingerMs` have passed, or `lingerBytes` have come. A socket closed with received
+     * data unread is reset by the system, and the client then loses what it had been sent and not yet read (the end of the
+     * last reply). The order is measured: a read after the write side has ended returns at once in the runtime, so the
+     * reading has to come first. Discarded bytes are not forwarded or kept.
+     */
+    // The runtime allows one pending read: the loop below and the end's linger share it.
+    let pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+    const nextRead = () =>
+      (pendingRead ??= reader.read().finally(() => {
+        pendingRead = undefined;
+      }));
+    const linger = async () => {
+      const start = Date.now();
+      let discarded = 0;
+      let lastIn = start;
+      const quiet = Math.max(1, Math.floor(limits.lingerMs / 8));
+      while (!settled && discarded < limits.lingerBytes) {
+        const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
+        if (wait <= 0) break;
+        let t: ReturnType<typeof setTimeout> | undefined;
+        let got: ReadableStreamReadResult<Uint8Array> | null;
+        try {
+          got = await Promise.race([nextRead(), new Promise<null>((r) => (t = setTimeout(() => r(null), wait)))]);
+        } catch (e) {
+          // A failed read ends the reading. It is said by the error's name alone, so noise can be told from a bug later.
+          log({ event: 'linger-error', connection: id, error: e instanceof Error ? e.name : 'unknown' });
+          return;
+        } finally {
+          if (t !== undefined) clearTimeout(t);
+        }
+        if (got === null) continue;
+        if (got.done) break;
+        discarded += got.value.byteLength;
+        lastIn = Date.now();
+      }
+      if (!settled && (discarded >= limits.lingerBytes || Date.now() - start >= limits.lingerMs))
+        log({ event: 'linger-bound', connection: id, by: discarded >= limits.lingerBytes ? 'bytes' : 'time', discarded });
     };
     /**
      * Ends the connection. An abrupt end releases the writer at once. Any other end first lets what is queued reach the
@@ -319,21 +362,37 @@ function pump(
       }
       // The app answers a close with its own. One that does not, or keeps sending, has its connection ended from here.
       if (!peerClosed) forceEnd = setTimeout(() => upgrade.abort(), limits.appCloseMs);
-      reader.cancel().catch(() => {});
       if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') return cutNow(why);
       let flushLimit: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
       const stopped = () => cut || evicted || ticket.evicted;
-      const flushed = writes.then(() => (stopped() ? undefined : writer.close())).then(() => 'flushed' as const);
-      Promise.race([flushed, limit])
+      const cutBy = () => cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
+      // The flush limit covers the flush: a slow but complete delivery is not cut by the reading that follows it.
+      Promise.race([writes.then(() => 'flushed' as const), limit])
         .catch(() => 'flushed' as const)
-        .then((outcome) => {
-          if (settled) return;
-          if (outcome === 'limit' || stopped()) cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
-          else settle(why);
-        })
-        .finally(() => {
+        .then(async (outcome) => {
           if (flushLimit !== undefined) clearTimeout(flushLimit);
+          if (settled) return;
+          if (outcome === 'limit' || stopped()) return cutBy();
+          if (clientFailed) return cutNow('client');
+          await linger();
+          if (settled) return;
+          if (stopped()) return cutBy();
+          // Our own end, within a limit of its own: a client that reads nothing never lets a close finish.
+          let closeLimit: ReturnType<typeof setTimeout> | undefined;
+          const closed = await Promise.race([
+            writer.close().then(() => 'closed' as const),
+            new Promise<'limit'>((r) => (closeLimit = setTimeout(() => r('limit'), limits.stallMs))),
+          ]).catch(() => 'closed' as const);
+          if (closeLimit !== undefined) clearTimeout(closeLimit);
+          if (settled) return;
+          if (closed === 'limit' || stopped()) return cutBy();
+          settle(why);
+        })
+        .catch((e) => {
+          // Whatever threw, the place and the timer are released: a cut settles, and settling twice is a no-op.
+          log({ event: 'close-error', connection: id, error: e instanceof Error ? e.name : 'unknown' });
+          if (!settled) cutBy();
         });
     };
 
@@ -408,7 +467,10 @@ function pump(
       queue.push(chunk);
       if (!sending) {
         sending = send()
-          .catch(() => finish('client'))
+          .catch(() => {
+            clientFailed = true; // after the app's close `finish` is a no-op, so the end is cut with this reason below
+            finish('client');
+          })
           .finally(() => (sending = undefined));
         writes = sending;
       }
@@ -434,7 +496,7 @@ function pump(
       for (;;) {
         while (inFlight >= WINDOW && !done) await new Promise<void>((r) => (wake = r));
         if (done) return;
-        const { value, done: eof } = await reader.read();
+        const { value, done: eof } = await nextRead();
         if (done) return;
         if (eof) {
           // Half-close: tell the app, and keep the WebSocket open for what it still writes.

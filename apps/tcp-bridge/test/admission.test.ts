@@ -23,6 +23,8 @@ const limits: Limits = {
   pingMs: 1,
   drainMs: 1,
   appCloseMs: 1,
+  lingerMs: 1,
+  lingerBytes: 1,
   closeMs: 1,
 };
 

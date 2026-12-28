@@ -386,15 +386,31 @@ export class CursorMismatch extends SubstratError {
  * active rows means nothing among the archived ones: replayed there, `id > ?` silently skips
  * every archived row before it. Absent means active, so every cursor minted before it — and
  * every active one since — reads the same, and a change of view is a `cursor_restart`.
+ *
+ * `v: 2` is the same envelope for a row whose sort value is empty: `null` for no value, `''` for an
+ * empty string. Version 1 wrote both as `''`, so there `''` does not say which it was. Every other
+ * position is still written as version 1.
  */
-const cursorEnvelope = z.strictObject({
-  v: z.literal(1),
+const walkFields = {
   order: z.enum(['asc', 'desc']),
   sort: z.string().regex(SQL_IDENTIFIER),
-  value: z.string(),
   id: z.string().optional(),
   view: z.enum(['archived', 'trashed']).optional(),
-});
+};
+const cursorEnvelope = z.discriminatedUnion('v', [
+  z.strictObject({ v: z.literal(1), ...walkFields, value: z.string() }),
+  z.strictObject({ v: z.literal(2), ...walkFields, value: z.literal('').nullable() }),
+]);
+
+/**
+ * Where a walk continues. `unclear` is a version 1 or legacy `''`: a row with an empty string or one
+ * with no value, and nothing left to tell which.
+ */
+interface CursorPosition {
+  readonly value: string | null;
+  readonly id: string | undefined;
+  readonly unclear: boolean;
+}
 
 /** Build the cursor a row hands to the next page — the walk that minted it, and where. */
 export function cursorOf(
@@ -405,14 +421,16 @@ export function cursorOf(
   /** The walk's view (#119). `active`, or unset, is left out of the envelope. */
   view?: EntityStateName,
 ): string {
-  const envelope: z.infer<typeof cursorEnvelope> = {
-    v: 1,
+  const held = row[sortColumn];
+  const value = String(held ?? '');
+  const walk = {
     order,
     sort: sortColumn,
-    value: String(row[sortColumn] ?? ''),
     ...(sortColumn === idColumn ? {} : { id: String(row[idColumn] ?? '') }),
     ...(view && view !== 'active' ? { view } : {}),
   };
+  const envelope: z.infer<typeof cursorEnvelope> =
+    value === '' ? { v: 2, ...walk, value: held === null ? null : '' } : { v: 1, ...walk, value };
   return toBase64url(new TextEncoder().encode(JSON.stringify(envelope)));
 }
 
@@ -444,12 +462,14 @@ function legacyPositionOf(
   cursor: string,
   plan: ListIndexPlan,
   sortColumn: string,
-): { value: string; id: string | undefined } | undefined {
-  if (sortColumn === plan.idColumn) return ULID_PATTERN.test(cursor) ? { value: cursor, id: undefined } : undefined;
+): CursorPosition | undefined {
+  if (sortColumn === plan.idColumn) {
+    return ULID_PATTERN.test(cursor) ? { value: cursor, id: undefined, unclear: false } : undefined;
+  }
   const at = cursor.lastIndexOf('|');
   if (at === -1) return undefined;
   const id = cursor.slice(at + 1);
-  return ULID_PATTERN.test(id) ? { value: cursor.slice(0, at), id } : undefined;
+  return ULID_PATTERN.test(id) ? { value: cursor.slice(0, at), id, unclear: at === 0 } : undefined;
 }
 
 /**
@@ -467,7 +487,7 @@ function positionIn(
   sortColumn: string,
   order: 'asc' | 'desc',
   view: EntityStateName,
-): { value: string; id: string | undefined } {
+): CursorPosition {
   const envelope = envelopeOf(cursor);
   if (envelope) {
     const minted = envelope.view ?? 'active';
@@ -487,7 +507,7 @@ function positionIn(
     if ((envelope.id === undefined) !== (sortColumn === plan.idColumn)) {
       throw new CursorMismatch('list: this cursor is malformed — restart paging from the first page, without a cursor');
     }
-    return { value: envelope.value, id: envelope.id };
+    return { value: envelope.value, id: envelope.id, unclear: envelope.v === 1 && envelope.value === '' };
   }
   const legacy = legacyPositionOf(cursor, plan, sortColumn);
   // Every legacy cursor predates the views, so it was minted over the active rows (#119).
@@ -571,30 +591,44 @@ export function listQuery(plan: ListIndexPlan, params: ListQueryParams): Compose
   const countWhere = where.length ? ` WHERE ${where.join(' AND ')}` : '';
   const countParams = [...args];
 
-  const cmp = order === 'asc' ? '>' : '<';
+  // What is left of the walk, as ranges of its own index. More than one only where the remaining rows
+  // lie on both sides of the line between no value and some value.
+  const ranges: { sql?: string; params: unknown[] }[] = [];
   if (params.cursor !== undefined && params.cursor !== '') {
-    const { value, id } = positionIn(params.cursor, plan, sortColumn, order, params.view ?? 'active');
+    const { value, id, unclear } = positionIn(params.cursor, plan, sortColumn, order, params.view ?? 'active');
+    const cmp = order === 'asc' ? '>' : '<';
     if (id === undefined) {
-      where.push(`${sortColumn} ${cmp} ?`);
-      args.push(value);
+      ranges.push({ sql: `${sortColumn} ${cmp} ?`, params: [value] });
+    } else if (value === null) {
+      // SQLite orders no value before every value: first in an ascending walk, last in a descending one.
+      ranges.push({ sql: `${sortColumn} IS NULL AND ${plan.idColumn} ${cmp} ?`, params: [id] });
+      if (order === 'asc') ranges.push({ sql: `${sortColumn} IS NOT NULL`, params: [] });
     } else {
       // Keyset over (sort, id): strictly past the sort value, or level with it and strictly past the
       // id. As ONE row-value comparison, which SQLite seeks to on the walk's own index, so a deep page
       // reads its own rows as the first does. Spelled as `sort > ? OR (sort = ? AND id > ?)` it means
       // the same and is no seek: every page read the index from its start.
-      where.push(`(${sortColumn}, ${plan.idColumn}) ${cmp} (?, ?)`);
-      args.push(value, id);
+      ranges.push({ sql: `(${sortColumn}, ${plan.idColumn}) ${cmp} (?, ?)`, params: [value, id] });
+      // The comparison is never true of a row with no value, and a descending walk ends with those. Not
+      // after an unclear position: it may be one of them, and they would all be handed out again.
+      if (order === 'desc' && !unclear) ranges.push({ sql: `${sortColumn} IS NULL`, params: [] });
     }
+  } else {
+    ranges.push({ params: [] });
   }
-  const whereClause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  // A SELECT to each range, so each seeks; under the one ORDER BY SQLite merges them and stops at the limit.
+  const selects = ranges.map((range) => {
+    const terms = range.sql === undefined ? where : [...where, range.sql];
+    return `SELECT * FROM ${plan.table}${terms.length ? ` WHERE ${terms.join(' AND ')}` : ''}`;
+  });
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const orderBy =
     sortColumn === plan.idColumn
       ? ` ORDER BY ${sortColumn} ${direction}`
       : ` ORDER BY ${sortColumn} ${direction}, ${plan.idColumn} ${direction}`;
   return {
-    sql: `SELECT * FROM ${plan.table}${whereClause}${orderBy} LIMIT ?`,
-    params: [...args, params.limit],
+    sql: `${selects.join(' UNION ALL ')}${orderBy} LIMIT ?`,
+    params: [...ranges.flatMap((range) => [...args, ...range.params]), params.limit],
     countSql: `SELECT COUNT(*) AS n FROM ${plan.table}${countWhere}`,
     countParams,
     sortColumn,

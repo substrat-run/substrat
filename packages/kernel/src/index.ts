@@ -143,7 +143,7 @@ export {
   type LiveReadSurface,
   type LiveUpgradeRequest,
 } from './live-read.js';
-export { GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
+export { EXPIRING_TUPLES_INDEX_DDL, GRANT_CHILDREN_INDEX_DDL } from './grant-scoped-read.js';
 export {
   callReservedStoreOperation,
   storesFencedRefusal,
