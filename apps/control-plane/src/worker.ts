@@ -3251,6 +3251,9 @@ function outsideConnectorReleasesFor(
   };
 }
 
+/** Providers whose waiting events were said once in this isolate. */
+const stoppedSaid = new Set<string>();
+
 /**
  * #2614 (outside-connectors.md §3): the drain's handler for a routed event of an outside connector, a
  * provider no registration compiles in: delivered through the release its connection selects, stamped on
@@ -3263,7 +3266,16 @@ function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRe
   if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
   if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
   // Releases not read while their bucket is bound: the event waits for them, and is not settled as an unknown kind.
-  if (outsideConnectorReleasesStopped(env)) return async () => ({ status: 'deferred' as const });
+  if (outsideConnectorReleasesStopped(env)) {
+    return async () => {
+      // The one place an operator can read why these events are waiting, once per provider.
+      if (!stoppedSaid.has(provider)) {
+        stoppedSaid.add(provider);
+        console.warn(JSON.stringify({ event: 'outside-connector.events-waiting', provider, reason: 'releases are not read here (OUTSIDE_CONNECTOR_RELEASES is not on)' }));
+      }
+      return { status: 'deferred' as const };
+    };
+  }
   const releases = outsideConnectorReleasesFor(env);
   const namespace = releases?.namespace;
   if (!releases || !namespace) return undefined;
