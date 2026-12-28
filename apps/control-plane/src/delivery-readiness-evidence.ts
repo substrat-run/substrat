@@ -134,7 +134,7 @@ function isReadiness(body: unknown): body is DeliveryReadiness {
     if (!isObj(s) || typeof s.scopeId !== 'string' || typeof s.primary !== 'boolean' || !isStrings(s.errors)) return false;
     if (s.platformBroker !== null && s.platformBroker !== 'unread' && typeof s.platformBroker !== 'boolean') return false;
     if (s.configured !== null && !(isObj(s.configured) && isPath(s.configured.intents) && isPath(s.configured.lake))) return false;
-    if (s.evidenceNotApplicable !== null && (s.primary || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
+    if (s.evidenceNotApplicable !== null && ((s.primary && s.status === 'active') || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
     if (s.evidence !== null && !(hasReceiptCounts(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
     return s.evidenceByKind === null || (hasKindRows(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean');
   });
@@ -198,7 +198,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
     if (s.evidence?.limited) gaps.push(`scope ${s.scopeId}: receipts cut at the read's limit`);
     if (s.evidenceByKind?.limited) gaps.push(`scope ${s.scopeId}: settled-intent window full, older rows not read`);
   }
-  const copies = scopes.filter((s) => s.evidenceNotApplicable !== null).length;
+  const copies = scopes.filter((s) => s.evidenceNotApplicable !== null && !s.primary).length;
   const coverageComplete = r.coverage.complete && gaps.length === 0;
   if (gaps.length > 0) unproven.push(`coverage: ${gaps.length} gap${gaps.length === 1 ? '' : 's'}`);
 
@@ -227,6 +227,8 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   // are handled only by the drain, so a copy is counted: it still needs the old path or its replacement.
   const copyPaths = intentPaths.filter((p) => p.path === 'drain' && p.why === 'copy-record-kinds');
   if (copyPaths.length > 0) limits.push(`${copyPaths.length} cop${copyPaths.length === 1 ? 'y' : 'ies'}: no outward effect (the drain refuses what it queues), but its model-usage and sweep-runs records still need the old path or its replacement`);
+  const sleeping = intentPaths.filter((p) => p.path === 'drain' && p.why === 'inactive-needs-old-path');
+  if (sleeping.length > 0) limits.push(`${sleeping.length} inactive install${sleeping.length === 1 ? '' : 's'}: inactive, needs the old path when it resumes (its version predates the hand-off)`);
   const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');
   if (nonBroker.length > 0 && !r.issuer) blocked.push(`${nonBroker.length} scope${nonBroker.length === 1 ? '' : 's'} configured off the broker (${[...new Set(nonBroker.map(pathKey))].join(', ')})`);
   const unknown = intentPaths.filter((p) => p.path === 'unknown');

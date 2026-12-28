@@ -483,6 +483,12 @@ const journalReason = (e: unknown) => {
 };
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
+/**
+ * `ScopeReadiness.evidenceNotApplicable` for an install that is not active: it runs nothing, so its journal says nothing
+ * about its path. Its version decides, as on resume, and a version with the hand-off does not hold the pair.
+ */
+export const INACTIVE_INSTALL_EVIDENCE = 'an inactive install: its journal is not read, and its running version decides its path when it resumes';
+
 /** `ScopeReadiness.evidenceNotApplicable` for a scope that is not an install. */
 export const NOT_AN_INSTALL_EVIDENCE =
   "not an install (an archive, a fork or a preview): no provision reconcile runs in it, and a copy carries its source's journal";
@@ -611,12 +617,11 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read
     // off the record the scope was verified by. A record that does not say it is a copy is read.
     const primary = isPrimaryScope(scope);
-    const evidenceNotApplicable = !issuer && !primary ? NOT_AN_INSTALL_EVIDENCE : null;
+    const evidenceNotApplicable = issuer ? null : !primary ? NOT_AN_INSTALL_EVIDENCE : scope.status !== 'active' ? INACTIVE_INSTALL_EVIDENCE : null;
     let evidence: ScopeEvidence | null = null;
     let evidenceByKind: ScopeKindEvidence | null = null;
     if (primary && scope.status !== 'active') {
       kindOmissions.push(`scope ${scope.id}: journal not read: an inactive install, judged by its version`);
-      evidenceGaps.push(`scope ${scope.id}: journal not read: an inactive install, judged by its version`);
     } else if (primary) {
       let journal: Awaited<ReturnType<ReadinessReadDeps['journalFor']>> = undefined;
       try {

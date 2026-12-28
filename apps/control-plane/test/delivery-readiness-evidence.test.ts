@@ -17,6 +17,7 @@ const CRM = 'acme/crm';
 const BOOKS = 'acme/books';
 const AT = '2026-12-05T10:00:00.000Z';
 
+import type { ConfiguredPath } from '../src/delivery-retirement-readiness.js';
 const broker = { path: 'broker' } as const;
 const scope = (over: Partial<ScopeReadiness> = {}): ScopeReadiness => ({
   scopeId: 'scope-1',
@@ -94,6 +95,15 @@ describe('one report, judged on its own (#3473)', () => {
     expect(p.intents.reasons.join()).toMatch(/drain:copy-record-kinds/);
     expect(p.limits.join()).toMatch(/model-usage and sweep-runs records still need the old path or its replacement/);
     expect(p.coverage.copies).toBe(1);
+  });
+
+  it('does not hold a pair for an inactive install on a version with the hand-off, and does on an older one', () => {
+    const paused = (intents: ConfiguredPath) => scope({ scopeId: 'scope-paused', status: 'suspended', evidence: null, evidenceNotApplicable: 'an inactive install: its journal is not read', evidenceByKind: null, configured: { environment: 'production', intents, lake: broker } });
+    expect(pairEvidenceOf(file(report(CRM, {}, [scope(), paused(broker)]))).intents.verdict).toBe('consistent');
+    const old = pairEvidenceOf(file(report(CRM, {}, [scope(), paused({ path: 'drain', why: 'inactive-needs-old-path' })])));
+    expect(old.intents.verdict).toBe('blocked');
+    expect(old.intents.reasons.join()).toMatch(/inactive-needs-old-path/);
+    expect(old.limits.join()).toMatch(/inactive, needs the old path when it resumes/);
   });
 
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {

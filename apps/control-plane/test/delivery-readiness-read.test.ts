@@ -235,10 +235,11 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
     expect(r.coverage.scopesListed).toBe(2);
     const row = r.scopes.find((x) => x.scopeId === paused.id)!;
-    expect(row).toMatchObject({ primary: true, evidence: null, evidenceNotApplicable: null });
+    expect(row).toMatchObject({ primary: true, evidence: null, evidenceNotApplicable: expect.stringMatching(/inactive install/) });
     expect(row.configured?.intents).not.toMatchObject({ why: 'copy-record-kinds' });
     expect(reads.journal).not.toContain(paused.id);
-    expect(r.coverage.evidence.join(' ')).toMatch(/journal not read/);
+    // Not a gap: its version decides, so a new one leaves the evidence complete.
+    expect(r.coverage.evidence).toEqual([]);
   });
 
   it('says what it could not read: a failed reach or version makes the verdict incomplete, a failed journal only the evidence', async () => {
