@@ -238,4 +238,50 @@ describe('a version with no kernel scope, served over an install that runs a ker
     expect(((await res.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
     expect(await host.admin.getScopeRecord(staff, t, pv)).toEqual(before);
   });
+
+  it('refuses to repair a preview pinned to a kernel serving script onto its kernel-free bound version, and lists it as failed or skipped (H2)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const free = await push('1.0.0', 'free', 'rp');
+    const kernel = await push('1.1.0', 'kernel', 'rp');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    expect((await app.request(`${base}/channels/prod/promote`, { method: 'POST', headers, body: JSON.stringify({ versionId: kernel }) })).status).toBe(200);
+    const serving = (await host.admin.verticalServing(staff, slug))!;
+    const sid: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'old') });
+    await host.admin.activateScope(staff, t, sid);
+    await host.admin.bindScopeVersion(staff, t, sid, free);
+    await host.admin.setScopeServingRef(staff, t, sid, serving.ref);
+    const rows: ScopeDumpTable[] = [{ name: 'books', ddl: 'CREATE TABLE books (id TEXT PRIMARY KEY)', columns: ['id'], rows: [['a']] }];
+    storeOf(serving.ref).set(sid, rows);
+    const before = await host.admin.getScopeRecord(staff, t, sid);
+    const r = await app.request('/previews/repair-serving-pins', { method: 'POST', headers, body: JSON.stringify({}) });
+    expect(r.status, await r.clone().text()).toBe(200);
+    // Judged before its carry: this preview is not among those repaired (it is skipped, or listed as failed).
+    const answer = (await r.json()) as { repaired: { scopeId: string }[] };
+    expect(answer.repaired.map((x) => x.scopeId)).not.toContain(sid);
+    expect(await host.admin.getScopeRecord(staff, t, sid)).toEqual(before);
+    expect(storeOf(await archiveOf(slug, free)).get(sid)).toBeUndefined();
+  });
+
+  it('refuses a push and an environment serve of a kernel-free version while an environment runs a kernel version (H3)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const free = await push('1.0.0', 'free', 'envk');
+    const kernel = await push('1.1.0', 'kernel', 'envk');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const stage: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'qa') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, kernel);
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers, body: JSON.stringify({ name: 'qa' }) })).status).toBe(201);
+    const serve = (versionId: string) => app.request(`${base}/environments/qa/serve`, { method: 'POST', headers: asBuilder, body: JSON.stringify({ versionId }) });
+    const served = await serve(kernel);
+    expect(served.status, await served.clone().text()).toBe(200);
+    const refused = await serve(free);
+    expect(refused.status).toBe(422);
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(await heldManifest({ version: '1.2.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }], digests: { manifest: 'm-1.2.0', permission: 'p1', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] } })));
+    fd.set('tenant', 'acme');
+    fd.set('worker.js', new Blob([BODIES.free], { type: 'application/javascript+module' }), 'worker.js');
+    expect((await app.request('/verticals/envk/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd })).status).toBe(422);
+  });
 });
