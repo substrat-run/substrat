@@ -27,10 +27,11 @@ tracking: ["#3316"]
 >
 > **What the test does not say.** Its world is one tenant, one app and one scope, with the platform's own
 > fixed work in the same numbers, so they are not one tenant's share and not money. It runs on local
-> workerd with a faked clock, which measures no duration, CPU, memory or stored bytes, and it does not
-> run what needs a production secret or a setting the repository does not hold. Evicting an idle object
-> is the suite's assumption, and the start of the objects every tenant shares is not counted. A custom
-> domain, a per-tenant database or bucket, and logs kept from earlier use are not in its world.
+> workerd with a faked clock, which measures no duration, CPU, memory or stored bytes and no rows inside
+> D1, and it does not run what needs a production secret or a setting the repository does not hold. The
+> test itself leaves out requests between Durable Objects and the start of the objects every tenant
+> shares, and evicting an idle object is its assumption. A custom domain, a per-tenant database or bucket,
+> and logs kept from earlier use are not in its world.
 
 **A tenant nobody uses costs the platform its stored bytes and nothing else.** No scheduled job wakes
 its objects, writes rows for it, or calls Cloudflare on its behalf

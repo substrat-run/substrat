@@ -8,11 +8,11 @@
  * `BUDGET` is what the day costs today. A change that makes any number larger fails here. A smaller one
  * passes and prints what to lower; lower it in the same change.
  *
- * Not measured, because local workerd has none of it (D-79): duration, CPU, memory and stored bytes; the
- * edge; a binding's own cost behind a call; the rows a D1 statement reads; the number of requests between
- * Durable Objects; the start of the shared platform objects (`SHARED`); and whatever runs only with a
- * production secret or a setting the repository does not hold. Eviction is this suite's assumption: it
- * drops an object after the idle time Cloudflare documents, which workerd does not do on a faked clock.
+ * Not measured (D-79). Local workerd has no figure for duration, CPU, memory, stored bytes, the edge, what
+ * a binding costs behind a call, or the rows a D1 statement reads. This suite leaves out the number of
+ * requests between Durable Objects, the start of the shared platform objects (`SHARED`), and whatever runs
+ * only with a production secret or a setting the repository does not hold. Eviction is its assumption too:
+ * it drops an object after the idle time Cloudflare documents, which workerd does not do on a faked clock.
  */
 import {
   createExecutionContext,
@@ -267,7 +267,7 @@ beforeAll(async () => {
   );
   expect(provisioned.status, await provisioned.clone().text()).toBe(201);
   await settle();
-}, 120_000);
+}, 240_000);
 
 afterAll(() => {
   meter.restore();
@@ -308,7 +308,8 @@ function behind(over: string[]): string {
     .join('\n');
 }
 
-// A whole day is run, tick by tick, so this is far over the two seconds a workerd test is allowed.
+// A whole day is run, tick by tick, so this is far over the two seconds a workerd test is allowed: under a
+// minute on a quiet machine, a few on a loaded one. The counts do not depend on how long it takes.
 describe('one day of an app nobody uses (D-79)', () => {
   it('reads, writes, wakes and calls no more than its budget', async ({ annotate }) => {
     // The supplied sweeper is built with these options; a new one there has to be mirrored in this world.
@@ -340,5 +341,5 @@ describe('one day of an app nobody uses (D-79)', () => {
       over,
       `An app nobody uses got more expensive. D-79: a change that adds a cost at rest says so in its PR, with the cost at 100,000 tenants, and needs the owner's approval before BUDGET is raised.\n${over.join('\n')}\n\n${behind(over)}`,
     ).toEqual([]);
-  }, 360_000);
+  }, 600_000);
 });
