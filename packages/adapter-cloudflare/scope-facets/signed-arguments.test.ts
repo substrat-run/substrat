@@ -201,6 +201,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/mark-copy': () => none.markCopyLocal(s, { kind: 'preview', forkedFrom: null } as never),
       '/internal/clear-copy-mark': () => none.clearCopyMarkLocal(s, { kind: 'primary', forkedFrom: null } as never),
       '/internal/mark-drained': () => none.markEventsDrainedLocal(s, [ulid()], '2026-01-01T00:00:00.000Z'),
+      '/internal/prune-report-ack': () => none.acknowledgeOutboxPruneReportLocal(s, 7),
       '/internal/redrain-events': () => none.redrainEventsLocal(s, '2026-01-01T00:00:00.000Z'),
       '/internal/platform-requests/retry': () => none.retryPlatformRequestLocal!(t as never, s, ulid() as never),
       '/internal/executor-deliveries/retry': () => none.retryExecutorDeliveryLocal!(t as never, s, ulid() as never, 'executor:x1' as never),

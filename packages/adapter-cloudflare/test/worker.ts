@@ -533,11 +533,19 @@ interface PurgeDueEnv {
 }
 // #3540: `dueMod` too, for schedule-due.test.ts — a `due: 'event'` schedule beside the purges.
 const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
+/**
+ * outbox-prune-handoff.test.ts: while a suite sets this global, the scopes constructed over `PurgeDueScopeDO` have the broker bound and
+ * hand off (`SUBSTRAT_DELIVERY_HANDOFF=always`), so their prune keeps what the broker has not acknowledged. Read at construction only.
+ */
+export const PRUNE_BROKER_FLAG = Symbol.for('substrat.test.prune-broker');
 export class PurgeDueScopeDO extends PurgeDueBase {
-  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace }) {
     // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
     super(ctx, {
       ...env,
+      ...((globalThis as Record<symbol, unknown>)[PRUNE_BROKER_FLAG] === true
+        ? { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always' as const }
+        : {}),
       SUBSTRAT_PURGE_DUE: 'event',
       SWEEPER: env.PURGE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
