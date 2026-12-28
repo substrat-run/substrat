@@ -262,6 +262,11 @@ export {
   copyMoveConfirmParams,
   copyMoveLiveParams,
   scopeScriptCopyOf,
+  isLiveCopyState,
+  STRANDED_COPY_STATE,
+  STRANDED_MOVE_ID,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {
@@ -885,6 +890,8 @@ export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';
 export type { ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
+// The event types the kernel writes about a file: the control plane's access package masks the people they name.
+export { FILE_EVENT_TYPES } from './module-erasure.js';
 export type {
   ModuleErasureCounts,
   ModuleErasurePlan,
@@ -1589,6 +1596,8 @@ export {
 export { mapRefusalRow, refusalListQuery, type RefusalDbRow } from './refusal-query.js';
 export {
   DEPENDENT_ERASURES_DDL,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1598,6 +1607,7 @@ export {
   DEPENDENT_ERASURE_LIST_SQL,
   type OwedLedger,
   type OwedLedgerSql,
+  dependentErasureClaimUntil,
   holdDependents,
   nextDependentErasureAt,
   reachDependents,
@@ -1627,7 +1637,7 @@ export {
 // #37: a rewind across a subject erasure is refused, at the control plane and at the scope.
 export { REWIND_ERASURE_MARGIN_MS, rewindCrossesErasure, rewindErasureRefusal, rewindErasureRefusalText } from './rewind-erasure.js';
 // #37: an erasure reaches the copies forked from its scope.
-export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
+export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';

@@ -109,11 +109,24 @@ describe('mountSession', () => {
       expect(await res.json()).toEqual(body);
     });
 
-    it('an unclaimed seat still answers needs-setup, signed in or not', async () => {
-      for (const who of [{}, { subject: SUBJECT }]) {
-        const { get } = harness(who, { seat: seat('unclaimed', true), unbound: {} });
-        expect(await (await get()).json()).toEqual({ status: 'needs-setup', firstSignInOpen: true });
-      }
+    it('an unclaimed seat answers needs-setup to a visitor with no session', async () => {
+      const { get } = harness({}, { seat: seat('unclaimed', true), unbound: {} });
+      expect(await (await get()).json()).toEqual({ status: 'needs-setup', firstSignInOpen: true });
+    });
+
+    // A sign-in whose verified address is not the one the seat is reserved for: answered
+    // needs-setup, the page took them for signed out and sent them to sign in again, in a loop.
+    it('an unclaimed seat answers no-access to a signed-in person it did not seat', async () => {
+      const { get } = harness({ subject: SUBJECT }, { seat: { ...seat('unclaimed'), addressReserved: true } as OwnerSeat, unbound: {} });
+      expect(await (await get()).json()).toEqual({
+        status: 'no-access',
+        principal: null,
+        display: 'Ada Lovelace',
+        email: 'ada@example.com',
+        ownerSeatUnclaimed: true,
+        firstSignInOpen: false,
+        ownerAddressReserved: true,
+      });
     });
   });
 });

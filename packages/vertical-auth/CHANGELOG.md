@@ -1,5 +1,31 @@
 # @substrat-run/vertical-auth
 
+## 0.57.0
+
+### Minor Changes
+
+- 721fb23: A sign-in that gives someone no access here ends on the host's own page (who they are signed in as, what to do) instead of back on an app page that still says "sign in"; `noAccessPage: false` opts out.
+  With `unbound`, `/api/me` answers `no-access` (with `ownerSeatUnclaimed`, `ownerAddressReserved`) to a signed-in person an unclaimed owner seat did not seat, instead of `needs-setup`.
+  `<sub-auth-gate>` says when the owner seat is reserved for the address the app was installed with, without naming it.
+  A scaffolded project opts in to `unbound` through `src/door.ts`.
+
+### Patch Changes
+
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+
 ## 0.56.8
 
 ### Patch Changes

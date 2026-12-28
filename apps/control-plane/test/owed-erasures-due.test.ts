@@ -2,7 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, ControlPlaneDO, tenantDueWorkName, type TenantDueItem } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type DueOwedErasure } from '@substrat-run/kernel';
+import { STRANDED_MOVE_ID, ulid, type DueOwedErasure } from '@substrat-run/kernel';
+import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '@substrat-run/control-plane-api';
 import worker, { TenantDueWorkDO } from '../src/worker.js';
 
 /**
@@ -30,9 +31,9 @@ async function tenant() {
 }
 
 /** Fire the tenant's alarm with its `erasures` row due now, in one turn of its object. */
-async function fire(t: string) {
+async function fire(t: string, reached: object = reach) {
   await runInDurableObject(ownerOf(t), async (_instance, state) => {
-    const owner = new TenantDueWorkDO(state, { ...env, ...reach } as never);
+    const owner = new TenantDueWorkDO(state, { ...env, ...reached } as never);
     await owner.ensure(t, [{ kind: 'erasures', unit: t, dueAt: Date.now() - 1 }]);
     await state.storage.setAlarm(Date.now() + 60_000);
     await owner.alarm();
@@ -45,13 +46,13 @@ const itemOf = (t: string) =>
     alarm: await state.storage.getAlarm(),
   }));
 
-/** Rows the directory wrote while `run` went on, per table (`rowsWritten`, index entries included). */
-async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, number>> {
+/** Rows the directory read and wrote while `run` went on, per table (`rowsRead`, `rowsWritten`). */
+async function rowsBy(run: () => Promise<unknown>): Promise<{ read: Record<string, number>; written: Record<string, number> }> {
   const table = (q: string): string => /\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)/i.exec(q)?.[1] ?? q.slice(0, 40);
   await runInDurableObject(directory(), (_i, state) => {
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
-    const open: { q: string; c: { rowsWritten: number } }[] = [];
+    const open: { q: string; c: { rowsWritten: number; rowsRead: number } }[] = [];
     Object.assign(globalThis, { __owedDueOpen: open, __owedDueExec: exec });
     sql.exec = ((q: string, ...b: unknown[]) => {
       const c = exec(q, ...b);
@@ -64,11 +65,15 @@ async function writtenBy(run: () => Promise<unknown>): Promise<Record<string, nu
   } finally {
     // eslint-disable-next-line no-unsafe-finally
     return runInDurableObject(directory(), (_i, state) => {
-      const g = globalThis as unknown as { __owedDueOpen: { q: string; c: { rowsWritten: number } }[]; __owedDueExec: typeof state.storage.sql.exec };
+      const g = globalThis as unknown as { __owedDueOpen: { q: string; c: { rowsWritten: number; rowsRead: number } }[]; __owedDueExec: typeof state.storage.sql.exec };
       state.storage.sql.exec = g.__owedDueExec;
-      const per: Record<string, number> = {};
-      for (const { q, c } of g.__owedDueOpen) if (c.rowsWritten) per[table(q)] = (per[table(q)] ?? 0) + c.rowsWritten;
-      return per;
+      const read: Record<string, number> = {};
+      const written: Record<string, number> = {};
+      for (const { q, c } of g.__owedDueOpen) {
+        if (c.rowsWritten) written[table(q)] = (written[table(q)] ?? 0) + c.rowsWritten;
+        if (c.rowsRead) read[table(q)] = (read[table(q)] ?? 0) + c.rowsRead;
+      }
+      return { read, written };
     });
   }
 }
@@ -165,11 +170,104 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     expect(alarm).toBe(Date.parse(later.nextAt));
 
     // The last row settles elsewhere: the next run finds nothing, and the item is gone with its alarm. What it
-    // writes is the access row of each of its two reads, with its index entries; an idle tenant has no item, so
-    // it never runs at all.
+    // writes is the access row of each of its three reads (the dependents' doors, K-63, once; the subject erasures due
+    // and earliest), with its index entries; what it reads is the two erasure ledgers and the read model's outbox,
+    // never the copy ledger (#5537: an erasure's stranded copies are read only when one
+    // lands). An idle tenant has no item, so it never runs at all.
     await h.admin.recordOwedErasure!(actor, t, notYet.scope, notYet.subject, { outcome: 'done' });
-    const written = await writtenBy(() => fire(t));
-    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 6 });
+    const { read, written } = await rowsBy(() => fire(t));
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, _substrat_dependent_erasures: 1, route_read_model_outbox: 6 });
+    expect(written, `per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
     expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+  });
+
+  it('settles a row owed at a reaped scope reading no copy-ledger row when nothing is stranded, and names a stranded copy when one is (#5537)', async () => {
+    const t = await tenant();
+    const h = host();
+    const reaped = async () => {
+      const s = scopeId.parse(ulid());
+      await h.provisionScope(actor, { tenantId: t, scopeId: s });
+      const subject = ulid();
+      await h.admin.holdOwedErasure!(actor, t, s, subject, null);
+      await runInDurableObject(directory(), (_i, state) => {
+        state.storage.sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, s);
+        state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+      });
+      return { s, subject };
+    };
+    const reasonOf = async (subject: string) =>
+      (await h.admin.auditLog(actor, { tenantId: t, action: 'subjectShredOwed' }))
+        .map((e) => e.after as { subjectId?: string; outcome?: string; reason?: string })
+        .find((a) => a.subjectId === subject && a.outcome === 'refused')?.reason;
+
+    // Nothing stranded: the one ledger lookup the settle adds is an index seek that meets no row, and it writes
+    // nothing (the same rows per table as the settle without it). An idle tenant holds no item, so never runs it.
+    const clean = await reaped();
+    const { read, written } = await rowsBy(() => fire(t));
+    expect(read.scope_script_copies ?? 0, `read per table: ${JSON.stringify(read)}`).toBe(0);
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 12, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
+    expect(await reasonOf(clean.subject)).toContain('nothing is left to erase there');
+
+    // A stranded entry: the reason says what is left.
+    const left = await reaped();
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, 'old-script', ?, 'stranded')", t, left.s, ulid());
+    });
+    await fire(t);
+    expect(await reasonOf(left.subject)).toContain('recorded as stranded');
+  });
+  it('settles an erasure whose only remainder is a stranded copy on its first run, then holds no item, alarm or call for it, and still reads it not done (#5537)', async () => {
+    const t = await tenant();
+    const h = host();
+    // The erased scope, and a copy of it removed with its storage left: nothing can reach that storage, so nothing
+    // is owed for it, and the erasure is the pass's to finish only at its own scope.
+    const erased = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: erased });
+    const copy = scopeId.parse(ulid());
+    await h.provisionScope(actor, { tenantId: t, scopeId: copy, forkedFrom: erased, forkedAt: new Date().toISOString() });
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec(`UPDATE scopes SET status = 'reaped' WHERE scope_id = ?`, copy);
+    });
+    expect(await h.admin.settleScopeScriptCopy(actor, t, copy, 'old-script', STRANDED_MOVE_ID, 'stranded')).toBe(true);
+    const subject = ulid();
+    await h.admin.holdOwedErasure!(actor, t, erased, subject, null);
+    await runInDurableObject(directory(), (_i, state) => {
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+    });
+    let calls = 0;
+    const counted = { ...reach, DISPATCH: { get: () => { calls += 1; throw new Error('no deployment is asked here'); } } };
+
+    // First run: the erasure lands at its scope, and the row settles with nothing kept owed.
+    // It is the erasure itself, once. The copy ledger costs one row for the seek for a move in flight at the scope,
+    // and the stranded entries, which the `(state, scope_id)` index reads for every tenant: one row per stranded
+    // entry in the directory, whosever it is (this file leaves one other).
+    const strandedInDirectory = await runInDurableObject(directory(), (_i, state) =>
+      state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM scope_script_copies WHERE state = 'stranded'").one().n);
+    const first = await rowsBy(() => fire(t, counted));
+    expect(first.read, `read per table: ${JSON.stringify(first.read)}`).toEqual({
+      _substrat_owed_erasures: 9, route_read_model_outbox: 31, scopes: 9, _substrat_dependent_erasures: 2, _substrat_admin_log: 7,
+      _substrat_ops_failures: 1, _substrat_issues: 1, _substrat_sweep_runs: 2, scope_script_copies: strandedInDirectory + 1,
+    });
+    expect(first.written, `written per table: ${JSON.stringify(first.written)}`).toEqual({
+      _substrat_access_log: 33, _substrat_owed_erasures: 3, scopes: 1, _substrat_subject_keys: 3, _substrat_admin_log: 7,
+    });
+    expect((await h.admin.owedErasures!(actor, t)).erasures).toEqual([]);
+    expect(calls).toBe(0);
+    // Settled as far as the alarm is concerned: no item, and no alarm keeps coming for it.
+    expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+
+    // A second run, forced, as one already due would be: what it reads, writes and calls is what an emptied tenant's
+    // run costs (the two erasure ledgers, the read model's outbox, the access rows of those three reads), never the copy ledger.
+    const { read, written } = await rowsBy(() => fire(t, counted));
+    expect(read, `read per table: ${JSON.stringify(read)}`).toEqual({ _substrat_owed_erasures: 2, _substrat_dependent_erasures: 1, route_read_model_outbox: 6 });
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9 });
+    expect(calls).toBe(0);
+    expect(await itemOf(t)).toEqual({ row: undefined, alarm: null });
+
+    // And the status still says it is not done: the copy that may hold the person is named.
+    const api = createControlPlaneApi({ host: h, authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: (() => { calls += 1; throw new Error('no deployment'); }) as never });
+    const res = await api.request(`/tenants/${t}/scopes/${erased}/subjects/${subject}/shred`, { headers: { [DEV_ACTOR_HEADER]: actor } });
+    expect(await res.json()).toMatchObject({ state: 'done-here', stillOwed: { stranded: [{ scopeId: copy }] } });
+    expect(calls).toBe(0);
   });
 });

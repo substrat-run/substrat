@@ -3712,14 +3712,21 @@ export interface HostAdmin {
   ): Promise<void>;
   /** When `markScopeStoresFenced` was asked for this scope, or null: never, or no such scope. */
   scopeStoresFencedAt(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
-  /** Only a confirmed move makes a source eligible for a nonterminal wipe. */
+  /**
+   * Only a confirmed move makes a source eligible for a nonterminal wipe. A `done` entry settles only to
+   * `done` again, and a `stranded` one never settles (`COPY_SETTLE_GUARD_SQL`).
+   *
+   * #5537: `stranded` is a reap's: the script answered that it cannot delete the scope. It records
+   * `strandedClass`, and under `STRANDED_MOVE_ID` it writes the entry when none is there (a script no
+   * move named: the scope's route, or the deployment its app resolves to).
+   */
   settleScopeScriptCopy(
     actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId,
     scriptRef: string, moveId: string,
-    state: 'eligible' | 'retained' | 'kept' | 'done',
+    state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
     /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string },
+    opts?: { claimedBy?: string; strandedClass?: string | null },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -3738,7 +3745,7 @@ export interface HostAdmin {
   touchScopeScriptCopy(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, scriptRef: string, moveId: string): Promise<void>;
   listScopeScriptCopies(
     actor: PlatformActorId,
-    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
+    filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
   /**
@@ -5337,8 +5344,18 @@ export interface HostAdmin {
     subjectId: string,
     dependents: readonly { vertical: string; scopeId: ScopeId }[],
   ): Promise<void>;
-  /** K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`. */
-  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 (#3624): the owed dependent erasures due at `now`, oldest due first, at most `limit`: the whole
+   * fleet's, or one tenant's when `tenantId` is named (its alarm's `erasures` item, K-69).
+   */
+  dueDependentErasures?(actor: PlatformActorId, now: string, limit: number, tenantId?: TenantId): Promise<OwedDependentErasure[]>;
+  /**
+   * K-63 with K-69: claim a due owed dependent erasure for one try (`DEPENDENT_ERASURE_CLAIM_SQL`): its next
+   * try moves to `until`, only while it still holds the `readNextAt` the starter read. True when this starter
+   * has it; false when another starter, or a request's own try, moved or settled it first. Not audited: the
+   * try is.
+   */
+  claimDependentErasure?(actor: PlatformActorId, tenantId: TenantId, subjectId: string, scopeId: ScopeId, readNextAt: string, until: string): Promise<boolean>;
   /**
    * #37: record which forks of an erased scope the erasure held as owed (`forksReaching`), and what was
    * true of each when it was asked, as one `eraseAtForks` admin row on the erased scope: the fork outcomes
@@ -7121,12 +7138,18 @@ export interface ScopeScriptCopy {
   scopeId: ScopeId;
   scriptRef: string;
   moveId: string;
-  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done';
+  /** `stranded` (#5537): a copy a reap could not wipe, kept named; no live copy (`isLiveCopyState`). */
+  state: 'pending' | 'eligible' | 'retained' | 'kept' | 'done' | 'stranded';
   loadStamp: string | null;
   revision: string | null;
   role: ScopeCopyRole | null;
   /** Until when the pending entry belongs to its move (or to the sweep that claimed it). */
   leaseUntil: string | null;
+  /**
+   * #5537: on a stranded entry, the storage class of the script it is in (the class its version's manifest
+   * binds `SCOPE` to). Absent on every other entry, and where the class could not be read.
+   */
+  strandedClass?: string;
 }
 
 /** One staff resolution of a kept copy (#1722), as `recordKeptCopyResolution` logs it. */

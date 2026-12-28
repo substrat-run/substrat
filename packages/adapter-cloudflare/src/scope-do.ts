@@ -103,6 +103,7 @@ import {
   FRESHNESS_HEARTBEAT_MINUTES,
   scopeQueryParams,
   type ScopeQueryParams,
+  SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -1567,6 +1568,8 @@ const KERNEL_DDL = `
   -- over a table that is never pruned. Unindexed, that is a full history scan.
   -- A subject erasure's count of the file events it keeps (kernel module-erasure.ts, fileEventsOf)
   -- reads by type through this index too: without it, that count scans the whole outbox.
+  -- The subject access read's walk over the file events that name a person (kernel subject-access.ts,
+  -- readNamedFiles) seeks this index too: without it, every page of that walk scans the outbox.
   CREATE INDEX IF NOT EXISTS _substrat_outbox_type_at ON _substrat_outbox (type, occurred_at);
   -- #1334: the drain's read - WHERE drained_at IS NULL ORDER BY id. No existing index
   -- starts with drained_at, so without this one SQLite walks the PRIMARY KEY from the
@@ -3056,6 +3059,9 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * operation's own tail before the alarm makes it, where `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` (default
    * `EXECUTOR_FIRST_ATTEMPT_GRACE_MS`). Only a test gives it.
    *
+   * `subjectScanRows` is how many rows each bounded walk of the subject access read takes at most a page
+   * (default `SUBJECT_SCAN_ROWS_DEFAULT`). Only a test gives it.
+   *
    * K-82: `ownRoles` declares this scope's roles its own, so it effects membership in its own
    * store. At such a scope every door that gives or takes a person's scope role records, in its own
    * task, a `membership.roles-changed` event on the person's `membership` entity and a row in the
@@ -3085,6 +3091,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     personProfiles?: ScopePersonProfiles<E>;
     facetMoveWake?: FacetMoveWakeOptions;
     executorFirstAttemptGraceMs?: number;
+    subjectScanRows?: number;
     ownRoles?: boolean | ((env: E) => boolean);
     declaredRoles?: { roles: readonly RoleDefinition[]; when?: boolean | ((env: E) => boolean) };
     declaredEntitlements?: { keys: readonly string[]; when?: boolean | ((env: E) => boolean) };
@@ -3100,6 +3107,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
       ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
       ...(options.executorFirstAttemptGraceMs === undefined ? {} : { executorFirstAttemptGraceMs: options.executorFirstAttemptGraceMs }),
+      ...(options.subjectScanRows === undefined ? {} : { subjectScanRows: options.subjectScanRows }),
       ...(options.ownRoles === undefined ? {} : { ownRoles: ownRolesOf(options.ownRoles) }),
       ...(options.declaredRoles === undefined
         ? {}
@@ -3179,6 +3187,8 @@ function scopeClass(
     facetMoveWake?: FacetMoveWakeOptions;
     /** K-69, K-74: the grace a first attempt is left to its tail (`EXECUTOR_FIRST_ATTEMPT_GRACE_MS`). */
     executorFirstAttemptGraceMs?: number;
+    /** The rows each bounded walk of the subject access read takes at most a page (`SUBJECT_SCAN_ROWS_DEFAULT`). */
+    subjectScanRows?: number;
     /** K-82: whether this scope's roles are its own, read from the object's env at each write. */
     ownRoles?: (env: ScopeDoEnv) => boolean;
     /** #1343 2b: the declared role definitions a check inside the scope reads while `when` answers true. */
@@ -3190,6 +3200,7 @@ function scopeClass(
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   const facetMoveWake = { budgetMs: FACET_MOVE_WAKE_BUDGET_MS, ...options.facetMoveWake };
   const firstAttemptGraceMs = options.executorFirstAttemptGraceMs ?? EXECUTOR_FIRST_ATTEMPT_GRACE_MS;
+  const subjectScanRows = options.subjectScanRows ?? SUBJECT_SCAN_ROWS_DEFAULT;
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
@@ -18915,7 +18926,7 @@ function scopeClass(
       try {
         // Inside the envelope: a migration refusal is an answer too, and keeps its code across the RPC.
         await this.ensureMigrations();
-        return readSubjectPage({ sql: doSpineSql(this.sql), plans: this.erasurePlansRun(), subjectId, ...(page ? { page } : {}) });
+        return readSubjectPage({ sql: doSpineSql(this.sql), plans: this.erasurePlansRun(), subjectId, scanRows: subjectScanRows, ...(page ? { page } : {}) });
       } catch (err) {
         return { failure: toWireFailure(err) };
       }

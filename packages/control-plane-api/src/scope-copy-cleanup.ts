@@ -1,6 +1,6 @@
 import { errorCodeOf, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
+import { CARRIED_AWAY_KEY, SCOPE_COPY_LEASE_MS, STRANDED_COPY_STATE, STRANDED_MOVE_ID, isLiveCopyState, isPrimaryScope, ulid, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import type { ClientScope } from './platform-wire.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -317,15 +317,97 @@ export async function claimScopeScriptReap(
   });
 }
 
-/** `reapScopeScriptCopies` past its claim: delete through every named script, then settle the ledger. */
+/** The binding a deployment keeps a scope's storage under: what the generated entry hands its host as `scope`. */
+export const SCOPE_STORAGE_BINDING = 'SCOPE';
+
+/** A version id as a per-version script name ends in it (`deploymentRefFor`): a lowercased ULID after the last `-`. */
+const ARCHIVE_REF_VERSION = /-([0-9a-hjkmnp-tv-z]{26})$/;
+
+/**
+ * #5537: the storage class of the script `ref` holds the scope's storage in: the class the version on that script
+ * binds `SCOPE` to, from the version's stored manifest. The version is the one the app's serving record names for
+ * the ref (its serving script, or an earlier major's), an environment's serving record names, or the one a
+ * per-version script is named after. Null when none of those is found, or the manifest names no such binding
+ * (pushed before manifests were stored, or a worker that names it otherwise). Never throws: a read that fails is
+ * null too, since the reap it is part of must not stop on it.
+ */
+export async function strandedClassOf(
+  admin: HostAdmin, actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, ref: string,
+): Promise<string | null> {
+  try {
+    const slug = (await admin.getScopeRecord(actor, tenantId, scopeId))?.vertical;
+    if (!slug) return null;
+    const serving = await admin.verticalServing(actor, slug);
+    let versionId = serving?.ref === ref ? serving.versionId : serving?.earlier?.find((e) => e.ref === ref)?.versionId;
+    if (!versionId) {
+      const environments = await admin.listEnvironments(actor, tenantId, slug).catch(() => []);
+      versionId = environments.find((e) => e.serving?.ref === ref)?.serving?.versionId;
+    }
+    if (!versionId) {
+      const named = ARCHIVE_REF_VERSION.exec(ref)?.[1];
+      const version = named ? await admin.getVersion(actor, named.toUpperCase(), slug) : undefined;
+      if (version?.deploymentRef === ref) versionId = version.id;
+    }
+    if (!versionId) return null;
+    const manifest = await admin.versionManifest(actor, slug, versionId);
+    if (!manifest) return null;
+    const bindings = (JSON.parse(manifest) as { bindings?: unknown }).bindings;
+    if (!Array.isArray(bindings)) return null;
+    const scope = bindings.find((b): b is { class_name: string } =>
+      typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'durable_object_namespace'
+      && (b as { name?: unknown }).name === SCOPE_STORAGE_BINDING && typeof (b as { class_name?: unknown }).class_name === 'string');
+    return scope?.class_name ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #5537: whether `ref` is recorded as holding storage of the scope that a reap could not wipe, and no live entry names
+ * it (it was not used again since). Such a script is not asked again, and not recorded again: one storage is one entry.
+ */
+export function strandedOnly(copies: readonly ScopeScriptCopy[], ref: string): boolean {
+  return copies.some((c) => c.scriptRef === ref && c.state === STRANDED_COPY_STATE)
+    && !copies.some((c) => c.scriptRef === ref && isLiveCopyState(c.state));
+}
+
+/**
+ * #5537: record that `ref` holds storage of the scope a reap could not wipe. Each live entry naming the script
+ * becomes `stranded`; a script no live entry names (the scope's route, or the deployment its app resolves to)
+ * gets one under `STRANDED_MOVE_ID`, unless an entry of `copies` already records it stranded (a reap tried again),
+ * so one storage is listed once. Each records the script's storage class (`strandedClassOf`).
+ */
+export async function strandScopeScriptCopies(
+  input: Pick<ScopeCopyCleanup, 'admin' | 'actor'>, tenantId: TenantId, scopeId: ScopeId, ref: string,
+  copies: readonly ScopeScriptCopy[],
+): Promise<void> {
+  if (strandedOnly(copies, ref)) return;
+  const live = copies.filter((c) => c.scriptRef === ref && isLiveCopyState(c.state));
+  const strandedClass = await strandedClassOf(input.admin, input.actor, tenantId, scopeId, ref);
+  for (const copy of live.length > 0 ? live : [{ scriptRef: ref, moveId: STRANDED_MOVE_ID }]) {
+    await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, ref, copy.moveId, 'stranded', undefined, { strandedClass });
+  }
+}
+
+/**
+ * `reapScopeScriptCopies` past its claim: delete through every named script, then settle the ledger. A script
+ * that cannot delete the scope leaves its entries `stranded` (`strandScopeScriptCopies`); every other live entry
+ * settles `done`.
+ */
 export async function drainScopeScriptCopies(
   input: ScopeCopyCleanup, tenantId: TenantId, scopeId: ScopeId,
 ): Promise<{ storageStranded: boolean }> {
   const copies = await listAllScopeScriptCopies(input.admin, input.actor, tenantId, scopeId);
   const current = await routeOf(input, tenantId, scopeId);
-  const refs = new Set(copies.filter((c) => c.state !== 'done').map((c) => c.scriptRef));
-  if (current) refs.add(current);
-  let storageStranded = false;
+  // A stranded entry (#5537) is not asked again: its script predates the delete, and its row stays as it is. Nor is
+  // the route when a stranded entry is all that names it (a reap tried again after it stranded there); a live entry
+  // naming the same script (it was used again since) is asked like any other.
+  const refs = new Set(copies.filter((c) => isLiveCopyState(c.state)).map((c) => c.scriptRef));
+  const stranded = new Set<string>();
+  // The route already stranded is still what holds the scope's storage, so this reap says so too: the try that
+  // stranded it may have failed later, and its answer never reached the caller.
+  if (current && strandedOnly(copies, current)) stranded.add(current);
+  else if (current) refs.add(current);
   for (const ref of refs) {
     const client = await input.resolveRef(ref, { tenantId, id: scopeId });
     if (!client) throw new Error(`copy script '${ref}' cannot be reached for reap`);
@@ -334,13 +416,14 @@ export async function drainScopeScriptCopies(
     } catch (e) {
       if (!(e instanceof ControlPlaneError && e.status === 501)) throw e;
       await recordStrandedStorage(input.admin, input.actor, tenantId, scopeId, `'${ref}'`);
-      storageStranded = true;
+      await strandScopeScriptCopies(input, tenantId, scopeId, ref, copies);
+      stranded.add(ref);
     }
   }
   for (const copy of copies) {
-    if (copy.state !== 'done') {
+    if (isLiveCopyState(copy.state) && !stranded.has(copy.scriptRef)) {
       await input.admin.settleScopeScriptCopy(input.actor, tenantId, scopeId, copy.scriptRef, copy.moveId, 'done');
     }
   }
-  return { storageStranded };
+  return { storageStranded: stranded.size > 0 };
 }

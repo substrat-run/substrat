@@ -332,6 +332,7 @@ import {
   studioInstallConfirmation,
   supportGrantInput,
   supportReadInput,
+  subjectReadPageCount,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -890,6 +891,8 @@ import {
   recordOwedErasureIn,
   type OwedErasureRow,
   type OwedErasureSql,
+  DEPENDENT_ERASURE_CLAIM_SQL,
+  DEPENDENT_ERASURE_DUE_OF_SQL,
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_HOLD_SQL,
   DEPENDENT_ERASURE_OWE_SQL,
@@ -1483,7 +1486,7 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -1850,6 +1853,12 @@ export interface SqliteScopeHostOptions {
    */
   scheduleClaimMs?: number;
   /**
+   * How many rows each bounded walk of the subject access read takes at most a page (the file events on
+   * the subject's records, the file events naming them). Default `SUBJECT_SCAN_ROWS_DEFAULT`; a test
+   * passes a small one.
+   */
+  subjectScanRows?: number;
+  /**
    * #4315 (source-item-presign.md §5.8): work done as a connection just before it ends: before a revoke,
    * before the team turns `deleting`, and before a scope is archived (an app's uninstall). Run outside
    * any transaction and bounded (`beforeConnectionsEnd`): it never holds up or undoes the change. The
@@ -2165,6 +2174,8 @@ const KERNEL_DDL = `
   -- over a table that is never pruned. Unindexed, that is a full history scan.
   -- A subject erasure's count of the file events it keeps (kernel module-erasure.ts, fileEventsOf)
   -- reads by type through this index too: without it, that count scans the whole outbox.
+  -- The subject access read's walk over the file events that name a person (kernel subject-access.ts,
+  -- readNamedFiles) seeks this index too: without it, every page of that walk scans the outbox.
   CREATE INDEX IF NOT EXISTS _substrat_outbox_type_at ON _substrat_outbox (type, occurred_at);
   -- #1334: the drain's read — WHERE drained_at IS NULL ORDER BY id. No existing index
   -- starts with drained_at, so without this one SQLite walks the PRIMARY KEY from the
@@ -3363,6 +3374,7 @@ export class SqliteScopeHost implements ScopeHost {
   /** Who is running which scope's schedule right now (`ScheduleClaims`), and for how long a claim lasts. */
   private readonly scheduleClaims = new ScheduleClaims();
   private readonly scheduleClaimMs: number;
+  private readonly subjectScanRows: number | undefined;
   private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /**
    * #3540: every registered schedule declared `due: 'event'`, by operation — what `ctx.scheduleDue`
@@ -3440,6 +3452,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.subjectScanRows = options.subjectScanRows;
     this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.versionId = options.versionId ?? null;
     this.ownRoles = options.ownRoles === true;
@@ -14998,15 +15011,22 @@ export class SqliteScopeHost implements ScopeHost {
       },
       settleScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, state, marker, opts) =>
         this.directory.transaction(() => {
+          // #5537: a stranded entry never settles; a settle to `stranded` records the script's storage class.
+          const strandedClass = state === 'stranded' ? (opts?.strandedClass ?? null) : null;
           const settled = this.directory.prepare(
             `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+               stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-               AND (state <> 'done' OR ? = 'done')
+               AND ${COPY_SETTLE_GUARD_SQL}
                ${opts?.claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, tenantId, scopeId, scriptRef, moveId, state,
+          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, state, strandedClass, tenantId, scopeId, scriptRef, moveId, state,
             ...(opts?.claimedBy === undefined ? [] : [opts.claimedBy])).changes > 0;
           if (settled && state === 'done') this.directory.prepare(COPY_BACKFILL_SUPERSEDE_SQL).run(tenantId, scopeId);
+          // Under the fixed move id, a script no move named: the entry is written when none is there.
+          if (!settled && state === 'stranded' && moveId === STRANDED_MOVE_ID) {
+            return this.directory.prepare(COPY_STRAND_INSERT_SQL).run(tenantId, scopeId, scriptRef, strandedClass).changes > 0;
+          }
           return settled;
         })(),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) => {
@@ -16743,14 +16763,14 @@ export class SqliteScopeHost implements ScopeHost {
         // One read transaction on the scope actor, so the page is consistent and no invoke's open
         // transaction is read half-written.
         const read = await rt.actor.turn(() =>
-          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlansOf(scopeId), subjectId, ...(page ? { page } : {}) }))(),
+          db.transaction(() => readSubjectPage({ sql: spineSql(db), plans: this.erasurePlansOf(scopeId), subjectId, ...(this.subjectScanRows === undefined ? {} : { scanRows: this.subjectScanRows }), ...(page ? { page } : {}) }))(),
         );
         this.recordAccess(
           actor,
           'readSubject',
           { tenantId, scopeId },
           { subjectId },
-          read.events.length + read.records.reduce((n, r) => n + r.rows.length, 0),
+          subjectReadPageCount(read),
         );
         return read;
       },
@@ -16876,8 +16896,10 @@ export class SqliteScopeHost implements ScopeHost {
       },
       holdDependentErasures: async (_actor, tenantId, subjectId, dependents) => {
         const now = new Date().toISOString();
+        // Due at the first retry's rung, not now: the request asks each door itself straight after.
+        const nextAt = nextDependentErasureAt(now, 1);
         this.directory.transaction(() => {
-          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, now, now);
+          for (const d of dependents) this.directory.prepare(DEPENDENT_ERASURE_HOLD_SQL).run(tenantId, subjectId, d.scopeId, d.vertical, nextAt, now);
         })();
       },
       recordForkErasures: async (actor, tenantId, scopeId, subjectId, forks, notes) => {
@@ -16899,15 +16921,19 @@ export class SqliteScopeHost implements ScopeHost {
           this.recordAdmin(actor, 'eraseAtDependents', { tenantId }, null, { subjectId, dependents: outcomes }, now);
         })();
       },
-      dueDependentErasures: async (actor, now, limit) => {
-        const rows = this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit) as {
-          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number;
+      dueDependentErasures: async (actor, now, limit, tenantId) => {
+        const rows = (tenantId === undefined
+          ? this.directory.prepare(DEPENDENT_ERASURE_DUE_SQL).all(now, limit)
+          : this.directory.prepare(DEPENDENT_ERASURE_DUE_OF_SQL).all(tenantId, now, limit)) as {
+          tenant_id: string; subject_id: string; scope_id: string; vertical: string; attempts: number; next_at: string;
         }[];
-        this.recordAccess(actor, 'dueDependentErasures', { tenantId: null }, { now, limit }, rows.length);
+        this.recordAccess(actor, 'dueDependentErasures', { tenantId: tenantId ?? null }, { now, limit }, rows.length);
         return rows.map((r) => ({
-          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts,
+          tenantId: r.tenant_id as TenantId, subjectId: r.subject_id, scopeId: r.scope_id as ScopeId, vertical: r.vertical, attempts: r.attempts, nextAt: r.next_at,
         }));
       },
+      claimDependentErasure: async (_actor, tenantId, subjectId, scopeId, readNextAt, until) =>
+        this.directory.prepare(DEPENDENT_ERASURE_CLAIM_SQL).get(until, tenantId, subjectId, scopeId, readNextAt) !== undefined,
       holdOwedErasure: async (_actor, tenantId, scopeId, subjectId, actors) =>
         this.directory.transaction(() => holdOwedErasureIn(this.owedErasureSql(), { tenantId, scopeId, subjectId }, actors, new Date().toISOString()))(),
       recordOwedErasure: async (actor, tenantId, scopeId, subjectId, attempt) => {
@@ -19345,6 +19371,8 @@ export class SqliteScopeHost implements ScopeHost {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it. Nothing here rewrites a row: the people-binding backfill records them.
     this.ensureColumn(this.directory, 'peer_bindings', 'people', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in; NULL on every other row and where unknown.
+    this.ensureColumn(this.directory, 'scope_script_copies', 'stranded_class', 'stranded_class TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(

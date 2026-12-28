@@ -813,6 +813,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // by default; `reference` finds the row a `reference = <id>` CI error names.
   listOpsFailures = (q: OpsFailuresQuery = {}): Promise<Page<OpsFailureEntry>> =>
     this.call(`/ops-failures${query({ ...q })}`);
+  // #5537: the copies reaps could not wipe, still named (state `stranded`), oldest first; one page.
+  listStrandedCopies = (): Promise<{ copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string }[]; truncated: boolean }> =>
+    this.call('/scope-copies/stranded');
   // The fleet's sweep record (#1232) — connections polled, schedules fired or
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>
