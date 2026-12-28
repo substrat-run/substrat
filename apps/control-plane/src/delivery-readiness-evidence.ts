@@ -30,6 +30,9 @@
 import type { DeliveryReadiness, KindEvidence, ScopeReadiness } from './delivery-readiness-read.js';
 import type { ConfiguredPath } from './delivery-retirement-readiness.js';
 
+/** The statuses of an install that runs nothing: its journal is not read, and its version decides (`delivery-readiness-read.ts` lists the same). */
+const INACTIVE_STATUSES: readonly string[] = ['suspended', 'archiving', 'archived'];
+
 export const RETIREMENT_INVENTORY_FORMAT = 'broker-retirement-inventory/1';
 
 /** The pairs a person expects, from a source independent of the reports. */
@@ -134,7 +137,9 @@ function isReadiness(body: unknown): body is DeliveryReadiness {
     if (!isObj(s) || typeof s.scopeId !== 'string' || typeof s.primary !== 'boolean' || !isStrings(s.errors)) return false;
     if (s.platformBroker !== null && s.platformBroker !== 'unread' && typeof s.platformBroker !== 'boolean') return false;
     if (s.configured !== null && !(isObj(s.configured) && isPath(s.configured.intents) && isPath(s.configured.lake))) return false;
-    if (s.evidenceNotApplicable !== null && ((s.primary && s.status === 'active') || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
+    if (typeof s.status !== 'string') return false;
+    // An install's journal is not applicable only while it is inactive: a positive list, so a missing or misspelled status hides nothing.
+    if (s.evidenceNotApplicable !== null && ((s.primary && !INACTIVE_STATUSES.includes(s.status)) || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
     if (s.evidence !== null && !(hasReceiptCounts(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
     return s.evidenceByKind === null || (hasKindRows(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean');
   });

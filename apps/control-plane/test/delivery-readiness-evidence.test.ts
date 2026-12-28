@@ -106,6 +106,14 @@ describe('one report, judged on its own (#3473)', () => {
     expect(old.limits.join()).toMatch(/inactive, needs the old path when it resumes/);
   });
 
+  it('refuses a report hiding an active install, or one with no status, behind "not applicable"', () => {
+    const hidden = { evidence: null, evidenceNotApplicable: 'an inactive install: its journal is not read', evidenceByKind: null };
+    for (const row of [scope({ ...hidden }), { ...scope({ ...hidden, status: 'suspended' }), status: undefined } as never, scope({ ...hidden, status: 'actve' })]) {
+      expect(pairEvidenceOf(file(report(CRM, {}, [row])))).toMatchObject({ report: 'unreadable' });
+    }
+    expect(pairEvidenceOf(file(report(CRM, {}, [scope({ ...hidden, status: 'archived' })]))).report).toBe('read');
+  });
+
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {
     const p = pairEvidenceOf(file(report(CRM)));
     expect(p.intents).toMatchObject({ verdict: 'consistent', reasons: [], configured: { broker: 1 }, receipts: { brokerKick: 3, drain: 0 } });
