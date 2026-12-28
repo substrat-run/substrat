@@ -1029,6 +1029,43 @@ describe('the readiness report', () => {
     expect(bare.first.relayCaller).toEqual({ setting: { unread: R.relayCallerSettingUnread }, unproven: { unread: R.relayUnprovenNoReader } });
   });
 
+  it('K-78: asked for the bindings, says per script whether signals for reads are bound, by name, one settings read per script of the page', async () => {
+    const app = appWith(fleet());
+    const v = await vertical(app, 'ready-signals');
+    const [bound, unbound, unread] = v.scripts as [string, string, string];
+    scripts.set(bound, [...(scripts.get(bound) ?? []), { type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' } as ScriptBinding]);
+    // The same name as another type is not the binding the uploader gives.
+    scripts.set(unbound, [...(scripts.get(unbound) ?? []), { type: 'secret_text', name: 'SUBSTRAT_READ_SIGNALS' } as ScriptBinding]);
+    const read = settingsApi.read.bind(settingsApi);
+    vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
+      if (script === unread) throw new Error('the settings could not be read (503)');
+      return read(script);
+    });
+    // Unasked: no settings read, and nothing said about signals.
+    const before = settingsCalls;
+    const plain = await report(app);
+    expect(settingsCalls).toBe(before);
+    expect(plain.pages.map((p) => p.readSignals)).toEqual(plain.pages.map(() => undefined));
+    expect(plain.scripts.map((s) => s.readSignalsBound)).toEqual([undefined, undefined, undefined]);
+
+    const r = await report(app, { bindings: true });
+    expect(Object.fromEntries(r.scripts.map((s) => [s.deploymentRef, s.readSignalsBound ?? 'unknown']))).toEqual({ [bound]: true, [unbound]: false, [unread]: 'unknown' });
+    // One read per script of each page, so at most its limit, and none of a script's values in the answer.
+    expect(r.pages.map((p) => p.readSignals!.reads)).toEqual(r.pages.map((p) => p.scripts.length));
+    expect(settingsCalls - before).toBe(2);
+    const sum = r.pages.reduce((a, p) => ({ bound: a.bound + p.readSignals!.bound, unbound: a.unbound + p.readSignals!.unbound, unknown: a.unknown + p.readSignals!.unknown }), { bound: 0, unbound: 0, unknown: 0 });
+    expect(sum).toEqual({ bound: 1, unbound: 1, unknown: 1 });
+    expect(JSON.stringify(r.pages)).not.toContain('"text"');
+    expectNothingSecret(r.pages);
+
+    // Asked of a control plane that reads no script settings: 501, never a page that reads as unbound.
+    const bare = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), humanStaffActor: async (q) => (q.headers.get(DEV_ACTOR_HEADER) === person ? person : null), wireUpload: fleet() });
+    const refused = await post(bare, '/wire-auth/readiness', { bindings: true });
+    expect(refused.status).toBe(501);
+    expect(await refused.text()).toContain('reads no script settings');
+    expect((await post(app, '/wire-auth/readiness', { faults: {}, bindings: true })).status).toBe(422);
+  });
+
   it('answers 501 on a host that keeps no capability records', async () => {
     const admin = { ...host.admin, listWireAuth: undefined };
     const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });

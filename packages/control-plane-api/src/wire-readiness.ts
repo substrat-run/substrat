@@ -41,7 +41,7 @@
 import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { READ_SIGNALS_BINDING, type HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
 import { wireSettingsRefusal, wireKeysRolloutOf, wireUploadGiven, type WireUploadSettings } from './wire-upload.js';
 import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, type InventoryScript, type WireWalkCursor } from './wire-walk.js';
@@ -111,6 +111,12 @@ export interface WireReadinessScript {
    * digest. Absent when that is unknown: no record, or one the walk holds or has not verified.
    */
   readonly perDeployment?: boolean;
+  /**
+   * K-78: whether the script's settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader
+   * gives an app it binds signals for, judged by its name and type, never its value. Only on a page that
+   * asked for the settings (`bindings: true`); absent there when they could not be read.
+   */
+  readonly readSignalsBound?: boolean;
   /**
    * #3373: over the cutover window, the requests the router dispatched to it and the `wire` lines its
    * entry wrote. Present only for a script compared: one whose record says it verifies in `dual` or
@@ -353,6 +359,12 @@ export interface WireReadinessReport {
    * fleet's is the sum over every page from the start.
    */
   readonly perDeployment: { readonly holding: number; readonly shared: number; readonly unknown: number };
+  /**
+   * K-78: of this page's scripts, how many hold the read-signals binding, how many do not and how many
+   * could not be read, and how many settings reads the page made (one per script, so at most the page's
+   * limit). Only on a page that asked (`bindings: true`).
+   */
+  readonly readSignals?: { readonly bound: number; readonly unbound: number; readonly unknown: number; readonly reads: number };
   readonly blockers: {
     readonly signedOnly: readonly WireBlocker[];
     readonly keyDrop?: readonly WireBlocker[];
@@ -520,8 +532,20 @@ export async function wireReadinessReport(
      * (`readWireUpCallCounts`), asked once per page; absent, they read as unread, and hold the withdrawal.
      */
     readonly upCalls?: (deploymentRefs: readonly string[]) => Promise<WireUpCallCounts | { readonly unread: string }>;
+    /**
+     * K-78: a script's bindings, names and types only, from the namespace's script-settings endpoint
+     * (`WireSettingsApi.read`). Called once per script of the page, and only when the input asks for it.
+     */
+    readonly readBindings?: (script: string) => Promise<readonly { readonly type: string; readonly name: string }[]>;
   },
-  input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
+  input: {
+    readonly cursor: WireWalkCursor | null;
+    readonly from: string | null;
+    readonly limit: number;
+    readonly keyDrop?: WireKeyDrop;
+    /** K-78: read each script's settings to say whether signals for reads are bound on it. */
+    readonly bindings?: boolean;
+  },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
   const confirmation: WireConfirmation = admin.wireWalkPasses
@@ -717,6 +741,24 @@ export async function wireReadinessReport(
       }
     }
   }
+  // K-78: whether each script's settings hold the read-signals binding, read only when asked, one
+  // settings read per script of the page. A read that fails leaves that script unknown.
+  let readSignals: WireReadinessReport['readSignals'];
+  if (input.bindings && deps.readBindings) {
+    let reads = 0;
+    for (let i = 0; i < scripts.length; i++) {
+      const script = scripts[i]!;
+      reads++;
+      const bindings = await deps.readBindings(script.deploymentRef).catch(() => undefined);
+      if (bindings) scripts[i] = { ...script, readSignalsBound: bindings.some((b) => b.type === 'plain_text' && b.name === READ_SIGNALS_BINDING) };
+    }
+    readSignals = {
+      bound: scripts.filter((s) => s.readSignalsBound === true).length,
+      unbound: scripts.filter((s) => s.readSignalsBound === false).length,
+      unknown: scripts.filter((s) => s.readSignalsBound === undefined).length,
+      reads,
+    };
+  }
   // K-58 step 7 (W3): what arrived on the shared credential, beside what each record says can. The
   // text scan still blocks on its own; the arrivals say which of its families were called, and block a
   // script whose text no longer does. Unread, partial or sampled counts hold the withdrawal.
@@ -795,6 +837,7 @@ export async function wireReadinessReport(
       shared: scripts.filter((s) => s.perDeployment === false).length,
       unknown: scripts.filter((s) => s.perDeployment === undefined).length,
     },
+    ...(readSignals ? { readSignals } : {}),
     blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2, mcpLineCaller: [...version2, ...mcpLineOnly] },
   };
 }

@@ -235,7 +235,7 @@ so the report shows what they will say, with the cutover counts it judged (`coun
 state (`downChannel`). A key drop and the withdrawal are **advisory**: it tells the person doing the
 step what still blocks it, and no tooling enforces those yet. It is read-only: it reads the registry,
 the capability records, the walk's `walkWireAuth` rows and, once per page, the cutover counts from the
-logs. It reads no script, walks nothing and writes nothing; its record reads leave their access-log rows.
+logs. It reads no script unless asked for its bindings (below), walks nothing and writes nothing; its record reads leave their access-log rows.
 It takes a staff sign-in, never a service token, and is paged like the walk (`limit` 1 to 50, a value
 outside that is refused rather than clamped; follow `next` until it is `null`):
 
@@ -260,6 +260,15 @@ most a setting or a vertical, never a key, a key id or a tenant.
   `WIRE_CREDENTIAL_WITHDRAW`: a script holding values of its own that the setting no longer names is refused
   a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
   credentials back.
+
+- **Whether signals for reads are bound (`bindings: true`).** Asked for, a page also reads each of its
+  scripts' settings, one call per script and so at most `limit`, and each script says `readSignalsBound`:
+  `true` when its settings hold the plain-text `SUBSTRAT_READ_SIGNALS` binding the uploader gives an app it
+  binds signals for (K-78), `false` when they do not, absent when they could not be read. Judged by the
+  binding's name and type, never its value. The page counts them (`readSignals.bound`, `unbound`, `unknown`,
+  and `reads`, the settings calls it made). Not asked, it makes no such call. A control plane with no
+  script-settings endpoint answers `501` rather than a page that reads as unbound:
+  `-d '{"limit": 25, "bindings": true}'`.
 
 - **The faults (`faults`).** The first page says which script and version wrote the `fault` lines in
   `counts`: each row's kind, its time buckets, and what the entry did with the call (`answer`):
