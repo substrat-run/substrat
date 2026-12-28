@@ -13977,13 +13977,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * K-63: a dependent's own data as it is now, from the ledgers and its own scope's record, never from a receipt:
-   * owed while the owed-erasure ledger holds the person there, else what the newest erasure of the person at that
-   * scope shows, else nothing. That erasure is evidence only when it is no older than `doorAt`, the scope's newest
-   * door row that erased the person: every path erases an app's own data after its door's row is written, so an older
-   * receipt (an erasure made at the app directly, long before) says nothing of data written since. A tie counts.
-   */
-  /**
    * K-63: when the erasure whose receipt is `done` began at its scope, the bound of a dependent's totals. The dependents
    * and their own data are held before the master's first try and the pass may run them while the master is still owed,
    * so their rounds can land before its receipt. A master that landed at its first try wrote no `subjectShredOwed` row
@@ -14012,6 +14005,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return { at: oldest ?? done.at, known: read.complete && oldest !== undefined };
   };
 
+  /**
+   * K-63: a dependent's own data as it is now, from the ledgers and its own scope's record, never from a receipt:
+   * owed while the owed-erasure ledger holds the person there, else what the newest erasure of the person at that
+   * scope shows, else nothing. That erasure is evidence only when it is no older than `doorAt`, the scope's newest
+   * door row that erased the person: every path erases an app's own data after its door's row is written, so an older
+   * receipt (an erasure made at the app directly, long before) says nothing of data written since. A tie counts.
+   */
   const ownDataNow = async (
     c: ReqCtx,
     tenantId: TenantId,
