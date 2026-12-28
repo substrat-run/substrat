@@ -2789,20 +2789,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * The public halves a deployment verifies each wire issuer with (RFC wire-signing §6): raw
    * Ed25519 keys, base64url, comma-separated, the key in use and a standby. Not secret. Held here
-   * because this worker uploads deployments: an upload gives them to the deployments
-   * `WIRE_KEYS_ROLLOUT` names, and judges them first (`wireUploadFor`).
+   * because this worker uploads deployments: every upload gives them to its deployment, and judges them
+   * first (`wireUploadFor`). Neither set gives none (the environment signs nothing); one without the
+   * other gives none and says why in the error log. Each deployment is given them at its next upload.
    */
   WIRE_ROUTER_PUBLIC_KEYS?: string;
   WIRE_PLATFORM_PUBLIC_KEYS?: string;
   /**
-   * Which deployments an upload gives the two lists to (RFC wire-signing §9 step 2): unset or `off`
-   * gives none, `canary:<vertical>` that one vertical's deployments, `fleet` every one. Anything
-   * else gives none and says why in the error log. Each deployment is given them at its next upload.
-   */
-  WIRE_KEYS_ROLLOUT?: string;
-  /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
-   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, counts
+   * the fleet walk gives only while its gate holds (both lists set, a standby key in each, counts
    * that can be judged) and an upload only after an applied walk gave it, each to a script whose bundle
    * can serve it and whose own cutover counts are clean. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
    * and reads as `dual`. Setting it back to `dual` and walking is the revert.
@@ -8198,7 +8193,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // D-91: the hosts carrier the egress gate's props are read from, on whenever the gate is named.
     servedOutboundBinding: egressGateUploadOptions(env).egressGate !== undefined,
     wireUpload: {
-      rollout: env.WIRE_KEYS_ROLLOUT,
       scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,
       routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
       platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
