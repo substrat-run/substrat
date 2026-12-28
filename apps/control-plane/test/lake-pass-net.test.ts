@@ -1,8 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, SCOPE_WAKE_LAKE_HOLD_MS } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
+import { noteLakeRefusedOnly } from '../src/lake-refused-only.js';
+import { LAKE_REFUSED_ONLY_KEY } from '../src/scope-wake.js';
+import { BROKER_LIVE_HOLD_MS } from '../src/delivery-broker-switch.js';
 import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
 import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
 import worker, { delegateLakeToDrainObject, drainScopeAnswer, passEnvOf } from '../src/worker.js';
@@ -264,9 +267,22 @@ it("under `on`, a scope's own ask for its lake kicks its drain object, and under
   for (const [settings, kicked] of [[onSettings(), true], [{ LAKE_PASS_NET: `compare:${apps.handOut}` }, false]] as const) {
     const answer = (await (await drainScopeAnswer(baseEnv(settings) as never, ownAsk(scopes.handOut))).json()) as Record<string, unknown>;
     expect(answer.lakeBackstop, JSON.stringify(settings)).toEqual(kicked ? expect.stringMatching(/^(ran|coalesced|deferred)$/) : undefined);
-    // Still `pass`: the scope keeps asking at most once an hour.
-    expect(answer.wake).toMatchObject({ events: 'pass' });
+    // Under `on` the events stay the scope's to ask for on its back-off, since the pass no longer comes; else `pass`.
+    expect(answer.wake).toMatchObject({ events: kicked ? 'scope' : 'pass' });
   }
+});
+
+it("under `on`, a scope whose drain is retired, or whose last lake run found only rows the lake refuses, is answered `pass`, so it does not ask for ever", async () => {
+  const kicks: unknown[] = [];
+  const drainObject = (refusedOnly: boolean) => ({
+    idFromName: (name: string) => name,
+    get: () => ({ kick: async (...a: unknown[]) => void kicks.push(a), lakeRefusedOnly: async () => refusedOnly }),
+  });
+  const ask = async (extra: Record<string, unknown>) =>
+    ((await (await drainScopeAnswer(baseEnv({ ...onSettings(), ...extra }) as never, ownAsk(scopes.handOut))).json()) as { wake: { events: string } }).wake.events;
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false) })).toBe('scope');
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(true) })).toBe('pass');
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false), DELIVERY_DRAIN_RETIRED: `${tenant}:${apps.handOut}` })).toBe('pass');
 });
 
 it("under `on`, a scope's ask whose kick cannot land puts it in today's behind set, so the pass kicks it as before", async () => {
@@ -306,4 +322,31 @@ it("records what a scope's alarm deleted as its own admin row and acknowledges i
   expect(acks).toEqual([{ scopeId: scopes.unselected, upTo: 9 }]);
   const rows = await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.auditLog(staff, { tenantId: tenant, scopeId: scopes.unselected, action: 'pruneEvents' });
   expect(rows.map((r) => r.after)).toContainEqual({ pruned: 4, drainedBefore: report.through, by: 'scope-alarm', at: report.at, upTo: 9 });
+});
+
+it("the scope waits for its oldest event to reach the hold the broker's own kick leaves young events for", () => {
+  expect(SCOPE_WAKE_LAKE_HOLD_MS).toBe(BROKER_LIVE_HOLD_MS);
+});
+
+it("the drain object keeps the refused-only key while a lake run finds only refused rows, and removes it when one ships, holds or throws", async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const s = scopes.handOut;
+  const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`refused-only-${s}`));
+  const refused = { shipped: 0, skipped: { count: 1, eventIds: ['e1'] } };
+  const has = () => runInDurableObject(stub, async (_i, state) => (await state.storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined);
+  const run = (outcome: Parameters<typeof noteLakeRefusedOnly>[2]) => runInDurableObject(stub, async (_i, state) => noteLakeRefusedOnly(state.storage, s, outcome));
+  await run(refused);
+  expect(await has()).toBe(true);
+  expect(warn).toHaveBeenCalledTimes(1);
+  await run(refused); // still only refused: kept, and not logged again
+  expect(await has()).toBe(true);
+  expect(warn).toHaveBeenCalledTimes(1);
+  await run({ ...refused, shipped: 1 });
+  expect(await has()).toBe(false);
+  await run(refused);
+  await run({ ...refused, held: 2 });
+  expect(await has()).toBe(false);
+  await run(refused);
+  await run('threw');
+  expect(await has()).toBe(false);
 });

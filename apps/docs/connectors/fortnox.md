@@ -124,6 +124,11 @@ sweep seats an invoice binding but polls nothing for it, and reports it as **uns
 }
 ```
 
+The content hash leaves out the file's `#GEN` line, which states the day it was exported, and its
+`#KSUMMA` lines, a checksum that covers `#GEN`, so the same books read on another day are not landed
+again. `sie` is still the file as Fortnox sent it, so two files under one `syncId` can differ in
+those lines.
+
 The summary form lands monthly sums, which is what a chart wants, and it leaves out what the file
 holds beyond them: the opening and closing balances, and every voucher. An app that needs those
 already reads SIE, because that is how its users bring in the books by hand, so the file goes through
@@ -601,7 +606,8 @@ Per bound scope, each sweep pass:
 2. **`GET /3/financialyears`** and pick the year that **overlaps** the period.
 3. **`GET /3/sie/4?financialyear=<id>`** — the whole year's bookkeeping in one request, instead of
    walking per-voucher REST endpoints.
-4. **Hash** the payload. Unchanged since last sync ⇒ stop here, land nothing.
+4. **Hash** the payload, without its `#GEN` line (the day of the export) and `#KSUMMA` lines.
+   Unchanged since last sync ⇒ stop here, land nothing.
 5. **Parse** the SIE4 (`#VER` / `#TRANS`, plus `#KONTO`, `#DIM`, `#OBJEKT` for labels).
 6. **Sum** per (account, cost centre, month) with exact decimal arithmetic.
 7. **Land** it in pages of 500 through the binding's operation, as the connection itself.

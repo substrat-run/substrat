@@ -928,7 +928,7 @@ import {
   type OutboxPruneReport,
 } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
-import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
+import { SCOPE_WAKE_KEY, SCOPE_WAKE_LAKE_HOLD_MS, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
@@ -1057,8 +1057,8 @@ export interface ScopeDoEnv {
    * B18 (K-74, owner decision 2026-12-08): `broker` lets this scope's pending-intent caps stop
    * refusing while its intents are its broker's: the broker bound and the scope told `live` for
    * production (`intentCapsLifted`). Unset (the default), the caps refuse as they always did. The
-   * uploader binds it for the apps the control plane's `VERTICAL_INTENT_CAPS_BROKER` names
-   * (`INTENT_CAPS_BINDING`).
+   * uploader binds it on every app's script but the issuer whose mail the broker carries
+   * (`INTENT_CAPS_BINDING`); a script uploaded before it did is unset until its next upload.
    */
   SUBSTRAT_INTENT_CAPS?: string;
   /** #3540: the deployment's scope sweeper (`defineScopeSweeperDO`), bound as the platform binds it. */
@@ -8716,11 +8716,20 @@ function scopeClass(
     }
 
     /** K-69: at the alarm, also whether any intent is still pending, by `_substrat_platform_requests_pending`. */
-    private wakeWork(): WakeWork {
+    private wakeWork(lakeOwned = false): WakeWork {
       const pending = this.sql
         .exec(`SELECT 1 AS one FROM _substrat_platform_requests WHERE status = 'pending' LIMIT 1`)
         .toArray();
-      return { ...this.commitWork(), pendingIntents: pending.length > 0 };
+      const work: WakeWork = { ...this.commitWork(), pendingIntents: pending.length > 0, lakeOwned };
+      if (lakeOwned && work.undrainedEvents) {
+        // K-74: where the broker owns the lake, how long its oldest undrained event has waited, by the drain's own index.
+        const oldest = this.sql
+          .exec(`SELECT id, occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)
+          .toArray()[0] as { id: string; occurred_at: string } | undefined;
+        const at = oldest ? Date.parse(oldest.occurred_at) : NaN;
+        if (oldest && Number.isFinite(at)) work.lake = { oldest: oldest.id, youngUntil: at + SCOPE_WAKE_LAKE_HOLD_MS };
+      }
+      return work;
     }
 
     /**
@@ -8773,7 +8782,9 @@ function scopeClass(
         let answeredRelay = false;
         let answeredPeer = false;
         step = 'kick';
-        const ran = await runWake(state, Date.now(), () => this.wakeWork(), async (body) => {
+        // K-74: whether the broker owns this scope's lake, as the control plane last told it.
+        const lakeOwned = ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true;
+        const ran = await runWake(state, Date.now(), () => this.wakeWork(lakeOwned), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
           answered = deliveryModeOf(answer?.broker);

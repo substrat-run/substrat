@@ -191,7 +191,7 @@ describe('the readiness report', () => {
       wireUpload,
     });
   /** The lists as given: the key in use and its standby for each issuer. */
-  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ rollout: 'fleet', routerKeys: router.join(','), platformKeys: platform.join(',') });
+  const fleet = (router = keys.router.slice(0, 2), platform = keys.platform): WireUploadSettings => ({ routerKeys: router.join(','), platformKeys: platform.join(',') });
 
   /** Moves the clock on, so a version pushed before it has run that long. */
   const hoursPass = (hours: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + hours * 3_600_000 + 1_000 });
@@ -376,7 +376,8 @@ describe('the readiness report', () => {
     db.prepare('DELETE FROM vertical_wire_auth WHERE deployment_ref = ?').run(preview);
     db.close();
     const r = await report(app, { keyDrop: { issuer: 'router', kid: kids.router[2], since: new Date(Date.now() - 60_000).toISOString() } });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed])).toEqual([[serving, 'unknown', null], [served, 'unknown', null], [preview, 'unknown', null]]);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed, s.perDeployment])).toEqual([[serving, 'unknown', null, undefined], [served, 'unknown', null, undefined], [preview, 'unknown', null, undefined]]);
+    expect(r.pages.reduce((n, p) => n + p.perDeployment.unknown, 0)).toBe(3);
     for (const blockers of [r.signedOnly, r.keyDrop, r.withdrawal, r.version2]) {
       expect(reasonsFor(blockers, serving)).toEqual([R.held]);
       // A held record that says unverified reads as held: either way, unknown.
@@ -407,7 +408,13 @@ describe('the readiness report', () => {
     expectNothingSecret(r.pages);
     // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
     await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
-    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
+    const own = await report(app);
+    expect(reasonsFor(own.withdrawal, served)).toEqual([]);
+    // K-58 step 7: each script says whether it holds values of its own, as a flag and a count per page, never the digest.
+    expect(own.scripts.map((s) => [s.deploymentRef, s.perDeployment])).toEqual([[serving, false], [served, true], [preview, false]]);
+    const sum = (k: 'holding' | 'shared' | 'unknown') => own.pages.reduce((n, p) => n + p.perDeployment[k], 0);
+    expect([sum('holding'), sum('shared'), sum('unknown')]).toEqual([1, 2, 0]);
+    expect(JSON.stringify(own.pages)).not.toContain('b'.repeat(64));
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
@@ -536,40 +543,30 @@ describe('the readiness report', () => {
     expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
-  it('a rollout that is not fleet-wide, or refused settings, block at the settings', async () => {
-    const v = await vertical(appWith({ rollout: 'off' }), 'ready-settings');
-    const off = await report(appWith({ rollout: 'off', routerKeys: keys.router.slice(0, 2).join(','), platformKeys: keys.platform.join(',') }));
-    expect(off.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(R.rolloutNotFleet);
-    for (const s of v.scripts) expect(reasonsFor(off.signedOnly, s)[0], s).toBe(`${R.noLists} (unconfigured)`);
-    const canary = await report(appWith({ ...fleet(), rollout: `canary:${v.slug}` }));
-    expect(canary.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(R.rolloutNotFleet);
-    const refused = await report(appWith({ rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: keys.platform.join(',') }));
+  it('no list, or refused settings, block at the settings', async () => {
+    const v = await vertical(appWith({}), 'ready-settings');
+    const none = await report(appWith({}));
+    expect(none.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).toContain(F.listsUnloaded);
+    for (const s of v.scripts) expect(reasonsFor(none.signedOnly, s)[0], s).toBe(`${R.noLists} (unconfigured)`);
+    const refused = await report(appWith({ routerKeys: 'not-a-key', platformKeys: keys.platform.join(',') }));
     const settings = refused.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings');
     expect(settings.map((b) => b.reason)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused \(lists-refused\): WIRE_ROUTER_PUBLIC_KEYS/)]);
     expect(refused.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.kind)).toContain('settings');
   });
 
   it('every script blocker of signed-only blocks the credential withdrawal too: a script that does not carry and verify signed calls still needs the credential', async () => {
-    // A canary: the vertical it names is given lists, the other is not.
     const lists = fleet();
-    const canaryOf = (slug: string): WireUploadSettings => ({ ...lists, rollout: `canary:${slug}` });
-    // A pushed vertical's slug is its tenant's slug and the manifest's name.
-    const inCanary = await vertical(appWith(canaryOf('ready-canary-a/crm')), 'ready-canary-a');
-    expect(inCanary.slug).toBe('ready-canary-a/crm');
-    const outside = await vertical(appWith(canaryOf(inCanary.slug)), 'ready-canary-b');
-    const canary = await report(appWith(canaryOf(inCanary.slug)));
-    for (const s of outside.scripts) {
-      expect(reasonsFor(canary.signedOnly, s), s).toEqual([`${R.noLists} (not-in-rollout)`]);
-      expect(reasonsFor(canary.withdrawal, s), s).toEqual([`${R.noLists} (not-in-rollout)`]);
-    }
-    for (const s of inCanary.scripts) expect(reasonsFor(canary.withdrawal, s), s).toEqual(reasonsFor(canary.signedOnly, s));
-    expect(canary.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual(expect.arrayContaining([R.rolloutNotFleet]));
-    // The rollout off: no deployment is given lists.
-    const off = await vertical(appWith({ ...lists, rollout: 'off' }), 'ready-off');
-    const offReport = await report(appWith({ ...lists, rollout: 'off' }));
+    // A script given lists: what blocks its withdrawal is what blocks its signed-only.
+    const given = await vertical(appWith(lists), 'ready-given');
+    const givenReport = await report(appWith(lists));
+    for (const s of given.scripts) expect(reasonsFor(givenReport.withdrawal, s), s).toEqual(reasonsFor(givenReport.signedOnly, s));
+    // No list: no deployment is given lists, and that holds the withdrawal fleet-wide too.
+    const off = await vertical(appWith({}), 'ready-off');
+    const offReport = await report(appWith({}));
     for (const s of off.scripts) expect(reasonsFor(offReport.withdrawal, s), s).toEqual([`${R.noLists} (unconfigured)`]);
+    expect(offReport.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).toEqual(expect.arrayContaining([F.listsUnloaded]));
     // Lists withheld because they were refused at upload.
-    const refusedLists: WireUploadSettings = { rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: lists.platformKeys! };
+    const refusedLists: WireUploadSettings = { routerKeys: 'not-a-key', platformKeys: lists.platformKeys! };
     const withheld = await vertical(appWith(refusedLists), 'ready-withheld');
     const withheldReport = await report(appWith(refusedLists));
     for (const s of withheld.scripts) expect(reasonsFor(withheldReport.withdrawal, s), s).toEqual([`${R.noLists} (lists-refused)`]);
@@ -587,17 +584,17 @@ describe('the readiness report', () => {
     expect(unconfirmedReport.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.kind)).toContain('confirmation');
   });
 
-  it('refused settings are reported alone: the rollout state they hide is not', async () => {
+  it('refused settings are reported alone: the list state they hide is not', async () => {
     await vertical(appWith(fleet()), 'ready-refused-alone');
-    for (const settings of [{ ...fleet(), rollout: 'bogus' }, { ...fleet(), rollout: 'canary:a,b' }, { rollout: 'fleet', routerKeys: 'not-a-key', platformKeys: fleet().platformKeys! }]) {
+    for (const settings of [{ routerKeys: fleet().routerKeys! }, { routerKeys: 'not-a-key', platformKeys: fleet().platformKeys! }]) {
       const r = await report(appWith(settings));
       const reasons = r.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason);
-      expect(reasons, JSON.stringify(settings.rollout)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused/)]);
-      expect(reasons).not.toContain(R.rolloutNotFleet);
+      expect(reasons, JSON.stringify(settings)).toEqual([expect.stringMatching(/^the control plane’s wire settings are refused/)]);
+      expect(reasons).not.toContain(F.listsUnloaded);
     }
-    // Its twin: a readable rollout that is not fleet-wide is named as such.
-    const off = await report(appWith({ ...fleet(), rollout: 'off' }));
-    expect(off.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason)).toEqual([R.rolloutNotFleet]);
+    // Its twin: no list at all is named as such, and is not a refusal.
+    const none = await report(appWith({}));
+    expect(none.fleetWide((p) => p.blockers.signedOnly).filter((b) => b.kind === 'settings').map((b) => b.reason)).toEqual([F.listsUnloaded]);
   });
 
   it('says its answer is as of each record, not live, on every page', async () => {
@@ -827,7 +824,7 @@ describe('the readiness report', () => {
     expect(await young()).toEqual(clear);
   });
 
-  it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
+  it('the flip is held by the settings: no list, a list with no standby key, or a setting it cannot read', async () => {
     const windows: number[] = [];
     const observability = {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
@@ -846,8 +843,8 @@ describe('the readiness report', () => {
     };
     expect(await held({ ...fleet(keys.router.slice(0, 1)), downChannel: 'signed-only' })).toEqual([F.noRouterStandby]);
     expect(await held({ ...fleet(), downChannel: 'signedonly' })).toEqual(['WIRE_DOWN_CHANNEL is `dual` or `signed-only`']);
-    // The canary's vertical is given lists, and the rollout still holds the flip.
-    expect(await held({ ...fleet(), rollout: `canary:${v.slug}`, downChannel: 'signed-only' })).toEqual([F.notFleet]);
+    // No list at all holds the flip.
+    expect(await held({ downChannel: 'signed-only' })).toEqual([F.listsUnloaded]);
     // A window it cannot read holds the flip, and the counts are read over the week meanwhile.
     windows.length = 0;
     expect(await held({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '1h' })).toEqual(['WIRE_CUTOVER_WINDOW_HOURS is a whole number of hours from 1 to 168']);

@@ -15,7 +15,6 @@ const verdictOf = async (scope: Scope) => scope.verticalVersionId!.split('-')[0]
 const switches = (over: Partial<CensusSwitches> = {}): CensusSwitches => ({
   drainRetiredFor: (t, app) => [`${A}:acme/crm`, `${A}:acme/books`, `${B}:acme/crm`].includes(`${t}:${app}`),
   lakeFor: (t, app) => `${t}:${app}` === `${A}:acme/crm`,
-  capsSelected: () => true,
   shipsLakeFromDrainObject: true,
   ...over,
 });
@@ -97,13 +96,10 @@ describe('the retirement census, per tenant and app (#3473)', () => {
     expect(rows['B acme/auth-server']).toMatchObject({ status: 'exempt', blockers: [], next: null });
   });
 
-  it('names the caps and the lake only where they hold something back', async () => {
+  it('names the lake only where it holds something back', async () => {
     const census = await brokerRetirementCensus([install(A, 'acme/crm', 'leaves-1')], verdictOf, switches({
-      lakeFor: () => false, capsSelected: () => false, shipsLakeFromDrainObject: false,
+      lakeFor: () => false, shipsLakeFromDrainObject: false,
     }));
-    expect(census.pairs[0]).toMatchObject({
-      status: 'retired', lakeNamed: false, capsSelected: false, blockers: ['caps-not-selected'],
-      next: { step: expect.stringContaining('VERTICAL_INTENT_CAPS_BROKER'), by: 'platform staff' },
-    });
+    expect(census.pairs[0]).toMatchObject({ status: 'retired', lakeNamed: false, blockers: [], next: null });
   });
 });

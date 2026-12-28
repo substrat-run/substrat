@@ -221,11 +221,22 @@ function telemetryFailure(status: number, body: string): ControlPlaneError {
   } catch {
     // Not JSON — the gateway's own page. The status says enough.
   }
+  // The store's words can quote an API path naming the account (`/accounts/<id>/`): every run of 32
+  // hex digits is cut out before the words reach the error, its message or a read's `parts`.
+  detail = detail.replace(/[0-9a-f]{32}/gi, '<redacted>');
+  // The store's own status and words travel on the error (`logStore`), so a read that keeps going past
+  // a failure can say which of the three it was rather than one sentence for all.
+  const said = detail ? `: ${detail}` : '';
   if (status === 504 || status === 524 || status === 408) {
-    return new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window');
+    return withLogStore(new ControlPlaneError(504, `the log store timed out answering this query (HTTP ${status}) — try a shorter window`), 'timeout', status, detail);
   }
-  if (status === 429) return new ControlPlaneError(503, 'the log store is busy — try again shortly');
-  return new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${detail ? `: ${detail}` : ''}`);
+  if (status === 429) return withLogStore(new ControlPlaneError(503, `the log store is busy (HTTP 429${said}) — try again shortly`), 'busy', status, detail);
+  return withLogStore(new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${said}`), 'refused', status, detail);
+}
+
+/** The log store's answer, kept on the error it became (`peerCallFailureOf` reads it). */
+function withLogStore(err: ControlPlaneError, cause: 'timeout' | 'busy' | 'refused', status: number, detail: string): ControlPlaneError {
+  return Object.assign(err, { logStore: { cause, status, detail } });
 }
 
 /** One data point of a `calculations` answer — an aggregate row or a series point. */
@@ -375,6 +386,16 @@ const MAX_FILL_QUERIES = 8;
  */
 const GROUP_PAGE = 2000;
 
+/** D-90's peer-call read: how many of its queries one reader call has in flight at once. */
+const PEER_CALL_QUERIES_AT_ONCE = 3;
+
+/** The tasks run `size` at a time, in order, their answers in the same order; the first failure is thrown. */
+async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < tasks.length; i += size) out.push(...(await Promise.all(tasks.slice(i, i + size).map((t) => t()))));
+  return out;
+}
+
 /**
  * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
  * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
@@ -389,9 +410,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  * production read no line at all in a week its entries wrote thousands. So the first query groups by
  * the keys every line carries, the second adds `reason` and keeps only the rows that have one, and
  * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
- * its outcome.
+ * its outcome. `kind` is the endpoint class the entry judged the request as (`route` or `call`), on every
+ * line since the first verifier, so it drops none and at most doubles the groups; it says what a
+ * legacy-accepted line was without its path, which an outside caller chooses and no line carries.
  */
-const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
+const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy', 'kind'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
 /**
  * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
@@ -1315,7 +1338,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const v = groups.get(key);
               return typeof v === 'string' && v !== '' ? v : null;
             };
-            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy') };
+            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy'), kind: text('kind') };
             const key = JSON.stringify(row);
             byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
           }
@@ -1327,7 +1350,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // without it carries none. A backend that answered a null reason as its own group is read the same way.
       const rows: WireCountRow[] = [];
       const reasoned = new Map<string, number>();
-      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy]);
+      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy, r.kind ?? null]);
       for (const r of withReason.rows) {
         if (r.reason === null) continue;
         rows.push(r);
@@ -1561,17 +1584,18 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
-        grouped([], named),
-        grouped([isQueued], named),
-        grouped([isQueued], ['operation', 'peerCaller']),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        grouped([wrote], named),
-        grouped([wrote, isQueued], named),
-        grouped([], ['vertical', 'operation']),
-        grouped([], ['principalKind']),
-      ]);
+      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all nine at once.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
+        () => grouped([], named),
+        () => grouped([isQueued], named),
+        () => grouped([isQueued], ['operation', 'peerCaller']),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        () => grouped([wrote], named),
+        () => grouped([wrote, isQueued], named),
+        () => grouped([], ['vertical', 'operation']),
+        () => grouped([], ['principalKind']),
+      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>];
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {

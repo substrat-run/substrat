@@ -322,14 +322,23 @@ describe('connector registry', () => {
     }
   });
 
-  it("places an environment's queued peer call through the router only while ENVIRONMENT_QUEUED_PEER_CALLS is on and PEER_CALLS is bound (#3530 step 5)", async () => {
+  it("places an environment's queued peer call through the router wherever PEER_CALLS is bound, unless ENVIRONMENT_QUEUED_PEER_CALLS stops it (#3530 step 5)", async () => {
     const asked: unknown[][] = [];
     const PEER_CALLS = { invoke: async (...args: unknown[]) => (asked.push(args), { ok: true as const, result: 7 }) };
-    // Off by default, and off without the binding: the drain settles the kind inert, as before.
-    expect(environmentPeerCallsFor({ PEER_CALLS })).toBeUndefined();
-    expect(environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: 'off' })).toBeUndefined();
-    expect(environmentPeerCallsFor({ ENVIRONMENT_QUEUED_PEER_CALLS: 'on' })).toBeUndefined();
-    const on = environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: 'on' })!;
+    // On by default, and as `on` (a value set before keeps its meaning), in any case or spacing.
+    for (const value of [undefined, '', 'on', ' ON ']) expect(environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: value })).toBeDefined();
+    // Without the binding (local runs, tests): the drain settles the kind inert.
+    expect(environmentPeerCallsFor({})).toBeUndefined();
+    // `off` stops it, in any case or spacing; a value it does not know stops it too, logged once.
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const value of ['off', ' Off ', 'yes', 'yes']) expect(environmentPeerCallsFor({ PEER_CALLS, ENVIRONMENT_QUEUED_PEER_CALLS: value })).toBeUndefined();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(String(log.mock.calls[0]![0])).toMatch(/unknown value "yes"/);
+    } finally {
+      log.mockRestore();
+    }
+    const on = environmentPeerCallsFor({ PEER_CALLS })!;
     expect(['peer-invoke', 'send-email', 'connector:scrive'].filter(on.kind)).toEqual(['peer-invoke']);
     const caller = { vertical: 'desk', tenantId: 't', scopeId: 's', calls: null, depth: 0 } as never;
     const request = { vertical: 'crm', operation: 'x/y', idempotencyKey: 'k' } as never;

@@ -275,7 +275,6 @@ import {
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
   storeCallPersonApps,
-  intentCapsBrokerApps,
   lakePassNetOf,
   lakePassNetSelects,
   LakePassNetTally,
@@ -528,6 +527,7 @@ import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
 import { assistantFor } from './assistant.js';
 import { backstopPriceOf, modelUsageBackstopOn } from './model-backstop.js';
+import { noteLakeRefusedOnly } from './lake-refused-only.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -606,6 +606,7 @@ import {
 } from './connection-sweep.js';
 import {
   LAKE_BACKLOG_AT_KEY,
+  LAKE_REFUSED_ONLY_KEY,
   LAKE_BACKLOG_KICK,
   LAKE_BACKLOG_LEASE_MS,
   SCOPE_WAKE_CHECK_GRACE_MS,
@@ -646,6 +647,7 @@ import {
   drainRetiredTally,
   type DeliveryBrokerMode,
 } from './delivery-broker-switch.js';
+import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   LAKE_BEHIND_KEY,
@@ -763,7 +765,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
-      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
+      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return false;
       });
@@ -863,6 +865,11 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
       return super.kick(tenantId, scopeId, wants.filter((w) => w !== SCOPE_WAKE_KICK));
     }
     return super.kick(tenantId, scopeId, wants);
+  }
+
+  /** #3540 (c): whether the last lake run found only rows the lake refuses (`LAKE_REFUSED_ONLY_KEY`). */
+  async lakeRefusedOnly(): Promise<boolean> {
+    return (await this.ctx.storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined;
   }
 
   /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
@@ -1217,20 +1224,24 @@ export async function lakeDrainOf(
   return { retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<boolean> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }, storage?: DurableObjectStorage): Promise<boolean> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
   if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
     ...hold,
+  }).catch(async (err: unknown) => {
+    if (storage) await noteLakeRefusedOnly(storage, s, 'threw').catch(() => undefined);
+    throw err;
   });
   // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
   if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  if (storage) await noteLakeRefusedOnly(storage, s, { shipped, held, skipped });
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
   return left !== undefined && stamped !== 0;
 }
@@ -1266,10 +1277,22 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { d
   return true;
 }
 
+/** #3540 (c): whether the scope's drain object holds that its last lake run found only refused rows; false where it cannot be asked. */
+async function lakeRefusedOnlyOf(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  if (!ns) return false;
+  try {
+    return await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'lakeRefusedOnly'>).lakeRefusedOnly();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. The
  * version's mark is not read: an unmarked scope's ask then adds a kick the pass's own coalesces with, at
- * most hourly, which costs about what the directory read to tell them apart would.
+ * most once a back-off step (1, 2, 4, 8, then every 15 minutes) while the scope has undrained events, which costs
+ * about what the directory read to tell them apart would.
  */
 function lakeBackstopSelects(env: Env, vertical: string): boolean {
   const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
@@ -2466,8 +2489,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
   PEOPLE_BINDING_BACKFILL?: string;
   /**
-   * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
-   * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
+   * D-88 (#3186): read by nothing since the allowance read lost its switch; the value a deployment holds is
+   * left in place for a rollback and goes with the release after.
    */
   BILLING_ALLOWANCE?: string;
   /**
@@ -2567,15 +2590,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * calls stay the app's.
    */
   VERTICAL_STORE_CALL_PERSON?: string;
-  /**
-   * B18 (K-74, owner decisions 2026-12-08 and 2026-12-11): `all`, or exact registry app IDs,
-   * comma-separated, whose pushed scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
-   * drain reads its pending intents in pages (#4183). Unset ⇒ none; the
-   * issuer-mail app is never bound. Under any value, a scope on the drain path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
-   * Takes effect at the app's next upload or serve. No wrangler config sets it.
-   */
-  VERTICAL_INTENT_CAPS_BROKER?: string;
   /**
    * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
@@ -2736,15 +2750,19 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * #3530 step 5: the router's `PeerCalls` entrypoint (#1706), the one the egress worker binds for the
    * synchronous leg. The queued leg of a named environment's peer call is placed through it, because
-   * only the router dispatches the pair non-primary on its environment's own script. Read only while
-   * `ENVIRONMENT_QUEUED_PEER_CALLS` is `on`; an install's queued call never goes through it.
+   * only the router dispatches the pair non-primary on its environment's own script. Unbound (local
+   * runs, tests), or with `ENVIRONMENT_QUEUED_PEER_CALLS` at `off`, such a call is settled inert. An
+   * install's queued call never goes through it.
    */
   PEER_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<EnvironmentPeerCallOutcome> };
   /**
-   * D-83, #3530 step 5: `on` lets the drain place the queued peer call (`peer-invoke`) of a named
-   * environment's scope, answered by the same environment of the target app and never production's
-   * install, through `PEER_CALLS` (`environmentPeerCallsFor`). Unset or anything else (the default),
-   * or with `PEER_CALLS` unbound: such a call is settled inert, as before. An install's is untouched.
+   * D-83, #3530 step 5: the stop for a named environment's queued peer call (`peer-invoke`), which the
+   * drain places through `PEER_CALLS`, answered by the same environment of the target app and never
+   * production's install (`environmentPeerCallsFor`). Unset, empty or `on` (the default): placed.
+   * `off` stops it, and so does any value it does not know, with a log line; read without regard to
+   * case or spaces. Stopped, or with `PEER_CALLS` unbound, such a call is settled inert. An install's
+   * is untouched. The stop drops the calls, it does not pause them: each one it meets is settled
+   * failed, so setting it back to `on` does not run a call stopped before.
    */
   ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   /**
@@ -2776,20 +2794,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * The public halves a deployment verifies each wire issuer with (RFC wire-signing §6): raw
    * Ed25519 keys, base64url, comma-separated, the key in use and a standby. Not secret. Held here
-   * because this worker uploads deployments: an upload gives them to the deployments
-   * `WIRE_KEYS_ROLLOUT` names, and judges them first (`wireUploadFor`).
+   * because this worker uploads deployments: every upload gives them to its deployment, and judges them
+   * first (`wireUploadFor`). Neither set gives none (the environment signs nothing); one without the
+   * other gives none and says why in the error log. Each deployment is given them at its next upload.
    */
   WIRE_ROUTER_PUBLIC_KEYS?: string;
   WIRE_PLATFORM_PUBLIC_KEYS?: string;
   /**
-   * Which deployments an upload gives the two lists to (RFC wire-signing §9 step 2): unset or `off`
-   * gives none, `canary:<vertical>` that one vertical's deployments, `fleet` every one. Anything
-   * else gives none and says why in the error log. Each deployment is given them at its next upload.
-   */
-  WIRE_KEYS_ROLLOUT?: string;
-  /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
-   * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, counts
+   * the fleet walk gives only while its gate holds (both lists set, a standby key in each, counts
    * that can be judged) and an upload only after an applied walk gave it, each to a script whose bundle
    * can serve it and whose own cutover counts are clean. Unset, empty or `dual` keeps every deployment `dual`; anything else is refused,
    * and reads as `dual`. Setting it back to `dual` and walking is the revert.
@@ -2899,8 +2912,6 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
-    // B18: no app unless named; no wrangler config sets it.
-    ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
     // K-69: no app unless named; no wrangler config sets either.
@@ -3025,18 +3036,6 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
     console.warn(`No pushed app makes its store calls as the person. VERTICAL_STORE_CALL_PERSON: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { storeCallPersonApps: selection.apps } : {};
-}
-
-let intentCapsRefusalLogged = false;
-
-/** B18: the apps whose scripts get `SUBSTRAT_INTENT_CAPS`; a refused setting names none, once logged. */
-function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> | 'all' } {
-  const selection = intentCapsBrokerApps(env.VERTICAL_INTENT_CAPS_BROKER);
-  if (selection.state === 'refused' && !intentCapsRefusalLogged) {
-    intentCapsRefusalLogged = true;
-    console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
-  }
-  return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
 }
 
 let readSignalsRefusalLogged = false;
@@ -6928,9 +6927,20 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
+  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour. Never where the
+  // scope's drain is retired (such a kick holds every event, so asking again ships nothing), and answered `pass`
+  // again once the last run found only rows the lake refuses.
+  const lakeBackstopBase =
+    kick.events && body.source === 'scope' && delivery.lake === true && delivery.drainRetired !== true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+  const lakeBackstopAsk = lakeBackstopBase;
+  const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
   const wake = {
     ...owners,
     ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
+    // Its events stay the scope's own to ask for, on its back-off, while any are left: the kick leaves a young
+    // event to the broker, so the ask that finds it older than the hold is the one that ships it. Answered `pass`
+    // the scope would not ask again for an hour, and the pass visits it only in its own hour.
+    ...(lakeBackstopAsk && !refusedOnly ? { events: 'scope' as const } : {}),
     broker,
     ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
     // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
@@ -6966,10 +6976,10 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   }
   // #3540 (c): under `LAKE_PASS_NET=on`, the pass no longer kicks a marked scope's drain object outside
   // the scope's hour, so a scope's own wake asking for its lake is that backstop: the same kick, which
-  // leaves a young event to the broker and ships the older ones. Still answered `pass`, so the scope
-  // asks at most once an hour. A kick that cannot land puts the scope in today's behind set, where the
+  // leaves a young event to the broker and ships the older ones. Answered `scope`, so the scope asks
+  // again on its back-off while events are left. A kick that cannot land puts the scope in today's behind set, where the
   // pass visits and kicks it as before for the rest of the day.
-  if (kick.events && body.source === 'scope' && delivery.lake && modeRec?.vertical && modeRec.status === 'active' && lakeBackstopSelects(env, modeRec.vertical)) {
+  if (lakeBackstopAsk) {
     const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']);
     if (lakeBackstop === 'lost' || lakeBackstop === 'unwired') {
       await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [sids.data], remove: [], hour: -1 }).catch((err: unknown) => {
@@ -7052,9 +7062,9 @@ export function brokerPeerWayOf(
  * D-90 (§5): the platform's delivery of ONE queued peer call the broker asked for, from the scope's own
  * row (read here, as the drain reads it, never from the ask), through the drain's own step
  * (`brokerPeerDelivery`: the gates, `peerInvokeHandler`'s authority re-check, the call keyed by the
- * intent id), with the deps and options the drain gives the same step. A row that is settled, absent or
- * did not decode is the drain's (`owned: false`): the live receiver then finds it settled, or the drain
- * refuses it as it refuses every such row.
+ * intent id), with the deps and options the drain gives the same step. A row that is settled or absent
+ * is the drain's (`owned: false`): the live receiver then finds it settled. A row that did not decode runs
+ * the same step, which refuses it as the drain refuses every such row.
  */
 async function deliverBrokerPeerIntent(
   env: Env,
@@ -7068,7 +7078,8 @@ async function deliverBrokerPeerIntent(
   const target = await drainTarget(rec, resolveVerticalForScope);
   if ('report' in target) return { owned: false };
   const request = await target.client.getPendingPlatformRequest(rec.tenantId, rec.id, id);
-  if (!request || isUndecodablePlatformRequest(request) || request.decodeError !== undefined || request.kind !== PEER_INVOKE_KIND) return { owned: false };
+  if (!request) return { owned: false };
+  if (!isUndecodablePlatformRequest(request) && request.decodeError === undefined && request.kind !== PEER_INVOKE_KIND) return { owned: false };
   const tenant = await host.admin.getTenant(SWEEP_ACTOR, rec.tenantId);
   const backgroundPause = drainBackgroundPauseFor(env, host, rec.tenantId, target.vertical);
   return brokerPeerDelivery({
@@ -7649,7 +7660,7 @@ export const drainOwnConnectionKind =
 
 /**
  * #3530 step 5: what the drain needs to place a named environment's queued peer call, or `undefined`
- * while `ENVIRONMENT_QUEUED_PEER_CALLS` is not `on` or `PEER_CALLS` is unbound, which keeps every such
+ * while `ENVIRONMENT_QUEUED_PEER_CALLS` stops them or `PEER_CALLS` is unbound, which keeps every such
  * call inert. `kind` lets `peer-invoke` reach its handler for a scope that is not an install; the
  * handler then refuses every caller but a named environment's with a pair, and `place` hands the call
  * to the router.
@@ -7658,7 +7669,7 @@ export function environmentPeerCallsFor(
   env: Pick<Env, 'ENVIRONMENT_QUEUED_PEER_CALLS' | 'PEER_CALLS'>,
 ): { kind: (kind: string) => boolean; place: NonNullable<Parameters<typeof peerInvokeHandler>[0]['placeEnvironmentCall']> } | undefined {
   const calls = env.PEER_CALLS;
-  if (env.ENVIRONMENT_QUEUED_PEER_CALLS !== 'on' || !calls) return undefined;
+  if (!environmentQueuedPeerCallsOn(env.ENVIRONMENT_QUEUED_PEER_CALLS) || !calls) return undefined;
   return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request, { queued: true }) };
 }
 
@@ -8188,7 +8199,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // D-91: the hosts carrier the egress gate's props are read from, on whenever the gate is named.
     servedOutboundBinding: egressGateUploadOptions(env).egressGate !== undefined,
     wireUpload: {
-      rollout: env.WIRE_KEYS_ROLLOUT,
       scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,
       routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
       platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
@@ -8211,7 +8221,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     managedTenantUsage: 'on' as const,
     managedTenantList: 'on' as const,
     ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),
-    ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
     ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
     ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
     ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
@@ -10575,11 +10584,9 @@ export default {
       const host = hostFor(c.env);
       // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
       const switches = deliveryBrokerSwitchesOf(c.env);
-      const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
       const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: [...CENSUS_STATUSES] }), (scope) => host.censusRetirementVerdict(scope), {
         drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
         lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
-        capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),
         shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
       });
       const { owedApps: _named, pairs: _pairs, ...counts } = census;

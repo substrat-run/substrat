@@ -10,12 +10,11 @@ check, refusal and rule about where a private key may be written is the same.
 
 > **Status.** K-58 is *proposed*, not ratified. What this page describes is the code on `main`:
 > the signers and the uploader (RFC §9, step 2, follow-ons 2 and 3), and the fleet walk (follow-on
-> 4). The control plane gives a deployment the public lists only where `WIRE_KEYS_ROLLOUT` names it,
-> at its next upload or when the walk reaches it; until then a signer that is on sends envelopes that
-> are carried and ignored. If K-58 changes before it
+> 4). Once both public lists are set, the control plane gives every deployment them at its next upload
+> or when the walk reaches it; until then a signer sends envelopes that are carried and ignored. If K-58 changes before it
 > is ratified, this page changes with it.
 
-## The seven values
+## The six values
 
 | Env file key | What it is | Secret | Held by |
 |---|---|---|---|
@@ -25,7 +24,6 @@ check, refusal and rule about where a private key may be written is the same.
 | `WIRE_PLATFORM_PUBLIC_KEYS` | The `platform` public keys, same format | no | the same |
 | `WIRE_ROUTER_SIGN` | The router's `sign` flag (its `WIRE_SIGN`) | no | the router |
 | `WIRE_PLATFORM_SIGN` | The control plane's `sign` flag (its `WIRE_SIGN`) | no | the control plane |
-| `WIRE_KEYS_ROLLOUT` | Which deployments an upload gives the two public lists to: `off`, `canary:<vertical>` or `fleet` | no | the control plane |
 
 These are their own pairs, never the store keys (RFC Q1): a leaked key then opens one channel, and
 each can rotate without the other. A key listed for both issuers is refused wherever the lists are
@@ -60,8 +58,8 @@ Public keys go out before private keys, and signing goes on last. Test environme
    `pnpm wire-keys doctor --env <env> --key-file ~/keys/wire-router.key --key-file ~/keys/wire-platform.key`
    reports the two private keys as unset, which is expected here, and must report nothing else.
 3. Push the lists: `node scripts/secrets.mjs push --env <env> --only control-plane`, and deploy the
-   control plane. This gives no deployment anything yet: an upload gives the lists only to the
-   deployments `WIRE_KEYS_ROLLOUT` names ([Giving deployments their lists](#giving-deployments-their-lists)).
+   control plane. From then on every upload gives its deployment the lists
+   ([Giving deployments their lists](#giving-deployments-their-lists)); in `dual` that changes nothing it serves.
 4. Paste the two in-use lines in as `WIRE_ROUTER_KEY=` and `WIRE_PLATFORM_KEY=`, then delete those
    two files. Move the standby files to the password manager and delete them locally.
    `pnpm wire-keys doctor --env <env>` must now print `✓ ok`.
@@ -81,61 +79,44 @@ by design (RFC §3.6), not a failure.
 
 ## Giving deployments their lists
 
-The control plane gives a deployment the two lists, its own name and the state `dual` when it
-uploads it (a version's push, or the serve a promote does), and only where `WIRE_KEYS_ROLLOUT` says:
+The control plane gives a deployment the two lists, its own name and the state `dual` every time it
+uploads it (a version's push, or the serve a promote does), once both lists are set. There is no
+setting that narrows it to some apps: the rollout setting that did (`WIRE_KEYS_ROLLOUT`) is gone. A
+value of it left on a control plane is harmless, since this release reads nothing by that name, and it
+is left in place: it is the way back, because a control plane rolled back to an older release reads it
+again. Keep it until the soak after this release's deploy has ended, then delete it.
 
-| Value | Which deployments an upload gives the lists to |
-|---|---|
-| unset, or `off` | none |
-| `canary:<vertical>` | that one vertical's: its versions' scripts and its serving script. `<vertical>` is the registry slug, `<team>/<slug>` for a vertical a team owns |
-| `fleet` | every one |
+With neither list set, an environment signs nothing: uploads give nothing and record `unconfigured`,
+which is not a refusal. One list without the other, or lists that would not load at a deployment, give
+nothing and say why in the control plane's error log (`substrat: 'wire-upload'`) and its operational
+failures (`deploy.wire-upload`): the upload checks them with the function the entry loads them with
+and names the problem, never a key. Every upload records what it gave, or why it gave nothing, for the
+readiness report (RFC §7).
 
-Anything else gives none, and says why in the control plane's error log (`substrat: 'wire-upload'`)
-and its operational failures (`deploy.wire-upload`).
-So do lists that would not load at a deployment: the upload checks them with the function the
-entry loads them with, gives nothing, and names the problem, never a key. Every upload records
-what it gave, or why it gave nothing, for the readiness report (RFC §7).
+Check from the environment's Workers Logs, once the signers sign: the entry's `substrat: 'wire'` lines
+for a re-uploaded vertical read `signed-accepted` with no `reason` and no `fault`, and the control plane
+wrote no `wire-upload` line for it. A deployment no upload has reached since keeps none, and serves as
+before.
 
-One canary first, in the test environment:
-
-1. Set `WIRE_KEYS_ROLLOUT=canary:<vertical>`, naming one vertical by its registry slug. Push
-   `--only control-plane` and deploy the control plane.
-   The registry slug of a vertical a team owns carries the team: `canary:<team>/<slug>`, as the
-   CLI prints it on push (`pushing <team>/<slug>@<version>`) and the readiness report names it
-   (`vertical`). The bare slug of `--slug` and of the vertical's `package.json` is not that slug.
-   A bare value is compared exactly, so it may name a different vertical registered under the bare
-   name (an older registration, say), and that one is given the lists instead. Otherwise it
-   matches nothing, and the upload is silent about it: it gives no lists, writes no `wire-upload`
-   line, and the readiness report says `not-in-rollout`. Either way the vertical you meant stays
-   outside the canary. Take the value from the report's `vertical` for the scripts you mean, and
-   read the report after the first upload to confirm the canary was given its lists.
-2. Upload that vertical: push a version and promote it, so its version's script and its serving
-   script are both uploaded with the lists.
-3. Check from the environment's Workers Logs: the entry's `substrat: 'wire'` lines for that
-   vertical's requests read `signed-accepted` (once the signers are on) with no `reason` and no
-   `fault`, and the control plane wrote no `wire-upload` line for it. Every other vertical's
-   requests write no wire line at all: it was given no lists.
-4. Then the fleet: set `WIRE_KEYS_ROLLOUT=fleet`, push and deploy the control plane. Each deployment
-   is given the lists at its next upload; one no upload reaches keeps none, and serves as before.
-
-Going back is writing `WIRE_KEYS_ROLLOUT=off`, pushing `--only control-plane` and deploying the
-control plane: as with the flags, a blank line is skipped by `push` and leaves the last value live.
-`off` stops later uploads giving lists; it takes nothing back from a deployment already given them,
-which keeps them until it is uploaded again. In `dual` that changes nothing it serves.
+There is no `off`. Deleting both lists from the control plane (`pnpm exec wrangler secret delete`, from
+`apps/control-plane`) stops later uploads giving them, and takes nothing back from a deployment already
+given them, which keeps them until it is uploaded again. **Never while an app's withdrawal is on, or any
+script is `signed-only`**: the next upload of that app gives no lists and so no values of its own, and its
+entry refuses every request ([Withdrawing the shared credentials from an app](#withdrawing-the-shared-credentials-from-an-app)).
 
 - A vertical's **serving script** is uploaded again at its next promote, which takes its lists back.
 - A **version's own script** (the one a preview of that version is routed to) is uploaded once, at
   its push, and no upload reaches it again.
 
-So neither `off` nor dropping a key from the lists withdraws that key from a script already given
-it: **the fleet walk** does (below). Run it after every change to the rollout or to a list.
+So neither deleting the lists nor dropping a key from them withdraws that key from a script already
+given it: **the fleet walk** does (below). Run it after every change to a list.
 
 ## The fleet walk
 
 The walk brings every **live** script (each vertical's serving script, its earlier majors', and the one
 each scope of it runs on: a version's own script, or a named environment's) to what the control plane
 gives now: the two lists, the
-script's own name and `dual`, or none of them where the rollout gives none. It changes those four
+script's own name and `dual`, or none of them where the control plane holds no list. It changes those four
 settings through the runtime's script-settings endpoint and nothing else. Every other binding goes
 back as it was read, and secrets are never read or sent. It does not upload any script again.
 
@@ -186,7 +167,7 @@ script and the reason, and the pass goes on to the next one. What each script's 
 | `skipped` | Not given lists, with `reason`: `no-entry`, a script with no record that runs without the platform's entry, so nothing in it verifies. Push it again. Until then each pass that reaches it reads its modules back again. Or `no-manifest`, a script with no record whose version was uploaded before manifests were stored, so the walk can't tell. It stays as it is until it is pushed again. |
 | `failed` | Not done, with `reason`. |
 
-In an environment where `WIRE_KEYS_ROLLOUT` was never set, a pass makes no call to the runtime at all
+In an environment whose control plane holds no list, a pass makes no call to the runtime at all
 (unless it is a confirming pass). A dry run only reads: it files no operational failure and releases
 nothing.
 
@@ -209,7 +190,7 @@ pushed again before a walk can write it.
 of its scopes. **Do not run the walk while a push or a promote of the same vertical is in flight**,
 and always finish with a confirming pass, which re-reads every recorded script that is not held (step 6).
 
-**Refused settings.** While `WIRE_KEYS_ROLLOUT` does not parse, or a list does not load, every pass is
+**Refused settings.** While a list does not load, or one is set without the other, every pass is
 refused (409) before it walks anything, dry or applied, and its `walkWireAuth` row says why (the
 setting and the problem, never a key). Fix the setting, push and deploy the control plane, then walk.
 
@@ -232,7 +213,10 @@ records, and registering the slug again.
 and read every page.** Its `signed-only` gate is **enforced** (RFC follow-on 7): the walk and every
 upload give `signed-only` only while that gate holds, script by script ([The flip to signed-only](#the-flip-to-signed-only)),
 so the report shows what they will say, with the cutover counts it judged (`counts`) and the flip's
-state (`downChannel`). A key drop and the withdrawal are **advisory**: it tells the person doing the
+state (`downChannel`). Its tally splits the requests accepted on the legacy credential alone by the
+endpoint class the entry judged each as (`counts.tally.legacyAcceptedByKind`: `route`, `call`), never by
+path, which an outside caller chooses: a `route` there is a router request that went without an envelope,
+a `call` one from the platform. A key drop and the withdrawal are **advisory**: it tells the person doing the
 step what still blocks it, and no tooling enforces those yet. It is read-only: it reads the registry,
 the capability records, the walk's `walkWireAuth` rows and, once per page, the cutover counts from the
 logs. It reads no script, walks nothing and writes nothing; its record reads leave their access-log rows.
@@ -252,6 +236,14 @@ the report echoes it back. Each page lists its scripts and four lists of blocker
 `keyDrop` (only when one is asked about), `credentialWithdrawal` and `version2`. A gate is clear only when no
 page, from the start of the fleet, lists a blocker for it. Every reason is a fixed sentence, naming at
 most a setting or a vertical, never a key, a key id or a tenant.
+
+- **Which scripts hold values of their own (`perDeployment`).** Each script says, from its record, whether
+  the uploader gave it values of its own in place of the shared credentials: `true`, `false`, or absent when
+  its record is unknown. A flag, never the digest. Each page also counts them (`perDeployment.holding`,
+  `shared`, `unknown`); the fleet's count is the sum over every page. Read it before any change to
+  `WIRE_CREDENTIAL_WITHDRAW`: a script holding values of its own that the setting no longer names is refused
+  a store attach (409) and skipped by the version script re-upload, and its next push gives it the shared
+  credentials back.
 
 - **The faults (`faults`).** The first page says which script and version wrote the `fault` lines in
   `counts`: each row's kind, its time buckets, and what the entry did with the call (`answer`):
@@ -287,7 +279,7 @@ most a setting or a vertical, never a key, a key id or a tenant.
   admitted the flip, and only when nothing can be judged: no reader, unread, sampled, cut short, or no
   signed call accepted. What a script's own lines say is a blocker on that script, by name, one for each
   kind of line with its count over the window; it holds that script and no other. A list
-  with no standby key is a `settings` blocker, beside a rollout that is not `fleet`. A script whose
+  with no standby key is a `settings` blocker, as is a control plane holding no list. A script whose
   entry cannot verify a stream marker, or whose record does not say its bundle carries the nonce store
   (`nonceStore`), is named on its own, and blocks `signed-only` until it is pushed again on a release
   that has it. A streamed attachment read (`GET
@@ -296,7 +288,7 @@ most a setting or a vertical, never a key, a key id or a tenant.
 - **The down-channel on the credential withdrawal.** Until an applied walk has given `signed-only`, one
   fleet-wide blocker says the down-channel is not flipped; after it, each script still `dual` is named.
   Everything that blocks `signed-only` blocks the withdrawal too: a script that does not carry
-  and verify signed calls (one given no lists under a canary or with the rollout off, one without a
+  and verify signed calls (one given no lists, one without a
   standby, one unconfirmed) still needs the shared credential.
 - **The versions that hold the withdrawal back by their up-calls.** Each upload records the up-calls
   its bundle can make with the shared credential, read from the route paths its modules write as text
@@ -343,8 +335,8 @@ most a setting or a vertical, never a key, a key id or a tenant.
   later ordinary push or serve of the script gives it the shared credentials again, unless
   `WIRE_CREDENTIAL_WITHDRAW` names its app (below), which mints it new values of its own. A named environment's script is
   not reached: its next serve gives it values of its own where `WIRE_CREDENTIAL_WITHDRAW` names its app.
-- **Refused settings are reported alone.** While `WIRE_KEYS_ROLLOUT` does not parse or a list does
-  not load, the report names that refusal and not the rollout state it hides: fix it first.
+- **Refused settings are reported alone.** While a list does not load, or one is set without the
+  other, the report names that refusal: fix it first.
 - **As of the records, not live.** The answer is as of each record's recorded time: run the
   confirming pass immediately before any flip or drop, and run the report after it. Every page says
   so (`asOf`).
@@ -352,7 +344,7 @@ most a setting or a vertical, never a key, a key id or a tenant.
 ## Withdrawing the shared credentials from an app
 
 K-58 step 7 (W6). The control plane's `WIRE_CREDENTIAL_WITHDRAW` (`off`, `canary:<app>` or `fleet`,
-read as `WIRE_KEYS_ROLLOUT` is, the app named by its registry slug) makes every upload of an app it
+the app named by its registry slug) makes every upload of an app it
 names (a push, a promote, a serve, a re-serve, an environment's serve) carry two values minted for
 that script alone in
 place of the two shared legacy credentials, as the re-wrap does. Its capability record keeps their
@@ -398,8 +390,8 @@ The router still sends the shared value to such a script until the legacy header
 ## The router withholding the shared values from an app
 
 K-58 step 7, the signers' `legacy` flag (RFC wire-signing §3.3, §9), on the router, per app. The
-router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`, read as `WIRE_KEYS_ROLLOUT` is, the
-app named by its registry slug; a router setting) sends an app it names every route and every call on
+router's `WIRE_LEGACY_WITHHOLD` (`off`, `canary:<app>` or `fleet`, read as `WIRE_CREDENTIAL_WITHDRAW`
+is, the app named by its registry slug; a router setting) sends an app it names every route and every call on
 the envelope alone: no shared router value on a route, no shared platform value on a peer invocation,
 a broker relay, a connector call or a store-proof ask. The entry of a script that verifies hands the
 app its own value in their place. Unset or `off`, the router sends what it sent before. A value it
@@ -515,7 +507,7 @@ up-channel still uses it, and only step 7 withdraws it.
   `--env <env>` outside prod), which a deploy keeps and the signers' release gate reads; a variable set
   in the dashboard is dropped by the next deploy. Setting it changes nothing by itself: a walk makes the flip.
 - **The walk gives it, only while the gate holds** as each pass begins: the control plane's wire
-  settings usable, `WIRE_KEYS_ROLLOUT=fleet`, a standby key in both lists, and cutover counts over
+  settings usable, both lists set, a standby key in each, and cutover counts over
   the window (the last week, or the hours `WIRE_CUTOVER_WINDOW_HOURS` names, below) that can be judged and
   show at least one signed call accepted. Counts that are sampled, cut short or unread hold it. A held
   pass gives every script `dual`, and its answer and its `walkWireAuth` row say why (`downChannel`,
