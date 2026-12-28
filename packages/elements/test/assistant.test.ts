@@ -375,5 +375,12 @@ describe('<sub-assistant>', () => {
     await grow(1400);
     expect(top).toBe(1200);
     expect(jump()).toBeNull();
+
+    // Near the end is the end: a reader who stops just short of it is still followed.
+    top = 1190;
+    transcript.dispatchEvent(new Event('scroll'));
+    await grow(1600);
+    expect(top).toBe(1400);
+    expect(jump()).toBeNull();
   });
 });
