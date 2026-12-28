@@ -13,6 +13,7 @@ import {
   SCOPE_WAKE_EVENTS_DELAY_MS,
   SCOPE_WAKE_INTENTS_DELAY_MS,
   SCOPE_WAKE_KEY,
+  SCOPE_WAKE_LAKE_HOLD_MS,
   SCOPE_WAKE_PASS_HOLD_MS,
   keepRegisteredMeanwhile,
   runWake,
@@ -38,6 +39,23 @@ describe('the wake decision (scope-wake.ts)', () => {
   };
   beforeEach(() => {
     kicks.length = 0;
+  });
+
+  it("asks for the lake of a broker-owned scope only once its oldest event is past the broker's hold, and looks at that instant", async () => {
+    const armed = wakeAfterCommit(null, ids, { newestIntent: null, undrainedEvents: true }, NOW)!;
+    const look = NOW + SCOPE_WAKE_EVENTS_DELAY_MS;
+    const born = NOW - 1_000;
+    const work = (now: number) => ({ newestIntent: null, pendingIntents: false, undrainedEvents: true, lakeYoungUntil: born + SCOPE_WAKE_LAKE_HOLD_MS });
+    // Young at the first look: no ask, no retry spent, the look moves to the instant it is old enough.
+    const waited = await runWake(armed, look, () => work(look), answering({ events: 'scope' }));
+    expect(kicks).toHaveLength(0);
+    expect(wakeDueAt(waited)).toBe(born + SCOPE_WAKE_LAKE_HOLD_MS);
+    expect(waited!.retries.events).toBeUndefined();
+    // At that instant it asks.
+    const at = born + SCOPE_WAKE_LAKE_HOLD_MS;
+    await runWake(waited!, at, () => work(at), answering({ events: 'scope' }));
+    expect(kicks).toHaveLength(1);
+    expect(kicks[0]).toMatchObject({ events: true });
   });
 
   it('arms nothing for a commit that left no work', () => {
@@ -382,6 +400,23 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     // MEASURED on origin/main before the change, and the same after: one put of the wake key; the alarm was
     // already armed at or before the next look, so no setAlarm.
     expect(writes).toEqual(['put scope-wake']);
+  });
+
+  it("K-74: a scope whose lake its broker owns asks for it only once its oldest event is past the hold", async () => {
+    answer = { platformRequests: 'pass', events: 'scope', broker: 'live', brokerLake: true };
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    const stub = await host.getScope(owner, t, s);
+    await stub.invoke('test/emit-event', { subject: ulid() });
+    // The first look does not know yet that the lake is the broker's: it asks, and learns it from the answer.
+    await fireWake(s);
+    expect(kicksOf(s)).toHaveLength(1);
+    expect(await runInDurableObject(stubOf(s), async (_i, state) => (await state.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY))?.lake)).toBe(true);
+    // The event is still young: the next look asks no one and moves to the instant it is old enough.
+    await fireWake(s);
+    expect(kicksOf(s)).toHaveLength(1);
+    const held = await wakeOf(s);
+    expect(held.wake!.due.events).toBeGreaterThan(Date.now() + SCOPE_WAKE_LAKE_HOLD_MS - 60_000);
   });
 
   it('a control plane whose pass owns both phases gets the one kick and no retries', async () => {

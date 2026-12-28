@@ -43,6 +43,13 @@ export const SCOPE_WAKE_EVENTS_DELAY_MS = 5 * 60_000;
  */
 export const SCOPE_WAKE_BACKOFF_MS: readonly number[] = [60_000, 2 * 60_000, 4 * 60_000, 8 * 60_000, 15 * 60_000];
 
+/**
+ * K-74: how long a scope whose lake its broker owns leaves a young event to the broker before it asks the
+ * control plane to ship it itself: the control plane's own hold (`BROKER_LIVE_HOLD_MS`, held equal by a test
+ * there). An ask before it ships nothing, so the scope waits for the oldest undrained event to reach it.
+ */
+export const SCOPE_WAKE_LAKE_HOLD_MS = 10 * 60_000;
+
 /** How long a scope leaves its lake shipping to the pass once the control plane says the pass owns it. */
 export const SCOPE_WAKE_PASS_HOLD_MS = 60 * 60_000;
 
@@ -63,6 +70,12 @@ export interface CommitWork {
 /** What the scope found at its alarm, which also asks whether any intent is still pending. */
 export interface WakeWork extends CommitWork {
   pendingIntents: boolean;
+  /**
+   * K-74: set only where the scope's lake is its broker's and its oldest undrained event is younger than the
+   * broker's hold: the instant it reaches it (epoch ms). Until then asking for the lake ships nothing, so the
+   * look moves to that instant and asks no one.
+   */
+  lakeYoungUntil?: number;
 }
 
 /** Who owns a phase's work, as the control plane answered (`scope`), or the pass still does. */
@@ -201,16 +214,19 @@ export async function runWake(
   const due = (p: WakePhase) => next.due[p] !== undefined && next.due[p]! <= now;
   if (!due('intents') && !due('events')) return settled(next, now);
   const work = probe();
+  // K-74: a young event of a lake the broker owns is the broker's to ship: look again when it is old enough.
+  const lakeYoung = due('events') && work.undrainedEvents && work.lakeYoungUntil !== undefined && work.lakeYoungUntil > now;
   const asks = {
     intents: due('intents') && work.pendingIntents,
-    events: due('events') && work.undrainedEvents,
+    events: due('events') && work.undrainedEvents && !lakeYoung,
   };
+  if (lakeYoung) next.due.events = work.lakeYoungUntil!;
   // Looked at: a later commit wakes the scope only for an intent newer than this, settled or not.
   // Advanced whatever the kick's fate, since a pending intent's retries are the back-off's, not a commit's.
   if (due('intents') && work.newestIntent !== null) next.intentsMark = work.newestIntent;
   // A due phase whose work is gone is done: a drain from elsewhere (the router's kick, the pass) took it.
   for (const p of ['intents', 'events'] as const) {
-    if (due(p) && !asks[p]) {
+    if (due(p) && !asks[p] && !(p === 'events' && lakeYoung)) {
       delete next.due[p];
       delete next.retries[p];
     }

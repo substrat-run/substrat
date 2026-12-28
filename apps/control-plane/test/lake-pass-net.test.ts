@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { CloudflareScopeHost, SCOPE_WAKE_LAKE_HOLD_MS } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
+import { BROKER_LIVE_HOLD_MS } from '../src/delivery-broker-switch.js';
 import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
 import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
 import worker, { delegateLakeToDrainObject, drainScopeAnswer, passEnvOf } from '../src/worker.js';
@@ -319,4 +320,8 @@ it("records what a scope's alarm deleted as its own admin row and acknowledges i
   expect(acks).toEqual([{ scopeId: scopes.unselected, upTo: 9 }]);
   const rows = await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.auditLog(staff, { tenantId: tenant, scopeId: scopes.unselected, action: 'pruneEvents' });
   expect(rows.map((r) => r.after)).toContainEqual({ pruned: 4, drainedBefore: report.through, by: 'scope-alarm', at: report.at, upTo: 9 });
+});
+
+it("the scope waits for its oldest event to reach the hold the broker's own kick leaves young events for", () => {
+  expect(SCOPE_WAKE_LAKE_HOLD_MS).toBe(BROKER_LIVE_HOLD_MS);
 });
