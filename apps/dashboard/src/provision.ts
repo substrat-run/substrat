@@ -400,6 +400,7 @@ export async function createApp(
     provisioned = input.controlPlane
       ? await provisionOnPlane(input.controlPlane, { ...input, issuer: input.issuer ?? input.verticalSlug === 'auth-server', owner: input.node.principal }, step)
       : await provisionEmbedded(host, input, step);
+    if (input.controlPlane) await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, entries);
   } catch (e) {
     if (e instanceof UnsupportedIssuerVersion) throw e;
     // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
@@ -1003,6 +1004,28 @@ export async function updatedPendingSecrets(
   return JSON.stringify(await box.seal(JSON.stringify({ tenant: node.tenantId, scope: appScopeId, vertical, entries: [...next.values()] })));
 }
 
+/**
+ * The install's settings are sent with its provision, as they stood when it started. A value removed on
+ * the Env tab meanwhile is taken off the app once the provision has answered, so the app holds nothing the
+ * tab does not list. Best effort: a removal the app does not confirm leaves the value there, and the Env
+ * tab's removal, asked again, tries it again. The bootstrap password is never a row, so never judged here.
+ */
+async function takeOffRemovedDuringInstall(
+  host: ScopeHost, node: DashboardNode, controlPlane: TenantNarrowedControlPlane, appScopeId: ScopeId, sent: readonly InstallEntry[],
+): Promise<void> {
+  const keys = sent.filter((e) => e.key !== 'ADMIN_PASSWORD').map((e) => e.key);
+  if (keys.length === 0) return;
+  // Never fails the install it follows: the install itself succeeded.
+  try {
+    const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    const held = new Set((await walkAll(scope, 'dashboard/list-app-env', { appScopeId })).map((row) => row.key));
+    const gone = keys.filter((key) => !held.has(key));
+    if (gone.length > 0) await controlPlane.unconfigureInstance(appScopeId, gone);
+  } catch {
+    // The Env tab's removal, asked again, tries the app again.
+  }
+}
+
 async function pendingSettings(
   host: ScopeHost,
   input: Pick<CreateAppInput, 'node' | 'verticalSlug' | 'installBox' | 'issuer'>,
@@ -1156,14 +1179,18 @@ export async function resumeApp(
   const step = installStepRecorder(scope, input.appScopeId);
   let provisioned: ProvisionOutcome;
   try {
-    provisioned = input.controlPlane
-      ? await provisionOnPlane(input.controlPlane, {
-          ...input,
-          ...await pendingSettings(host, input, input.appScopeId),
-          issuer: input.issuer ?? input.verticalSlug === 'auth-server',
-          owner: input.node.principal,
-        }, step, true)
-      : await provisionEmbedded(host, input, step);
+    if (input.controlPlane) {
+      const settings = await pendingSettings(host, input, input.appScopeId);
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...settings,
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
+    } else {
+      provisioned = await provisionEmbedded(host, input, step);
+    }
   } catch (e) {
     if (e instanceof UnsupportedIssuerVersion) throw e;
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
@@ -1239,12 +1266,14 @@ export async function finishFailedApp(
   let provisioned: ProvisionOutcome = { hostname: null };
   if (!tailDone) {
     try {
+      const settings = await pendingSettings(host, input, input.appScopeId);
       provisioned = await provisionOnPlane(input.controlPlane, {
         ...input,
-        ...await pendingSettings(host, input, input.appScopeId),
+        ...settings,
         issuer: input.issuer ?? input.verticalSlug === 'auth-server',
         owner: input.node.principal,
       }, step, true);
+      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
     } catch (e) {
       if (e instanceof UnsupportedIssuerVersion) throw e;
       const reason = e instanceof Error ? e.message : String(e);
