@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/model-emit": "^0.41.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
     "better-sqlite3": "catalog:",

@@ -645,6 +645,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261217.1
+      '@substrat-run/model-emit':
+        specifier: ^0.41.3
+        version: 0.41.4(zod@4.6.7)
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
@@ -4911,6 +4914,17 @@ packages:
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@substrat-run/contracts@0.293.0':
+    resolution: {integrity: sha512-n2/longtW83Xm8s2wEL3foFxullm9mUGZ0+wiIfnhi44y+4rYS48QfDrU+r2K5KbFRRX++OkWDGMDURF2p7nTw==}
+    peerDependencies:
+      zod: ^4.4.0
+
+  '@substrat-run/model-emit@0.41.4':
+    resolution: {integrity: sha512-uBREoPE13uIUSUOhOdnpov4jhsP9eZpAiNC9ZuxXQqBPD+tUke4NgoS/OutUskpSzC+2ZS9Y8mo414nRNJ+7/A==}
+    engines: {node: '>=22.5'}
+    peerDependencies:
+      zod: ^4.4.0
 
   '@swc/helpers@0.5.24':
     resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
@@ -10451,6 +10465,15 @@ snapshots:
   '@stablelib/base64@1.0.1': {}
 
   '@standard-schema/spec@1.1.0': {}
+
+  '@substrat-run/contracts@0.293.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+
+  '@substrat-run/model-emit@0.41.4(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/contracts': 0.293.0(zod@4.6.7)
+      zod: 4.6.7
 
   '@swc/helpers@0.5.24': {}
 
