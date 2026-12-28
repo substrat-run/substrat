@@ -131,5 +131,27 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
       expect((await host.admin.dueDependentErasures!(staff, later(365 * 24 * 60 * 60_000), 100, tenant)).filter((o) => o.subjectId === subject))
         .toMatchObject([{ attempts: 1 }]);
     });
+
+    it('makes the own data a starter left waiting for its door due once that door answers, and no other', async () => {
+      const subject = ulid();
+      const answered = scopeId.parse(ulid());
+      const held = scopeId.parse(ulid());
+      const stillDown = scopeId.parse(ulid());
+      const doors = [answered, held, stillDown].map((s) => ({ vertical: 'notes', scopeId: s }));
+      await host.admin.holdDependentErasures!(staff, tenant, subject, doors);
+      for (const s of [answered, held, stillDown]) await host.admin.holdOwedErasure!(staff, tenant, s, subject, null);
+      // A starter found two doors still owed, and left their own data a rung on; the third is the request's, untried.
+      for (const s of [answered, stillDown]) {
+        await host.admin.recordOwedErasure!(staff, tenant, s, subject, { outcome: 'owed', reason: 'waits for its people door', actors: null });
+      }
+      await host.admin.recordDependentErasures!(staff, tenant, subject, [
+        { vertical: 'notes', scopeId: answered, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+        { vertical: 'notes', scopeId: held, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
+        { vertical: 'notes', scopeId: stillDown, outcome: 'outstanding', attempts: 1, error: 'away' },
+      ]);
+      // Due at once, its try not counted; the request's row and the one whose door is down keep their times.
+      const due = (await host.admin.dueOwedErasures!(staff, later(1_000), 100, tenant)).filter((e) => e.subjectId === subject);
+      expect(due).toMatchObject([{ scopeId: answered, attempts: 1 }]);
+    });
   });
 }

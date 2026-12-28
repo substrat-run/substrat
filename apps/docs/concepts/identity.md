@@ -483,14 +483,15 @@ status (the same status read, at its scope) says in `remainingNotes` what its er
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
 `owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
-goes first, strictly: the plugin's own data waits until it answers. `door-missing` means the
+goes first, strictly: the plugin's own data waits until it answers, and is erased in the same try
+the door answers in (or in the next one, if that try stops in between). `door-missing` means the
 plugin's deployment runs no people door (it was pushed before the door existed, or its version
 wires none). Such a plugin cannot let the person in again, since its people come from the other
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
 the erasure is still let in until its kept answer runs out (the people TTL, 300 seconds at most),
 so the data is erased once more on the next try, which comes after that window, and once more when
-a version with the door first answers. That last round runs at a scheduled try after the door
-answers. The wait between tries grows to at most a day, which is not a deadline: a try that does not
+a version with the door first answers. That last round runs in the try the door first answers in.
+The wait between tries grows to at most a day, which is not a deadline: a try that does not
 land stays owed for a later one, and a busy pass leaves some rows to the next. By then the data has
 been erased twice, the second time after the window closed. Until then the door stays owed, the line stays `owed`, and
 staff are told after a few tries. Every 404 or 501 from the door is a missing door: a door that

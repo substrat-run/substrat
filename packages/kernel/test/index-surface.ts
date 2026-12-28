@@ -403,6 +403,7 @@ export const INDEX_VALUE_EXPORTS = [
   'OWED_ERASURE_BACKOFF_FIRST_MS',
   'OWED_ERASURE_BACKOFF_MAX_MS',
   // #37: what a tenant is owed, read by both adapters.
+  'OWED_ERASURE_DOOR_ANSWERED_SQL',
   'OWED_ERASURE_LIST_SQL',
   // A restore's owed erasures again: the one sentence a refused caller is told, and the gap between tries.
   'OWED_ERASURE_REFUSAL',

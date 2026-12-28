@@ -55,6 +55,18 @@ export const OWED_ERASURES_LEDGER: OwedLedger = {
 /** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due, dueOf, row and claim. */
 export const OWED_ERASURE_SQL = owedLedgerSql(OWED_ERASURES_LEDGER);
 
+/**
+ * K-63: a dependent's own data waits for its people door (`doorFirst`), and each try that finds the door still owed
+ * leaves the row on its next rung. When the door answers, that row is due at once, in the same write as the door's
+ * settle: the starter that asked the door reads the subject erasures due after its doors, so the own data goes on in
+ * the same run instead of a rung behind its door, and a starter that stops in between leaves it due for the next.
+ * Only a row a starter has tried (`attempts > 0`): one held by the request with no try yet is the request's to try
+ * straight after its doors, and is left at its time, so no starter takes it beside the request. A row already due
+ * keeps its time. at, tenant, scope, subject, at.
+ */
+export const OWED_ERASURE_DOOR_ANSWERED_SQL = `UPDATE ${OWED_ERASURES_TABLE} SET next_at = ?
+  WHERE tenant_id = ? AND scope_id = ? AND subject_id = ? AND attempts > 0 AND next_at > ?`;
+
 /** What a tenant is owed, oldest first: tenant. */
 export const OWED_ERASURE_LIST_SQL = `SELECT tenant_id, scope_id, subject_id, attempts, next_at, last_error, first_at
   FROM ${OWED_ERASURES_TABLE} WHERE tenant_id = ? ORDER BY first_at, scope_id, subject_id`;
