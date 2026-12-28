@@ -106,6 +106,9 @@ export function slope(xs: number[], ys: number[]): number {
 }
 
 /** The settled-anonymous-memory slope of each stretch of a long run, for a reader of the figures. It judges nothing: `judge` keeps its one rule over rounds 2 to 8. */
+/** The last stretch starts here: it is the one held to the limit beside rounds 2 to 8. */
+export const LAST_STRETCH_FROM = 17;
+
 export const STRETCHES: ReadonlyArray<readonly [number, number]> = [[2, 8], [9, 16], [17, Infinity]];
 
 /** A stretch is listed once it holds at least three settled readings: two points are not a slope. */
@@ -118,6 +121,21 @@ export function stretchSlopes(rounds: RoundFigures[], readers: number): { from: 
     out.push({ from: used[0]!.round, to: used[used.length - 1]!.round, bytesPerReaderPerRound: Math.round(perRound / Math.max(readers, 1)) });
   }
   return out;
+}
+
+/**
+ * What a run that was stopped (a guard, a signal) prints for the rounds it measured: the settled memory of each,
+ * the slope of each stretch that has three, and that it is stopped. It is never a pass: nothing was judged.
+ */
+export function stoppedReport(rounds: RoundFigures[], readers: number, why: string) {
+  return {
+    verdict: 'stopped' as const,
+    why,
+    roundsMeasured: rounds.length,
+    anonAfterCloseMB: rounds.map((r) => (r.closed ? Math.round(r.closed.anonMB * 10) / 10 : null)),
+    settledAnonSlopes: stretchSlopes(rounds, readers).map((x) => `rounds ${x.from}-${x.to}: ${x.bytesPerReaderPerRound} bytes per reader per round`),
+    note: 'stopped before the run ended: nothing here is a verdict, and a pass is not implied',
+  };
 }
 
 /** What the bridge held before and after it was left alone with its healthy clients, for the verdict line. Report only. */
@@ -149,6 +167,10 @@ export function judge(rounds: RoundFigures[], readers: number): string[] {
   const perReader = perRound / Math.max(readers, 1);
   if (perReader > RULE.bytesPerReaderPerRound)
     out.push(`settled anonymous memory rose ${Math.round(perReader)} bytes per reader per round over rounds ${RULE.from} to ${RULE.to} (allowed ${RULE.bytesPerReaderPerRound}); at ${RULE.closesPerDay} closes a day the ${Math.round((first.maxMB - peak) * 10) / 10} MB between the peak and MemoryMax would last ${days(perReader, first.maxMB - peak).toFixed(1)} days`);
+  // The last stretch (round 17 on), once it has three settled readings, is held to the same limit: a rise that starts late is a rise.
+  const last = stretchSlopes(rounds, readers).find((x) => x.from >= LAST_STRETCH_FROM);
+  if (last && last.bytesPerReaderPerRound > RULE.bytesPerReaderPerRound)
+    out.push(`settled anonymous memory rose ${last.bytesPerReaderPerRound} bytes per reader per round over rounds ${last.from} to ${last.to} (allowed ${RULE.bytesPerReaderPerRound})`);
   const base = rounds.find((r) => r.round === RULE.from)!.closed!;
   // The slope rule is over rounds 2 to 8 alone (the one the limit was set for); what must be true of every settled round is judged over all of them.
   for (const r of rounds.filter((x) => x.round >= RULE.from)) {

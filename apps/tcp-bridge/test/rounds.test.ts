@@ -3,7 +3,7 @@
  * and a run that cannot read its scope. And it does not fail on noise at the small limit.
  */
 import { describe, expect, it } from 'vitest';
-import { days, idleSentence, judge, parseStat, slope, stretchSlopes, type RoundFigures, type Scope } from '../load/rounds.js';
+import { days, idleSentence, judge, parseStat, slope, stoppedReport, stretchSlopes, type RoundFigures, type Scope } from '../load/rounds.js';
 import { parseOptions, type OptionSpec } from '../load/guard.js';
 
 const scope = (over: Partial<Scope> = {}): Scope => ({ peakMB: 150, currentMB: 120, maxMB: 256, highMB: 200, others: 0, anonMB: 110, sockMB: 5, kernelMB: 20, ...over });
@@ -71,8 +71,23 @@ describe('a long run', () => {
     expect(stretchSlopes(long(() => 110, 18), READERS).map((x) => [x.from, x.to])).toEqual([[2, 8], [9, 16]]); // 17 and 18 are two points
   });
 
-  it('leaves the verdict to its one rule over rounds 2 to 8, whatever the later stretches do', () => {
-    expect(judge(long((r) => 110 + (r <= 8 ? 0 : 5 * r)), READERS)).toEqual([]);
+  it('holds rounds 2-8 and the last stretch to the limit, and prints the stretch between without judging it', () => {
+    // Climbing only in rounds 9-16 (5 MB a round over 1,000 readers) and level again: not judged.
+    expect(judge(long((r) => 110 + (r <= 8 ? 0 : r <= 16 ? 5 * (r - 8) : 40)), READERS)).toEqual([]);
+    // Flat early and climbing from round 17: the last stretch fails, and the message names it.
+    const late = judge(long((r) => 110 + (r <= 16 ? 0 : 3 * (r - 16))), READERS);
+    expect(late).toEqual([expect.stringMatching(/over rounds 17 to 32 \(allowed 1024\)/)]);
+    // With under three rounds in it (17 and 18 of 18) there is no slope to judge.
+    expect(judge(long((r) => 110 + (r > 16 ? 50 * r : 0), 18), READERS)).toEqual([]);
+  });
+
+  it('prints the rounds of a stopped run with their slopes, as stopped and never as a pass', () => {
+    const r = stoppedReport(long((i) => 100 + i, 11), READERS, 'memory: 9% free');
+    expect(r).toMatchObject({ verdict: 'stopped', why: 'memory: 9% free', roundsMeasured: 11 });
+    expect(r.anonAfterCloseMB).toHaveLength(11);
+    expect(r.settledAnonSlopes).toEqual([expect.stringContaining('rounds 2-8:'), expect.stringContaining('rounds 9-11:')]);
+    expect(r.verdict).not.toBe('pass');
+    expect(stoppedReport([], READERS, 'x').settledAnonSlopes).toEqual([]);
   });
 
   it('judges what must hold in every settled round, not only the first eight', () => {

@@ -23,7 +23,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { RULE, idleSentence, judge, readScope, stretchSlopes, type RoundFigures } from './rounds.js';
+import { RULE, idleSentence, judge, readScope, stoppedReport, stretchSlopes, type RoundFigures } from './rounds.js';
 import { Client, pct } from './client.js';
 import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
 import { readHealth } from './health.js';
@@ -73,12 +73,16 @@ const MIN_FREE = opt['min-free'] as number;
 let world: World | undefined;
 const clients = new Set<Client>();
 
+/** The readers run's rounds so far, for a stop to print. */
+const figures: RoundFigures[] = [];
+let readersN = 0;
 let stopping = false;
 async function bail(code: number, why: string): Promise<never> {
   // Many workers can trip the same brake at once: the first one stops the run, the rest wait for it.
   if (stopping) return new Promise<never>(() => {});
   stopping = true;
   console.error(`STOP: ${why}`);
+  if (figures.length > 0) console.log(JSON.stringify(stoppedReport(figures, readersN, why)));
   Peak.stopAll();
   for (const c of clients) c.close();
   await world?.stop().catch(() => {});
@@ -620,7 +624,7 @@ async function readers(): Promise<void> {
   record({ step: 0, bridgeRssMB: r1(base.rssMB), backendRssMB: r1(sample(world.backend.pid).rssMB) });
 
   const rounds = opt.rounds as number;
-  const figures: RoundFigures[] = [];
+  readersN = n;
   for (let round = 1; round <= rounds; round++) {
     const stuck: Client[] = [];
     let failed = 0;
@@ -718,7 +722,7 @@ async function readers(): Promise<void> {
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
   const problems = judge(figures, n);
   const stretches = stretchSlopes(figures, n).map((x) => `rounds ${x.from}-${x.to}: ${x.bytesPerReaderPerRound} bytes per reader per round`);
-  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to} only, the later stretches' slopes are printed and not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to} and over the last stretch (round 17 on, once it has three rounds); the stretch between is printed, not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
   if (problems.length > 0) process.exitCode = 1;
 }
 
