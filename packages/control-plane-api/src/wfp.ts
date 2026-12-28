@@ -279,10 +279,10 @@ export interface WfpUploaderOptions {
    */
   storeCallPersonApps?: ReadonlySet<string>;
   /**
-   * #4361 row 6: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS`
-   * bound `on`, so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined,
-   * or an app not in it, binds nothing: the socket answers `501` and pages poll. Plain text, so it
-   * follows the setting at each upload and serve.
+   * K-78: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS` bound `on`,
+   * so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined is every app,
+   * as the setting's default is; an empty set (the setting `off`) binds nothing, and the socket answers `501`
+   * and pages poll. Plain text, so it follows the setting at each upload and serve.
    */
   readSignalsApps?: ReadonlySet<string> | 'all';
   /**
@@ -545,9 +545,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const bindIntentCaps =
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
       app.text !== issuerMailBroker?.app;
-    // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
-    const bindReadSignals = relayApp !== undefined &&
-      (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
+    // K-78: every app unless the setting says otherwise. The app is the upload's own reserved binding.
+    const readSignals = opts.readSignalsApps ?? 'all';
+    const bindReadSignals = relayApp !== undefined && (readSignals === 'all' || readSignals.has(relayApp));
     // K-69: only for an app the setting names. The app is the upload's own reserved binding.
     const bindExecutorFirstDue = relayApp !== undefined &&
       (opts.executorFirstDueApps === 'all' || (opts.executorFirstDueApps?.has(relayApp) ?? false));

@@ -1030,9 +1030,11 @@ describe('the readiness report', () => {
     const app = appWith(fleet());
     const v = await vertical(app, 'ready-signals');
     const [bound, unbound, unread] = v.scripts as [string, string, string];
-    scripts.set(bound, [...(scripts.get(bound) ?? []), { type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' } as ScriptBinding]);
+    // The uploader binds signals on every app, so each script starts bound: set the two cases the report must tell apart.
+    const without = (name: string) => (scripts.get(name) ?? []).filter((b) => b.name !== 'SUBSTRAT_READ_SIGNALS');
+    scripts.set(bound, [...without(bound), { type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' } as ScriptBinding]);
     // The same name as another type is not the binding the uploader gives.
-    scripts.set(unbound, [...(scripts.get(unbound) ?? []), { type: 'secret_text', name: 'SUBSTRAT_READ_SIGNALS' } as ScriptBinding]);
+    scripts.set(unbound, [...without(unbound), { type: 'secret_text', name: 'SUBSTRAT_READ_SIGNALS' } as ScriptBinding]);
     const read = settingsApi.read.bind(settingsApi);
     vi.spyOn(settingsApi, 'read').mockImplementation(async (script) => {
       if (script === unread) throw new Error('the settings could not be read (503)');

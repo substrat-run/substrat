@@ -182,8 +182,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_SCOPE_WORK?: AnalyticsEngineDatasetLike;
   SUBSTRAT_SCRIPT_KIND?: string;
   /**
-   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound in TEST
-   * only. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
+   * #4361 row 9: `on` turns signals for reads on (`ScopeDoEnv.SUBSTRAT_READ_SIGNALS`), bound on
+   * an app's script by default. The supervisor holds the signal sockets and the facet, told by each call, runs the reads.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -1745,7 +1745,7 @@ export function defineScopeSupervisorDO(
 
     // -- signals for reads (#4361 row 9, RFC live-client §9) ----------------------------------
 
-    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. */
+    /** Whether signals for reads are on: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. */
     #readsOn(): boolean {
       return this.env.SUBSTRAT_READ_SIGNALS === READ_SIGNALS_ON;
     }
