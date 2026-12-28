@@ -10562,6 +10562,10 @@ export default {
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const after = c.req.query('after') ?? undefined;
       const owner = c.req.query('owner') ?? undefined;
+      // An owner is named as the comparison stores it. Anything else matches no row and reads as "not compared".
+      if (owner !== undefined && owner !== 'registry' && !(owner.startsWith('tenant:') && tenantId.safeParse(owner.slice('tenant:'.length)).success)) {
+        return refuse('validation_failed', `owner is "registry" or "tenant:<tenant id>"${tenantId.safeParse(owner).success ? `: for this tenant, owner=tenant:${owner}` : ''}`);
+      }
       const limit = Number(c.req.query('limit') ?? '100');
       return c.json(
         await directorySplit(c.env).directoryVerifyStatus({ ...(after ? { after } : {}), ...(owner ? { owner } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
