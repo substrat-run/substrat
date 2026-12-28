@@ -702,6 +702,7 @@ import {
   deployedDoClasses,
   platformBrokerDecision,
   platformBrokerFacetDecision,
+  brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
@@ -17617,6 +17618,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (raw !== null && typeof raw === 'object' && 'platformKernelScope' in raw) {
         return refuseManifest({ path: ['platformKernelScope'], message: 'recorded by the platform from an upload, never published' });
       }
+      // scope-facets.md §8: what the control plane recorded at a push it made; nothing published here was.
+      if (checked.data.platformBrokerFacet !== undefined) {
+        return refuseManifest({ path: ['platformBrokerFacet'], message: 'recorded by the control plane at push, never sent' });
+      }
       publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
         return refuseManifest({ path: ['registry'], message: 'required when modules are present' });
@@ -18573,6 +18578,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // and the door behaves exactly as before.
 
   const declaresSupervisedClass = (classes: readonly string[] | null | undefined): boolean => !!classes?.includes(SUPERVISED_SCOPE_CLASS);
+  /**
+   * scope-facets.md §8: what a stored manifest recorded as `platformBrokerFacet`, or undefined where it
+   * recorded nothing or cannot be read. A manifest this release's push wrote always reads, so an unreadable
+   * one holds no record: the promote leaves it to the upload's own check, and a current version reads false.
+   */
+  const brokerFacetRecorded = (json: string | null | undefined): boolean | undefined => {
+    if (!json) return undefined;
+    try {
+      const parsed = storedDeployManifest.safeParse(JSON.parse(json));
+      return parsed.success ? parsed.data.platformBrokerFacet : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /**
+   * scope-facets.md §8: the version a script runs now, and whether its push recorded the supervised
+   * broker's facet (`platformBrokerFacet`, absent read as false). Read only when the upload ships none.
+   */
+  const brokerFacetRecordOf = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    current: { readonly versionId: string } | null | undefined,
+    supply: boolean,
+  ): Promise<{ versionId: string; recorded: boolean } | null> => {
+    if (supply || !current) return null;
+    return { versionId: current.versionId, recorded: brokerFacetRecorded(await admin.versionManifest(actor, slug, current.versionId)) === true };
+  };
 
   /**
    * The Durable Object classes a version's stored manifest declares; null when it cannot be read. A
@@ -18687,6 +18720,63 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
     }
     return script ? inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target) : null;
+  };
+
+  /**
+   * scope-facets.md §8: whether a version's own bundle ships the supervised broker's facet, judged as
+   * `serveVersionInPlace` judges it onto a script that has run `scriptClasses`. For a version whose push
+   * recorded nothing (pushed before the record, or through an older control plane). A version that
+   * retained no manifest, or whose bundle cannot be read or judged, ships none: fail closed.
+   */
+  const bundleShipsBrokerFacet = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    scriptClasses: readonly string[],
+  ): Promise<boolean> => {
+    try {
+      const version = await admin.getVersion(actor, versionId, slug);
+      const json = await admin.versionManifest(actor, slug, versionId);
+      if (!version?.deploymentRef || !json || !options.fetchVerticalModules) return false;
+      const manifest = storedDeployManifest.parse(JSON.parse(json));
+      const modules = await options.fetchVerticalModules(version.deploymentRef);
+      const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
+      if ('refuse' in facetDecision) return false;
+      const supplyBroker = manifest.platformBroker === true || scriptClasses.includes(PLATFORM_BROKER_CLASS);
+      const decision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision, declaresSupervisedClass(manifest.doClasses));
+      return 'supply' in decision && decision.supply;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * scope-facets.md §8, before a promote moves anything: the script it would serve in place runs a version
+   * whose push recorded the supervised broker's facet, and the incoming version ships none: by its record,
+   * or, where its push recorded nothing, by its own bundle. A script whose current version recorded no
+   * facet is the only read for every other app, so a promote there fetches no bundle.
+   */
+  const promoteBrokerFacetRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    earlierMajor?: number,
+  ): Promise<string | null> => {
+    let script: { ref: string; versionId: string; doClasses: readonly string[] } | null;
+    if (earlierMajor !== undefined) {
+      script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
+    } else {
+      const serving = await admin.verticalServing(actor, slug);
+      script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
+    }
+    if (!script || script.versionId === versionId) return null;
+    const current = await brokerFacetRecordOf(admin, actor, slug, script, false);
+    if (!current?.recorded) return null;
+    const incoming = brokerFacetRecorded(await admin.versionManifest(actor, slug, versionId));
+    const supply = incoming ?? (await bundleShipsBrokerFacet(admin, actor, slug, versionId, script.doClasses));
+    return brokerFacetDropRefusal(current, { versionId, supply }, script.ref);
   };
 
   /**
@@ -18856,8 +18946,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
     // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
-    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision, declaresSupervisedClass(manifest.doClasses));
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // scope-facets.md §8: the script's brokers stay behind the supervisor once a version put them there.
+    const brokerDrop = brokerFacetDropRefusal(
+      await brokerFacetRecordOf(admin, actor, slug, prior, brokerFacetDecision.supply),
+      { versionId, supply: brokerFacetDecision.supply },
+      ref,
+    );
+    if (brokerDrop) throw new ControlPlaneError(422, brokerDrop);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
@@ -19262,12 +19359,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
     }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
-    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
-    // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
-    // old script can leave this serve's upload without its record (the review on #4036); and before the
-    // record forgets it, so a delete whose record failed is found again, deleted again (a 404) and
-    // forgotten by the next serve.
-    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const modules = await deps.fetchVerticalModules(archiveRef);
     // #3612: the bytes read back are the ones stored at the push, or nothing is uploaded.
     await judgeUploadBytes(admin, actor, slug, version, modules, 'environment');
@@ -19281,11 +19372,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
     // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
-    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision, declaresSupervisedClass(manifest.doClasses));
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // scope-facets.md §8: the script's brokers stay behind the supervisor once a version put them there.
+    const brokerDrop = brokerFacetDropRefusal(
+      await brokerFacetRecordOf(admin, actor, slug, base, brokerFacetDecision.supply),
+      { versionId, supply: brokerFacetDecision.supply },
+      ref,
+    );
+    if (brokerDrop) throw new ControlPlaneError(422, brokerDrop);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
+    // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
+    // has expired (the guard finds no scope and no copy on it). After every refusal above, all of them
+    // reads, so a refused serve deletes nothing; before the upload, so nothing about an old script can
+    // leave this serve's upload without its record (the review on #4036); and before the record forgets
+    // it, so a delete whose record failed is found again, deleted again (a 404) and forgotten by the next serve.
+    const forget = await deleteLeftEnvironmentScripts(c, tenantId, slug, name, earlierMajors.filter((e) => e.ref !== scope.servingRef));
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
@@ -20036,6 +20140,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (channel === 'prod' && incoming) {
       const held = await promoteFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
       if (held) return refuse(c, 'conflict', held.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+    }
+    // scope-facets.md §8: nor a version without the broker facet onto a script whose brokers a supervisor serves.
+    if (channel === 'prod' && incoming) {
+      const brokerDrop = await promoteBrokerFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
+      if (brokerDrop) return refuseStatus(c, 422, brokerDrop);
     }
     // A version whose archive script the retention deleted has no bundle to serve: a promote, or a backout
     // to it, is refused before anything moves, rather than moving the channel onto code no upload can carry.
@@ -21013,7 +21122,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           'does not ship a supervised broker\'s facet: remove substrat.entry.broker, run `substrat entry`, and push again',
       );
     }
-    const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply);
+    const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply, declaresSupervisedClass(manifest.doClasses));
     if ('refuse' in brokerFacetSupply) return refuseStatus(c, 422, brokerFacetSupply.refuse);
     // 25d A (scope-facets.md §9): an app's routes facet, behind a switch of its own, off everywhere.
     if (modules.some((m) => m.name === PLATFORM_ROUTES_FACET_MODULE) && !options.routesFacets) {
@@ -21240,7 +21349,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
             platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply,
             // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
-            ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}) }),
+            ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}),
+            platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);
@@ -26830,8 +26940,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const supplyPasses = 'supply' in passesDecision && passesDecision.supply;
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
-    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision, declaresSupervisedClass(manifest.doClasses));
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // scope-facets.md §8: its own script, whose brokers the push put behind the supervisor if it recorded so.
+    const brokerDrop = brokerFacetDropRefusal(
+      { versionId, recorded: manifest.platformBrokerFacet === true },
+      { versionId, supply: brokerFacetDecision.supply },
+      ref,
+    );
+    if (brokerDrop) throw new ControlPlaneError(422, brokerDrop);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
@@ -27163,6 +27280,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // Advisory and read-only: it reads the registry, the capability records and the walk's rows, and
   // nothing else; its record reads leave their access-log rows. A staff sign-in, never a service token.
   // Bounded and resumable like the walk: at most `limit` scripts, from `cursor`, answering `next`.
+  // K-78: with `bindings: true` it also reads each script's settings, one call per script of the page,
+  // and says whether signals for reads are bound there, by the binding's name, never its value.
   // K-67 (W5b): one page of an app's active and suspended scopes, and which have a recorded sign-in. An
   // app is listed in VERTICAL_STORE_CALL_PERSON only once every page names none missing. Reads only;
   // each record read leaves its access-log row. A staff sign-in, never a service token.
@@ -27232,6 +27351,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           .object({ issuer: z.enum(['router', 'platform']), kid: z.string().min(1).max(256), since: z.unknown().optional() })
           .strict()
           .optional(),
+        bindings: z.boolean().optional(),
         faults: z
           .object({ hours: z.number().int().min(1).max(WIRE_FAULT_WINDOW_HOURS_MAX).optional(), until: z.unknown().optional() })
           .strict()
@@ -27244,13 +27364,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
-      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
+      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop || body.bindings !== undefined) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
       return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
+    // K-78: a script's bindings are read only when asked, one settings read per script of the page.
+    const wireSettings = options.wireSettings;
+    if (body.bindings && !wireSettings) throw new ControlPlaneError(501, 'this control plane reads no script settings, so it cannot say which bindings a script holds');
     let keyDrop: { issuer: 'router' | 'platform'; kid: string; since: string } | undefined;
     if (body.keyDrop) {
       const since = wireKeyDropSince(body.keyDrop.since, new Date());
@@ -27277,8 +27400,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           cachedWireCounts(options, ['upCalls', hours, refs], () =>
             readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
           ),
+        ...(wireSettings ? { readBindings: (script: string) => wireSettings.read(script) } : {}),
       },
-      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
+      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}), ...(body.bindings ? { bindings: true } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.

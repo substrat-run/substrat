@@ -8782,9 +8782,16 @@ function scopeClass(
         let answeredRelay = false;
         let answeredPeer = false;
         step = 'kick';
-        // K-74: whether the broker owns this scope's lake, as the control plane last told it.
-        const lakeOwned = ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true;
-        const ran = await runWake(state, Date.now(), () => this.wakeWork(lakeOwned), async (body) => {
+        // K-74: whether the broker owns this scope's lake, as the control plane last told it. Read only when it
+        // can change what the wake does: its events are due and either one waits undrained (`work.lake`) or a
+        // last lake ask is kept (`lakeAsked`). Any other wake, an empty one first of all, reads no such key.
+        const now = Date.now();
+        const eventsDue = state.due.events !== undefined && state.due.events <= now;
+        const lakeOwned =
+          eventsDue && (state.lakeAsked !== undefined || this.commitWork().undrainedEvents)
+            ? ((await this.ctx.storage.get<DeliveryModeState>(DELIVERY_MODE_KEY)) ?? null)?.lake === true
+            : false;
+        const ran = await runWake(state, now, () => this.wakeWork(lakeOwned), async (body) => {
           const answer = await kick(body);
           // K-74: `shadow`, from a control plane from before, is off, however the answer reached here.
           answered = deliveryModeOf(answer?.broker);
