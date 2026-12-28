@@ -80,6 +80,12 @@ export interface DueWorkOwner {
  */
 export function dueWorkOwner(env: DueWorkEnv, kind: TenantDueKind): DueWorkOwner {
   const rule = RULES[kind];
+  // A kind comes from storage too: after a rollback past a release that added one, it has no rule here. Main answered true with the
+  // due-work binding bound, so that is the answer, and nothing throws in an alarm.
+  if (!rule) {
+    const bound = !!env.TENANT_DUE_WORK;
+    return { kind, owner: bound ? 'tenant' : 'pass', setting: null, value: null, missing: bound ? [] : ['TENANT_DUE_WORK'] };
+  }
   const missing = rule.needs.filter((name) => !env[name]);
   let value: DueSettingValue | null = null;
   if (rule.setting !== null) {
@@ -114,7 +120,7 @@ export interface SwitchInForce {
 
 /** `WAITED_DEPLOYS`'s own reader: `refuse` and nothing else retires the waited-for deploy (D-66). */
 export function waitedDeploysOf(setting: string | undefined): { state: 'off' | 'on' | 'unrecognised'; refuse?: 'refuse' } {
-  if (setting === undefined || setting === '') return { state: 'off' };
+  if (setting === undefined || setting === '' || setting === 'off') return { state: 'off' };
   return setting === 'refuse' ? { state: 'on', refuse: 'refuse' } : { state: 'unrecognised' };
 }
 

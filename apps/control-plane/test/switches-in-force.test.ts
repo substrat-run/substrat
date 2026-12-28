@@ -23,6 +23,12 @@ describe('who owns each kind of due work, and why', () => {
     expect(dueWorkOwner({ ...bound, HOSTNAME_OWNER: raw }, 'hostname')).toMatchObject({ owner, value });
   });
 
+  it('answers a kind it has no rule for as main did: the due-work binding decides, and nothing throws', () => {
+    const unknown = 'a-later-kind' as never;
+    expect(dueWorkOwner({ TENANT_DUE_WORK: {} }, unknown)).toEqual({ kind: unknown, owner: 'tenant', setting: null, value: null, missing: [] });
+    expect(dueWorkOwner({}, unknown)).toEqual({ kind: unknown, owner: 'pass', setting: null, value: null, missing: ['TENANT_DUE_WORK'] });
+  });
+
   it('says an unrecognised value in the answer only, without the value, and writes no log line', () => {
     const marker = 'tenant-MARKER-7431';
     const log = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')].map((spy) => spy.mockImplementation(() => {}));
@@ -76,6 +82,7 @@ describe('the switches the target document waits on', () => {
     expect(switchesInForce({ LAKE_PASS_NET: 'on:acme/x' })[4]).toMatchObject({ state: 'selected', mode: 'compare', held: expect.stringContaining('held as compare') });
     expect(waitedDeploysOf('Refuse')).toEqual({ state: 'unrecognised' });
     expect(waitedDeploysOf('refuse ')).toEqual({ state: 'unrecognised' });
-    expect(waitedDeploysOf('off')).toEqual({ state: 'unrecognised' });
+    expect(waitedDeploysOf('off')).toEqual({ state: 'off' });
+    expect(waitedDeploysOf('Off')).toEqual({ state: 'unrecognised' });
   });
 });
