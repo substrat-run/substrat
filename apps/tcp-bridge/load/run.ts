@@ -700,7 +700,7 @@ async function readers(): Promise<void> {
     // What stays after everything is closed: memory the process keeps, not memory in use. A level is acceptable across rounds, a rise is not.
     const closed = readScope(node.pid);
     const openAfter = (await wide())?.open;
-    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: openAfter ?? null, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
+    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: openAfter ?? null, healthMisses, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
     figures.push({ round, wave, closed, open: openAfter, keptOpen: healthy.length });
   }
   // Left alone: what the bridge keeps with nothing happening, beside the 20 that stay (report only; the verdict below does not read it).
@@ -722,7 +722,7 @@ async function readers(): Promise<void> {
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
   const problems = judge(figures, n);
   const stretches = stretchSlopes(figures, n).map((x) => `rounds ${x.from}-${x.to}: ${x.bytesPerReaderPerRound} bytes per reader per round`);
-  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to} and over the last stretch (round 17 on, once it has three rounds); the stretch between is printed, not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems, healthMisses, ...(stretches.length > 0 ? { settledAnonSlopes: stretches } : {}), ...(figures.length > RULE.to ? { judged: `the 1,024 limit over rounds ${RULE.from}-${RULE.to} and over the last stretch (round 17 on, once it has three rounds); the stretch between is printed, not judged; open count, socket and kernel memory over rounds ${RULE.from}-${figures.length}` } : {}), ...(idleLine ? { idle: idleLine } : {}) });
   if (problems.length > 0) process.exitCode = 1;
 }
 
