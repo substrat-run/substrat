@@ -16190,15 +16190,6 @@ export class CloudflareScopeHost implements ScopeHost {
       // and the move's final step pins it in the supervisor (scope-facets.md §2).
       const tenantId = (await from.sweepFenceFacts()).tenant as TenantId | null;
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
-      // A dump carries no view, and the facet starts empty, so its load cannot know what it lacks:
-      // a scope holding a view of its own is refused here, before anything is copied.
-      const views = await from.introspectQuery(`SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT GLOB '_substrat_*' ORDER BY name`);
-      if (views.rows.length > 0) {
-        throw substratError(
-          'precondition_failed',
-          `scope ${scopeId} holds a view a move cannot carry (${views.rows.map((r) => String(r[0])).join(', ')}); nothing was moved`,
-        );
-      }
       const sealed = await copyAndSeal({
         scopeId,
         tenantId,

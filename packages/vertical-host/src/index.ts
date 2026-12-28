@@ -354,7 +354,7 @@ export interface LocalLoadResult {
   rolesProjected?: true;
   moduleObjects?: ModuleObjectsRecord;
   /** What the load let through under `acceptSchemaLoss`, and why. A host built before it never says. */
-  schemaRecord?: { reason?: string; unknown: readonly string[]; skipped: readonly string[]; lacking: readonly string[] };
+  schemaRecord?: { reason?: string; unknown: readonly string[]; skipped: readonly string[]; unknownViews: readonly string[]; lacking: readonly string[] };
   /** How many subjects the platform sent as owed: present whenever it sent the field, so the platform
    *  can tell a deployment that took them from one built before it could. */
   erasuresOwed?: number;
@@ -1492,6 +1492,8 @@ const dumpTable = z.object({
   rows: z.array(z.array(z.unknown())),
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects: z.array(scopeDumpObject).optional(),
+  /** The kinds of object the dump looked for; absent from a dump written before it carried views. */
+  objectKinds: z.array(z.string()).optional(),
 });
 const dumpTables = z.array(dumpTable);
 /** #2450: a table's fragment in a page, with each row's source rowid on a page read under a capture. */

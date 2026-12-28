@@ -1869,7 +1869,7 @@ moduleObjectsContractSuite(
   { audited: false },
 );
 
-// A copied scope keeps its tables, indexes and triggers. `schemaCarryMod` is in `contractTestModules`.
+// A copied scope keeps its tables, indexes, triggers and views. `schemaCarryMod` is in `contractTestModules`.
 schemaCarryContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,

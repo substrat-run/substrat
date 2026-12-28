@@ -1390,7 +1390,7 @@ import {
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
 import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 
 /** What a load did with the dump's objects, and what its schema guard recorded. */
 type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason?: string } };
@@ -6112,7 +6112,15 @@ export class SqliteScopeHost implements ScopeHost {
 
   /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
   private schemaLossOf(db: Database.Database, replayable: readonly ScopeDumpTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
-    return loadSchemaLoss({ before: db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[], tables: replayable, plan });
+    // The views the migrations the dump's journal names make: a dump with no journal names none.
+    const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
+    const applied = new Set<string>();
+    if (journal) {
+      const [m, v] = [journal.columns.indexOf('module_id'), journal.columns.indexOf('version')];
+      for (const row of journal.rows) applied.add(`${String(row[m])}@${String(row[v])}`);
+    }
+    const viewsMade = viewsMadeBy([...this.modules.values()].flatMap((mod) => mod.migrations.filter((x) => applied.has(`${mod.id}@${x.version}`)).map((x) => x.sql)));
+    return loadSchemaLoss({ before: db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[], tables: replayable, plan, viewsMade });
   }
 
   /** Drop-then-replay a dump into a scope's db, refreshing the migration frontier. */
@@ -6175,6 +6183,11 @@ export class SqliteScopeHost implements ScopeHost {
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before anything is dropped, unless a person said so.
       const schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss);
+      // Views first: a view left over a table the load does not bring back would fail every
+      // later ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
+      for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all() as { name: string }[]) {
+        if (!isRuntimeTable(name) && !name.toLowerCase().startsWith('_substrat_')) db.exec(`DROP VIEW IF EXISTS "${name.replace(/"/g, '""')}"`);
+      }
       // Drop the current schema: a vertical's tables are rebuilt from the dump's DDL, the
       // spine from KERNEL_DDL (below). Only real tables (never `sqlite_*` internals, which
       // are auto-managed and un-droppable).

@@ -8,7 +8,7 @@
  * migration makes its table and each kind of object in one step.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { SCOPE_QUERY_ROW_MAX, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { SCOPE_QUERY_ROW_MAX, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { schemaCarryLaterMod, schemaCarryMod } from './schema-carry.js';
@@ -29,7 +29,7 @@ export function schemaCarryContractSuite(
   /** The host migrates a module registered after its scopes exist (the pure host), so the app's next migration can run after a restore. */
   { lateModules = false }: { lateModules?: boolean } = {},
 ): void {
-  describe(`a copied scope keeps its tables, indexes and triggers: ${adapterName}`, () => {
+  describe(`a copied scope keeps its tables, indexes, triggers and views: ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
     let host: ScopeHost;
     const t = tenantId.parse(ulid());
@@ -68,13 +68,17 @@ export function schemaCarryContractSuite(
       await stub.invoke('sc/insert', { id: 'a', kind: 'k', code: 'A', size: 5 });
       await stub.invoke('sc/insert', { id: 'b', kind: 'k', code: 'B', size: 50 });
       const before = await schemaOf(t, s);
-      // The fixture's own objects are there to lose: one of each kind, made by its first migration.
+      // The fixture's own objects are there to lose: one of each kind, and three views.
       expect(before.filter((r) => / sc_/.test(r.split(' on ')[0]!)).map((r) => r.split(' ').slice(0, 2).join(' '))).toEqual([
         'index sc_items_big',
         'index sc_items_code',
         'index sc_items_kind',
         'table sc_items',
+        'table sc_kinds',
         'trigger sc_items_no_delete',
+        'view sc_big',
+        'view sc_big_labelled',
+        'view sc_labelled',
       ]);
       return { s, before };
     };
@@ -102,6 +106,33 @@ export function schemaCarryContractSuite(
       const { s, before } = await source();
       const dest = await copy(s);
       expect(await schemaOf(t, dest)).toEqual(before);
+    });
+
+    /** The source's own dump, as `edit` leaves its tables. */
+    const dumpOf = async (s: ScopeId, edit: (tables: ScopeDumpTable[]) => ScopeDumpTable[]) => {
+      const dump = await host.admin.exportScope(staff, t, s);
+      return { ...dump, tables: edit(dump.tables) };
+    };
+    const withoutViews = (x: ScopeDumpTable): ScopeDumpTable => (x.objects ? { ...x, objects: x.objects.filter((o) => o.type !== 'view') } : x);
+
+    it("refuses a dump written before views were carried, naming the views the app's migrations make; with a person's word it loads and leaves no view behind", async () => {
+      const { s } = await source();
+      // As an export from before views: no word that it looked for them, and no sc_kinds either.
+      const old = await dumpOf(s, (tables) => tables.filter((x) => x.name !== 'sc_kinds').map(({ objectKinds: _, ...x }) => withoutViews(x)));
+      await expect(host.restoreScope(staff, t, s, old)).rejects.toThrow(
+        /the dump does not say whether it holds the views (.*, )?sc_big, sc_labelled, sc_big_labelled, which the app's migrations make; nothing was loaded/,
+      );
+      expect((await schemaOf(t, s)).filter((r) => r.startsWith('view sc_'))).toHaveLength(3);
+      await host.restoreScope(staff, t, s, old, { acceptSchemaLoss: { reason: 'a dump from before views' } });
+      // Every view went before the tables: none is left reading the table the load did not bring.
+      expect((await schemaOf(t, s)).filter((r) => r.startsWith('view '))).toEqual([]);
+    });
+
+    it('refuses a dump whose view reads a table the load does not bring, and the scope keeps its tables and views', async () => {
+      const { s, before } = await source();
+      const partial = await dumpOf(s, (tables) => tables.filter((x) => x.name !== 'sc_kinds'));
+      await expect(host.restoreScope(staff, t, s, partial)).rejects.toThrow(/the view "sc_(big_)?labelled" could not be put back over the tables the load holds/);
+      expect(await schemaOf(t, s)).toEqual(before);
     });
 
     // Provisioned, migrated, its own dump taken and restored into it moments later, then the app's next migration.

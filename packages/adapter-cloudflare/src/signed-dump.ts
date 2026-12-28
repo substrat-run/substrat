@@ -7,7 +7,7 @@ import { scopeDumpObject, z } from '@substrat-run/contracts';
 
 /** A dump's tables as the door hands them on: its schema keeps these fields of each, and no others. */
 const doorTables = z.array(
-  z.object({ name: z.string(), ddl: z.string(), columns: z.array(z.string()), rows: z.array(z.array(z.unknown())), objects: z.array(scopeDumpObject).optional() }),
+  z.object({ name: z.string(), ddl: z.string(), columns: z.array(z.string()), rows: z.array(z.array(z.unknown())), objects: z.array(scopeDumpObject).optional(), objectKinds: z.array(z.string()).optional() }),
 );
 
 /**

@@ -51,5 +51,23 @@ schemaCarryContractSuite(
         return s;
       },
     ],
+    [
+      "a restore in place from the dump of an app that carried indexes and triggers but not views, its views read back by the platform",
+      async (host, staff, t, s) => {
+        const dump = await host.admin.exportScope(staff, t, s);
+        const app = new VerticalClient({
+          platformSecret: 'secret',
+          fetch: async (url, init) => {
+            if (new URL(String(url)).pathname === '/internal/export') {
+              return Response.json(dump.tables.map(({ objectKinds: _, ...table }) => (table.objects ? { ...table, objects: table.objects.filter((o) => o.type !== 'view') } : table)));
+            }
+            const { sql } = JSON.parse(String(init?.body)) as { sql: string };
+            return Response.json(await host.admin.queryScope(staff, t, s, { sql }));
+          },
+        });
+        await host.restoreScope(staff, t, s, { ...dump, tables: await app.exportScope(s) });
+        return s;
+      },
+    ],
   ],
 );

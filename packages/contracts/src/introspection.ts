@@ -359,6 +359,13 @@ export const scopeDumpTable = z.object({
    * row says so; `[]` is a table that has none. Never on a spine table.
    */
   objects: z.array(scopeDumpObject).optional(),
+  /**
+   * The kinds of object the exporter looked for when it wrote `objects` (`DUMP_OBJECT_KINDS`), so an
+   * empty list from a source that holds none reads apart from one written before a kind was carried.
+   * Absent from a dump written before views were carried: it looked for indexes and triggers only.
+   * The scope's views are filed under its first module table by name, since a view is on no one table.
+   */
+  objectKinds: z.array(z.string()).optional(),
 });
 export type ScopeDumpTable = z.infer<typeof scopeDumpTable>;
 
@@ -1061,7 +1068,7 @@ export function assertReplayableDump(
 }
 
 /** What `assertReplayableDump` judges: a dumped table, rows aside. */
-export type ReplayableTable = { name: string; ddl: string; columns?: string[]; objects?: ScopeDumpObject[] };
+export type ReplayableTable = { name: string; ddl: string; columns?: string[]; objects?: ScopeDumpObject[]; objectKinds?: string[] };
 
 /**
  * ## A module's own invariants come back with a restore (#2820)
@@ -1088,6 +1095,8 @@ export interface DumpObjectsPlan {
   readonly replay: readonly (ScopeDumpObject & { table: string })[];
   readonly skipped: readonly string[];
   readonly carried: number | null;
+  /** Whether the dump says it looked for views (`objectKinds`): without it, it names none whether the scope held any or not. */
+  readonly viewsKnown: boolean;
 }
 
 /** Object names a dump never carries: the kernel's, SQLite's, and a runtime's own. */
@@ -1096,24 +1105,40 @@ function isReservedObjectName(name: string): boolean {
   return namesSpineTable(lower) || lower.startsWith('sqlite_') || isRuntimeTable(lower);
 }
 
+/** The kinds of object an exporter looks for and files under a dump's tables, written as `objectKinds`. */
+export const DUMP_OBJECT_KINDS: readonly string[] = ['index', 'trigger', 'view'];
+
 /**
  * The read an exporter runs against `sqlite_master` (#2820), and `dumpObjectsOf` what it keeps of
- * the rows: each module table's own indexes and triggers. An autoindex has no `sql` and is SQLite's
- * to rebuild; a spine table's come from the kernel's DDL, so a spine table carries no `objects`.
+ * the rows: each module table's own indexes and triggers, and the scope's views, filed under its
+ * first module table by name. The tables are read only to find that one. An autoindex has no `sql`
+ * and is SQLite's to rebuild; a spine table's come from the kernel's DDL, so a spine table carries
+ * no `objects`.
  */
 export const DUMP_OBJECTS_QUERY = `SELECT type, name, tbl_name, sql FROM sqlite_master
-  WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name`;
+  WHERE type IN ('table', 'index', 'trigger', 'view') AND sql IS NOT NULL ORDER BY name`;
 export type DumpObjectRow = { type: string; name: string; tbl_name: string; sql: string };
 
-/** A dumped table's `objects` field, by table name: `[]` for a module table with none. */
-export function dumpObjectsOf(rows: readonly DumpObjectRow[]): (table: string) => { objects?: ScopeDumpObject[] } {
+/** A dumped table's `objects` field and the kinds it looked for, by table name: `[]` for a module table with none. */
+export function dumpObjectsOf(rows: readonly DumpObjectRow[]): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
   const byTable = new Map<string, ScopeDumpObject[]>();
+  const views: ScopeDumpObject[] = [];
+  const tables: string[] = [];
   for (const { type, name, tbl_name, sql } of rows) {
-    if ((type !== 'index' && type !== 'trigger') || isReservedObjectName(name) || isReservedObjectName(tbl_name)) continue;
-    const key = tbl_name.toLowerCase();
-    byTable.set(key, [...(byTable.get(key) ?? []), { type, name, ddl: sql }]);
+    if (isReservedObjectName(name) || isReservedObjectName(tbl_name)) continue;
+    if (type === 'table') tables.push(name.toLowerCase());
+    else if (type === 'view') views.push({ type, name, ddl: sql });
+    else if (type === 'index' || type === 'trigger') {
+      const key = tbl_name.toLowerCase();
+      byTable.set(key, [...(byTable.get(key) ?? []), { type, name, ddl: sql }]);
+    }
   }
-  return (table) => (namesSpineTable(table) ? {} : { objects: byTable.get(table.toLowerCase()) ?? [] });
+  const host = [...tables].sort()[0];
+  return (table) => {
+    if (namesSpineTable(table)) return {};
+    const key = table.toLowerCase();
+    return { objects: [...(byTable.get(key) ?? []), ...(key === host ? views : [])], objectKinds: [...DUMP_OBJECT_KINDS] };
+  };
 }
 
 /** Judge every object a dump carries; throws on the first one that must refuse the dump. */
@@ -1123,17 +1148,21 @@ export function dumpObjectsPlan(tables: readonly ReplayableTable[]): DumpObjects
   // restore puts none back for it, as it did before. `[]` is a table that has none.
   const names = new Set(tables.map((t) => t.name.toLowerCase()));
   const replay: (ScopeDumpObject & { table: string })[] = [];
+  const views: (ScopeDumpObject & { table: string })[] = [];
   const skipped: string[] = [];
   let carried: number | null = null;
   for (const t of tables) {
     if (t.objects === undefined) continue;
     carried = (carried ?? 0) + t.objects.length;
     for (const o of t.objects) {
-      if (objectVerdict(o, t.name, names) === 'replay') replay.push({ ...o, table: t.name });
+      if (objectVerdict(o, t.name, names) === 'replay') (o.type === 'view' ? views : replay).push({ ...o, table: t.name });
       else skipped.push(o.name);
     }
   }
-  return { replay, skipped, carried };
+  // Views last, after every table, row, index and trigger: SQLite does not resolve what a view reads
+  // until it is used, so their order among themselves does not matter, and each is read once made.
+  const viewsKnown = tables.some((t) => t.objectKinds?.includes('view') === true);
+  return { replay: [...replay, ...views], skipped, carried, viewsKnown };
 }
 
 /**
@@ -1154,17 +1183,29 @@ export function dumpObjectsAudit(plan: DumpObjectsPlan): ModuleObjectsRecord {
 
 /**
  * Put a plan's objects back, inside the load's transaction, after the rows. A unique index the
- * dump's own rows break is refused in a sentence; the load rolls back with it.
+ * dump's own rows break is refused in a sentence, and so is a view that reads what the load does
+ * not hold (each is read once all are made); the load rolls back with it.
  */
 export function replayDumpObjects(plan: DumpObjectsPlan, run: (ddl: string) => void): void {
+  const failed = (o: ScopeDumpObject & { table: string }, e: unknown, over: string): never => {
+    throw new Error(
+      `refusing this dump: the ${o.type} ${JSON.stringify(o.name)}${o.type === 'view' ? '' : ` on table ${JSON.stringify(o.table)}`} could not be put ` +
+        `back ${over} (${e instanceof Error ? e.message : String(e)}). Nothing was changed.`,
+    );
+  };
   for (const o of plan.replay) {
     try {
       run(o.ddl);
     } catch (e) {
-      throw new Error(
-        `refusing this dump: the ${o.type} ${JSON.stringify(o.name)} on table ${JSON.stringify(o.table)} could not be put ` +
-          `back over the dump's own rows (${e instanceof Error ? e.message : String(e)}). Nothing was changed.`,
-      );
+      failed(o, e, "over the dump's own rows");
+    }
+  }
+  for (const o of plan.replay) {
+    if (o.type !== 'view') continue;
+    try {
+      run(`SELECT * FROM "${o.name}" LIMIT 0`);
+    } catch (e) {
+      failed(o, e, 'over the tables the load holds');
     }
   }
 }
@@ -1176,7 +1217,7 @@ function objectVerdict(o: ScopeDumpObject, table: string, names: Set<string>): '
   const refuse = (why: string): never => {
     throw new Error(
       `refusing this dump: the ${o.type} ${JSON.stringify(o.name)} on table ${JSON.stringify(table)} ${why}. ` +
-        'A dumped index or trigger is one statement on its own module table; one that is not is corrupt or ' +
+        'A dumped index, trigger or view is one statement on its own module table; one that is not is corrupt or ' +
         'crafted, and the dump is not loaded. Nothing was changed.',
     );
   };
@@ -1184,7 +1225,7 @@ function objectVerdict(o: ScopeDumpObject, table: string, names: Set<string>): '
   if (isReservedObjectName(o.name)) refuse('has a reserved name');
   // Not judged further, and never run: a kind this reader does not know, a name it would not read
   // back out of its own export, or text its tokenizer would read differently from SQLite.
-  if ((o.type !== 'index' && o.type !== 'trigger') || !SQL_IDENTIFIER.test(o.name) || hasBareNonAscii(o.ddl)) return 'skip';
+  if ((o.type !== 'index' && o.type !== 'trigger' && o.type !== 'view') || !SQL_IDENTIFIER.test(o.name) || hasBareNonAscii(o.ddl)) return 'skip';
 
   const tokens = tokenizeSql(o.ddl, { punctuation: true });
   while (tokens.length && isPunct(tokens[tokens.length - 1], ';')) tokens.pop();
@@ -1216,7 +1257,17 @@ function objectVerdict(o: ScopeDumpObject, table: string, names: Set<string>): '
   }
   named(o.name, 'name', true);
   let guard = true;
-  if (o.type === 'index') {
+  if (o.type === 'view') {
+    // `[(columns)] AS SELECT | WITH | VALUES …`, one statement: a view reads and never writes.
+    if (isPunct(tokens[i], '(')) {
+      const close = tokens.findIndex((t, k) => k > i && isPunct(t, ')'));
+      if (close < 0) refuse('has an unclosed column list');
+      i = close + 1;
+    }
+    expect('as');
+    if (!['select', 'with', 'values'].some((w) => isWord(tokens[i], w))) refuse('is not a SELECT');
+    if (tokens.some((t) => isPunct(t, ';'))) refuse('carries more than one statement');
+  } else if (o.type === 'index') {
     expect('on');
     named(table, 'table', false);
     if (!isPunct(tokens[i], '(')) refuse('has no column list');

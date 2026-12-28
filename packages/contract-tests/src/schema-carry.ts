@@ -1,8 +1,7 @@
 /**
  * A module whose first migration makes a table together with every kind of schema object a module may
- * own: a plain index, a unique one, a partial one and a guard trigger. (No view: every scope a test host
- * holds migrates this module, and a load that drops the tables leaves a view behind, which then refuses
- * another module's ALTER. `scope-facets/move-schema.test.ts` holds a view to a move instead.) Every path that writes a
+ * own: a plain index, a unique one, a partial one and a guard trigger; its second, a table and three views,
+ * over one table, over two, and over the other views. Every path that writes a
  * scope's database other than its migrations (a restore, a fork from a dump, a paged snapshot) keeps the
  * migration journaled, so the migration never runs again: whatever the path leaves out stays out.
  * `schemaCarryContractSuite` compares the schema before and after each path.
@@ -31,6 +30,14 @@ export const schemaCarryMod: ModuleRegistration = {
         CREATE UNIQUE INDEX sc_items_code ON sc_items (code);
         CREATE INDEX sc_items_big ON sc_items (size) WHERE size > 10;
         CREATE TRIGGER sc_items_no_delete BEFORE DELETE ON sc_items BEGIN SELECT RAISE(ABORT, 'sc_items keeps its rows'); END;`,
+    },
+    {
+      version: '0002-views',
+      sql: `
+        CREATE TABLE sc_kinds (kind TEXT PRIMARY KEY, label TEXT NOT NULL);
+        CREATE VIEW sc_big AS SELECT id, size FROM sc_items WHERE size > 10;
+        CREATE VIEW sc_labelled AS SELECT i.id, k.label FROM sc_items i JOIN sc_kinds k ON k.kind = i.kind;
+        CREATE VIEW sc_big_labelled AS SELECT b.id, l.label FROM sc_big b JOIN sc_labelled l ON l.id = b.id;`,
     },
   ],
   ...testOperations({

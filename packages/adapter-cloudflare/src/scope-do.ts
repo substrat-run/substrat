@@ -431,7 +431,7 @@ import {
   ancestorsWithin,
   type ScheduleStateKind,
 } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
   OfferSpec,
@@ -2121,7 +2121,7 @@ const STAGE_IN_PROGRESS = 'a different staged load is in progress; retry after i
 const STAGE_MAX_AGE_MS = 6 * 3_600_000 + 3 * SCOPE_COPY_LEASE_MS;
 
 /** A table a load replays (#2450): its schema, and its rows, read when the load reaches them. */
-type LoadTable = { name: string; ddl: string; columns: string[]; objects?: ScopeDumpObject[]; rows: () => Iterable<unknown[]> };
+type LoadTable = { name: string; ddl: string; columns: string[]; objects?: ScopeDumpObject[]; objectKinds?: string[]; rows: () => Iterable<unknown[]> };
 
 /**
  * A staged load's own tables (#2450): `_substrat_stage` (which load, and the next page it takes),
@@ -2140,6 +2140,11 @@ const STAGE_TABLES_DDL = [
  * by every page if missing, so a stage opened before it existed still takes pages, and commits with
  * none: as a dump written before objects were carried.
  */
+/** A staged table's objects: the bare list a stage wrote before it kept the kinds a dump looked for, or both. */
+function stagedObjectsOf(text: string): { objects: ScopeDumpObject[]; objectKinds?: string[] } {
+  const held = JSON.parse(text) as ScopeDumpObject[] | { objects: ScopeDumpObject[]; kinds: string[] };
+  return Array.isArray(held) ? { objects: held } : { objects: held.objects, objectKinds: held.kinds };
+}
 const STAGE_OBJECTS_DDL = `CREATE TABLE IF NOT EXISTS _substrat_stage_objects (name TEXT PRIMARY KEY, objects TEXT NOT NULL)`;
 const stageRowsTable = (ord: number): string => `_substrat_stage_rows_${ord}`;
 /** How many staged rows a commit reads at a time. */
@@ -14512,7 +14517,7 @@ function scopeClass(
     }
 
     /** #2820: each module table's own indexes and triggers, as a dump carries them beside the table. */
-    private dumpObjects(): (table: string) => { objects?: ScopeDumpObject[] } {
+    private dumpObjects(): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
       return dumpObjectsOf(this.sql.exec(DUMP_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[]);
     }
 
@@ -15495,7 +15500,7 @@ function scopeClass(
       opts: ImportDumpOptions = {},
     ): Promise<SwitchedOff[]> {
       return this.loadTables(
-        tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, rows: () => t.rows })),
+        tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, ...(t.objectKinds !== undefined ? { objectKinds: t.objectKinds } : {}), rows: () => t.rows })),
         destScopeId,
         opts,
       );
@@ -15633,7 +15638,15 @@ function scopeClass(
     /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
     private schemaLossOf(replayable: readonly LoadTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
       const before = this.sql.exec(SCHEMA_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[];
-      return loadSchemaLoss({ before, tables: replayable.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, ...(t.objects !== undefined ? { objects: t.objects } : {}) })), plan });
+      // The views the migrations the dump's journal names make: a dump with no journal names none.
+      const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
+      const applied = new Set<string>();
+      if (journal) {
+        const [m, v] = [journal.columns.indexOf('module_id'), journal.columns.indexOf('version')];
+        for (const row of journal.rows()) applied.add(`${String(row[m])}@${String(row[v])}`);
+      }
+      const viewsMade = viewsMadeBy([...this.modules.values()].flatMap((mod) => mod.migrations.filter((x) => applied.has(`${mod.id}@${x.version}`)).map((x) => x.sql)));
+      return loadSchemaLoss({ before, tables: replayable.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, ...(t.objects !== undefined ? { objects: t.objects } : {}), ...(t.objectKinds !== undefined ? { objectKinds: t.objectKinds } : {}) })), plan, viewsMade });
     }
 
     /**
@@ -15735,6 +15748,12 @@ function scopeClass(
       if (schemaLoss !== null) onSchemaLoss?.(schemaLoss);
       this.revisionSuspended = true;
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
+      // Views first: a view left over a table the load does not bring back would fail every later
+      // ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
+      const views = this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'view'`).toArray() as unknown as { name: string }[];
+      for (const { name } of views) {
+        if (!isRuntimeTable(name) && !name.toLowerCase().startsWith('_substrat_')) this.sql.exec(`DROP VIEW IF EXISTS ${quoteIdent(name)}`);
+      }
       // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
       const existing = this.sql
         // Nor a staged load's own tables (#2450): this commit reads its rows from them below.
@@ -16232,7 +16251,9 @@ function scopeClass(
           this.sql.exec(STAGE_OBJECTS_DDL);
           for (const t of tables) {
             const columns = JSON.stringify(t.columns);
-            const objects = t.objects === undefined ? null : JSON.stringify(t.objects);
+            // The kinds a dump looked for ride in the same JSON as its objects; a stage written before
+            // they did holds the bare list.
+            const objects = t.objects === undefined ? null : JSON.stringify(t.objectKinds === undefined ? t.objects : { objects: t.objects, kinds: t.objectKinds });
             let held = this.sql
               .exec(
                 `SELECT s.ord, s.ddl, s.columns, o.objects FROM _substrat_stage_tables s
@@ -16822,7 +16843,7 @@ function scopeClass(
           name: t.name,
           ddl: t.ddl,
           columns: JSON.parse(t.columns) as string[],
-          ...(t.objects === null ? {} : { objects: JSON.parse(t.objects) as ScopeDumpObject[] }),
+          ...(t.objects === null ? {} : stagedObjectsOf(t.objects)),
           rows: () => this.stagedRows(t.ord),
         },
       }));

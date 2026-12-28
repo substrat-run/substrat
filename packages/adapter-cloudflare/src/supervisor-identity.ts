@@ -529,7 +529,7 @@ function exactKeys(value: unknown, keys: readonly string[]): boolean {
 }
 
 /** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
-const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
+const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'objectKinds', 'rowids', 'deleted'] as const;
 function doorFragment(table: unknown): unknown {
   if (table === null || typeof table !== 'object') return table;
   const t = table as Record<string, unknown>;

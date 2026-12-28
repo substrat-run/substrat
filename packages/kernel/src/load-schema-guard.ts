@@ -9,6 +9,8 @@
  * - a module table the dump carries with no word about its objects (`objects` absent, a dump written
  *   before they were carried) is refused: nothing says what it had. `[]` is a table that has none.
  * - an object the dump names and the load cannot put back (`plan.skipped`) is refused, by name.
+ * - a dump that does not say it looked for views (no `objectKinds`, written before views were
+ *   carried) is refused when the app's registered migrations make one, named by a look at their text.
  *
  * A person can load anyway with `acceptSchemaLoss` and a reason, recorded in the admin row. What the
  * scope held before and the dump does not name (`lacking`) refuses nothing, since a backup older than
@@ -16,14 +18,17 @@
  * in the load's admin row, so a source that was already short shows. Kernel objects (`_substrat_*`)
  * are `repairDerivedObjects`' to keep, and not judged.
  */
-import { namesSpineTable, referencedTables, substratError, type DumpObjectRow, type DumpObjectsPlan, type ReplayableTable } from '@substrat-run/contracts';
+import { namesSpineTable, substratError, type DumpObjectRow, type DumpObjectsPlan, type ReplayableTable } from '@substrat-run/contracts';
 import { compareSchemaObjects, type SchemaFinding } from './schema-objects.js';
+import { blankSqlComments, executableSqlStatements } from './sql-statements.js';
 
 export interface LoadSchemaLoss {
   /** Module tables the dump carries with no word about their objects. */
   readonly unknown: readonly string[];
   /** Objects the dump names that the load cannot put back. */
   readonly skipped: readonly string[];
+  /** Views the app's migrations make, where the dump does not say whether it looked for views. */
+  readonly unknownViews: readonly string[];
   /** What the scope held before that the load's end would not hold. Recorded, never refused. */
   readonly lacking: readonly SchemaFinding[];
 }
@@ -44,6 +49,25 @@ function virtualTableNames(rows: readonly DumpObjectRow[]): Set<string> {
   return names;
 }
 
+const NAME = '("(?:[^"]|"")+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*)';
+const VIEW_MADE = new RegExp(`^\\s*create\\s+view\\s+(?:if\\s+not\\s+exists\\s+)?(?:main\\.)?${NAME}`, 'i');
+const VIEW_DROPPED = new RegExp(`^\\s*drop\\s+view\\s+(?:if\\s+exists\\s+)?(?:main\\.)?${NAME}`, 'i');
+const unquoted = (name: string): string => name.replace(/^["`[]|["`\]]$/g, '').replace(/""/g, '"');
+
+/** The views a module's migrations leave made, in order, by a look at their text: a `CREATE VIEW` not dropped again later. */
+export function viewsMadeBy(migrations: readonly string[]): string[] {
+  const made = new Map<string, string>();
+  for (const sql of migrations) {
+    for (const statement of executableSqlStatements(blankSqlComments(sql))) {
+      const created = VIEW_MADE.exec(statement);
+      if (created) made.set(unquoted(created[1]!).toLowerCase(), unquoted(created[1]!));
+      const dropped = VIEW_DROPPED.exec(statement);
+      if (dropped) made.delete(unquoted(dropped[1]!).toLowerCase());
+    }
+  }
+  return [...made.values()];
+}
+
 export function loadSchemaLoss(input: {
   /** `SCHEMA_OBJECTS_QUERY` over the scope, read before the load drops anything. */
   readonly before: readonly DumpObjectRow[];
@@ -51,21 +75,22 @@ export function loadSchemaLoss(input: {
   readonly tables: readonly ReplayableTable[];
   /** `dumpObjectsPlan` of those tables: what the load puts back. */
   readonly plan: DumpObjectsPlan;
+  /** `viewsMadeBy` the registered modules' migrations: judged only where the dump does not say it looked for views. */
+  readonly viewsMade?: readonly string[];
 }): LoadSchemaLoss {
-  const loaded = new Set(input.tables.map((t) => t.name.toLowerCase()));
-  const answers = (view: DumpObjectRow): boolean =>
-    referencedTables(view.sql).every((t) => loaded.has(t.toLowerCase()) || namesSpineTable(t.toLowerCase()));
+  // A load drops every view and makes the dump's again, so its end holds those alone.
   const after: DumpObjectRow[] = [
     ...input.tables.filter((t) => !namesSpineTable(t.name)).map((t) => ({ type: 'table', name: t.name, tbl_name: t.name, sql: t.ddl })),
-    ...input.plan.replay.map((o) => ({ type: o.type, name: o.name, tbl_name: o.table, sql: o.ddl })),
-    ...input.before.filter((o) => o.type === 'view' && answers(o)),
+    ...input.plan.replay.map((o) => ({ type: o.type, name: o.name, tbl_name: o.type === 'view' ? o.name : o.table, sql: o.ddl })),
   ];
   const virtual = virtualTableNames(input.before);
   const lacking = compareSchemaObjects(input.before, after).missing.filter(
     (f) => !virtual.has(f.kind === 'table' ? f.name.toLowerCase() : f.table.toLowerCase()),
   );
   const unknown = input.tables.filter((t) => t.objects === undefined && !namesSpineTable(t.name)).map((t) => t.name);
-  return { unknown, skipped: [...input.plan.skipped], lacking };
+  const hasModuleTable = input.tables.some((t) => !namesSpineTable(t.name));
+  const unknownViews = input.plan.viewsKnown || !hasModuleTable ? [] : [...(input.viewsMade ?? [])];
+  return { unknown, skipped: [...input.plan.skipped], unknownViews, lacking };
 }
 
 const LISTED = 20;
@@ -77,11 +102,12 @@ const listed = (names: readonly string[]): string =>
  * accepted that. Answers what the load's admin row records, or null when there is nothing to record.
  */
 export function assertNoSchemaLoss(loss: LoadSchemaLoss, accept: AcceptSchemaLoss | undefined): (LoadSchemaLoss & { readonly reason?: string }) | null {
-  const refusable = loss.unknown.length > 0 || loss.skipped.length > 0;
+  const refusable = loss.unknown.length > 0 || loss.skipped.length > 0 || loss.unknownViews.length > 0;
   if (refusable && accept === undefined) {
     const parts = [
       ...(loss.unknown.length > 0 ? [`the dump does not say which indexes, triggers and views ${listed(loss.unknown)} had`] : []),
       ...(loss.skipped.length > 0 ? [`it names ${listed(loss.skipped)}, which a load cannot put back`] : []),
+      ...(loss.unknownViews.length > 0 ? [`the dump does not say whether it holds the views ${listed(loss.unknownViews)}, which the app's migrations make`] : []),
     ];
     throw substratError(
       'precondition_failed',
@@ -98,6 +124,7 @@ export interface LoadSchemaRecord {
   readonly reason?: string;
   readonly unknown: readonly string[];
   readonly skipped: readonly string[];
+  readonly unknownViews: readonly string[];
   readonly lacking: readonly string[];
 }
 
@@ -106,6 +133,7 @@ export function loadSchemaRecord(loss: LoadSchemaLoss & { readonly reason?: stri
     ...(loss.reason !== undefined ? { reason: loss.reason } : {}),
     unknown: [...loss.unknown],
     skipped: [...loss.skipped],
+    unknownViews: [...loss.unknownViews],
     lacking: loss.lacking.map((f) => `${f.kind} ${f.name}`),
   };
 }

@@ -2120,6 +2120,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionsAwaitSplit',
   'verticalOwnerNow',
   'verticalScopeStoresOf',
+  'viewsMadeBy',
   'visibleContinuation',
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   'visitOrphanAttachmentScope',

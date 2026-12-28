@@ -226,7 +226,7 @@ import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OW
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** A deployment's record of a load's schema (`loadSchemaRecord` in the kernel): what a person accepted, and what the scope held that the dump did not. */
-const schemaRecordWire = z.object({ reason: z.string().optional(), unknown: z.array(z.string()), skipped: z.array(z.string()), lacking: z.array(z.string()) });
+const schemaRecordWire = z.object({ reason: z.string().optional(), unknown: z.array(z.string()), skipped: z.array(z.string()), unknownViews: z.array(z.string()).default([]), lacking: z.array(z.string()) });
 export type SchemaRecordWire = z.infer<typeof schemaRecordWire>;
 const schemaRecordOf = (raw: unknown): { schemaRecord?: SchemaRecordWire } => {
   const parsed = schemaRecordWire.safeParse(raw);
@@ -4754,9 +4754,9 @@ const foldMeta = (meta: ScopeDumpPageTable[], tables: readonly ScopeDumpChange[]
 /** What a finished copy reports of `_substrat_meta`: its rows, the rowids left behind. */
 const doneMeta = (meta: readonly ScopeDumpPageTable[]): ScopeDumpTable[] => meta.map(({ rowids: _, ...t }) => t);
 
-/** A module table whose objects the dump does not name: what an app from before #2820 exports. */
+/** A module table whose objects, or whose views, the dump does not name: what an app from before #2820, or before views were carried, exports. */
 const lacksObjects = (tables: readonly ScopeDumpTable[]): boolean =>
-  tables.some((t) => t.objects === undefined && !namesSpineTable(t.name));
+  tables.some((t) => !namesSpineTable(t.name) && (t.objects === undefined || t.objectKinds?.includes('view') !== true));
 
 /** The statuses by which an app says it cannot answer the read-only query at all. Anything else is a failure, thrown and retried. */
 const CANNOT_SAY = new Set([400, 404, 501]);
@@ -4775,7 +4775,7 @@ async function readDumpObjects(client: Pick<VerticalClient, 'queryScope'>, scope
     let page: ScopeQueryResult;
     try {
       page = await client.queryScope(scopeId, {
-        sql: `SELECT rowid AS r, type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL AND rowid > ${after} ORDER BY rowid LIMIT ${SCOPE_QUERY_ROW_MAX}`,
+        sql: `SELECT rowid AS r, type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger', 'view') AND sql IS NOT NULL AND rowid > ${after} ORDER BY rowid LIMIT ${SCOPE_QUERY_ROW_MAX}`,
       }, { deadlineMs: PAGE_CALL_DEADLINE_MS });
     } catch (err) {
       if (rows.length === 0 && after === 0 && err instanceof ControlPlaneError && CANNOT_SAY.has(err.status)) return 'cannot-say';
@@ -4799,7 +4799,16 @@ const sameObjects = (a: readonly DumpObjectRow[], b: readonly DumpObjectRow[]): 
 
 const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpObjectRow[]): T[] => {
   const objectsOf = dumpObjectsOf(rows);
-  return tables.map((t) => (t.objects === undefined ? { ...t, ...objectsOf(t.name) } : t));
+  return tables.map((t) => {
+    if (namesSpineTable(t.name)) return t;
+    const read = objectsOf(t.name);
+    if (t.objects === undefined) return { ...t, ...read };
+    // Indexes and triggers the app's export named; the views it did not look for, from the read.
+    if (t.objectKinds?.includes('view') !== true) {
+      return { ...t, objects: [...t.objects, ...(read.objects ?? []).filter((o) => o.type === 'view')], objectKinds: read.objectKinds };
+    }
+    return t;
+  });
 };
 
 /**
@@ -4837,5 +4846,5 @@ async function exportWithObjects<R>(
     const after = await readDumpObjects(client, scopeId);
     if (after !== 'cannot-say' && sameObjects(before, after)) return withTables(answer, fillObjects(tables(answer), after));
   }
-  throw new ControlPlaneError(503, `export: scope ${scopeId}'s indexes and triggers changed during each of ${OBJECT_READ_ATTEMPTS} exports; try again`);
+  throw new ControlPlaneError(503, `export: scope ${scopeId}'s indexes, triggers and views changed during each of ${OBJECT_READ_ATTEMPTS} exports; try again`);
 }
