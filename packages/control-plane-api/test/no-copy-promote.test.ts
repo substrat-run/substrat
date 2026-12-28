@@ -99,8 +99,9 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
 
   /** A platform-owned app (a staff push with no team), served on prod at migration digest `g1`, and two teams. */
-  const world = async (opts: { store?: true } = {}) => {
-    const slug = `shared-${ulid().slice(-8).toLowerCase()}`;
+  const world = async (opts: { store?: true; private?: true } = {}) => {
+    const name = `shared-${ulid().slice(-8).toLowerCase()}`;
+    let slug = name;
     const teams: TenantId[] = [];
     for (const name of ['a', 'b']) {
       const t = tenantId.parse(ulid());
@@ -120,10 +121,12 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       };
       const fd = new FormData();
       fd.set('manifest', JSON.stringify(await heldManifest(manifest)));
+      // `private`: the first team's own app instead.
+      if (opts.private) fd.set('tenant', `${name}-a`);
       fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-      const res = await app.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+      const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
       expect(res.status, await res.clone().text()).toBeLessThan(300);
-      return (await res.json()) as { id: string };
+      return (await res.json()) as { id: string; verticalSlug: string };
     };
     const promote = (versionId: string, acknowledge?: object, headers: Record<string, string> = asToken) =>
       app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
@@ -135,6 +138,7 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       return { migrationChange: true, review: ((await res.json()) as { review: object }).review };
     };
     const v1 = await push('0.1.0', 'g1');
+    slug = v1.verticalSlug;
     expect((await promote(v1.id)).status).toBe(200);
     const stable = stableDeploymentRefFor(slug);
     const install = async (t: TenantId, jurisdiction?: 'eu'): Promise<ScopeId> => {
@@ -264,6 +268,47 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     } finally {
       pageMs = 0;
       budget.pages = 1000;
+    }
+  });
+
+  // A private app's own installs are copied whatever they take; what other teams have of it is held to both limits.
+  it('past the cap, other teams’ installs of a private app are asked for in counts, and the owner’s are copied', async () => {
+    const w = await world({ private: true });
+    const [own, other] = w.teams as [TenantId, TenantId];
+    const mine: ScopeId[] = [];
+    const theirs: ScopeId[] = [];
+    for (let i = 0; i <= CAP; i++) {
+      mine.push(await w.install(own));
+      theirs.push(await w.install(other));
+    }
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    const refused = await w.promote(v2.id, ack, asPerson);
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    expect(await refused.json()).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: CAP + 1, teams: 1 } });
+    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: CAP + 1, teams: 1 } }, asPerson);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const body = (await res.json()) as { safetyCopies: PromoteSafetyCopy[]; noCopyTaken: unknown };
+    expect(body.safetyCopies.map((x) => x.scopeId).sort()).toEqual([...mine].sort());
+    expect(body.noCopyTaken).toEqual({ installs: CAP + 1, teams: 1 });
+    expect(JSON.stringify(body)).not.toMatch(new RegExp(theirs.join('|')));
+  });
+
+  it('the copies’ budget stops at another team’s install of a private app, never at the owner’s', async () => {
+    const w = await world({ private: true });
+    const [own, other] = w.teams as [TenantId, TenantId];
+    const mine = [await w.install(own), await w.install(own)];
+    await w.install(other);
+    const v2 = await w.push('0.2.0', 'g2');
+    pageMs = 60;
+    try {
+      const refused = await w.promote(v2.id, await w.acked(v2.id), asPerson);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      expect(await refused.json()).toMatchObject({ copiesDidNotFit: true, noCopy: { installs: 1, teams: 1 } });
+      for (const s of mine) expect(await backups.list({ tenantId: own, scopeId: s })).toHaveLength(1);
+      expect(await prodOf(w.slug)).toBe(w.v1.id);
+    } finally {
+      pageMs = 0;
     }
   });
 

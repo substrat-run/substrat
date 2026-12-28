@@ -700,6 +700,14 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({})).toEqual([]);
   });
 
+  it('a release says in numbers what it copied in other teams and what it left suspended or archived', () => {
+    expect(safetyCopyLines({ otherTeamsCopied: { installs: 3, teams: 2 }, heldInstalls: { suspended: 1, archived: 4 } })).toEqual([
+      '  copied 3 install(s) in 2 other team(s) before the release',
+      '  left 1 suspended and 4 archived install(s) as they are: each is copied, and then migrated, when it is active again',
+    ]);
+    expect(safetyCopyLines({ heldInstalls: { suspended: 0, archived: 1 } })[0]).toMatch(/^ {2}left 1 archived install/);
+  });
+
   it('an install both uncopied and not moved is not said to run the migration', () => {
     const marked = { scopeId: 's4', reason: 'the copy its script serves holds only a mark' };
     const lines = safetyCopyLines({ safetyCopiesSkipped: [marked], installsNotMoved: [marked] });

@@ -284,7 +284,7 @@ export function withoutCopyCommand(
 }
 
 /** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
-export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken'>): string[] {
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken' | 'otherTeamsCopied' | 'heldInstalls'>): string[] {
   const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
@@ -299,7 +299,14 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const none = result.noCopyTaken
     ? [`  took NO safety copy of ${result.noCopyTaken.installs} install(s) in ${result.noCopyTaken.teams} team(s), as acknowledged. The migration runs on them without one`]
     : [];
-  return [...taken, ...skipped, ...none, ...(result.installsNotMoved ?? []).map(notMovedLine)];
+  const others = result.otherTeamsCopied
+    ? [`  copied ${result.otherTeamsCopied.installs} install(s) in ${result.otherTeamsCopied.teams} other team(s) before the release`]
+    : [];
+  const heldBy = Object.entries(result.heldInstalls ?? {}).filter(([, n]) => n > 0).map(([status, n]) => `${n} ${status}`);
+  const held = heldBy.length > 0
+    ? [`  left ${heldBy.join(' and ')} install(s) as they are: each is copied, and then migrated, when it is active again`]
+    : [];
+  return [...taken, ...others, ...skipped, ...none, ...held, ...(result.installsNotMoved ?? []).map(notMovedLine)];
 }
 
 /**

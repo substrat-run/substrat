@@ -635,6 +635,13 @@ of either that changes the database is refused until a person acknowledges how m
 many teams, go without a copy (`--no-copy <installs>:<teams>`). The refusal gives counts only and names
 no team, and it asks again if either count has grown.
 
+If other teams have installs of your private app, those that run the version you replace are copied
+too, after your own. The release tells you how many, and never which. If they are too many to copy in
+one release, they are acknowledged in the same counts.
+
+**Suspended and archived installs are left as they are.** The release says how many there are of each.
+Such an install is copied, and then migrated, when it is made active again.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must

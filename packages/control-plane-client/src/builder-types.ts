@@ -210,6 +210,13 @@ export interface PromoteResult {
   safetyCopiesSkipped?: { scopeId: string; reason: string }[];
   /** K-79: how many installs, in how many teams, the promote migrated with no copy at all. */
   noCopyTaken?: { installs: number; teams: number };
+  /** K-79: how many of a private app's installs in how many other teams were copied before it was served. */
+  otherTeamsCopied?: { installs: number; teams: number };
+  /**
+   * K-79: the suspended and archived installs, in every team, whose data this version changes and which it left
+   * as they are. Each is copied, and then migrated, when it is active again.
+   */
+  heldInstalls?: { suspended: number; archived: number };
   /**
    * The installs of a private app this promote did NOT move onto the new version, each with why: the
    * script an install runs on serves a copy marked as carried away, which holds none of its data, so

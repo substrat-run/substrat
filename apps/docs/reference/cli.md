@@ -995,7 +995,8 @@ push token, and `--without-copy` does not stand in for it. An install not named 
 A release that takes no copy at all (a listed app's, one into an earlier major, or a platform app's past
 the number of installs one promote copies) is refused the same way when it changes the database. The
 refusal gives two counts, installs and teams, and prints the command with `--no-copy <installs>:<teams>`;
-if either count has grown when you run it, it asks again. See
+if either count has grown when you run it, it asks again. The release also prints how many installs of
+other teams it copied, and how many suspended and archived ones it left as they are. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
