@@ -17,6 +17,7 @@ import {
 import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
 import { parseAppSwitch } from './delivery-broker-switch.js';
 import { lakeSealStateOf } from './lake-seal.js';
+import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 
 /** What the control plane reads to place a kind of due work. A structural subset of `Env`, so this module imports none of it. */
 export interface DueWorkEnv {
@@ -110,7 +111,8 @@ export function dueWorkOwners(env: DueWorkEnv): DueWorkOwner[] {
   return DUE_KINDS.map((kind) => dueWorkOwner(env, kind));
 }
 
-export type SwitchState = 'off' | 'on' | 'selected' | 'unrecognised';
+/** `held`: asked for and not doing what it says, whatever else the row shows (see `held`). */
+export type SwitchState = 'off' | 'on' | 'selected' | 'unrecognised' | 'held';
 
 export interface SwitchInForce {
   readonly setting: string;
@@ -119,6 +121,8 @@ export interface SwitchInForce {
   readonly mode?: string;
   /** For a list: `all`, or how many apps it names, never which. */
   readonly apps?: 'all' | number;
+  /** For a delivery broker list: `all`, or how many entries it holds, tenant ids and `<tenant>:<app>` pairs together, never which. */
+  readonly entries?: 'all' | number;
   /** For a set of data sets: how many it names, never which. */
   readonly datasets?: number;
   /** Where the setting is asked for and held as something else, in words. */
@@ -180,9 +184,9 @@ export interface SwitchesEnv {
 function ofBrokerList(setting: string, value: string | undefined): SwitchInForce {
   try {
     const parsed = parseAppSwitch(setting, value);
-    if (parsed.tenants.all) return { setting, state: 'selected', apps: 'all' };
+    if (parsed.tenants.all) return { setting, state: 'selected', entries: 'all' };
     const n = parsed.tenants.tenants.size + parsed.apps.size;
-    return n === 0 ? { setting, state: 'off' } : { setting, state: 'selected', apps: n };
+    return n === 0 ? { setting, state: 'off' } : { setting, state: 'selected', entries: n };
   } catch {
     return { setting, state: 'unrecognised' };
   }
@@ -198,11 +202,12 @@ function ofOnOff(setting: string, value: string | undefined, trimmed: boolean): 
 /** `LAKE_PAYLOAD_SEAL` through `lakeSealStateOf`: whether it seals and whether a wrapping key of the right size is held. Never a value, never the key or its id. */
 function ofSeal(env: SwitchesEnv): SwitchInForce {
   const seal = lakeSealStateOf(env);
-  return {
-    setting: 'LAKE_PAYLOAD_SEAL',
-    state: seal.valueKnown ? (seal.sealing ? 'on' : 'off') : 'unrecognised',
-    ...(seal.sealing && !seal.wrappingKey ? { held: 'sealing with no usable wrapping key: the lake waits' } : {}),
-  };
+  if (!seal.valueKnown) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'unrecognised' };
+  if (!seal.sealing) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'off' };
+  // Sealing with no usable wrapping key seals nothing and the lake waits: that is not `on`.
+  return seal.wrappingKey
+    ? { setting: 'LAKE_PAYLOAD_SEAL', state: 'on' }
+    : { setting: 'LAKE_PAYLOAD_SEAL', state: 'held', held: 'sealing is asked for and there is no usable wrapping key: nothing is sealed and the lake waits' };
 }
 
 function ofDirectoryReads(value: string | undefined): SwitchInForce {
@@ -226,6 +231,14 @@ function ofDirectoryPrune(value: string | undefined): SwitchInForce {
   } catch {
     return { setting, state: 'unrecognised' };
   }
+}
+
+/** The pass's own reader, with no log: `on` is what it says; anything it reads as off but is not empty or `off` is `unrecognised`. */
+function ofAdminArchive(value: string | undefined): SwitchInForce {
+  const setting = 'DIRECTORY_LAKE_ADMIN_ARCHIVE';
+  if (directoryLakeAdminArchiveOf({ DIRECTORY_LAKE_ADMIN_ARCHIVE: value }, false)) return { setting, state: 'on' };
+  const v = value?.trim();
+  return v === undefined || v === '' || v === 'off' ? { setting, state: 'off' } : { setting, state: 'unrecognised' };
 }
 
 function ofAdminWindow(value: string | undefined): SwitchInForce {
@@ -264,7 +277,7 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofSeal(env),
     ofDirectoryReads(env.DIRECTORY_LAKE_READS),
     ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
-    ofOnOff('DIRECTORY_LAKE_ADMIN_ARCHIVE', env.DIRECTORY_LAKE_ADMIN_ARCHIVE, true),
+    ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
   ];
 }

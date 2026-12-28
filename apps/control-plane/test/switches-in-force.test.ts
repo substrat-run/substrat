@@ -97,8 +97,8 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(row({}, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'off' });
     expect(row({ DELIVERY_BROKER_LAKE: 'off' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'off' });
-    expect(row({ DELIVERY_BROKER_LAKE: 'all' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'selected', apps: 'all' });
-    expect(row({ DELIVERY_BROKER_PEER: `${T1}, ${T2}:todo` }, 'DELIVERY_BROKER_PEER')).toEqual({ setting: 'DELIVERY_BROKER_PEER', state: 'selected', apps: 2 });
+    expect(row({ DELIVERY_BROKER_LAKE: 'all' }, 'DELIVERY_BROKER_LAKE')).toEqual({ setting: 'DELIVERY_BROKER_LAKE', state: 'selected', entries: 'all' });
+    expect(row({ DELIVERY_BROKER_PEER: `${T1}, ${T2}:todo` }, 'DELIVERY_BROKER_PEER')).toEqual({ setting: 'DELIVERY_BROKER_PEER', state: 'selected', entries: 2 });
     expect(row({ DELIVERY_DRAIN_RETIRED: 'Not A Tenant' }, 'DELIVERY_DRAIN_RETIRED')).toEqual({ setting: 'DELIVERY_DRAIN_RETIRED', state: 'unrecognised' });
     expect(JSON.stringify(switchesInForce({ DELIVERY_BROKER_RELAY: `${T1}:todo` }))).not.toMatch(new RegExp(`${T1}|todo`));
     expect(error).not.toHaveBeenCalled();
@@ -112,7 +112,8 @@ describe('the delivery broker, the lake seal and the directory lake, as their ow
   });
 
   it('says the seal state: sealing by default, `off` the one escape, and a sealing switch with no key is held', () => {
-    expect(row({}, 'LAKE_PAYLOAD_SEAL')).toMatchObject({ state: 'on', held: expect.stringContaining('no usable wrapping key') });
+    expect(row({}, 'LAKE_PAYLOAD_SEAL')).toMatchObject({ state: 'held', held: expect.stringContaining('no usable wrapping key') });
+    expect(row({}, 'LAKE_PAYLOAD_SEAL')?.state).not.toBe('on');
     expect(row({ LAKE_PAYLOAD_SEAL: 'off' }, 'LAKE_PAYLOAD_SEAL')).toEqual({ setting: 'LAKE_PAYLOAD_SEAL', state: 'off' });
     expect(row({ LAKE_PAYLOAD_SEAL: 'maybe' }, 'LAKE_PAYLOAD_SEAL')?.state).toBe('unrecognised');
     const key = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));

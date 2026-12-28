@@ -118,6 +118,7 @@ import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, 
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
 import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
+import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -4612,16 +4613,6 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   }, parseDirectoryLakeRetention(env.DIRECTORY_LAKE_RETENTION_DAYS));
   if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
-}
-
-/** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
-function directoryLakeAdminArchiveOf(env: Env, log = true): boolean {
-  const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
-  if (value === 'on') return true;
-  if (log && value !== undefined && value !== '' && value !== 'off') {
-    console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
-  }
-  return false;
 }
 
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
