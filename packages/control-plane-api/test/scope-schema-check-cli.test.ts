@@ -108,7 +108,8 @@ describe('the scope schema check, run as a command', () => {
     const s = scopeId.parse(scopes.loaded);
     const dump = await early.admin.exportScope(staff, t, s);
     const bare = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
-    await early.restoreScope(staff, t, s, bare);
+    // Such a load is refused now unless a person accepts the loss (`loadSchemaLoss`): the fixture does.
+    await early.restoreScope(staff, t, s, bare, { acceptSchemaLoss: { reason: 'a load from before objects were carried' } });
     await directory.restoreScope(staff, t, s, { ...bare, tables: [] });
     await early.close();
     const migrated = app('loaded', [FIRST, ...LATER]);

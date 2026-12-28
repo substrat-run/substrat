@@ -90,13 +90,30 @@ export function moduleObjectsContractSuite(
       await expect(stub.invoke('mo/insert', { id: 'c', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
     });
 
-    it('restores a dump written before objects were carried as before, and says they were not carried', async () => {
-      const { stub, moduleObjects } = await restored((dump) => ({
-        ...dump,
-        tables: dump.tables.map(({ objects: _, ...table }) => table),
-      }));
+    it('refuses a dump written before objects were carried, naming what the scope would lose, and loads it when a person accepts that', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'module-objects' });
+      await host.admin.activateScope(staff, t, s);
+      const stub = await host.getScope(anyone, t, s);
+      await stub.invoke('mo/insert', { id: 'a', who: 'x', lead: 1 });
+      const dump = await host.admin.exportScope(staff, t, s);
+      const old = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
+      await expect(host.restoreScope(staff, t, s, old)).rejects.toThrow(
+        /load refused: it would end without .*unique index mo_one_lead on mo_ledger.*guard trigger mo_no_update on mo_ledger.*nothing was loaded/,
+      );
+      // Refused before the drops: the scope keeps its index.
+      await expect(stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
+      await host.restoreScope(staff, t, s, old, { acceptSchemaLoss: { reason: 'the only copy left' } });
       await stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 });
-      expect(moduleObjects).toEqual(audit({ carried: 'not carried', skipped: [] }));
+      const [entry] = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope');
+      expect(entry?.after).toMatchObject(
+        audited
+          ? {
+              moduleObjects: { carried: 'not carried', skipped: [] },
+              schemaLossAccepted: { reason: 'the only copy left', lost: expect.arrayContaining(['unique index mo_one_lead', 'guard trigger mo_no_update']), unknown: [] },
+            }
+          : {},
+      );
     });
   });
 }

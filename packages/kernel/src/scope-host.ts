@@ -1,3 +1,4 @@
+import type { AcceptSchemaLoss } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -7579,13 +7580,18 @@ export interface ScopeHost {
    * source never refuses the restore; the result says `storeErasureSourceUnknown`. With nothing
    * re-erased and nothing missing (no store here, or no tombstone that applies) it returns
    * nothing, as a restore always did.
+   *
+   * A load that would end without a table, index, trigger or view the scope has, or that the
+   * migrations the dump's journal names make, is refused before anything is dropped, naming them
+   * (`loadSchemaLoss`). `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a
+   * default: the load goes ahead, and the admin row records the reason and what was lost.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void>;
 
   /**

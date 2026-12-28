@@ -52,7 +52,8 @@ describe('tables named like the sqlite_ prefix (#1881)', () => {
       expect(JSON.stringify(second.tables)).toBe(JSON.stringify(first.tables));
       expect(ours(second.tables).find((x) => x.name === 'sqlitedata')?.rows).toEqual(SQLITEDATA.rows);
       // The drop sweep: restoring a dump that lacks them must replace, not keep, the old copies.
-      await host.restoreScope(staff, t, s, base);
+      // A load that drops tables the scope holds is refused unless a person accepts it (`loadSchemaLoss`); here it is the point.
+      await host.restoreScope(staff, t, s, base, { acceptSchemaLoss: { reason: 'the test drops them' } });
       expect(ours((await host.admin.exportScope(staff, t, s)).tables)).toEqual([]);
     } finally {
       await done();

@@ -286,7 +286,7 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -8220,6 +8220,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** #5260: the store the dump was read from, when it is the same scope on another script. Its
        *  attachment text goes with the load rather than being extracted again, where it can be read. */
       textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
+      /** A person's way past the deployment's schema guard, for a governed restore only. */
+      acceptSchemaLoss?: AcceptSchemaLoss;
     },
   ): ReturnType<VerticalClient['restoreScope']> => {
     // #2005: every carry, reuse, adopt and governed restore lands here. When the directory says
@@ -8246,6 +8248,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         ...(markCopy ? { markCopy } : {}),
         ...(textFirst ? { carriesAttachmentText: true } : {}),
         ...(owed.length > 0 ? { owedErasures: owed } : {}),
+        ...(source.acceptSchemaLoss ? { acceptSchemaLoss: source.acceptSchemaLoss } : {}),
       }),
     );
     const restored = await finishOwedOnOlderDeployment({ admin, actor, tenantId, epochMoves: source.epochMoves ?? !source.exact }, dest, scopeId, owed, loaded);
@@ -15728,7 +15731,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // actually serves. (Yes, that stores the dump twice in delegated mode; the
   // placeholder copy is the price of one canonical audited path, same as export.)
   /** #1869: the optional re-point hint a restore body may carry beside the dump. */
-  const restoreSourceHint = z.object({ sourceScopeId: scopeIdSchema.optional() });
+  const restoreSourceHint = z.object({
+    sourceScopeId: scopeIdSchema.optional(),
+    /** A person's way past the schema guard (`loadSchemaLoss`) in an emergency: the reason goes in the admin row. */
+    acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
+  });
 
   /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
   const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional() }).strict();
@@ -15768,7 +15775,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #1869: where the uploaded file says it came from, when the caller had to set the dump's
     // own `scopeId` to something else. A hint for the grant re-point ONLY: the dump's
     // `tenantId`/`scopeId` below still choose the keys that open its sealed payloads.
-    const { sourceScopeId: sourceHint } = restoreSourceHint.parse(raw);
+    const { sourceScopeId: sourceHint, acceptSchemaLoss } = restoreSourceHint.parse(raw);
     // A backup with no tables is not a scope dump — name that plainly rather than letting
     // the empty replay reach the checker and surface as a bare `internal error` (#321).
     if (dump.tables.length === 0) {
@@ -15795,7 +15802,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // a different scope, a world loaded sideways — must be opened with A's keys. Using
       // the destination's would find no key, null every payload, and call it a restore.
       const tables = await openDump(dump.tables, sealerFor(c, tenantIdSchema.parse(dump.tenantId), scopeIdSchema.parse(dump.scopeId)));
-      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint }));
+      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint, ...(acceptSchemaLoss ? { acceptSchemaLoss } : {}) }));
     } catch (e) {
       return restoreFailed(c, scope, e);
     }
@@ -15982,6 +15989,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       tables: ScopeDumpTable[];
       stage?: (vertical: VerticalClient) => Promise<{ dump: StagedDump; tables: ScopeDumpTable[] }>;
       sourceHint?: ScopeId;
+      acceptSchemaLoss?: AcceptSchemaLoss;
       /** A backup's stores held as store pages (D-69). Inline ones are the header's `stores`. */
       pagedStores?: readonly RestoreStore[];
       /** The stores already staged at the scope by a job (D-69, #2854): committed here, not moved again. */
@@ -16050,13 +16058,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       staged = input.stage && vertical ? await input.stage(vertical) : undefined;
       const tables = staged?.tables ?? input.tables;
       const landing = { ...header, tables, stores: platform ? [] : header.stores };
-      const hostReplay = await c.var.host.restoreScope(actor, tenantId, scopeId, landing, sourceHint ? { sourceScopeId: sourceHint } : undefined);
+      const accept = input.acceptSchemaLoss ? { acceptSchemaLoss: input.acceptSchemaLoss } : {};
+      const hostReplay = await c.var.host.restoreScope(
+        actor, tenantId, scopeId, landing,
+        sourceHint || input.acceptSchemaLoss ? { ...(sourceHint ? { sourceScopeId: sourceHint } : {}), ...accept } : undefined,
+      );
       // #1742: the recorded OFF positions ride the restore, so the deployment switches them
       // off in the replay's own event — its own sweeper cannot land in between.
       const restored = vertical
         ? await restoreCarryingSwitches(c.var.admin, actor, vertical, tenantId, scopeId, staged?.dump ?? tables, {
             scopeId: sourceHint ?? origin,
             exact: false,
+            ...accept,
           })
         : undefined;
       let landFailure: StoreLandFailure | undefined;
@@ -16101,6 +16114,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         tables: tables.length,
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
+        ...(restored?.schemaLossAccepted ? { schemaLossAccepted: restored.schemaLossAccepted } : {}),
         ...storeReplayFields(replays),
       };
     } catch (e) {

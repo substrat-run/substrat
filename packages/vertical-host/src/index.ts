@@ -353,6 +353,8 @@ export interface LocalLoadResult {
   switchedOff?: SwitchedOff[];
   rolesProjected?: true;
   moduleObjects?: ModuleObjectsRecord;
+  /** What the load let through under `acceptSchemaLoss`, and why. A host built before it never says. */
+  schemaLossAccepted?: { reason: string; lost: readonly string[]; unknown: readonly string[] };
   /** How many subjects the platform sent as owed: present whenever it sent the field, so the platform
    *  can tell a deployment that took them from one built before it could. */
   erasuresOwed?: number;
@@ -520,6 +522,8 @@ export interface VerticalScopeHost {
       markCopy?: ScopeLineage;
       /** #5260: the platform carries the attachment text after the load (`takeAttachmentTextLocal`). */
       carriesAttachmentText?: boolean;
+      /** A person's way past the schema guard (`loadSchemaLoss`), for a governed restore. A host built before it ignores it. */
+      acceptSchemaLoss?: { reason: string };
       tenantId?: TenantId;
       /** #1722: the copy move's lease (`CopyRestoreFence`); a load after `notAfter` is refused
        *  in the load's own transaction. A host built before it ignores it. */
@@ -1445,6 +1449,8 @@ const restoreFields = z.object({
    *  so the load queues no extraction for the attachments it brings back. Absent from a platform that
    *  predates it, and from a load that carries nothing. */
   carriesAttachmentText: z.boolean().optional(),
+  /** A person's way past the schema guard (`loadSchemaLoss`), sent only for a governed restore that asked. */
+  acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
   /** The subjects the platform's directory has erased in this scope or in the dump's source. This
    *  deployment holds no tombstones of its own, so they come with the load: owed before it, and
    *  erased again before the scope serves. Absent from a platform that predates it. */
@@ -2371,11 +2377,18 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
       ...(body.owedStage ? { owedStage: body.owedStage } : {}),
+      ...(body.acceptSchemaLoss ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
       // #2531: the repair rides the load, judged on the seats it writes, in its transaction.
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects), ...erasuresAnswer(result) });
+    return c.json({
+      tables: result.tables,
+      ...switchedOffAnswer(result.switchedOff),
+      ...moduleObjectsAnswer(result.moduleObjects),
+      ...(result.schemaLossAccepted ? { schemaLossAccepted: result.schemaLossAccepted } : {}),
+      ...erasuresAnswer(result),
+    });
   });
 
   /**
@@ -2508,10 +2521,17 @@ export function mountPlatformSurface<Env extends object>(
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
       ...(body.owedStage ? { owedStage: body.owedStage } : {}),
+      ...(body.acceptSchemaLoss ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects), ...erasuresAnswer(result) });
+    return c.json({
+      tables: result.tables,
+      ...switchedOffAnswer(result.switchedOff),
+      ...moduleObjectsAnswer(result.moduleObjects),
+      ...(result.schemaLossAccepted ? { schemaLossAccepted: result.schemaLossAccepted } : {}),
+      ...erasuresAnswer(result),
+    });
   });
 
   // #5260: the attachment text no dump carries, for a carry onto another script. The read serves a

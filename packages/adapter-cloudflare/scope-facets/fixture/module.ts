@@ -95,8 +95,7 @@ export const facetsModule: ModuleRegistration = {
         CREATE INDEX fixture_items_kind ON fixture_items (kind, size);
         CREATE UNIQUE INDEX fixture_items_code ON fixture_items (code);
         CREATE INDEX fixture_items_big ON fixture_items (size) WHERE size > 10;
-        CREATE TRIGGER fixture_items_no_delete BEFORE DELETE ON fixture_items BEGIN SELECT RAISE(ABORT, 'fixture_items keeps its rows'); END;
-        CREATE VIEW fixture_big_items AS SELECT id, kind FROM fixture_items WHERE size > 10;`,
+        CREATE TRIGGER fixture_items_no_delete BEFORE DELETE ON fixture_items BEGIN SELECT RAISE(ABORT, 'fixture_items keeps its rows'); END;`,
     },
   ],
   ...undeclaredOperations('a fixture app that exists to run as a facet, with no declared surface', {

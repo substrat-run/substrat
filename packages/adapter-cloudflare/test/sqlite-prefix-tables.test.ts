@@ -52,7 +52,8 @@ describe('tables named like the sqlite_ prefix, on the ScopeDO (#1881)', () => {
     expect(JSON.stringify(second)).toBe(JSON.stringify(first));
     expect(mine(second).find((t) => t.name === 'sqlitedata')?.rows).toEqual(SQLITEDATA.rows);
     // The drop sweep: a dump without them replaces, rather than keeps, the old copies.
-    await host.restoreScopeLocal(s, [table('sqlitekeep', [[1, 'k']])]);
+    // A load that drops tables the scope holds is refused unless a person accepts it (`loadSchemaLoss`); here it is the point.
+    await host.restoreScopeLocal(s, [table('sqlitekeep', [[1, 'k']])], { acceptSchemaLoss: { reason: 'the test drops them' } });
     const after = await host.exportScopeLocal(s);
     expect(mine(after)).toEqual([]);
     expect(after.map((t) => t.name)).toContain('sqlitekeep');
