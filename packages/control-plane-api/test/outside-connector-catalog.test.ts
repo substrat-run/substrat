@@ -132,22 +132,53 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     expect(await held(second.connectionId)).toBe(v2);
   });
 
-  it('leaves a connection made before its release was attached holding the release\'s grants, and no more', async () => {
-    const upsert = (options: Parameters<typeof relayConnectionUpsert>[3], externalAccountRef: string) =>
+  it("leaves a connection made before its release was attached holding the release's grants on every scope, taken back before the pin and again after a failure", async () => {
+    const other = scopeId.parse(ulid());
+    await host.provisionScope(person, { tenantId: acme, scopeId: other, vertical: 'docs' });
+    await host.admin.activateScope(person, acme, other);
+    const upsert = (h: typeof host, options: Parameters<typeof relayConnectionUpsert>[3], externalAccountRef: string) =>
       relayConnectionUpsert(
-        host,
+        h,
         person,
         { tenantId: acme, scopeId: scope, provider: PROVIDER, secret: { apiKey: 'k' }, grants: ['anything:else'], createdBy: principalId.parse(ulid()), externalAccountRef },
         options,
       );
     const grantsOf = async (id: string) =>
-      (await host.admin.listConnectionGrants(person, acme)).filter((g) => g.connectionId === id && g.revokedAt === null).map((g) => g.permission).sort();
-    const before = await upsert({}, 'acct-early');
-    expect(await grantsOf(before.connectionId)).toEqual(['anything:else']);
-    await release('4.0.0');
-    const pinned = await upsert({ outsideRelease: outsideConnectorReleaseOf({ admin: host.admin, actor: person, bytes, compiled: () => false }) }, 'acct-early');
-    expect(pinned.connectionId).toBe(before.connectionId);
-    expect(await grantsOf(before.connectionId)).toEqual(['files:land']);
+      (await host.admin.listConnectionGrants(person, acme)).filter((g) => g.connectionId === id && g.revokedAt === null).map((g) => `${g.scopeId === scope ? 'a' : 'b'}:${g.permission}`).sort();
+    const early = await upsert(host, {}, 'acct-early');
+    await host.admin.grantToConnection(person, { connectionId: early.connectionId, permission: 'anything:else' as never, node: { tenantId: acme, scopeId: other }, grantedBy: person });
+    expect(await grantsOf(early.connectionId)).toEqual(['a:anything:else', 'b:anything:else']);
+
+    // The staff route's first pin touches no grant, so it refuses a connection holding a key the release does not name.
+    const v4 = await release('4.0.0');
+    const staff = await route('PUT', `/connectors/outside/${PROVIDER}/connections/${early.connectionId}/release`, { from: null, to: v4 });
+    expect(staff.status).toBe(409);
+    expect(await held(early.connectionId)).toBeNull();
+
+    // One take-back fails: the connection stays unpinned, and the retry does all of it.
+    let failures = 1;
+    const flaky = new Proxy(host, {
+      get: (target, key) => {
+        if (key !== 'admin') return typeof target[key as keyof typeof target] === 'function' ? (target[key as keyof typeof target] as () => unknown).bind(target) : target[key as keyof typeof target];
+        return new Proxy(target.admin, {
+          get: (admin, name) => {
+            const value = admin[name as keyof typeof admin];
+            if (name !== 'revokeFromConnection') return typeof value === 'function' ? (value as () => unknown).bind(admin) : value;
+            return async (...args: unknown[]) => {
+              if (failures-- > 0) throw new Error('scope unreachable');
+              return (value as (...a: unknown[]) => Promise<unknown>).apply(admin, args);
+            };
+          },
+        });
+      },
+    }) as typeof host;
+    const withRelease = { outsideRelease: outsideConnectorReleaseOf({ admin: host.admin, actor: person, bytes, compiled: () => false }) };
+    await expect(upsert(flaky, withRelease, 'acct-early')).rejects.toThrow('scope unreachable');
+    expect(await held(early.connectionId)).toBeNull();
+    const pinned = await upsert(host, withRelease, 'acct-early');
+    expect(pinned.connectionId).toBe(early.connectionId);
+    expect(await grantsOf(early.connectionId)).toEqual(['a:files:land']);
+    expect(await held(early.connectionId)).toBe(v4);
   });
 
   it("holds a vertical's own relay door to the release too, and refuses a credential short of a declared field", async () => {
