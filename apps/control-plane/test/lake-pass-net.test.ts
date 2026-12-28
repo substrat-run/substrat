@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, SCOPE_WAKE_LAKE_HOLD_MS } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
@@ -35,6 +35,8 @@ const DAY = 86_400_000;
 const scopes = {} as Record<keyof typeof apps, ScopeId>;
 
 beforeAll(async () => {
+  // `handIn` and `handOut` are told apart by the hour now running: frozen at its half hour, no run crosses the turn of one.
+  { const n = new Date(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate(), n.getUTCHours(), 30, 0, 0)); }
   await warmControlPlane(env.CONTROL_PLANE);
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'T' });
@@ -61,6 +63,7 @@ beforeAll(async () => {
   }
 });
 afterEach(() => void vi.restoreAllMocks());
+afterAll(() => void vi.useRealTimers());
 
 /** The behind set the pass keeps in the scheduled pass's instance: each test starts it from what it says. */
 const kickNs = (env as unknown as { PLATFORM_DRAIN_KICK: DurableObjectNamespace }).PLATFORM_DRAIN_KICK;
