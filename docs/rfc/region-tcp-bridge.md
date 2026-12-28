@@ -180,6 +180,8 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
 | WebSocket upgrade | 10 seconds | the app not answering |
+| the app's close of its WebSocket | 3 seconds (`appCloseMs`) | the app answers the bridge's close with its own; one that does not has its connection ended from the bridge |
+| a connection's place while its socket closes | 3 seconds (`closeMs`) | the place is counted until the socket is closed, or until this runs out; then it is freed |
 
 A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
 form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds
