@@ -4,7 +4,7 @@ import { LAKE_PASS_NET_NAMED, LakePassNetTally, lakePassNetOf, lakePassNetSelect
 
 /** #3540: `LAKE_PASS_NET`, the lake phase's compare, and the line a pass writes from it. */
 describe('LAKE_PASS_NET', () => {
-  it('selects with compare, and refuses on, the switch words as apps, and anything else', () => {
+  it('selects with compare, and refuses the switch words as apps, and anything else', () => {
     expect(lakePassNetOf(undefined)).toEqual({ state: 'none' });
     expect(lakePassNetOf(' ')).toEqual({ state: 'none' });
     expect(lakePassNetOf('compare:all')).toEqual({ state: 'selected', mode: 'compare', apps: 'all' });
@@ -12,10 +12,21 @@ describe('LAKE_PASS_NET', () => {
     expect(lakePassNetSelects(two, 'acme/todo')).toBe(true);
     expect(lakePassNetSelects(two, 'acme/tock')).toBe(false);
     expect(lakePassNetSelects(two, null)).toBe(false);
-    // `on` is not built: it is refused, and a refusal selects nothing.
-    expect(lakePassNetOf('on:all')).toMatchObject({ state: 'refused', reason: expect.stringMatching(/reads as off/) });
-    for (const bad of ['compare', 'all', 'off:all', 'compare:on', 'compare:compare', 'compare:', 'compare:Acme', 7]) {
+    for (const bad of ['compare', 'all', 'off:all', 'compare:on', 'on:compare', 'compare:compare', 'compare:', 'compare:Acme', 7]) {
       expect(lakePassNetOf(bad), String(bad)).toMatchObject({ state: 'refused' });
+    }
+  });
+
+  it("honours `on` only a week or more after the owner's day, and reads it as compare otherwise", () => {
+    const now = Date.UTC(2027, 0, 20, 12);
+    expect(lakePassNetOf('on:all', '2027-01-13', now)).toEqual({ state: 'selected', mode: 'on', apps: 'all' });
+    for (const since of [undefined, '2027-01-14', '2027-02-30', '13/01/2027', 20270113]) {
+      expect(lakePassNetOf('on:all', since, now), String(since)).toEqual({
+        state: 'selected',
+        mode: 'compare',
+        apps: 'all',
+        onRefused: expect.stringMatching(/LAKE_PASS_NET_COMPARED_SINCE/),
+      });
     }
   });
 });
@@ -85,5 +96,35 @@ describe('the lake-pass-net line', () => {
     });
     expect(line.differences).toHaveLength(LAKE_PASS_NET_NAMED);
     expect(line.differences[0]).toEqual({ scopeId: 'differs-0', reason: 'unexplained', onlyPass: 1, onlyAlarm: 0 });
+    expect('on' in line).toBe(false);
+  });
+
+  it('under on, counts what the hand-over did, and every scope behind its prune with how many days', () => {
+    const tally = new LakePassNetTally('on');
+    tally.add({ scopeId: 'quiet', owned: true, on: 'skipped' });
+    tally.add({ scopeId: 'old-version', owned: true, on: 'unmarked', alarm: { state: 'overdue', lateDays: 4 } });
+    tally.add({ scopeId: 'failed', owned: true, on: null });
+    tally.add({ scopeId: 'taken', owned: true, on: { pruned: 0, handedOver: true, lapDays: 0, undrainedHours: 5 } });
+    tally.add({ scopeId: 'behind', owned: true, on: { pruned: 500, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2, lapDays: 3 } });
+    for (let i = 0; i < LAKE_PASS_NET_NAMED + 1; i++) tally.add({ scopeId: `r-${i}`, owned: true, on: { pruned: 1, handedOver: false, reason: `reason ${i}` } });
+    const line = tally.line();
+    expect(line).toMatchObject({
+      mode: 'on',
+      owned: 16,
+      alarm: { overdue: 1, noAnswer: 0 },
+      on: { skipped: 1, unmarked: 1, failed: 1, taken: 1, refused: 12 },
+      late: {
+        overdue: 2,
+        overdueMaxDays: 4,
+        behind: 1,
+        behindMaxDays: 3,
+        lakeHeld: 1,
+        lakeHeldMaxHours: 5,
+        named: [{ scopeId: 'old-version', overdueDays: 4 }, { scopeId: 'taken', undrainedHours: 5 }, { scopeId: 'behind', overdueDays: 2, lapDays: 3 }],
+      },
+    });
+    // Ten reasons by name; the rest under one key.
+    expect(Object.keys(line.on!.refusals)).toHaveLength(LAKE_PASS_NET_NAMED + 1);
+    expect(line.on!.refusals).toMatchObject({ 'its alarm prune is overdue': 1, other: 2 });
   });
 });

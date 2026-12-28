@@ -13,7 +13,7 @@ import {
   type InstallsReconciled,
 } from '../src/install-receipts.js';
 import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
-import { outboxPruneDue } from '../src/outbox-prune.js';
+import { outboxPruneDue, outboxPruneHour } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
 import {
@@ -2698,6 +2698,39 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect((await run(false)).eventDrain).toEqual({ scopes: 1, shipped: 1, incomplete: 0 });
     expect(h.shipped).toEqual([[event]]);
     expect(asked).toEqual([scope, scope]);
+  });
+
+  it("#3540: hands the delegate the prune's own `due`, judged once by `sweptAt`, though the hour turns before it is called", async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => []);
+    const hour = outboxPruneHour(scope);
+    const before = Date.UTC(2026, 11, 26, hour, 59, 59, 999);
+    let t = before;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    // Every listing starts in the last millisecond of the scope's prune hour, and one of active scopes turns
+    // the hour as it answers: the drain phase reads `sweptAt` before its listing, and calls the delegate after.
+    const list = h.host.admin.listScopes.bind(h.host.admin);
+    h.host.admin.listScopes = (async (actor, filter) => {
+      t = before;
+      const scopes = await list(actor, filter);
+      if (filter?.status === 'active') t = before + 60_000;
+      return scopes;
+    }) as typeof h.host.admin.listScopes;
+    const seen: { due: boolean; hourNow: number }[] = [];
+    const pruned: { due?: boolean; drainedBefore: string }[] = [];
+    h.host.admin.pruneDrainedEvents = async (_a, _t, _s, input) => (pruned.push(input), 0);
+    try {
+      await runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never,
+        eventDrainDelegate: async (_s, at) => (seen.push({ due: at.due, hourNow: new Date(Date.now()).getUTCHours() }), true),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    // The setting holds: the phase's instant is in the scope's hour, and the clock has left it by the delegate.
+    expect(new Date(pruned[0]!.drainedBefore).getUTCHours()).toBe(hour);
+    expect(seen).toEqual([{ due: true, hourNow: (hour + 1) % 24 }]);
+    expect(pruned.map((p) => p.due)).toEqual([true]);
   });
 
   it('reports a skip even when nothing behind it could ship', async () => {

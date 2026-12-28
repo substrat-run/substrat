@@ -141,6 +141,19 @@ object is its record and the directory no longer holds a copy (K-68 step 3f), th
 from: an export restore brings the tenant back to the export, and every write after it is gone. That is the
 limit D-78 accepts by making a rewind the first tool and the export the one for what a rewind cannot reach.
 
+### A rewind names a bookmark, not a time
+
+Cloudflare gives a bookmark for a time only "approximately", in no stated direction, and nothing reads back
+the time a bookmark stands for. What holds is the order: bookmarks compare as strings, earlier before later.
+So the rewind is held for a time, and the bookmarks read takes one instead:
+`GET /api/directory-split/objects/:object/bookmarks?at=<ISO time>` restores nothing and answers, beside
+`recorded` and `current`, `forTime`: the bookmark Cloudflare gives for that time and `earlierThanRecorded`,
+the bookmarks the object recorded at or before the time that it sorts before. A bookmark in that list lies
+later than the answer, so the answer also discards what was written between them. Compare the answer with
+the `current` bookmarks read before and after the time, then rewind to the bookmark meant, with `force`
+where it is not one the object recorded in the last 24 hours. The rewind's answer carries `recordedAt`, the
+time the object recorded the bookmark, or null for any bookmark it did not record.
+
 ### A forced rewind of a tenant that is cut over
 
 A rewind (`POST /api/directory-split/objects/:tenantId/rewind`) refuses a tenant whose cut-over is not

@@ -107,3 +107,6 @@ export function mockFindingsClient(): FindingsClient {
     },
   };
 }
+
+/** The preview's one inbox: the page writes through it and the live store reads from it, so both see one state. */
+export const previewFindings: FindingsClient = mockFindingsClient();

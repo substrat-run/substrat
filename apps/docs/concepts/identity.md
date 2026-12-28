@@ -483,7 +483,8 @@ status (the same status read, at its scope) says in `remainingNotes` what its er
 per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
 app), or `nothing-declared` when the plugin's running version declares no erasure of its own. An
 `owed` line carries its `kind`: `door-down` and `erasure` pass on a later try. A door that is down
-goes first, strictly: the plugin's own data waits until it answers. `door-missing` means the
+goes first, strictly: the plugin's own data waits until it answers, without counting a try, and is
+due with the door's next try, so it is erased in the try the door answers in. `door-missing` means the
 plugin's deployment runs no people door (it was pushed before the door existed, or its version
 wires none). Such a plugin cannot let the person in again, since its people come from the other
 app, whose door is closed first, so its own data is erased at once. A sign-in it answered before
@@ -539,6 +540,38 @@ always erased after its door), and no owed row, while the app is still installed
 before dependent apps' own data was erased reads `done-here` that way where it reached a dependent,
 which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
 An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
+
+A dependent line's own-data counts are its newest round's. Where the erasure took more than one round
+there (an app with no people door is erased at once, again, and once more when its door first answers),
+`ownData.allRounds` adds them up: every receipt at that app since the erasure began, which is its
+first try at the master, or the app's first door line since the person's previous erasure there where
+that is older; when the master's first try failed or stopped, the app can have been erased before the
+master's receipt. A try that failed before its receipt left no counts, so it is not in the sum, and an erasure
+of the person asked at the app directly in that time is a receipt there, so it is. The totals are left
+out when the record could not be read back to the start.
+A line still owed carries the rounds that have landed so far as `ownData.erasedSoFar`, with the
+same fields, and the kind and reason of the newest answer: a row held and never tried (still
+reading `not asked yet`) gives way to a door line written since. The master's own receipt is its last try's: if an earlier try failed partway,
+what that try erased is in no count, and the note says so.
+
+`at` on a status is when the erasure landed at that scope, also once it is `done`. A `done` status adds
+`finishedEverywhereAt`, the newest of what finished it: the scope's receipt, each fork's receipt, each
+dependent's door answer and each own-data receipt of the erasure. It is left out when a fork's receipt
+was not within the rows read back, rather than named too early. A door answer names the tenant, not the master, so
+an erasure of the same person from another scope of the tenant can make it later, never earlier.
+
+Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
+its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
+`not-found` (nothing was found there under the person's id, and the newest records that would show
+an earlier find were read in full: do not wait for `done`, and check the id first, since the app between
+may know the person by an id of its own), `earlier-record-not-read` (nothing was found there now, but
+those records came back at their limit, so an earlier find may lie beyond them: `recordUnread` says so,
+and the person's earlier receipts or the admin log are where to look) or `own-data-unknown` (the app's
+own data is not known to be erased: ask the erasure again at the scope the status is about). An
+`erased` status opens its note the same way when something is still open.
+`unconfirmed` keeps its bare ids for a reader that knows only them. A `done-here` status's `note` opens
+with the same facts in words: that this scope is done, that the erasure is not finished, and what is
+still owed, not confirmed or not known, each with the `stillOwed` field that has the detail.
 
 The status reads the record back page by page, 200 rows a page and 25 pages at most, so other
 people's erasures do not push the person's out of view. When a busy tenant's record is longer than
