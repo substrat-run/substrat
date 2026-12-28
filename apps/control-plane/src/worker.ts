@@ -647,6 +647,7 @@ import {
   drainRetiredTally,
   type DeliveryBrokerMode,
 } from './delivery-broker-switch.js';
+import { environmentQueuedPeerCallsOn } from './environment-queued-peer-calls.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
   LAKE_BEHIND_KEY,
@@ -2749,15 +2750,19 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * #3530 step 5: the router's `PeerCalls` entrypoint (#1706), the one the egress worker binds for the
    * synchronous leg. The queued leg of a named environment's peer call is placed through it, because
-   * only the router dispatches the pair non-primary on its environment's own script. Read only while
-   * `ENVIRONMENT_QUEUED_PEER_CALLS` is `on`; an install's queued call never goes through it.
+   * only the router dispatches the pair non-primary on its environment's own script. Unbound (local
+   * runs, tests), or with `ENVIRONMENT_QUEUED_PEER_CALLS` at `off`, such a call is settled inert. An
+   * install's queued call never goes through it.
    */
   PEER_CALLS?: { invoke(caller: unknown, request: unknown, context?: unknown): Promise<EnvironmentPeerCallOutcome> };
   /**
-   * D-83, #3530 step 5: `on` lets the drain place the queued peer call (`peer-invoke`) of a named
-   * environment's scope, answered by the same environment of the target app and never production's
-   * install, through `PEER_CALLS` (`environmentPeerCallsFor`). Unset or anything else (the default),
-   * or with `PEER_CALLS` unbound: such a call is settled inert, as before. An install's is untouched.
+   * D-83, #3530 step 5: the stop for a named environment's queued peer call (`peer-invoke`), which the
+   * drain places through `PEER_CALLS`, answered by the same environment of the target app and never
+   * production's install (`environmentPeerCallsFor`). Unset, empty or `on` (the default): placed.
+   * `off` stops it, and so does any value it does not know, with a log line; read without regard to
+   * case or spaces. Stopped, or with `PEER_CALLS` unbound, such a call is settled inert. An install's
+   * is untouched. The stop drops the calls, it does not pause them: each one it meets is settled
+   * failed, so setting it back to `on` does not run a call stopped before.
    */
   ENVIRONMENT_QUEUED_PEER_CALLS?: string;
   /**
@@ -7654,7 +7659,7 @@ export const drainOwnConnectionKind =
 
 /**
  * #3530 step 5: what the drain needs to place a named environment's queued peer call, or `undefined`
- * while `ENVIRONMENT_QUEUED_PEER_CALLS` is not `on` or `PEER_CALLS` is unbound, which keeps every such
+ * while `ENVIRONMENT_QUEUED_PEER_CALLS` stops them or `PEER_CALLS` is unbound, which keeps every such
  * call inert. `kind` lets `peer-invoke` reach its handler for a scope that is not an install; the
  * handler then refuses every caller but a named environment's with a pair, and `place` hands the call
  * to the router.
@@ -7663,7 +7668,7 @@ export function environmentPeerCallsFor(
   env: Pick<Env, 'ENVIRONMENT_QUEUED_PEER_CALLS' | 'PEER_CALLS'>,
 ): { kind: (kind: string) => boolean; place: NonNullable<Parameters<typeof peerInvokeHandler>[0]['placeEnvironmentCall']> } | undefined {
   const calls = env.PEER_CALLS;
-  if (env.ENVIRONMENT_QUEUED_PEER_CALLS !== 'on' || !calls) return undefined;
+  if (!environmentQueuedPeerCallsOn(env.ENVIRONMENT_QUEUED_PEER_CALLS) || !calls) return undefined;
   return { kind: (kind) => kind === PEER_INVOKE_KIND, place: (caller, request) => calls.invoke(caller, request, { queued: true }) };
 }
 
