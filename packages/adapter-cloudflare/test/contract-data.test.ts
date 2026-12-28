@@ -113,6 +113,7 @@ import {
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
   generatedColumnsContractSuite,
+  dumpValuesContractSuite,
   manyMigrationsContractSuite,
   untypedScopeTypeContractSuite,
   migrationFenceContractSuite,
@@ -1870,6 +1871,17 @@ moduleObjectsContractSuite(
 
 // A table with generated columns across export, restore and copy. `generatedColumnsMod` is in `contractTestModules`.
 generatedColumnsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+// Each kind of value SQLite stores, across export, restore, copy and snapshot. `dumpValuesMod` is in `contractTestModules`.
+dumpValuesContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

@@ -9161,11 +9161,31 @@
                             }
                           },
                           "rows": {
-                            "type": "array",
-                            "items": {
-                              "type": "array",
-                              "items": {}
-                            }
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {}
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "tagged": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "items": {}
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "tagged"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           },
                           "objects": {
                             "type": "array",
@@ -9237,11 +9257,31 @@
                                   }
                                 },
                                 "rows": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "array",
-                                    "items": {}
-                                  }
+                                  "anyOf": [
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "array",
+                                        "items": {}
+                                      }
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "tagged": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "array",
+                                            "items": {}
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "tagged"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
                                 },
                                 "objects": {
                                   "type": "array",
@@ -33841,11 +33881,30 @@
                           }
                         },
                         "rows": {
-                          "type": "array",
-                          "items": {
-                            "type": "array",
-                            "items": {}
-                          }
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "items": {}
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "tagged": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {}
+                                  }
+                                }
+                              },
+                              "required": [
+                                "tagged"
+                              ]
+                            }
+                          ]
                         },
                         "objects": {
                           "type": "array",
@@ -33882,7 +33941,6 @@
                     }
                   },
                   "stores": {
-                    "default": [],
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -33915,11 +33973,30 @@
                                 }
                               },
                               "rows": {
-                                "type": "array",
-                                "items": {
-                                  "type": "array",
-                                  "items": {}
-                                }
+                                "anyOf": [
+                                  {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "items": {}
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "tagged": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "array",
+                                          "items": {}
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "tagged"
+                                    ]
+                                  }
+                                ]
                               },
                               "objects": {
                                 "type": "array",

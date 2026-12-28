@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, jsonTables, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
 import { ATTACHMENT_TEXT_TAKE_MAX_ROWS, ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
@@ -4285,30 +4285,44 @@ describe('mountPlatformSurface — the paged copy verbs (#2450)', () => {
     ]);
   });
 
-  it('an export holding a value JSON has no form for is refused on every read, naming where it is', async () => {
-    const tables = (cell: unknown) => [{ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [[cell]] }];
-    const ask = async (cell: unknown) => {
-      const host = fakeHost({
-        exportScopeLocal: async () => tables(cell),
-        exportScopeStampedLocal: async () => ({ tables: tables(cell), loadStamp: null, revision: null }),
-        exportScopePageLocal: async () => ({ ...page, tables: tables(cell) }),
-        exportScopeChangesLocal: async () => ({ tables: [{ ...tables(cell)[0]!, deleted: [] }], final: true, revision: null }),
-      });
-      const get = (path: string) => appWith(host).request(path, { headers: authed() }, ENV);
-      return Promise.all([
-        get(`/internal/export?scopeId=${SCOPE}`),
-        get(`/internal/export?scopeId=${SCOPE}&stamp=1`),
-        get(`/internal/export-page?scopeId=${SCOPE}`),
-        appWith(host).request('/internal/export-changes', json({ scopeId: SCOPE, copyId: 'copy-1', seq: 0 }), ENV),
-      ]);
-    };
-    for (const [cell, holds] of [[new Uint8Array([1]).buffer, 'bytes'], [Infinity, 'a number too large']] as const) {
-      for (const res of await ask(cell)) {
-        expect(res.status).toBe(409);
-        expect(await res.json()).toMatchObject({ detail: `table "files", column "body" holds ${holds}, which a copy cannot carry yet` });
-      }
+  it('bytes are tagged on every read, and handed to the host as bytes on every load', async () => {
+    const files = (cell: unknown) => [{ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [[cell]] }];
+    const bytes = new Uint8Array([0, 255]);
+    const loaded: unknown[] = [];
+    const host = fakeHost({
+      exportScopeLocal: async () => files(bytes.buffer),
+      exportScopeStampedLocal: async () => ({ tables: files(bytes.buffer), loadStamp: null, revision: null }),
+      exportScopePageLocal: async () => ({ ...page, tables: files(bytes.buffer) }),
+      exportScopeChangesLocal: async () => ({ tables: [{ ...files(bytes.buffer)[0]!, deleted: [] }], final: true, revision: null }),
+      restoreScopeLocal: async (_s: unknown, tables: unknown) => (loaded.push(tables), { tables: 1 }),
+      stageScopePageLocal: async (_s: unknown, _id: unknown, _seq: unknown, tables: unknown) => (loaded.push(tables), { staged: true }),
+      stageScopeChangesLocal: async (_s: unknown, _id: unknown, _seq: unknown, tables: unknown) => (loaded.push(tables), { staged: true }),
+    });
+    const ask = (path: string, init?: RequestInit) => appWith(host).request(path, init ?? { headers: authed() }, ENV);
+    const answers = await Promise.all([
+      ask(`/internal/export?scopeId=${SCOPE}`),
+      ask(`/internal/export?scopeId=${SCOPE}&stamp=1`),
+      ask(`/internal/export-page?scopeId=${SCOPE}`),
+      ask('/internal/export-changes', json({ scopeId: SCOPE, copyId: 'copy-1', seq: 0 })),
+    ]);
+    for (const res of answers) {
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as unknown[] | { tables: unknown[] };
+      expect((Array.isArray(body) ? body : body.tables)[0]).toMatchObject({ rows: { tagged: [[{ $bytes: 'AP8=' }]] } });
     }
-    expect((await ask('text')).map((r) => r.status)).toEqual([200, 200, 200, 200]);
+
+    const tables = jsonTables(files(bytes));
+    const staged = { scopeId: SCOPE, stageId: 'stage-1', seq: 0 };
+    for (const [path, body] of [
+      ['/internal/restore', { tenantId: TENANT, scopeId: SCOPE, tables }],
+      ['/internal/stage', { ...staged, tables }],
+      ['/internal/stage-changes', { ...staged, seq: 1, tables: tables.map((t) => ({ ...t, deleted: [] })) }],
+    ] as const) {
+      const res = await ask(path, json(body));
+      expect(res.status, `${path}: ${await res.clone().text()}`).toBe(200);
+    }
+    expect(loaded).toHaveLength(3);
+    for (const t of loaded) expect(t).toMatchObject([{ name: 'files', rows: [[bytes]] }]);
   });
 
   it('a stage page is parsed and forwarded whole', async () => {

@@ -116,6 +116,7 @@ import {
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
   generatedColumnsContractSuite,
+  dumpValuesContractSuite,
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
   childScopesContractSuite,
@@ -1551,6 +1552,19 @@ moduleObjectsContractSuite(
 // A table with generated columns across export, restore and copy.
 generatedColumnsContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-generated-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// Each kind of value SQLite stores, across export, restore, copy and snapshot.
+dumpValuesContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-dump-values-'));
   const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
   return {
     host,

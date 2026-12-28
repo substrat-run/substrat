@@ -16,13 +16,13 @@ import {
   directoryCopyReferenceTable,
   directoryCopyTableSize,
   directoryDump,
+  jsonTables,
   mergeDumpPages,
   scopeDump,
   scopeDumpChange,
   scopeDumpPageTable,
   scopeDumpTable,
-  uncarriedCell,
-  uncarriedCellMessage,
+  strayCell,
   z,
   type DirectoryBackup,
   type DirectoryCopyTableSize,
@@ -39,7 +39,6 @@ import type {
   ScopeBackupStore,
 } from './backups.js';
 import { CopyReadBackOverBudget, CopyUnverified } from './backups.js';
-import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /** The sha256 of a body as hex: written beside each entry when it is stored, and read against when the copy is read back. */
 async function digestOf(body: string): Promise<string> {
@@ -247,10 +246,11 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       };
       return {
         async put(stageId, seq, entry) {
-          const cell = uncarriedCell('tables' in entry ? entry.tables : [entry]);
-          if (cell) throw new ControlPlaneError(409, uncarriedCellMessage(cell));
+          // The last place to see it: a copy is written with every value it read, or not at all.
+          const lost = strayCell(entry.tables);
+          if (lost) throw new Error(`table "${lost.table}", column "${lost.column}" was read as a value no database column can hold, so the copy is not written`);
           await fileEnd();
-          const body = JSON.stringify(entry);
+          const body = JSON.stringify({ ...entry, tables: jsonTables<ScopeDumpTable>(entry.tables) });
           await r2.put(entryKey(tenantId, scopeId, capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
             // Retention dates every object of a backup by this, entries included. `sha256` is what the

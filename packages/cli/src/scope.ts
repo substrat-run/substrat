@@ -4,12 +4,14 @@ import {
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
   isRuntimeTable,
+  jsonDump,
   type DumpObjectRow,
   replayDumpObjects,
   problemDetail,
   rebindReviewReasonIn,
   scopeId,
   scopeStoreDump,
+  tablesFromJson,
   tenantId,
   type MigrationDiff,
 } from '@substrat-run/contracts';
@@ -77,11 +79,14 @@ export async function resolveTenantId(
   return match.id;
 }
 
-/** SQLite bind values are null/string/number/bigint; anything else stringifies. */
-const bindable = (v: unknown): null | string | number | bigint =>
-  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint'
-    ? (v as null | string | number | bigint)
+/** SQLite bind values are null/string/number/bigint/bytes; anything else stringifies. */
+const bindable = (v: unknown): null | string | number | bigint | Uint8Array =>
+  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint' || v instanceof Uint8Array
+    ? v
     : JSON.stringify(v);
+
+/** Bytes of no length, which `node:sqlite` binds as NULL: written into the statement instead. */
+const isEmptyBytes = (v: unknown): boolean => v instanceof Uint8Array && v.length === 0;
 
 /** Write the dump as a real SQLite file. False when node:sqlite is unavailable. */
 async function writeSqlite(path: string, dump: PulledDump): Promise<boolean> {
@@ -111,9 +116,13 @@ async function writeSqlite(path: string, dump: PulledDump): Promise<boolean> {
       db.prepare(t.ddl).run();
       if (t.rows.length === 0) continue;
       const cols = t.columns.map((c) => `"${c}"`).join(', ');
-      const marks = t.columns.map(() => '?').join(', ');
-      const stmt = db.prepare(`INSERT INTO "${t.name}" (${cols}) VALUES (${marks})`);
-      for (const row of t.rows) stmt.run(...row.map(bindable));
+      const stmts = new Map<string, ReturnType<typeof db.prepare>>();
+      for (const row of t.rows) {
+        const marks = t.columns.map((_, i) => (isEmptyBytes(row[i]) ? "x''" : '?')).join(', ');
+        const stmt = stmts.get(marks) ?? db.prepare(`INSERT INTO "${t.name}" (${cols}) VALUES (${marks})`);
+        stmts.set(marks, stmt);
+        stmt.run(...row.filter((v) => !isEmptyBytes(v)).map(bindable));
+      }
     }
     // #2820: the module tables' own indexes and triggers, after every row they judge.
     replayDumpObjects(objects, (ddl) => db.prepare(ddl).run());
@@ -162,7 +171,7 @@ export async function pullScope(opts: {
     // leaves the previous complete `.dump.json` instead of a truncated one.
     const staged = `${file}.${process.pid}.tmp`;
     try {
-      writeFileSync(staged, JSON.stringify(dump, null, 2));
+      writeFileSync(staged, JSON.stringify(jsonDump(dump), null, 2));
       renameSync(staged, file);
     } catch (e) {
       rmSync(staged, { force: true });
@@ -203,6 +212,7 @@ async function readDump(file: string): Promise<Backup> {
     // AND the schema text — ends up in SQL on the server's loader. Refuse a crafted
     // one here rather than forwarding it: the server refuses it too, but a dump that
     // never leaves the machine is the property this end is claiming.
+    parsed.tables = tablesFromJson(parsed.tables);
     assertReplayableDump(parsed.tables);
     // FK-order before we POST — the server inserts in the order it receives, and an
     // older control plane defers no FK check, so parents must arrive before children.

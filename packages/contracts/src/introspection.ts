@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { eventId } from './ids.js';
 import { isRuntimeTable } from './runtime-tables.js';
-import { assertStorableCells } from './dump-cells.js';
+import { assertStorableCells, scopeDumpRows, scopeDumpRowsJson } from './dump-cells.js';
 import { namesSpineTable, referencedTables, tokenizeSql, type SqlToken } from './sql-tokens.js';
 
 /**
@@ -351,10 +351,10 @@ export const scopeDumpTable = z.object({
   columns: z.array(z.string()),
   /**
    * Every row, as positional arrays. Cells are SQLite text/int/real/null; blobs are
-   * bytes (never nulled as in a UI read) so the dump reloads faithfully. JSON cannot carry
-   * those, so a dump holding one is refused where it is written as JSON (`uncarriedCell`).
+   * bytes (never nulled as in a UI read) so the dump reloads faithfully. JSON carries those
+   * as tags (`jsonTables`), which this reads back.
    */
-  rows: z.array(z.array(z.unknown())),
+  rows: scopeDumpRows,
   /**
    * The table's own indexes and triggers (#2820), put back after its rows. Absent from a dump
    * written before they were carried, which a load reads as "not known" and the restore's admin
@@ -579,10 +579,17 @@ export const scopeDump = z.object({
 /** A dump a caller reads back. `stores` is always present; the schema fills `[]`. */
 export type ScopeDump = z.output<typeof scopeDump>;
 /**
- * A dump a caller hands in. `stores` may be omitted — `z.output` would require it,
+ * A dump a caller hands in. `stores` may be omitted — `z.output` requires it,
  * because `.default([])` fills the field on the way out, not on the way in.
  */
-export type ScopeDumpInput = z.input<typeof scopeDump>;
+export type ScopeDumpInput = Omit<ScopeDump, 'stores'> & { stores?: ScopeStoreDump[] };
+
+/** A dump that stays JSON: what a route answers when it hands one on, its tags as they are (`jsonTables`). */
+const scopeDumpTableJson = scopeDumpTable.extend({ rows: scopeDumpRowsJson });
+export const scopeDumpJson = scopeDump.extend({
+  tables: z.array(scopeDumpTableJson),
+  stores: z.array(scopeStoreDump.extend({ tables: z.array(scopeDumpTableJson) })).default([]),
+});
 
 /**
  * One stored scope BACKUP, as the list/reap surfaces report it (#493) — metadata about a

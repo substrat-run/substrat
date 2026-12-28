@@ -3510,18 +3510,24 @@ describe('control-plane API', () => {
     expect(((await full.json()) as { masked: boolean }).masked).toBe(false);
   });
 
-  it('a scope holding bytes is not exported, masked or full: the refusal names the column', async () => {
+  it('a full export carries bytes and restores them; a masked one hands none of them over', async () => {
     const sB = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t1, scopeId: sB });
     await host.admin.activateScope(staff, t1, sB);
+    const rowsNow = async () => (await host.admin.exportScope(staff, t1, sB)).tables.find((t) => t.name === 'files')?.rows.map(([id, body]) => [id, new Uint8Array(body as ArrayBuffer)]);
     const dump = await host.admin.exportScope(staff, t1, sB);
-    const files = { name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [[new Uint8Array([0, 255])]] };
+    const files = { name: 'files', ddl: 'CREATE TABLE files (id TEXT, body)', columns: ['id', 'body'], rows: [['a', new Uint8Array([0, 255])]] };
     await host.restoreScope(staff, t1, sB, { ...dump, tables: [...dump.tables, files] });
-    for (const query of ['', '?full=true']) {
-      const res = await req(`/tenants/${t1}/scopes/${sB}/export${query}`);
-      expect(res.status).toBe(409);
-      expect(await res.json()).toMatchObject({ detail: 'table "files", column "body" holds bytes, which a copy cannot carry yet' });
-    }
+    const exported = async (query: string) => (await (await req(`/tenants/${t1}/scopes/${sB}/export${query}`)).json()) as { tables: { name: string; rows: unknown }[] };
+    const rowsOf = (d: { tables: { name: string; rows: unknown }[] }) => d.tables.find((t) => t.name === 'files')!.rows;
+    const full = await exported('?full=true');
+    expect(rowsOf(full)).toEqual({ tagged: [['a', { $bytes: 'AP8=' }]] });
+    expect(rowsOf(await exported(''))).toEqual({ tagged: [['a', { $bytes: '' }]] });
+
+    await host.restoreScope(staff, t1, sB, dump);
+    expect(await rowsNow()).toBeUndefined();
+    expect((await json(`/tenants/${t1}/scopes/${sB}/restore`, 'POST', full)).status).toBe(200);
+    expect(await rowsNow()).toEqual([['a', new Uint8Array([0, 255])]]);
   });
 
   it('restores a full dump into an existing scope; unknown scope 404s', async () => {
