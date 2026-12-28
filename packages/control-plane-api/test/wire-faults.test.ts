@@ -29,8 +29,9 @@ const point = (over: Partial<WireFaultPoint> = {}): WireFaultPoint => ({
   count: 1,
   ...over,
 });
+const fleet = async () => new Set(['acme-a', ...Array.from({ length: WIRE_FAULT_ROWS_MAX + 3 }, (_, i) => `acme-${i}`)]);
 const held = async (points: WireFaultPoint[], over = {}) =>
-  (await readWireFaults(async () => ({ points, sampled: false, complete: true, ...over }), UNTIL, 6)) as WireFaultReport;
+  (await readWireFaults(async () => ({ points, sampled: false, complete: true, ...over }), UNTIL, 6, fleet)) as WireFaultReport;
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -69,7 +70,7 @@ describe('the faults, grouped', () => {
   it('puts every time in the step it falls in, counted from the start of the window, whatever the log store cut', async () => {
     const until = new Date('2026-12-02T06:05:30.000Z');
     const points = ['05:05:28', '05:05:30', '05:20:28', '05:20:30', '05:20:32', '06:05:28'].map((t) => point({ at: `2026-12-02T${t}.000Z` }));
-    const r = (await readWireFaults(async () => ({ points: [...points, point({ at: null })], sampled: false, complete: true }), until, 1)) as WireFaultReport;
+    const r = (await readWireFaults(async () => ({ points: [...points, point({ at: null })], sampled: false, complete: true }), until, 1, fleet)) as WireFaultReport;
     // A step the log store began just before the window is the window's first; a time it did not give stays unknown.
     expect(r.rows[0]!.series).toEqual([
       { at: null, count: 1 },
@@ -85,8 +86,16 @@ describe('the faults, grouped', () => {
     expect([r.rows.length, r.unlisted, r.totals.handedOn]).toEqual([WIRE_FAULT_ROWS_MAX, 3, WIRE_FAULT_ROWS_MAX + 3]);
   });
 
+  it('counts only the scripts of this fleet: the rest, and a line naming no script, are counted apart, and an unreadable fleet is unread', async () => {
+    const r = await held([point({ count: 2 }), point({ deploymentRef: 'elsewhere', count: 5 }), point({ deploymentRef: null, count: 1 })]);
+    expect(r).toMatchObject({ notThisFleet: 6, totals: { handedOn: 2, answered503: 0, unknown: 0 } });
+    expect(r.rows.map((x) => [x.deploymentRef, x.count])).toEqual([['acme-a', 2]]);
+    const reader = async () => ({ points: [point()], sampled: false, complete: true });
+    expect(await readWireFaults(reader, UNTIL, 6, async () => Promise.reject(new Error('down')))).toEqual({ unread: R.fleetUnread });
+  });
+
   it('with no reader it is unread, never none', async () => {
-    expect(await readWireFaults(undefined, UNTIL, 24)).toEqual({ unread: R.noReader });
+    expect(await readWireFaults(undefined, UNTIL, 24, fleet)).toEqual({ unread: R.noReader });
   });
 });
 
@@ -102,7 +111,7 @@ describe('the one query the log store is asked', () => {
       }),
     );
     const reader = createCfObservabilityReader({ accountId: 'acct', apiToken: 't' });
-    return { asked, read: (hours = 24) => readWireFaults(reader.wireFaults!.bind(reader), UNTIL, hours) };
+    return { asked, read: (hours = 24) => readWireFaults(reader.wireFaults!.bind(reader), UNTIL, hours, fleet) };
   };
   const ok = (result: unknown) => () => new Response(JSON.stringify({ success: true, result }), { status: 200 });
   const datum = (over: Record<string, string | null> = {}, value = 3, more = {}) => ({
@@ -182,12 +191,13 @@ describe('on the readiness route', () => {
   const counts = (over = {}) => vi.fn(async ({ since, until }: { since: string; until: string }) => ({ since, until, rows: [], sampled: false, complete: true, ...over }));
   const faults = () => vi.fn(async (_window: { since: string; until: string; buckets: number }) => ({ points: [point()], sampled: false, complete: true }));
 
+  // The test fleet lists no script, so the one fault the log store gives is another service's: counted apart.
   it('the report carries them over its window, at most a day, from one query', async () => {
     const wireFaults = faults();
     await withApp({ wireCounts: counts(), wireFaults }, async (post) => {
       const res = await post({});
       expect(res.status, await res.clone().text()).toBe(200);
-      expect(await res.json()).toMatchObject({ scripts: [], blockers: {}, faults: { totals: { handedOn: 1 } } });
+      expect(await res.json()).toMatchObject({ scripts: [], blockers: {}, faults: { totals: { handedOn: 0 }, notThisFleet: 1 } });
       expect(wireFaults).toHaveBeenCalledTimes(1);
       const [{ since, until }] = wireFaults.mock.calls[0]!;
       expect(Date.parse(until) - Date.parse(since)).toBe(24 * 3_600_000);

@@ -639,3 +639,10 @@ export async function runWireWalk(
   const next = await wireInventoryPass(wireInventory(admin, actor, input.cursor), input.limit, walkReleasing, scripts);
   return { apply: input.apply, from: input.cursor ? cursorText(input.cursor.vertical, input.cursor.after) : null, next, scripts };
 }
+
+/** The names of every live script of this environment's directory, as the walk reaches them: the fleet a log line is told apart from. */
+export async function wireFleetScriptNames(admin: HostAdmin, actor: PlatformActorId): Promise<ReadonlySet<string>> {
+  const names = new Set<string>();
+  for await (const script of wireInventory(admin, actor, null)) names.add(script.deploymentRef);
+  return names;
+}

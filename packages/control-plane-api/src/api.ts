@@ -730,6 +730,7 @@ import {
   liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
+  wireFleetScriptNames,
   WIRE_WALK_LIMIT_DEFAULT,
   WIRE_WALK_LIMIT_MAX,
   WIRE_WALK_RELEASE_MAX,
@@ -26818,12 +26819,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
     const faultReader = options.observability?.wireFaults?.bind(options.observability);
+    // This environment's own scripts, to tell its fault lines from other scripts' in the account's log (kept with the counts).
+    const fleetScripts = async () =>
+      ((await cachedWireCounts(options, ['fleetScripts'], async () => ({ names: await wireFleetScriptNames(c.var.admin, actor) }))) as { names?: ReadonlySet<string>; unread?: string }).names ??
+      Promise.reject(new Error('the fleet could not be listed'));
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
       if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
-      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours) });
+      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
@@ -26858,7 +26863,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
-    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
     // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
     const relayCaller =
       cursor !== null
