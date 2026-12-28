@@ -72,7 +72,6 @@ import {
   formatDeclaredModel,
   formatPermissionSurface,
   readDeclaredModel,
-  asyncBuildAsked,
   followSourceBuild,
   followTarget,
   type PushedRelease,
@@ -103,7 +102,7 @@ import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { confirmDeleteData } from './environment-rm.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting, unsetMessage } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -326,9 +325,8 @@ Usage:
                                                The platform accepts the build and answers
                                                at once, and the push follows it to the
                                                version, so one that stops first loses
-                                               nothing. A platform that cannot builds
-                                               while the push waits, and so does one told
-                                               to with SUBSTRAT_ASYNC_BUILD=0
+                                               nothing. An older CLI that asks to wait may
+                                               be refused (426)
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -631,8 +629,9 @@ Usage:
                                               =<value>: it is asked for without echo, or read
                                               from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
-                                              stop delivering it; the app keeps its last value
-                                              until a serve carries production's or none
+                                              stop delivering it and take it off the running
+                                              app: production's value for a key it carries,
+                                              otherwise removed. Says if the app did not confirm
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1084,8 +1083,6 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
-    asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
     entitlements: meta.entitlements,
@@ -2224,8 +2221,6 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and follows an accepted build as a push does (#2951).
-        asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
         envSpec: meta.envSpec,
@@ -2459,11 +2454,7 @@ async function cmdEnvironment(): Promise<void> {
     const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
-        ? r.changed
-          ? r.secret
-            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
-            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
-          : `'${name}' had no '${key}' of its own`
+        ? unsetMessage(r)
         : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
