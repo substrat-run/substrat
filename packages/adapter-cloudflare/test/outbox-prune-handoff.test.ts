@@ -322,8 +322,16 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
     // The acknowledgement removes exactly what it names, and one that arrives twice changes nothing.
     await stub(s).acknowledgeOutboxPruneReport(kept.upTo);
     await stub(s).acknowledgeOutboxPruneReport(kept.upTo);
-    expect(await reportOf(s)).toBeUndefined();
+    // Nothing left to answer, but the running total stays, so a later report goes on from it.
+    expect(await reportOf(s)).toMatchObject({ count: 0, upTo: kept.upTo });
     expect((await take(s)).alarmPruned).toBeUndefined();
+    // An acknowledgement heard again after more was deleted cannot remove rows it never saw.
+    await plantB0(s);
+    await runAlarmPrune(s);
+    expect(await reportOf(s)).toMatchObject({ count: 1, upTo: kept.upTo + 1 });
+    await stub(s).acknowledgeOutboxPruneReport(kept.upTo);
+    expect(await reportOf(s)).toMatchObject({ count: 1, upTo: kept.upTo + 1 });
+    expect((await take(s)).alarmPruned).toMatchObject({ count: 1, upTo: kept.upTo + 1 });
   });
 
   it('removes only the part acknowledged when the alarm deleted again between the answer and the acknowledgement', async () => {
@@ -342,7 +350,7 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
     await stub(s).acknowledgeOutboxPruneReport(seen.upTo + 50);
     expect(await reportOf(s)).toEqual(left);
     await stub(s).acknowledgeOutboxPruneReport(left.upTo);
-    expect(await reportOf(s)).toBeUndefined();
+    expect(await reportOf(s)).toMatchObject({ count: 0, upTo: left.upTo });
   });
 
   it("answers it to a plain visit too, which forgets the alarm's state, and to a compare visit, so turning the setting off loses no count", async () => {
@@ -362,7 +370,7 @@ describe("what the scope's alarm deleted is answered to the pass, and the alarm 
         expect(answer.alarm.alarmPruned, visit).toMatchObject({ count: 1 });
         await stub(s).acknowledgeOutboxPruneReport(1);
       }
-      expect(await reportOf(s), visit).toBeUndefined();
+      expect(await reportOf(s), visit).toMatchObject({ count: 0 });
       // The visit took the prune back (the way from `on` to `compare` and to off): the alarm then deletes nothing.
       expect(await handOffOf(s), visit).toBeUndefined();
       await plantB0(s);

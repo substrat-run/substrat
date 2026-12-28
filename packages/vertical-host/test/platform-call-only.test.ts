@@ -36,6 +36,7 @@ const ROUTES: readonly [string, string, unknown][] = [
   ['POST', '/internal/import-events', {}],
   ['POST', '/internal/connector-grants', { tenantId: T, scopeId: S }],
   ['POST', '/internal/prune-drained', { scopeId: S }],
+  ['POST', '/internal/prune-report-ack', { scopeId: S, upTo: 1 }],
   ['POST', '/internal/platform-requests/route-due', { tenantId: T, scopeId: S }],
   ['POST', '/internal/service-accounts/carry', {}],
   ['GET', '/internal/staff-read/anything', undefined],

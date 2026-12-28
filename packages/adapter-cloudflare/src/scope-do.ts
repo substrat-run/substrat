@@ -4926,7 +4926,7 @@ function scopeClass(
     private peekOutboxPruneReport(): OutboxAlarmPruned | undefined {
       if (runtime === 'facet') return undefined;
       const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
-      if (report === undefined) return undefined;
+      if (report === undefined || report.count < 1) return undefined;
       // A value that does not parse is dropped, never answered: the rows are in the lake either way.
       const parsed = outboxAlarmPruned.safeParse(report);
       return parsed.success ? parsed.data : undefined;
@@ -4944,9 +4944,8 @@ function scopeClass(
           const report = this.ctx.storage.kv.get<OutboxPruneReport>(OUTBOX_PRUNE_REPORT_KEY);
           if (report === undefined) return undefined;
           const after = outboxPruneReportAcknowledged(report, upTo);
-          if (after === undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_REPORT_KEY);
-          else if (after !== report) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, after);
-          return after;
+          if (after !== report) this.ctx.storage.kv.put(OUTBOX_PRUNE_REPORT_KEY, after);
+          return after.count < 1 ? undefined : after;
         }),
       );
       if (left === undefined) {

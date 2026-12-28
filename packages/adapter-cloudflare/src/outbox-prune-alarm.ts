@@ -100,7 +100,7 @@ export const OUTBOX_PRUNE_HANDOFF_KEY = 'substrat:outbox-prune-handoff';
  * (c): what the scope's alarm deleted that the pass has not yet acknowledged, written in the same transaction as the
  * delete (synchronous key-value storage). A visit of the pass answers it without removing it; the pass acknowledges
  * what it recorded (`acknowledgeOutboxPruneReport`) and only then is that part removed. Absent: the alarm deleted
- * nothing unacknowledged. Nothing is ever sent for it: an idle scope makes no call and no wake on its account.
+ * nothing unacknowledged (the key is kept at count 0 once acknowledged, so the running total `upTo` goes on). Nothing is ever sent for it: an idle scope makes no call and no wake on its account.
  */
 export const OUTBOX_PRUNE_REPORT_KEY = 'substrat:outbox-prune-alarm-report';
 
@@ -130,10 +130,11 @@ export function outboxPruneReportAfter(before: OutboxPruneReport | undefined, de
  * since leaves its rows for the next visit. An acknowledgement already applied changes nothing (the same one can arrive
  * twice), and one naming more than was ever deleted is not believed.
  */
-export function outboxPruneReportAcknowledged(report: OutboxPruneReport, upTo: number): OutboxPruneReport | undefined {
+export function outboxPruneReportAcknowledged(report: OutboxPruneReport, upTo: number): OutboxPruneReport {
   if (upTo > report.upTo) return report;
   if (upTo <= report.upTo - report.count) return report;
-  if (upTo === report.upTo) return undefined;
+  // Fully acknowledged, the running total stays (count 0): a later report continues it, so an acknowledgement
+  // heard again can never name rows it did not see, and two histories never read alike.
   return { ...report, count: report.upTo - upTo };
 }
 
