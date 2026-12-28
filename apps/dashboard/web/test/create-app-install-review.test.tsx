@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { requestOk } from '@substrat-run/ui/wa';
 import type { CatalogEntry, InstallReview } from '../src/lib/api';
 import { CreateApp } from '../src/views/CreateApp';
+import { InstallReviewFacts } from '../src/components/InstallReviewFacts';
+import { permissionsMdOfRegistry } from '../../src/review-permissions';
 import { button } from './wa';
 
 const entry = (over: Partial<CatalogEntry> = {}): CatalogEntry =>
@@ -76,4 +78,39 @@ it('reviews nothing for an app the team pushes itself', async () => {
   await configure(entry({ owned: true }), load);
   expect(load).not.toHaveBeenCalled();
   expect(container.querySelector('[data-testid="install-review"]')).toBeNull();
+});
+
+it('says who a record’s access is given to and that it cannot be given by hand, in every form the table has (#3614)', async () => {
+  const shape = (entityType: string, over: object) => ({ entityType, permissions: ['note:read'], ...over });
+  const held = { table: 'notes', idColumn: 'id', principalColumn: 'author' };
+  const permissionsMd = permissionsMdOfRegistry({
+    permissions: [], roles: [],
+    entityGrants: [
+      shape('plain', {}),
+      shape('later', { bootstrap: true }),
+      shape('held', { bootstrap: true, holder: 'grantee' }),
+      shape('self', { bootstrap: true, holder: 'self' }),
+      shape('column', { bootstrap: true, holder: held }),
+      shape('invited', { bootstrap: true, holder: held, bind: { permission: 'note:invite' }, retired: ['note:old'] }),
+    ] as never,
+  });
+  await act(async () => root.render(<InstallReviewFacts review={{ ...review, permissionsMd }} />));
+  const cells = [...container.querySelectorAll('tbody tr')].map((tr) => tr.children[2]!.textContent);
+  expect(cells).toEqual([
+    'No, only when it is shared',
+    'Yes, to people given this access from now on',
+    'Yes, to everyone who already holds this access or an earlier form of it. It cannot be given by hand.',
+    'Yes, to the person the record is',
+    'Yes, to the person the record names in notes.author',
+    'Yes, to the person the record names in notes.author. It cannot be given by hand.',
+  ]);
+  for (const fact of ['even if given by hand', 'note:old', 'invite or unlink', 'note:invite']) expect(container.textContent).toContain(fact);
+});
+
+it('says nothing needs a look only when it knows there is nothing, not when the database changes cannot be read (#3614)', async () => {
+  const bare = { ...review, permissionsMd: '', ownerGrants: [], outbound: [], connectors: [], apps: [] };
+  await act(async () => root.render(<InstallReviewFacts review={{ ...bare, migrations: null }} />));
+  expect(container.textContent).toBe('Its database changes cannot be shown here.');
+  await act(async () => root.render(<InstallReviewFacts review={{ ...bare, migrations: 0 }} />));
+  expect(container.textContent).toBe('It asks for nothing that needs a look.');
 });

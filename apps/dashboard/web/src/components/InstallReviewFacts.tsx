@@ -16,10 +16,28 @@ const WORDS: Record<string, string> = {
   'Entity type': 'Kind of record',
   'Permissions granted per entity': 'Can be given on one record',
   'Given on arrival, topped up when it grows': 'Given automatically',
-  'Taken back from existing holders (a direct grant on the same entity included)': 'Taken away from people who have it',
-  'Bound by a link: whoever holds this key on the record may invite its person, or unbind them': 'Who may invite or unlink its person',
+  'Taken back from existing holders (a direct grant on the same entity included)': 'Taken away from people who have it, even if given by hand',
+  'Bound by a link: whoever holds this key on the record may invite its person, or unbind them': 'Lets its holder invite or unlink the record’s person',
 };
 const word = (text: string) => WORDS[text] ?? text;
+
+const NOT_BY_HAND = '; direct grants cannot give these keys';
+/** What "Given automatically" says, sentence for sentence. */
+const ARRIVAL: Record<string, string> = {
+  'no — shared': 'No, only when it is shared',
+  'yes — holders given it from now on': 'Yes, to people given this access from now on',
+  'yes — live holders of current or retired keys here': 'Yes, to everyone who already holds this access or an earlier form of it',
+  'yes — the entity id is the principal': 'Yes, to the person the record is',
+};
+/** To whom, and what may not be done: nothing of the cell is dropped, and words not listed stay as written. */
+function arrival(text: string): string {
+  const restricted = text.endsWith(NOT_BY_HAND);
+  const rest = restricted ? text.slice(0, -NOT_BY_HAND.length) : text;
+  const named = /^yes — (`.+`) names the principal$/.exec(rest);
+  const said = named ? `Yes, to the person the record names in ${named[1]}` : ARRIVAL[rest];
+  if (!said) return text;
+  return restricted ? `${said}. It cannot be given by hand.` : said;
+}
 
 /** The plane's names for what it could not read. A name not listed here is shown as it is. */
 const UNREAD: Record<string, string> = {
@@ -60,7 +78,7 @@ export function InstallReviewFacts({ review: r }: { review: InstallReview }) {
     ...(r.dependencies.length ? [{ name: 'dependencies', rows: r.dependencies }] : []),
     ...(r.connectors.length ? [{ name: 'connectors', rows: r.connectors.map((c) => c.detail) }] : []),
   ];
-  const nothing = !reaches && r.ownerGrants.length === 0 && sections.length === 0 && other.length === 0 && !r.migrations;
+  const nothing = !reaches && r.ownerGrants.length === 0 && sections.length === 0 && other.length === 0 && r.migrations === 0;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5, lineHeight: 1.6 }}>
       {r.unreadable.length > 0 && (
@@ -213,9 +231,7 @@ function Table({ body }: { body: string }) {
   const { header, rows } = rowsOf(body);
   if (header.length === 0) return null;
   const cell = { textAlign: 'left', verticalAlign: 'top', padding: '4px 8px', borderBottom: '1px solid var(--border-subtle)' } as const;
-  // "Given automatically" answers yes or no; the reviewer's file says how.
-  const shown = (column: string, text: string) =>
-    column === 'Given on arrival, topped up when it grows' ? (text.startsWith('yes') ? 'Yes' : 'No, only when shared') : inline(text);
+  const shown = (column: string, text: string) => inline(column === 'Given on arrival, topped up when it grows' ? arrival(text) : text);
   return (
     <div style={{ overflowX: 'auto' }}>
       <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 12 }}>

@@ -3393,8 +3393,8 @@ async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
 
 /**
  * D-84 (#3614, plugin-listing.md §5): the review of the version a new install of `verticalSlug` would
- * bind, for the install form. The plane decides whether the team may read the app. Null only when
- * the plane predates the read; a refusal or an outage is thrown, never "no review".
+ * bind, for the install form. The plane decides whether the team may read the app. Null when nothing
+ * serves yet or the plane predates the read; an app the team may not read, or an outage, is thrown.
  */
 async function installReviewIn({ c, node }: TeamContext, verticalSlug: string) {
   const review = await controlPlaneFor(c.env, node.tenantId, node.principal).installReview(verticalSlug);

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, problemForStatus, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { installReviewDigest, installReviewFactsOf } from '@substrat-run/control-plane-api';
@@ -45,6 +45,7 @@ let planeCalls: string[];
 let restoreBodies: unknown[];
 let reviewOfVersion = 'v2';
 let reviewOutage = false;
+let reviewRefusal: { status: number; body: unknown } | null = null;
 let adoptBodies: unknown[];
 let env: Record<string, unknown>;
 const store = { binding: 'GRAPH', driver: 'counter', tables: [{
@@ -108,6 +109,7 @@ beforeAll(async () => {
       // D-84 (#3614): the plane's install review, made by its own functions over a stored manifest.
       if (path.endsWith('/install-review')) {
         if (reviewOutage) return new Response('down', { status: 503 });
+        if (reviewRefusal) return Response.json(reviewRefusal.body, { status: reviewRefusal.status });
         const manifestJson = JSON.stringify({
           registry: { permissions: [], roles: [{ key: 'member', permissions: ['note:read', 'note:write'], source: 'vertical' }] },
           ownerGrants: ['note:read'], outbound: ['files.example.com'], calls: ['todo'], dependencies: [{ app: 'todo' }],
@@ -301,6 +303,18 @@ it('gives the install form its review to a member of the team alone (#3614)', as
   const member = await review(`sb_session=member; sb_team=${team[1]}`);
   expect(member.status, await member.clone().text()).toBe(200);
   expect(asked()).toEqual([`GET /tenants/${team[0]}/install-review`]);
+
+  // The plane's two refusals, in the bodies it sends them: nothing to review is an empty answer, and an
+  // app the team may not read, which the plane answers as it does an unknown one, stays a 404.
+  try {
+    reviewRefusal = { status: 409, body: problemForStatus(409, 'no version an install would bind yet') };
+    const unserved = await review(`sb_session=member; sb_team=${team[1]}`);
+    expect(await unserved.json()).toEqual({ review: null });
+    reviewRefusal = { status: 404, body: toProblem(substratError('not_found', 'not found')) };
+    expect((await review(`sb_session=member; sb_team=${team[1]}`)).status).toBe(404);
+  } finally {
+    reviewRefusal = null;
+  }
 });
 
 // An outage of the plane's review read is an outage, not "no review": it is not told as an empty answer.
