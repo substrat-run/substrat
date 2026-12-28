@@ -346,9 +346,28 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 export async function kickControlPlane(
   ask: ScopePrompt,
   body: WakeKick,
-  signal?: AbortSignal,
+  timeoutMs: number = WAKE_KICK_BOUND_MS,
 ): Promise<WakeAnswer | null> {
-  const res = await ask(body, signal);
+  // One bound over the whole call, the body's read included, and a timer that is cleared when the call ends: the
+  // scope's alarm awaits this before its retries, its purge and its prune, so a control plane that never answers would
+  // hold all of them for the runtime's own limit. `AbortSignal.timeout` is no stand-in: its timer cannot be cleared.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Raced as well as signalled: an ask that ignores its signal is still given up on.
+  const gaveUp = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error(`the kick to the control plane took over ${timeoutMs} ms`)));
+  });
+  try {
+    return await Promise.race([(async () => kickAnswerOf(await ask(body, controller.signal)))(), gaveUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long a scope waits for the control plane's answer to its kick: far past a healthy answer, well inside the alarm's limit. */
+export const WAKE_KICK_BOUND_MS = 60_000;
+
+async function kickAnswerOf(res: Response): Promise<WakeAnswer | null> {
   if (!res.ok) {
     await res.body?.cancel();
     return null;
