@@ -42,7 +42,8 @@ A run that was stopped goes on where it left off.
   --limit <1-${CENSUS_PAGE_MAX}>                rows a page checks (default ${CENSUS_PAGE_MAX})
   --max-pages <n>                stop after this many pages of rows; run again to go on
   --state <file>                 where progress is kept (default: .directory-lake-census.json)
-  --fresh                        forget the kept progress and count from the start
+  --fresh                        forget ALL kept progress and count from the start, every
+                                 data set's even with --dataset (another --state keeps it)
 
 Exit 0: every data set was walked to its end or does not capture, whatever was counted.
 1: one was not. 2: bad command.
