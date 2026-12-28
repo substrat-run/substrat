@@ -95,6 +95,11 @@ export interface WireCountRow {
    */
   readonly fault: string | null;
   readonly legacy: string | null;
+  /**
+   * The endpoint class the entry judged the request as (`route` or `call`), never its path, which an
+   * outside caller chooses. On every line since the first verifier; absent from a reader that groups no kind.
+   */
+  readonly kind?: string | null;
   readonly count: number;
 }
 
@@ -124,6 +129,11 @@ export interface WireCutoverTally {
   readonly noise: number;
   /** Lines whose outcome no entry this reader knows writes: counted against the flip, as a fault is. */
   readonly unknown: number;
+  /**
+   * `legacyAccepted` by the endpoint class the entry judged each as: `route`, `call`, or `unknown` where
+   * the reader grouped no kind. What names a legacy call's caller without its path.
+   */
+  readonly legacyAcceptedByKind: { readonly route: number; readonly call: number; readonly unknown: number };
 }
 
 const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(WIRE_OUTCOMES);
@@ -131,6 +141,7 @@ const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(WIRE_OUTCOMES);
 /** The tally of the groups (RFC §8): each line counts once by its outcome, and once more as a refusal when it carries a reason. */
 export function wireCutoverTally(rows: readonly WireCountRow[]): WireCutoverTally {
   const t = { signedAccepted: 0, legacyAccepted: 0, dualMismatch: 0, fault: 0, refused: 0, noise: 0, unknown: 0 };
+  const byKind = { route: 0, call: 0, unknown: 0 };
   for (const row of rows) {
     const n = Number.isFinite(row.count) && row.count > 0 ? row.count : 0;
     if (n === 0) continue;
@@ -139,13 +150,16 @@ export function wireCutoverTally(rows: readonly WireCountRow[]): WireCutoverTall
       continue;
     }
     if (row.outcome === 'signed-accepted') t.signedAccepted += n;
-    else if (row.outcome === 'legacy-accepted') t.legacyAccepted += n;
+    else if (row.outcome === 'legacy-accepted') {
+      t.legacyAccepted += n;
+      byKind[row.kind === 'route' || row.kind === 'call' ? row.kind : 'unknown'] += n;
+    }
     else if (row.outcome === 'dual-mismatch') t.dualMismatch += n;
     else if (row.outcome === 'fault') t.fault += n;
     else if (row.outcome === null || !KNOWN_OUTCOMES.has(row.outcome)) t.unknown += n;
     if (row.reason !== null) t.refused += n;
   }
-  return t;
+  return { ...t, legacyAcceptedByKind: byKind };
 }
 
 /** Why the flip is held: fixed sentences, naming at most a setting or a count. */

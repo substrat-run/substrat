@@ -389,9 +389,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  * production read no line at all in a week its entries wrote thousands. So the first query groups by
  * the keys every line carries, the second adds `reason` and keeps only the rows that have one, and
  * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
- * its outcome.
+ * its outcome. `kind` is the endpoint class the entry judged the request as (`route` or `call`), on every
+ * line since the first verifier, so it drops none and at most doubles the groups; it says what a
+ * legacy-accepted line was without its path, which an outside caller chooses and no line carries.
  */
-const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
+const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy', 'kind'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
 /**
  * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
@@ -1315,7 +1317,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const v = groups.get(key);
               return typeof v === 'string' && v !== '' ? v : null;
             };
-            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy') };
+            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy'), kind: text('kind') };
             const key = JSON.stringify(row);
             byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
           }
@@ -1327,7 +1329,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // without it carries none. A backend that answered a null reason as its own group is read the same way.
       const rows: WireCountRow[] = [];
       const reasoned = new Map<string, number>();
-      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy]);
+      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy, r.kind ?? null]);
       for (const r of withReason.rows) {
         if (r.reason === null) continue;
         rows.push(r);

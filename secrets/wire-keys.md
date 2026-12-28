@@ -213,7 +213,10 @@ records, and registering the slug again.
 and read every page.** Its `signed-only` gate is **enforced** (RFC follow-on 7): the walk and every
 upload give `signed-only` only while that gate holds, script by script ([The flip to signed-only](#the-flip-to-signed-only)),
 so the report shows what they will say, with the cutover counts it judged (`counts`) and the flip's
-state (`downChannel`). A key drop and the withdrawal are **advisory**: it tells the person doing the
+state (`downChannel`). Its tally splits the requests accepted on the legacy credential alone by the
+endpoint class the entry judged each as (`counts.tally.legacyAcceptedByKind`: `route`, `call`), never by
+path, which an outside caller chooses: a `route` there is a router request that went without an envelope,
+a `call` one from the platform. A key drop and the withdrawal are **advisory**: it tells the person doing the
 step what still blocks it, and no tooling enforces those yet. It is read-only: it reads the registry,
 the capability records, the walk's `walkWireAuth` rows and, once per page, the cutover counts from the
 logs. It reads no script, walks nothing and writes nothing; its record reads leave their access-log rows.
