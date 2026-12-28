@@ -2403,8 +2403,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
   PEOPLE_BINDING_BACKFILL?: string;
   /**
-   * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
-   * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
+   * D-88 (#3186): read by nothing since the allowance read lost its switch; the value a deployment holds is
+   * left in place for a rollback and goes with the release after.
    */
   BILLING_ALLOWANCE?: string;
   /**
@@ -8030,7 +8030,6 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     managedTenantUsage: 'on' as const,
     managedTenantList: 'on' as const,
     ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),
-    ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
     ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
     ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
     ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
