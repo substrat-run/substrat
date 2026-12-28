@@ -375,9 +375,9 @@ describe('a clean end still delivers every byte', () => {
       // Hundreds of kB the client has already written when the app ends: at the close, inbound data is certainly unread.
       if (unread) for (let i = 0; i < 40; i++) x.c.write(Buffer.alloc(16384));
       x.app.close();
-      await within(x.ended, 6000, 'the end');
+      const ended = await within(x.ended, 6000, 'the end').then(() => true, () => false);
       const result = [x.got(), x.end()];
-      if (result[0] !== N * 32768 || result[1] !== 'clean') console.error(`bridge close lines:\n${bridgeClose(logFile)}`);
+      if (!ended || result[0] !== N * 32768 || result[1] !== 'clean') console.error(`ended: ${ended}, client saw ${JSON.stringify(result)}\nbridge close lines:\n${bridgeClose(logFile)}`);
       expect(result).toEqual([N * 32768, 'clean']);
     } finally {
       await w.stop();
