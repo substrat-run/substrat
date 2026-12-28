@@ -2141,6 +2141,8 @@ export const INDEX_VALUE_EXPORTS = [
   'withRecorded',
   'withStoreAppHold',
   'withTransitions',
+  // A load's record once its replay left out views it could not read, under a person's reason.
+  'withViewsLeftOut',
   'withheldKeysFor',
   'withheldNote',
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
