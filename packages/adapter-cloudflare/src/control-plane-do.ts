@@ -4275,6 +4275,9 @@ export class ControlPlaneDO extends DurableObject {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it, which the people-binding backfill records (nothing here rewrites one).
     this.addColumn('peer_bindings', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in (the scope binding's `class_name` in the
+    // version's stored manifest), written only with a `stranded` entry; NULL on every other row and where unknown.
+    this.addColumn('scope_script_copies', 'stranded_class TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -9365,10 +9368,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));

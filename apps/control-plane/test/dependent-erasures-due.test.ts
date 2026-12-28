@@ -147,10 +147,13 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const h = host();
     const subject = ulid();
     await h.admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: up }, { vertical: 'notes', scopeId: down }]);
-    // The dependent's own data at `up`, owed behind its door, due now.
+    // The dependent's own data at `up`, owed behind its door. Both held a rung on (the request asks itself
+    // first), so moved to due now, as a request that died before its outcomes were kept leaves them a rung later.
     await h.admin.holdOwedErasure!(actor, t, up, subject, null);
     await runInDurableObject(directory(), (_i, state) => {
-      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', new Date(Date.now() - 1_000).toISOString(), subject);
+      const past = new Date(Date.now() - 1_000).toISOString();
+      state.storage.sql.exec('UPDATE _substrat_dependent_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
+      state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
     });
     asked.length = 0;
 
@@ -225,6 +228,8 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const before = Date.now();
     await fire(crowd, { CONTROL_PLANE: throwing('claimDependentErasure') });
     expect(((await itemOf(crowd)).row?.nextAt ?? 0) - before).toBeGreaterThanOrEqual(55_000);
+    // Its rows are still due and would fill the pass's batch in the next test, which then reaches only them.
+    await runInDurableObject(directory(), (_i, state) => void state.storage.sql.exec('DELETE FROM _substrat_dependent_erasures WHERE tenant_id = ?', crowd));
   });
 
   it('is armed by the pass for a door row it meets, which the pass still tries once; an idle tenant gets no item, and an empty run writes only its reads', async () => {
