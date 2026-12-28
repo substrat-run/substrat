@@ -416,9 +416,9 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
   exactly `true`: a throw, a promise, or anything else leaves the action out, and the menu opens regardless.
   It runs on every render for every row, so keep it cheap and free of I/O; the buttons and the menu use the same
   answer. An action the host refused with a 403 is left out until the next read. The
-  menu is a separate file the table loads on first use (`/row-menu`, 5.4 KiB minified, 2.0 KiB gzipped); the
-  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped), so the root is now
-  600.0 KiB minified (147.2 KiB gzipped). A board's cards open the same menu: see [`<sub-kanban>`](#sub-kanban).
+  menu is a separate file the table loads on first use (`/row-menu`, 5.6 KiB minified, 2.1 KiB gzipped); the
+  table's own part of it, in the root, is 6.9 KiB minified (2.7 KiB gzipped). A board's cards open the
+  same menu: see [`<sub-kanban>`](#sub-kanban).
   Its words are `registerRowMenuLabels`.
 - **Drag and drop (opt-in).** `row-draggable`, narrowed by `canDrag(row)`, makes rows draggable.
   `sub-row-dragstart` carries `{ row, rows, dataTransfer, originalEvent }`, where `rows` is the whole
@@ -563,8 +563,7 @@ in, and no list route and no upload route of its own; the app's list route and m
 app's code. So the element takes four functions and draws what they answer.
 
 Import `@substrat-run/elements/attachments`. It is not exported from the package root and nothing in
-the root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone
-is 201.4 KiB minified (49.1 KiB gzipped), Web Awesome's button, callout and skeleton included.
+the root imports it, so it adds nothing there. The element alone is 202.6 KiB minified (49.5 KiB gzipped), Web Awesome's button, callout and skeleton included.
 
 ```js
 const files = document.querySelector('sub-attachments');
@@ -644,8 +643,7 @@ whom, with comments when the app keeps them. The platform has no route for a rec
 app's own operation, so the element takes that read as a function.
 
 Import `@substrat-run/elements/activity`. It is not exported from the package root and nothing in the
-root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone is
-195.0 KiB minified (47.2 KiB gzipped), Web Awesome's button, callout and skeleton included.
+root imports it, so it adds nothing there. The element alone is 195.1 KiB minified (47.2 KiB gzipped), Web Awesome's button, callout and skeleton included.
 
 ```js
 const activity = document.querySelector('sub-activity');
@@ -742,8 +740,8 @@ A bar or line chart of one or more series, a donut of one, and a tile for one nu
 All are drawn here, with no charting library: `<sub-chart>` is SVG, and the number is always also a table.
 
 Import `@substrat-run/elements/chart` and `@substrat-run/elements/stat-tile`. Neither is exported from the
-package root, which stays at 593.1 KiB minified (144.5 KiB gzipped). The chart alone is 203.1 KiB minified
-(49.7 KiB gzipped) and the tile 186.4 KiB (45.0 KiB gzipped), Web Awesome's button, callout and skeleton
+package root, so they add nothing there. The chart alone is 203.1 KiB minified
+(49.7 KiB gzipped) and the tile 187.5 KiB (45.4 KiB gzipped), Web Awesome's button, callout and skeleton
 included; the chart's own logic, `/chart-model`, is 7.2 KiB (2.9 KiB gzipped).
 
 **The platform has no read that aggregates.** There is no model-declared group-by or sum a page can call:
@@ -850,8 +848,8 @@ board.move = (m) => api.moveTicket({ ticketId: m.key, status: m.to, after: m.aft
   and `topmost` mean nothing on a board. `sub-action-done` `{ action, card }` says to re-read `cards`.
   A rejected action shows a note above the board and fires `sub-action-failed`
   `{ action, card, error }`, and one refused with a 403 is left out until the next `cards`. The menu
-  is the table's separate file, loaded on first use; the board's own part adds 5.1 KiB minified
-  (1.3 KiB gzipped) to the root import.
+  is the table's separate file, loaded on first use; the board's own part adds 6.3 KiB minified
+  (1.7 KiB gzipped) to the root import.
 
   ```ts
   board.actions = [
@@ -1055,7 +1053,8 @@ returnTo, prompt?)` and `switchUserHref(urls, returnTo, prompt?)` build the sign
 ## Importing one element
 
 `import '@substrat-run/elements'` registers every element, and your bundler cannot remove the ones
-you do not use. If your app needs only some of them, import those instead:
+you do not use: the package root is 607.6 KiB minified (148.5 KiB gzipped), Lit and Web Awesome's
+components included. If your app needs only some of them, import those instead:
 
 ```ts
 import '@substrat-run/elements/user-menu';
