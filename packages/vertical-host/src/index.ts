@@ -345,6 +345,8 @@ import {
   type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
   SCOPE_DUMP_PAGE_MAX_BYTES,
+  jsonTables,
+  scopeDumpRows,
 } from '@substrat-run/contracts';
 
 /** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
@@ -1489,7 +1491,7 @@ const dumpTable = z.object({
   name: z.string(),
   ddl: z.string(),
   columns: z.array(z.string()),
-  rows: z.array(z.array(z.unknown())),
+  rows: scopeDumpRows,
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects: z.array(scopeDumpObject).optional(),
   /** The kinds of object the dump looked for; absent from a dump written before it carried views. */
@@ -2360,12 +2362,12 @@ export function mountPlatformSurface<Env extends object>(
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = await signedHostFor(c);
     if (c.req.query('stamp') !== '1' || !host.exportScopeStampedLocal) {
-      return c.json(await host.exportScopeLocal(scopeId));
+      return c.json(jsonTables(await host.exportScopeLocal(scopeId)));
     }
     const { tables, loadStamp, revision } = await host.exportScopeStampedLocal(scopeId);
     if (loadStamp) c.header(LOAD_STAMP_HEADER, loadStamp);
     if (revision) c.header(WRITE_REVISION_HEADER, revision);
-    return c.json(tables);
+    return c.json(jsonTables(tables));
   });
 
   // The write half (§8): load a dump into one scope, replacing its data — the governed
@@ -2454,13 +2456,12 @@ export function mountPlatformSurface<Env extends object>(
     const capture = c.req.query('capture');
     // #3232 `sample=<json>`: a sampled copy, its plan (`{ rows }` on the first page, the floors after).
     const sample = sampleQuery(c.req.query('sample'));
-    return c.json(
-      await host.exportScopePageLocal(scopeId, cursor ? cursor : null, {
-        stamp: c.req.query('stamp') === '1',
-        ...(capture ? { capture } : {}),
-        ...(sample ? { sample } : {}),
-      }),
-    );
+    const page = await host.exportScopePageLocal(scopeId, cursor ? cursor : null, {
+      stamp: c.req.query('stamp') === '1',
+      ...(capture ? { capture } : {}),
+      ...(sample ? { sample } : {}),
+    });
+    return c.json({ ...page, tables: jsonTables(page.tables) });
   });
 
   // #3232: how many rows a copy of the scope would move, read before a fork starts, so a fork too
@@ -2506,7 +2507,8 @@ export function mountPlatformSurface<Env extends object>(
     const body = z
       .object({ scopeId: scopeIdOf, copyId: z.string().min(1), seq: z.number().int().nonnegative(), sample: scopeDumpSample.optional() })
       .parse(await c.req.json());
-    return c.json(await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {}));
+    const changes = await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {});
+    return c.json({ ...changes, tables: jsonTables(changes.tables) });
   });
 
   app.post('/internal/capture/end', async (c) => {

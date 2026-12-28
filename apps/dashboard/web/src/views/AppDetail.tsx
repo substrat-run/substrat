@@ -2767,6 +2767,10 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
   );
 }
 
+/** The rows of a dump's tables. One holding bytes writes them under `tagged`, and a file may hold anything. */
+const dumpRowCount = (tables: readonly { rows: unknown[][] | { tagged: unknown[][] } }[]): number =>
+  tables.reduce((n, t) => n + ((Array.isArray(t.rows) ? t.rows : t.rows?.tagged)?.length ?? 0), 0);
+
 /**
  * Export & import (preview-and-snapshots.md §8 — the dashboard half of the CLI's
  * `scope pull`/`scope restore`). Export downloads the app's data as a `.dump.json`
@@ -2791,7 +2795,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         return;
       }
       const dump = await downloadAppExport(teamId, app.app_scope_id);
-      const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
+      const rows = dumpRowCount(dump.tables);
       setNote(
         dump.masked
           ? `Exported ${dump.tables.length} tables (${rows} rows). Recognized personal data is pseudonymized — plausible fake values, not real ones — and free text reads [masked]. It is not anonymized: a rare combination can still re-identify, so treat the file as personal data. Full-fidelity export is a CLI/staff affordance.`
@@ -2812,7 +2816,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
       if (!Array.isArray(parsed.tables) || parsed.tables.length === 0) {
         throw new Error(`${file.name} is not a scope dump (no tables) — expected a .dump.json export`);
       }
-      const rows = parsed.tables.reduce((n, t) => n + (Array.isArray(t.rows) ? t.rows.length : 0), 0);
+      const rows = dumpRowCount(parsed.tables);
       setPending({ name: file.name, tables: parsed.tables, stores: parsed.stores ?? [], rows });
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));

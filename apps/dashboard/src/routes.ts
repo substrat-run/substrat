@@ -84,6 +84,7 @@ import {
   PREVIEW_MODES,
   REBIND_REVIEW_REASONS,
   scopeDump,
+  scopeDumpJson,
   scopeQueryResult,
   scopeTable,
   scopeTablePage,
@@ -1865,7 +1866,8 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/export-installed-app': {
     summary: 'Export this app’s data as a dump',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: scopeDump.extend({ masked: z.boolean() }),
+    // The dump as JSON: a parse that read its cells back would answer them untagged.
+    output: scopeDumpJson.extend({ masked: z.boolean() }),
     http: { method: 'GET', path: '/apps/{scopeId}/export' },
   },
   'dashboard/subject-access': {

@@ -414,6 +414,10 @@ environment-wide runbook — one tenant's rewind is a clean, self-contained blas
   back, take a snapshot or backup of the scope first and restore from that. An old copy that
   took a write after the move read it is kept for review instead of deleted.
 
+A restore that is refused has changed nothing, and the refusal names what in the backup it would not
+load: a table and a column, an index, or a statement. There is no option to load the rest of such a
+backup: restore an earlier or a later one.
+
 ## The whole shape
 
 Push uploads a version; admission asks *may this run here* (automatic when you are the only tenant

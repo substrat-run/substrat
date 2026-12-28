@@ -160,6 +160,7 @@ import type {
   DnsRecord,
   HostnameBinding,
   HostnameStatus,
+  PromoteSafetyCopy,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -3122,6 +3123,9 @@ export interface HostAdmin {
    * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
    * It is no reservation. The promote that follows is judged again, in full. What only the unit that
    * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
+   *
+   * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
+   * are recorded on its admin row as given, so the row names what the data can be restored from.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3129,7 +3133,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the

@@ -215,7 +215,12 @@ import {
   moduleObjectsRecord,
   MODULE_OBJECTS_NOT_CARRIED,
   type ModuleObjectsRecord,
+  holdsTags,
+  jsonTables,
   scopeDumpPage,
+  strayCell,
+  strayCellMessage,
+  tablesFromJson,
   scopeCopyEstimate,
   type ScopeCopyEstimate,
   type ScopeDumpSample,
@@ -2733,7 +2738,7 @@ export class VerticalClient {
     return exportWithObjects(
       this,
       scopeId,
-      () => this.getInternal<ScopeDumpTable[]>(`/internal/export?scopeId=${encodeURIComponent(scopeId)}`),
+      async () => carriedWhole(await this.getInternal<ScopeDumpTable[]>(`/internal/export?scopeId=${encodeURIComponent(scopeId)}`)),
       (tables) => tables,
       (_, tables) => tables,
     );
@@ -2754,7 +2759,7 @@ export class VerticalClient {
       const res = await this.getInternalResponse(path);
       const loadStamp = res.headers.get(LOAD_STAMP_HEADER) || null;
       const revision = res.headers.get(WRITE_REVISION_HEADER) || null;
-      return { tables: await this.parseInternal<ScopeDumpTable[]>('introspection', path, res), loadStamp, revision };
+      return { tables: carriedWhole(await this.parseInternal<ScopeDumpTable[]>('introspection', path, res)), loadStamp, revision };
     };
     return exportWithObjects(this, scopeId, once, (r) => r.tables, (r, tables) => ({ ...r, tables }));
   }
@@ -2827,11 +2832,12 @@ export class VerticalClient {
       throw substratError('validation_failed', 'restore: `exact` needs `sourceScopeId`, the scope the dump came from');
     }
     const staged = !Array.isArray(tables);
+    const sent = staged ? [] : loadable(tables);
     // A list longer than one restore body carries goes ahead in pages, staged under one id the restore
     // names. A deployment that cannot stage takes none of it, and answers no `erasuresOwed`: the
     // platform then erases each subject after the load (`finishOwedOnOlderDeployment`).
     const owed = await this.owedErasureFields(tenantId, scopeId, opts?.owedErasures);
-    const answer = await this.postInternal<{
+    const answer = await sendLoad(sent, () => this.postInternal<{
       tables: number;
       switchedOff?: unknown;
       moduleObjects?: unknown;
@@ -2845,7 +2851,7 @@ export class VerticalClient {
       {
         tenantId,
         scopeId,
-        ...(staged ? { stageId: tables.stageId } : { tables }),
+        ...(staged ? { stageId: tables.stageId } : { tables: sent }),
         ...(opts?.switchedOff ? { switchedOff: opts.switchedOff } : {}),
         ...(opts?.tenantHeld ? { tenantHeld: opts.tenantHeld } : {}),
         ...(opts?.switchedOffPeers ? { switchedOffPeers: opts.switchedOffPeers } : {}),
@@ -2862,7 +2868,7 @@ export class VerticalClient {
         ...owed,
       },
       'restore',
-    );
+    ));
     const { tables: count, switchedOff, moduleObjects } = answer;
     // #2820: a deployment that does not say put none back (one from before objects were carried).
     const objects = moduleObjectsRecord.safeParse(moduleObjects);
@@ -2936,7 +2942,7 @@ export class VerticalClient {
     if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
     // A page from an app between the paged export (#2450) and carried objects (#2820): every
     // fragment gets them, and a stage refuses a page whose objects differ from an earlier one's.
-    return { ...page.data, tables: await withDumpObjects(this, scopeId, page.data.tables) };
+    return { ...page.data, tables: await withDumpObjects(this, scopeId, carriedWhole(page.data.tables)) };
   }
 
   /**
@@ -2950,8 +2956,9 @@ export class VerticalClient {
     seq: number,
     tables: ScopeDumpPageTable[],
   ): Promise<{ staged: boolean } | 'predates'> {
-    const answer = await withDeadline('stage', PAGE_CALL_DEADLINE_MS, (signal) =>
-      this.routeAnswer('stage', FENCED, () => this.postRaw('/internal/stage', { scopeId, stageId, seq, tables }, signal)));
+    const sent = loadable(tables);
+    const answer = await sendLoad(sent, () => withDeadline('stage', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('stage', FENCED, () => this.postRaw('/internal/stage', { scopeId, stageId, seq, tables: sent }, signal))));
     if (answer === PREDATES) return 'predates';
     return { staged: (answer as { staged?: unknown } | null)?.staged === true };
   }
@@ -3022,6 +3029,7 @@ export class VerticalClient {
     if (answer === PREDATES) return 'predates';
     const changes = scopeDumpChanges.safeParse(answer);
     if (!changes.success) throw new ControlPlaneError(502, 'export-changes: the app answered something that is not a change batch');
+    carriedWhole(changes.data.tables);
     return changes.data;
   }
 
@@ -3062,8 +3070,9 @@ export class VerticalClient {
     seq: number,
     tables: ScopeDumpChange[],
   ): Promise<{ staged: boolean } | 'predates'> {
-    const answer = await withDeadline('stage-changes', PAGE_CALL_DEADLINE_MS, (signal) =>
-      this.routeAnswer('stage-changes', FENCED, () => this.postRaw('/internal/stage-changes', { scopeId, stageId, seq, tables }, signal)));
+    const sent = loadable(tables);
+    const answer = await sendLoad(sent, () => withDeadline('stage-changes', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('stage-changes', FENCED, () => this.postRaw('/internal/stage-changes', { scopeId, stageId, seq, tables: sent }, signal))));
     if (answer === PREDATES) return 'predates';
     return { staged: (answer as { staged?: unknown } | null)?.staged === true };
   }
@@ -4459,8 +4468,13 @@ export async function beginTransfer(
   const first = typeof source.exportScopePage !== 'function'
     ? ('predates' as const)
     : ask
-      ? await retry(() => source.exportScopePage(from, null, { stamp, capture: stageId, ...asked })).catch((e: unknown) => {
-        if (!captureRefusal(e, 'expressionIndex')) throw e;
+      ? await retry(() => source.exportScopePage(from, null, { stamp, capture: stageId, ...asked })).catch(async (e: unknown) => {
+        if (!captureRefusal(e, 'expressionIndex')) {
+          // The capture opens with this page, so one refused as it is read here, or whose answer was lost, may
+          // have left it open: the source would log each of its writes to it until it expires.
+          await endCapture(ends, from, stageId);
+          throw e;
+        }
         refused = true;
         return retry(() => source.exportScopePage(from, null, { stamp, ...asked }));
       })
@@ -4718,6 +4732,66 @@ export async function abandonCopy(
 
 /** How long a copy's first request catches up before it leaves the rest to a step, ms. */
 const BEGIN_CATCH_UP_MS = 20_000;
+
+/**
+ * `tables` as a deployment answered them, their cells read back, refused if one did not cross whole:
+ * a deployment built before a dump's bytes were tagged answers each as an object that says nothing.
+ */
+function carriedWhole(answered: ScopeDumpTable[]): ScopeDumpTable[] {
+  // Anything but a list is left to the reader that expects one.
+  if (!Array.isArray(answered)) return answered;
+  const tables = tablesFromJson(answered);
+  const cell = strayCell(tables);
+  if (cell) {
+    throw new ControlPlaneError(
+      409,
+      `table "${cell.table}", column "${cell.column}" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+    );
+  }
+  return tables;
+}
+
+/** `tables` as a load sends them, refused if one holds a value no column can: a deployment built before the rule would store it as text. */
+function loadable<T extends ScopeDumpTable>(tables: readonly T[]): T[] {
+  const cell = strayCell(tables);
+  if (cell) throw new ControlPlaneError(409, strayCellMessage(cell));
+  return jsonTables(tables);
+}
+
+/**
+ * A deployment from before the tags, read by the one answer it gives them: its schema expects a list where a
+ * table's `rows` are, and refuses the body for that field. It names the field in the `errors` of a problem
+ * document, or (older still) in the parser's own issues, as the text of `error`. Any other 400 is a refusal
+ * of the load itself, and is relayed as it is.
+ */
+function refusesTagsAsRows(e: ControlPlaneError): boolean {
+  const paths = (issues: unknown): string[] =>
+    Array.isArray(issues) ? issues.map((issue: { path?: unknown } | null) => (Array.isArray(issue?.path) ? issue.path.join('.') : String(issue?.path))) : [];
+  const read = (text: unknown): unknown => {
+    try {
+      return typeof text === 'string' ? (JSON.parse(text) as unknown) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const body = read(e.body) as { errors?: unknown; error?: unknown } | null | undefined;
+  return e.status === 400 && [...paths(body?.errors), ...paths(read(body?.error))].some((path) => /^tables\.\d+\.rows$/.test(path));
+}
+
+/** Send a load, and say a deployment's refusal of its tags for what it is. It is refused before anything is changed. */
+async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (e) {
+    if (!(e instanceof ControlPlaneError) || !holdsTags(tables) || !refusesTagsAsRows(e)) throw e;
+    throw new ControlPlaneError(
+      409,
+      'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
+      undefined,
+      { cause: e },
+    );
+  }
+}
 
 /** Whether `e` is the source's capture refusing for one of `kinds` (`CAPTURE_REFUSALS`), not another 412. */
 const captureRefusal = (e: unknown, ...kinds: (keyof typeof CAPTURE_REFUSALS)[]): boolean =>

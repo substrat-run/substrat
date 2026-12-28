@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z, jsonTables, toProblem } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
 import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
@@ -2038,6 +2038,77 @@ describe('the paged copy verbs answer within PAGE_CALL_DEADLINE_MS (#2450)', () 
     expect(await client.exportScopePage(s, null)).toEqual(page);
     expect(await client.stageScopePage(s, 'stage-1', 0, [])).toEqual({ staged: true });
     await expect(client.discardStagedScope(s, 'stage-1')).resolves.toBeUndefined();
+  });
+});
+
+describe('bytes in a dump cross to a deployment and back, and one too old for them is refused', () => {
+  const bytes = new Uint8Array([0, 255, 7]);
+  const files = (cell: unknown) => ({ name: 'files', ddl: 'CREATE TABLE files (body)', columns: ['body'], rows: [['a'], [cell]] });
+  const answering = (answer: (sent: unknown) => Response) => {
+    const asked: { path: string; body: unknown }[] = [];
+    const client = new VerticalClient({
+      fetch: (async (url: string, init?: RequestInit) => {
+        const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        asked.push({ path: new URL(url).pathname, body });
+        return answer(body);
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    return { client, asked };
+  };
+  const reads: [string, (c: VerticalClient) => Promise<unknown>, (table: object) => unknown][] = [
+    ['whole', (c) => c.exportScope(s), (table) => [table]],
+    ['whole and stamped', (c) => c.exportScopeStamped(s), (table) => [table]],
+    ['a page', (c) => c.exportScopePage(s, null), (table) => ({ tables: [table], next: null, loadStamp: null, revision: null })],
+    ['a change batch', (c) => c.exportScopeChanges(s, 'copy-1', 0), (table) => ({ tables: [{ ...table, deleted: [] }], final: true, revision: null })],
+  ];
+
+  it.each(reads)('%s: tagged bytes are read back; an answer from before the tags is refused by name', async (_what, read, body) => {
+    const read1 = (table: object) => read(answering(() => Response.json(body(table))).client);
+    const out = (await read1(jsonTables([files(bytes)])[0]!)) as unknown[] | { tables: unknown[] };
+    expect((Array.isArray(out) ? out : out.tables)[0]).toMatchObject({ rows: [['a'], [bytes]] });
+    // Without a `body`, so the promote's answer may show the sentence.
+    await expect(read1(files({}))).rejects.toMatchObject({
+      status: 409,
+      body: undefined,
+      message: expect.stringMatching(/^table "files", column "body" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again/),
+    });
+    await expect(read1(files('{}'))).resolves.toBeDefined();
+  });
+
+  const loads: [string, (c: VerticalClient, cell: unknown) => Promise<unknown>][] = [
+    ['a restore', (c, cell) => c.restoreScope(t, s, [files(cell)])],
+    ['a staged page', (c, cell) => c.stageScopePage(s, 'stage-1', 0, [files(cell)])],
+    ['a staged change batch', (c, cell) => c.stageScopeChanges(s, 'stage-1', 1, [{ ...files(cell), deleted: [] }])],
+  ];
+  /** A deployment that reads a dump by the schema of before the tags, and refuses as its release did. */
+  const old = (refusal: (e: z.ZodError) => object) => (sent: unknown) => {
+    const read = z.object({ tables: z.array(z.object({ rows: z.array(z.array(z.unknown())) })) }).safeParse(sent);
+    return read.success ? Response.json({ staged: true, tables: 1 }) : Response.json(refusal(read.error), { status: 400 });
+  };
+  const olds = [old((e) => toProblem(e)), old((e) => ({ error: e.message }))];
+
+  it.each(loads)('%s sends bytes tagged, and a deployment built before the tags takes none of it', async (_what, load) => {
+    const now = answering(() => Response.json({ staged: true, tables: 1 }));
+    await load(now.client, bytes);
+    expect(now.asked.map((a) => (a.body as { tables: unknown }).tables)).toMatchObject([[{ rows: { tagged: [['a'], [{ $bytes: 'AP8H' }]] } }]]);
+    for (const deployment of olds) {
+      await expect(load(answering(deployment).client, bytes)).rejects.toMatchObject({ status: 409, body: undefined, message: expect.stringContaining('nothing was loaded: push the app again') });
+      await expect(load(answering(deployment).client, 'text')).resolves.toBeDefined();
+    }
+    // Any other refusal is its own, whatever the load held.
+    const elsewhere = z.object({ tables: z.array(z.object({ rows: z.object({ tagged: z.array(z.array(z.string())) }) })) });
+    for (const refusal of [{ detail: 'UNIQUE constraint failed: files.body' }, { error: 'UNIQUE constraint failed: files.body' }]) {
+      await expect(load(answering(() => Response.json(refusal, { status: 400 })).client, bytes)).rejects.toMatchObject({ status: 400, message: 'UNIQUE constraint failed: files.body' });
+    }
+    const other = (sent: unknown) => Response.json(toProblem(elsewhere.safeParse(sent).error), { status: 400 });
+    await expect(load(answering(other).client, bytes)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.each(loads)('%s holding a value no column can hold is refused before the deployment is asked', async (_what, load) => {
+    const { client, asked } = answering(() => Response.json({ staged: true, tables: 1 }));
+    await expect(load(client, {})).rejects.toMatchObject({ status: 409, message: expect.stringContaining('table "files", column "body" holds a value no database column can hold') });
+    expect(asked).toEqual([]);
   });
 });
 

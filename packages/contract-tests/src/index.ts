@@ -307,6 +307,8 @@ export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
 export { generatedColumnsContractSuite } from './generated-columns-suite.js';
 export { generatedColumnsMod } from './generated-columns.js';
+export { dumpValuesContractSuite } from './dump-values-suite.js';
+export { dumpValuesMod, DUMP_VALUES_SCHEMA, DUMP_VALUES_ROWS, DUMP_VALUES_READS } from './dump-values.js';
 export { moduleObjectsMod } from './module-objects.js';
 export { schemaCarryContractSuite, type SchemaCarryPaths } from './schema-carry-suite.js';
 export { schemaCarryLaterMod, schemaCarryMod } from './schema-carry.js';

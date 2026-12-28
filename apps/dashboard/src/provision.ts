@@ -7,6 +7,7 @@ import {
   definePermissions,
   dumpObjectsPlan,
   orgId as orgIdSchema,
+  jsonDump,
   platformActorId,
   scopeId as scopeIdSchema,
   substratError,
@@ -1653,7 +1654,7 @@ export async function exportAppData(
   if (input.controlPlane) return input.controlPlane.exportScope(input.appScopeId);
   const staff = platformActorId.parse(ulid());
   const dump = await host.admin.exportScope(staff, input.node.tenantId, input.appScopeId);
-  return { ...dump, masked: false };
+  return { ...jsonDump(dump), masked: false };
 }
 
 /**

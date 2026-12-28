@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
@@ -118,6 +118,9 @@ import {
   type HeldScopeCopy,
   type HeldScopeUnverified,
   type PromoteSafetyCopy,
+  dumpObjectsPlan,
+  type DumpObjectsPlan,
+  type ScopeDumpObject,
   bindAcknowledgement,
   rebindAcknowledgement,
   provisionableJurisdiction,
@@ -2210,6 +2213,8 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  * well under a Worker's 10,000 (the paid plan's default per invocation, R2 counted). Past it no copy is tried and a person acknowledges, in counts, that none is taken.
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
+/** How many of an install's indexes and triggers a promote's answer names as left out of its copy. */
+const LEFT_OUT_NAMED = 20;
 /**
  * K-79 (amended 2026-12-26): what a platform-owned app's copies may use of the promote's request
  * together, so that the request ends with the refusal's sentence rather than being cut off. The install
@@ -8735,6 +8740,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return person !== null && person === p.actor;
   };
 
+  /** What a restore of a copy does not put back, for the promote's answer and its audit row. Throws where it would refuse the copy. */
+  const leftOutOf = (objects: () => DumpObjectsPlan, unreadableIndexes: readonly { name: string }[] = []): string[] | 'not known' => {
+    let plan: DumpObjectsPlan;
+    try {
+      plan = objects();
+    } catch (cause) {
+      // A copy no restore takes is no safety copy.
+      throw new ControlPlaneError(409, `a restore would refuse it: ${messageOfThrow(cause)}`, undefined, { cause });
+    }
+    if (plan.carried === null) return 'not known';
+    const names = [...plan.skipped, ...unreadableIndexes.map((u) => u.name)];
+    return names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+  };
+
   /**
    * K-79: copy one install before a promote migrates it. An R2 backup (paged and sealed, restorable at
    * any size), deleted 30 days on. A backup a person took of a living app has no end; a deleted app's
@@ -8752,11 +8771,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, restorable: true, expiresAt, readBack: false, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
-      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt };
+      return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt, leftOut: taken.leftOut };
     }
     // Copied inside its own script in one call, so its time is judged when it returns: kept, with its
     // ordinary end date, and the budget is spent for the installs after it.
@@ -13094,10 +13113,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     jobs: StoreMoveJobs | undefined,
     /**
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
-     * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
+     * and a promote). `restorable` (a promote): refused, and nothing kept, where a restore would refuse the
+     * copy for one of its indexes or triggers; what a restore leaves out is answered as `leftOut`.
+     * `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
-  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
+    opts: { refuseEmpty?: boolean; restorable?: boolean; expiresAt?: string; budget?: CopyBudget; of?: CopyFor; readBack?: false } = {},
+  ): Promise<{ backup: ScopeBackup; leftOut?: string[] | 'not known' } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
       throw new ControlPlaneError(
@@ -13178,6 +13199,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             `${copyRefusal[opts.of ?? 'reap'].without[0]!.toUpperCase()}${copyRefusal[opts.of ?? 'reap'].without.slice(1)} to accept an unrecoverable wipe`,
         );
       }
+      // Before the commit, which lists it: a copy no restore takes would be listed as a good one.
+      const leftOut = opts.restorable ? leftOutOf(backup.objects, header.unreadableIndexes) : undefined;
       if (reach) {
         const what = `scope ${scope.id}'s stores`;
         const ends = backupEnds(reach.caller, reach.place, writer);
@@ -13219,7 +13242,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           stores = await moveStores(ends, reach.stores, what, options.storeMoveBudget);
         }
       }
-      return { backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
+      return { ...(leftOut ? { leftOut } : {}), backup: await backup.commit(stores.map((s) => ({ binding: s.binding, driver: s.driver, stageId: s.moveId, entries: s.pages, revision: s.revision }))) };
     } catch (e) {
       await backup.discard();
       for (const s of stores) await writer.discard(s.moveId).catch(() => undefined);
@@ -13243,11 +13266,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    let last = { stageId: '', entries: 0, tables: new Set<string>(), holdsData: false };
-    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[] }[]) => {
-      if (stageId !== last.stageId) last = { stageId, entries: 0, tables: new Set(), holdsData: false };
+    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, ScopeDumpObject[] | undefined>(), holdsData: false });
+    let last = none('');
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[] }[]) => {
+      if (stageId !== last.stageId) last = none(stageId);
       last.entries = Math.max(last.entries, seq + 1);
-      for (const t of tables) last.tables.add(t.name);
+      // A table's indexes and triggers ride with its first page.
+      for (const t of tables) last.tables.set(t.name, last.tables.get(t.name) ?? t.objects);
       last.holdsData ||= holdsScopeData(tables);
     };
     return {
@@ -13268,6 +13293,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         writer.commit({ stageId: last.stageId, entries: last.entries, tables: last.tables.size, storeEntries }),
       /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
       holdsData: () => last.holdsData,
+      /** What a restore of the copy does with the app's own indexes and triggers. Throws where it would refuse the copy for one. */
+      objects: () => dumpObjectsPlan([...last.tables].map(([name, objects]) => ({ name, ddl: '', ...(objects ? { objects } : {}) }))),
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),
@@ -13335,7 +13362,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // working: the ciphertext never left the object, and nothing turns it back into a
     // person. A dump taken before sealing existed passes through untouched.
     const opened = await openDump(mergeDumpPages([tables]), sealerFor(c, tenantId, scopeId));
-    return c.json({ ...held.header, stores: [...held.header.stores, ...pagedStores], tables: viewedDumpTables(opened, true) });
+    return c.json(jsonDump({ ...held.header, stores: [...held.header.stores, ...pagedStores], tables: viewedDumpTables(opened, true) }));
   });
 
   // Take a backup WITHOUT reaping — the standalone copy (a pre-migration checkpoint, an
@@ -15732,8 +15759,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // deliberately hands scope BYTES to the caller, which is why every §6 layer sits
   // on it: staff-only (not in BUILDER_ROUTES), K-3 cross-checked, K-24 audited (the
   // exportScope access-log entry), jurisdiction-gated, and MASKED by default —
-  // `?full=true` is the explicit break-glass. Dumps are JSON-safe today (no BLOB
-  // columns exist in any schema); a vertical that adds one needs an encoding here.
+  // `?full=true` is the explicit break-glass. Bytes are
+  // tagged in the JSON (`jsonDump`); a masked pull carries them empty.
   app.get('/tenants/:tenantId/scopes/:scopeId/export', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
@@ -15766,7 +15793,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // Store tables are opaque. The platform reads them from the store script (#2207); a
         // store it cannot name or reach refuses the pull rather than omitting it.
         const stores = (await exportPlatformStores(c, scope)) ?? dump.stores;
-        return c.json({ ...dump, tables, stores, masked: false });
+        return c.json(jsonDump({ ...dump, tables, stores, masked: false }));
       }
       // One pseudonymizer for the whole response (#1034): the same customer has to read
       // the same in their own row, in every event payload that quoted them, and in the
@@ -15775,7 +15802,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
       // A masked pull cannot see inside a scope store, so it ships none rather than
       // the raw tables beside pseudonymized scope rows.
-      return c.json({ ...dump, tables: await maskDump(tables, mask), stores: [], masked: true });
+      return c.json(jsonDump({ ...dump, tables: await maskDump(tables, mask), stores: [], masked: true }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -15913,7 +15940,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         })),
         connections: mask ? await maskRecords(connections, mask) : connections,
         adminLog,
-        data,
+        data: data.map((dump) => jsonDump(dump)),
       };
       return c.json(body);
     } catch (e) {
@@ -16844,9 +16871,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
     const read = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
     const tables = viewedDumpTables(read, full === 'true');
-    if (full === 'true') return c.json({ ...dump, tables, masked: false, script, kept });
+    if (full === 'true') return c.json(jsonDump({ ...dump, tables, masked: false, script, kept }));
     const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
-    return c.json({ ...dump, tables: await maskDump(tables, mask), masked: true, script, kept });
+    return c.json(jsonDump({ ...dump, tables: await maskDump(tables, mask), masked: true, script, kept }));
   });
 
   app.post('/tenants/:tenantId/scopes/:scopeId/kept-copy/resolve', async (c) => {
@@ -20420,6 +20447,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           servesMajors: Boolean(options.deployVertical && options.fetchVerticalModules),
           // K-65 (#3539): and an earlier major's release on that major's own script.
           ...(earlierMajor !== undefined ? { earlierMajor } : {}),
+          ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
         });
         return null;
       } catch (err) {

@@ -88,6 +88,7 @@ export * from './wire-rollout.js';
 export * from './hostnames.js';
 export * from './tenancy.js';
 export * from './introspection.js';
+export * from './dump-cells.js';
 export * from './sql-tokens.js';
 export * from './runtime-tables.js';
 export * from './sql-in-list.js';

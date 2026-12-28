@@ -88,6 +88,7 @@ import {
   SCOPE_GATE_REASONS,
   errorCodeOf,
   assertReplayableDump,
+  assertStorableCells,
   DUMP_OBJECTS_QUERY,
   dumpObjectsOf,
   dumpObjectsPlan,
@@ -877,6 +878,7 @@ import {
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
 import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
+import { exactIntegerColumns, exactIntegers, largeRowidMessage, withBigIntsAsText } from '@substrat-run/contracts';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -2186,6 +2188,8 @@ const STAGED_LOAD_KEY = 'substrat:staged-load';
 const STAGE_FENCE_KEY = 'substrat:stage-fence';
 /** The revision the stage's last page or change batch ended at, as its stager named it: where a round of changes starts. */
 const STAGE_REVISION_KEY = 'substrat:stage-revision';
+/** The staged tables, by number, whose rows hold an integer carried as a `bigint`: the ones whose reads ask for it exactly. */
+const STAGE_INTEGERS_KEY = 'substrat:stage-integers';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -2416,6 +2420,13 @@ export function rowBytes(row: readonly unknown[]): number {
     else if (cell instanceof ArrayBuffer || ArrayBuffer.isView(cell)) n += (cell as ArrayBuffer).byteLength * 4 + 2;
     else n += 24;
   }
+  return n;
+}
+
+/** A row's rowid as a dump's page or change names it: refused past 2^53, where a number would name another row. */
+function copiedRowid(table: string, rowid: unknown): number {
+  const n = Number(rowid);
+  if (!Number.isSafeInteger(n)) throw substratError('conflict', largeRowidMessage(table));
   return n;
 }
 
@@ -14682,8 +14693,9 @@ function scopeClass(
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
         const { columns } = this.tableShape(name, sql);
-        const cursor = this.sql.exec(`SELECT ${quotedColumnList(columns)} FROM "${name}" WHERE ${where}`, ...bindings);
-        const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
+        const read = (select: string) =>
+          Array.from(this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where}`, ...bindings).raw(), (row) => row as unknown[]);
+        const rows = exactIntegers(read(quotedColumnList(columns)), () => read(exactIntegerColumns(columns)));
         return { name, ddl: sql, columns, rows, ...objects(name) };
       });
     }
@@ -14773,10 +14785,9 @@ function scopeClass(
         const after = at && name === at.table ? at.after : null;
         const { where, bindings } = sampledRowFilter(name, sampling?.filters);
         const { columns, byRowid } = this.tableShape(name, sql);
-        const select = quotedColumnList(columns);
         // In batches, each read to its end: a cursor left part-read keeps its table locked, and
         // the next statement that drops or alters it fails with SQLITE_LOCKED.
-        const batch = (from: number | null): unknown[][] =>
+        const readBatch = (from: number | null, select: string): unknown[][] =>
           Array.from(
             !byRowid
               ? this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
@@ -14787,6 +14798,8 @@ function scopeClass(
                     .raw(),
             (raw) => raw as unknown[],
           );
+        const batch = (from: number | null): unknown[][] =>
+          exactIntegers(readBatch(from, quotedColumnList(columns)), () => readBatch(from, exactIntegerColumns(columns)), byRowid ? 1 : 0);
         const rows: unknown[][] = [];
         const rowids: number[] = [];
         let last: number | null = after;
@@ -14795,8 +14808,8 @@ function scopeClass(
           const read = batch(last);
           for (const cells of read) {
             rows.push(byRowid ? cells.slice(1) : cells);
-            if (byRowid) rowids.push(Number(cells[0]));
-            last = byRowid ? Number(cells[0]) : (last ?? 0) + 1;
+            last = byRowid ? copiedRowid(name, cells[0]) : (last ?? 0) + 1;
+            if (byRowid) rowids.push(last);
             bytes += rowBytes(rows[rows.length - 1]!);
             if (bytes >= maxBytes) {
               full = true;
@@ -15151,7 +15164,7 @@ function scopeClass(
         const byTable = new Map<string, number[]>();
         for (const { tbl, rid } of logged) {
           const rids = byTable.get(tbl) ?? [];
-          rids.push(Number(rid));
+          rids.push(copiedRowid(tbl, rid));
           byTable.set(tbl, rids);
         }
         const tables: ScopeDumpChange[] = [];
@@ -15200,9 +15213,12 @@ function scopeClass(
           const { from, where, bindings } = readFrom(name);
           // A cut's rows were set aside as the stored columns alone (`cutCapture`), under the names c0, c1, …
           const selected = cut ? '*' : quotedColumnList(columns);
+          const exactly = exactIntegerColumns(cut ? columns.map((_, i) => `c${i}`) : columns);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT ${selected} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const read = (select: string) =>
+              Array.from(this.sql.exec(`SELECT ${select} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = exactIntegers(read(selected), () => read(exactly));
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -15211,14 +15227,17 @@ function scopeClass(
             for (let i = 0; i < rids.length && bytes < maxBytes; i += CAPTURE_IN_CHUNK) {
               const chunk = rids.slice(i, i + CAPTURE_IN_CHUNK);
               const found = new Map<number, unknown[]>();
-              for (const cells of this.sql
-                .exec(
-                  `SELECT rowid, ${selected} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
-                  ...bindings, ...chunk,
-                )
-                .raw()) {
-                found.set(Number((cells as unknown[])[0]), (cells as unknown[]).slice(1));
-              }
+              const read = (select: string) =>
+                Array.from(
+                  this.sql
+                    .exec(
+                      `SELECT rowid, ${select} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')}) ORDER BY rowid`,
+                      ...bindings, ...chunk,
+                    )
+                    .raw(),
+                  (r) => r as unknown[],
+                );
+              for (const cells of exactIntegers(read(selected), () => read(exactly), 1)) found.set(Number(cells[0]), cells.slice(1));
               for (const rid of chunk) {
                 if (bytes >= maxBytes) break;
                 const row = found.get(rid);
@@ -15678,6 +15697,8 @@ function scopeClass(
       destScopeId?: ScopeId,
       opts: ImportDumpOptions = {},
     ): Promise<SwitchedOff[]> {
+      // The load below reads its rows lazily, so they are judged here; a staged load's were as each page was staged.
+      assertStorableCells(tables);
       return this.loadTables(
         tables.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, objects: t.objects, ...(t.objectKinds !== undefined ? { objectKinds: t.objectKinds } : {}), rows: () => t.rows })),
         destScopeId,
@@ -16066,8 +16087,14 @@ function scopeClass(
         // dumps left them out) loads without it: the table is built by now, and says which they are.
         const { table, pick } = this.insertShape(t);
         const insert = dumpRowsInsert(table, columnsOf);
-        for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
+        for (const row of t.rows()) this.execCells(insert, pick ? pick(row) : row);
       }
+    }
+
+    /** Run `sql` over cells of a dump: this driver binds no `bigint`, so an integer carried as one goes in as text and a cast. */
+    private execCells(sql: string, cells: readonly unknown[]): void {
+      const { sql: statement, bindings } = withBigIntsAsText(sql, cells);
+      this.sql.exec(statement, ...bindings);
     }
 
     /**
@@ -16493,8 +16520,11 @@ function scopeClass(
         if (row.length !== t.columns.length) {
           throw substratError('validation_failed', `a row of ${t.name} has ${row.length} cells for ${t.columns.length} columns`);
         }
-        if (t.rowids) this.sql.exec(insert, t.rowids[i], ...row);
-        else this.sql.exec(insert, ...row);
+        this.execCells(insert, t.rowids ? [t.rowids[i], ...row] : row);
+      }
+      if (t.rows.some((row) => row.some((cell) => typeof cell === 'bigint'))) {
+        const exact = this.ctx.storage.kv.get<number[]>(STAGE_INTEGERS_KEY) ?? [];
+        if (!exact.includes(ord)) this.ctx.storage.kv.put(STAGE_INTEGERS_KEY, [...exact, ord]);
       }
     }
 
@@ -16670,7 +16700,7 @@ function scopeClass(
             if (!t.rowids || !hasRowid(held)) {
               this.sql.exec(`DELETE FROM ${table}`);
               const insert = dumpRowsInsert(shape, columnsOf);
-              for (const row of t.rows) this.sql.exec(insert, ...cellsOf(row));
+              for (const row of t.rows) this.execCells(insert, cellsOf(row));
               continue;
             }
             for (let i = 0; i < t.deleted.length; i += CAPTURE_IN_CHUNK) {
@@ -16689,8 +16719,8 @@ function scopeClass(
               const rowid = t.rowids[n]!;
               const cells = cellsOf(row);
               this.sql.exec(`DELETE FROM ${table} WHERE rowid = ?`, rowid);
-              for (const key of keys) this.sql.exec(key.sql, ...cells.slice(0, key.cells));
-              this.sql.exec(insert, rowid, ...cells);
+              for (const key of keys) this.execCells(key.sql, cells.slice(0, key.cells));
+              this.execCells(insert, [rowid, ...cells]);
             }
           }
           // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
@@ -16883,7 +16913,7 @@ function scopeClass(
               const insert = dumpRowsInsert(shape, columnsOf, { rowid: keep });
               for (const row of rows) {
                 const cells = pick ? pick(row.slice(1)) : row.slice(1);
-                this.sql.exec(insert, ...(keep ? [row[0], ...cells] : cells));
+                this.execCells(insert, keep ? [row[0], ...cells] : cells);
               }
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
@@ -17035,13 +17065,18 @@ function scopeClass(
     /** At most `limit` of one staged table's rows after stage rowid `after`, each led by its rowid. */
     private stagedRowsAfter(ord: number, after: number | null, limit: number): unknown[][] {
       const table = `"${stageRowsTable(ord)}"`;
-      return Array.from(
-        (after === null
-          ? this.sql.exec(`SELECT rowid, * FROM ${table} ORDER BY rowid LIMIT ?`, limit)
-          : this.sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, limit)
-        ).raw(),
-        (row) => row as unknown[],
-      );
+      const read = (select: string): unknown[][] =>
+        Array.from(
+          (after === null
+            ? this.sql.exec(`SELECT rowid, ${select} FROM ${table} ORDER BY rowid LIMIT ?`, limit)
+            : this.sql.exec(`SELECT rowid, ${select} FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, limit)
+          ).raw(),
+          (row) => row as unknown[],
+        );
+      const rows = read('*');
+      if (rows.length === 0 || !this.ctx.storage.kv.get<number[]>(STAGE_INTEGERS_KEY)?.includes(ord)) return rows;
+      const columns = rows[0]!.slice(1).map((_, i) => `c${i}`);
+      return exactIntegers(rows, () => read(exactIntegerColumns(columns)), 1);
     }
 
     /** One staged table's rows, in the order they were staged, a batch at a time. */
@@ -17050,14 +17085,7 @@ function scopeClass(
       // or below.
       let after: number | null = null;
       for (;;) {
-        const table = `"${stageRowsTable(ord)}"`;
-        const batch: unknown[][] = Array.from(
-          (after === null
-            ? this.sql.exec(`SELECT rowid, * FROM ${table} ORDER BY rowid LIMIT ?`, STAGE_READ_BATCH)
-            : this.sql.exec(`SELECT rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, STAGE_READ_BATCH)
-          ).raw(),
-          (row) => row as unknown[],
-        );
+        const batch = this.stagedRowsAfter(ord, after, STAGE_READ_BATCH);
         for (const row of batch) yield row.slice(1);
         if (batch.length < STAGE_READ_BATCH) return;
         after = Number(batch[batch.length - 1]![0]);
@@ -17114,6 +17142,7 @@ function scopeClass(
     private dropStage(): void {
       this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
       this.ctx.storage.kv.delete(STAGE_REVISION_KEY);
+      this.ctx.storage.kv.delete(STAGE_INTEGERS_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
