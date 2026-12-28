@@ -190,9 +190,8 @@ describe('admin log history across the window (K-70)', () => {
     const windowed = (mode: DirectoryLakeReads, engine: typeof lake.engine | null = lake.engine) => ({ ...deps(admin, (engine ?? undefined) as never, mode), windows: { admin_log: 60 } });
     const read = (d: ReturnType<typeof windowed>, f: { since?: string; until?: string } = {}, failure = true) =>
       readAdminLogHistoryPage(d, { limit: 10, ...f }, { windowOnLakeFailure: failure });
+    // Only reads `on` reach here with a window: the worker allows the admin log's prune, and so its window, only then.
     for (const [label, d, why] of [
-      ['off', windowed('off'), 'switch'],
-      ['compare', windowed('compare'), 'switch'],
       ['no lake', windowed('on', null), 'unbound'],
       ['lake failed', windowed('on', failing), 'failed'],
     ] as const) {
@@ -204,16 +203,18 @@ describe('admin log history across the window (K-70)', () => {
     expect(await read(windowed('on', failing), { until: OLD })).toEqual({ entries: [], resume: null, notRead: { half: 'lake', why: 'failed', before } });
     // Read, inside the window, or with the directory still holding everything: nothing is said.
     expect((await read(windowed('on'))).notRead).toBeUndefined();
-    expect((await read(windowed('off'), { since: NEW })).notRead).toBeUndefined();
+    expect((await read(windowed('on', failing), { since: NEW })).notRead).toBeUndefined();
     expect((await readAdminLogHistoryPage(deps(admin, failing as never, 'off'), { limit: 10 })).notRead).toBeUndefined();
     // Not asked for the window alone, a failed lake fails the read, as a sum needs it to.
     await expect(read(windowed('on', failing), {}, false)).rejects.toThrow('lake down');
   });
 
-  it('refuses the export rather than give the admin log without the rows only the lake holds', async () => {
+  it('refuses the export and the bare list rather than give the admin log without the rows only the lake holds', async () => {
     const { admin } = adminOf([entry('B1', NEW)]);
-    const windowed = { ...deps(admin, lakeOf([]).engine, 'off'), windows: { admin_log: 60 } };
-    await expect(readWholeAdminLog(windowed, { tenantId: T1 as never })).rejects.toMatchObject({ status: 503 });
+    const windowed = { ...deps(admin, undefined as never, 'on'), windows: { admin_log: 60 } };
+    const refused = (what: string) => ({ status: 503, message: expect.stringContaining(`${what} is not given until a lake is bound`) });
+    await expect(readWholeAdminLog(windowed, { tenantId: T1 as never })).rejects.toMatchObject(refused('the export'));
+    await expect(readAdminLogHistory(windowed, { limit: 10 })).rejects.toMatchObject(refused('the list'));
   });
 
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {

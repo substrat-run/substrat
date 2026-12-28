@@ -452,6 +452,12 @@ export interface DirectoryHistoryPage<E> {
  * `compare` on a data set pruned to its own window); `unbound`: this control plane has no lake to ask; `cannot`: the
  * filter reads a column the lake row does not hold; `failed`: the lake was asked and did not answer, which a read
  * reports only where its caller asked for the window alone (`DirectoryHistoryOptions.windowOnLakeFailure`).
+ *
+ * It covers a window the read is TOLD of (`windows`, from the prune settings), and nothing more. The worker derives
+ * the admin log's window from settings that allow its prune only while its reads are `on`, so a read whose reads
+ * were turned to `off` or `compare` after a prune is handed no window, believes the directory holds every row, and
+ * answers short without saying so. Closing that needs the directory to keep a stored "pruned before" fact, which is
+ * not built; until then the admin log's reads are not turned away from `on` once it has been pruned.
  */
 export interface DirectoryHistoryNotRead {
   half: 'lake';
@@ -788,9 +794,30 @@ export async function readAdminLogHistoryPage(
   return readDirectoryHistory(deps, ADMIN_LOG_HISTORY, filter, (f) => deps.admin.auditLog(deps.actor, f), options);
 }
 
-/** `readAdminLogHistoryPage`'s entries alone, the shape #3405 shipped. */
+/** What has to change before the admin log's rows from before the window can be read again. */
+const NOT_READ_UNTIL: Record<DirectoryHistoryNotRead['why'], string> = {
+  switch: 'until DIRECTORY_LAKE_READS reads the admin log as on',
+  unbound: 'until a lake is bound to this control plane',
+  cannot: 'for a filter the lake row cannot answer',
+  failed: 'until the lake answers; try again',
+};
+
+/** The refusal of a read that must be whole and was handed a page with a half left out. */
+function adminLogNotReadRefusal(notRead: DirectoryHistoryNotRead, what: string): ControlPlaneError {
+  return new ControlPlaneError(
+    503,
+    `the admin log before ${notRead.before} is kept in the lake, which was not read (${notRead.why}): ${what} is not given ${NOT_READ_UNTIL[notRead.why]}`,
+  );
+}
+
+/**
+ * `readAdminLogHistoryPage`'s entries alone, the shape #3405 shipped. A bare list cannot say a half was left out, so a
+ * page that left one out (`notRead`) is refused instead of handed on short.
+ */
 export async function readAdminLogHistory(deps: DirectoryHistoryDeps, filter: AuditLogFilter & { limit: number }): Promise<AdminLogEntry[]> {
-  return (await readAdminLogHistoryPage(deps, filter)).entries;
+  const page = await readAdminLogHistoryPage(deps, filter);
+  if (page.notRead) throw adminLogNotReadRefusal(page.notRead, 'the list');
+  return page.entries;
 }
 
 /** How many rows one page of a whole-history walk asks for. */
@@ -814,12 +841,7 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
       limit: HISTORY_WALK_PAGE,
       ...(cursor !== undefined ? { cursor } : {}),
     });
-    if (page.notRead) {
-      throw new ControlPlaneError(
-        503,
-        `the admin log before ${page.notRead.before} is kept in the lake, which was not read (${page.notRead.why}): no export was given`,
-      );
-    }
+    if (page.notRead) throw adminLogNotReadRefusal(page.notRead, 'the export');
     out.push(...page.entries);
     const next = historyPageOf(page, HISTORY_WALK_PAGE, (e) => e.id).nextCursor;
     if (next === null) return out;
