@@ -75,6 +75,7 @@ import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDe
 import { endSourceUploads, type SourceUploadEndDeps } from './source-upload-relay.js';
 import { adoptSourceUploadPending } from './source-upload-pending.js';
 import type { SourceBindingModeOptions } from './source-binding-mode.js';
+import { recordSourceUploadFailure } from './source-upload-failure.js';
 import { platformS3UploadCalls } from './source-upload-s3.js';
 
 /**
@@ -1238,7 +1239,11 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
       fetch: sender.fetch,
       platformDomains: sender.platformDomains,
       now: () => Date.parse(deps.now()),
-      onUse: (use) => void deps.host.admin.recordConnectionUse(connection.id, use, at).catch(() => {}),
+      onUse: (use) => {
+        // The health line takes the class and nothing more; the step and the status are kept apart, where a success does not clear them.
+        void deps.host.admin.recordConnectionUse(connection.id, use.ok ? use : { ok: false, error: use.error }, at).catch(() => {});
+        void recordSourceUploadFailure(deps.host.admin, connection, use, deps.now()).catch(() => {});
+      },
     });
     return {
       ok: true,

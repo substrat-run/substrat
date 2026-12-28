@@ -1,5 +1,36 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.306.0
+
+### Minor Changes
+
+- 8402f91: The platform's file events (an attachment added or removed, an upload or download link minted, redeemed or revoked) are classified as they are written: to the record's first named person; else a removal follows its upload's event (its person, or the person who uploaded) and names nobody when that event cannot be found, and any other file event goes to the person it names (the uploader, or the link's minter or revoker) when that person acted; else to nobody. A process run's end (`job.run-ended`) is classified to the run's subject or the person who started it. A classified event is emptied when its person is erased, and the lake seals it. A host that ships to a lake needs its wrapping key, or sealing turned off on purpose: without either, its lake waits and nothing is lost meanwhile, and the drain's error now says so. A consumer handed an event erased before its delivery gets no payload, and a strict parse dead-letters that delivery alone. `fileEventSubjectContractSuite` holds the rule on both adapters. Every erasure receipt now says that a copy of an event shipped to the lake in the clear is not reached by the erasure, and the count of kept file events leaves out one classified to the person, which the erasure empties.
+- e0b18eb: K-68: `DIRECTORY_INSTALL_INDEX_READS=index` has an app's install index answer one app's fleet list, the scope types its installs hold and a promote's reconcile count alone, with the directory's copy compared in shadow by counts. The read is refused as `unavailable` rather than answered from the copy when `DIRECTORY_INSTALL_INTENTS` is off or the index cannot be read, and, while an install of the app is being added, every read of one app's installs naming no tenant is refused unless it names itself a display read (`ScopeFilter.unsettled`). A walk over an app's installs in pages (a push's bound-use checks, the fleet walk's inventory) compares `HostAdmin.appInstallsMark` before its first page and after its last, and reads its pages again up to three times while the mark moves before it is refused. Off unless set.
+- 29dd4a2: A person's access package now carries the file events that are theirs and not keyed to them: one on their own record, read whole, and one naming them as uploader, minter or revoker on a record not matched to them, as their act, the file's facts and the record's type, never that record's id, its file name marked for the controller to judge. Both are bounded walks, at most 2000 rows a page by default (`subjectScanRows` on either host), and each page says how far it got. The access request reads at most 150 walk pages by default (`subjectAccess.walkPages`); past it the package is still returned and says, in the package, its HTML page and the receipt (`notSearched`), which walk stopped at which event type and time. It also names the person's record types whose file events were not read because they have no single-column key. The limit of 50 pages counts the items the package carries, not the pages read, and the access log counts file events too. A file event on the person's record that is classified to another person is marked for the controller to judge its file name. A colleague a file event names is masked in the package as their actor is. `subjectFileAccessContractSuite` holds the read on both adapters.
+
+### Patch Changes
+
+- 4302059: K-68: the directory's grant and revoke of a connection's grant, and a connection's release selection, name the connection's tenant, so a call naming another tenant is refused before anything is written, as every other connection call already is.
+- 56eed52: A copy a scope's move or rollback left unserved, which no run will continue, is wiped by the scope's own wake once it has been left for a window (`facetMoveWake.keptCopyMs`, 15 minutes by default), under the scope's transition claim; a wipe that cannot run is retried with a growing wait and a bound.
+- 1d60eb9: A moved scope starts with no rewind points of its own: the object that holds it refuses a rewind to a bookmark from before the move, and lists none of them.
+- 4877535: A supervised scope's alarm whose closing settle does not finish now fails its run, so the runtime runs it again.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [79ed376]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/model-view@0.20.0
+
 ## 0.305.0
 
 ### Minor Changes

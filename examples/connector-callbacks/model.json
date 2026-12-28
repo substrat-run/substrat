@@ -1,0 +1,49 @@
+{
+  "entities": {
+    "delivery": {
+      "table": "callbacks_deliveries",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "landed_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "landed_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "kept": {
+      "table": "callbacks_connections",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "connection_id"
+        ],
+        "additionalProperties": false
+      },
+      "primaryKey": [
+        "provider"
+      ]
+    }
+  }
+}

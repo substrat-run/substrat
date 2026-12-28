@@ -16,7 +16,8 @@ import type { HostAdmin } from '@substrat-run/kernel';
  * - **A serving script**: the one an app's production runs and its earlier majors', and an
  *   environment's serving script and its earlier majors'. Only the directory's state NOW is known.
  * - **An unfinished copy** in the copy ledger (a preview or fork script on its way, or held), in any
- *   state but `done`. Only the ledger's state now is known.
+ *   state but `done`, `stranded` included: its script stays in the namespace until it is deleted.
+ *   Only the ledger's state now is known.
  *
  * Not in it, and so what the reconciliation can find: a script a failed push left behind before it
  * was cleaned up (#4931 deletes it now), the platform's own scripts, and a script made by hand.
@@ -26,7 +27,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 export const CATALOG_SCRIPT_FRESH_DAYS = 2;
 /** A fleet-wide copy-ledger read is one page: more entries than this and the count is a lower bound. */
 export const CATALOG_COPY_PAGE = 1000;
-const COPY_STATES = ['pending', 'eligible', 'retained', 'kept'] as const;
+const COPY_STATES = ['pending', 'eligible', 'retained', 'kept', 'stranded'] as const;
 const DAY_MS = 86_400_000;
 
 export interface CatalogScripts {
