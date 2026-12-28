@@ -411,7 +411,7 @@ import {
   environmentReapRefusal,
 } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
-import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
 import { rewindErasureRefusal } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
@@ -1247,6 +1247,7 @@ export interface ControlPlaneStub {
     scopeId: string,
     from: string[],
     action: string,
+    judged: JudgedBinding[] | null,
   ): Promise<
     | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
     | { ok: false; code: ErrorCode | null; message: string }
@@ -13753,7 +13754,7 @@ export class CloudflareScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId, opts) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
         //
@@ -13767,10 +13768,18 @@ export class CloudflareScopeHost implements ScopeHost {
         // `archiveScopeFamilyOrRefusal` (an unknown scope, one not in `from`) are judged here read-only first.
         const archiving = await this.cp.getScopeRecord(tenantId, scopeId);
         if (archiving && archiving.tenant_id === tenantId && (from as string[]).includes(archiving.status)) {
-          const children = await this.cp.childScopeIds(tenantId, scopeId, from);
-          await Promise.all([scopeId, ...children].map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          const family = [scopeId, ...await this.cp.childScopeIds(tenantId, scopeId, from)];
+          // #4401: a binding the guard did not read refuses the archive below, so nothing is ended for it.
+          const held = opts?.judgedBindings
+            ? await Promise.all(family.map(async (s) => judgedBindingsOf(s, await this.cp.contractBindingsTo(tenantId, s))))
+            : [];
+          if (!opts?.judgedBindings || unjudgedAmong(family, held.flat(), opts.judgedBindings).length === 0) {
+            await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+          }
         }
-        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
+        const before = await this.cp.archiveScopeFamilyOrRefusal(
+          tenantId, scopeId, from, 'archiveScope', opts?.judgedBindings ? [...opts.judgedBindings] : null,
+        );
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
           await this.recordAdmin(

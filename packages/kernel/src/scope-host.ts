@@ -7,7 +7,7 @@ import type { SourceReadMintInput } from './source-read.js';
 import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
-import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
@@ -2346,6 +2346,16 @@ export interface StoredChannelMove {
   readonly fromVersionId: string | null;
   readonly actor: string;
   readonly at: string;
+}
+
+export interface ArchiveScopeOptions {
+  /**
+   * The contract bindings into the scope and its children that the retire guard read before it judged
+   * them (`judgedBindingsOf`). Given, the archive's own transaction refuses (`conflict`) when a live one
+   * from an install outside them is not in the list: a binding made after the guard read (#4401).
+   * Absent: the archive judges no binding, as for a reap or a copy.
+   */
+  readonly judgedBindings?: readonly JudgedBinding[];
 }
 
 export interface HostAdmin {
@@ -5120,7 +5130,7 @@ export interface HostAdmin {
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,

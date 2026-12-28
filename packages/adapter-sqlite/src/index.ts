@@ -810,6 +810,8 @@ import {
   boundToPeerDeclarations,
   collectOffers,
   contractBindingTargetsIn,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   scopeContractBindingsIn,
   environmentScopesBoundFromIn,
   environmentScopesOfAppsIn,
@@ -16639,7 +16641,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId, opts) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -16651,14 +16653,23 @@ export class SqliteScopeHost implements ScopeHost {
         const archiving = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string; status: string } | undefined;
         if (archiving && archiving.tenant_id === tenantId && (archivable as string[]).includes(archiving.status)) {
           const family = [scopeId, ...this.childScopesOf(tenantId, scopeId, archivable)];
-          await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s })));
+          // #4401: a binding the guard did not read refuses the archive below, so nothing is ended for it.
+          if (!opts?.judgedBindings || unjudgedBindingCallers(switchSqlOf(this.directory), tenantId, family, opts.judgedBindings).length === 0) {
+            await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s })));
+          }
         }
         //
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent
         // archives none of them. A child already archived stays as it is.
         this.directory.transaction(() => {
-          for (const child of this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended'])) {
+          const children = this.childScopesOf(tenantId, scopeId, archivable);
+          // #4401: in this transaction, so no bind lands between the judgement and the write.
+          const unjudged = opts?.judgedBindings
+            ? unjudgedBindingCallers(switchSqlOf(this.directory), tenantId, [scopeId, ...children], opts.judgedBindings)
+            : [];
+          if (unjudged.length > 0) throw substratError('conflict', unjudgedBindingRefusal(unjudged));
+          for (const child of children) {
             transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
           }
           transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
