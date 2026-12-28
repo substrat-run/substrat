@@ -95,11 +95,13 @@ export const READINESS_EVIDENCE_ROWS = 50;
 export const READINESS_PAGES = 4;
 /**
  * The most Worker subrequests (journal and directory reads) one readiness read makes, for the scopes it reads: per scope
- * at most `2 * READINESS_PAGES` journal pages, a reach read, a serving read and a version-manifest read (3), plus the
- * two listings (scopes, verticals). 25 scopes: 25 x (8 + 3) + 2 = 277, under a paid Worker's 1000 subrequests per
+ * at most `2 * READINESS_PAGES` journal pages, plus `READINESS_OTHER_READS` (6: reach, serving, version manifest, the
+ * deployment lookup for the journal, an issuer's delivery mode and its mail), plus the two listings (scopes,
+ * verticals). 25 scopes: 25 x (8 + 6) + 2 = 352, under a paid Worker's 1000 subrequests per
  * request (the figure to confirm against Cloudflare's current limits; the free plan's 50 would not hold it).
  */
-export const READINESS_MAX_SUBREQUESTS = READINESS_SCOPES_MAX * (2 * READINESS_PAGES + 3) + 2;
+export const READINESS_OTHER_READS = 6;
+export const READINESS_MAX_SUBREQUESTS = READINESS_SCOPES_MAX * (2 * READINESS_PAGES + READINESS_OTHER_READS) + 2;
 /** The most journal rows read per scope for `evidenceByKind`: the newest settled intents of any kind. */
 export const READINESS_KIND_ROWS = 50;
 
@@ -117,9 +119,9 @@ async function readPaged(
   const rows: PlatformRequestEntry[] = [];
   let before: string | undefined;
   for (let page = 0; page < READINESS_PAGES; page++) {
-    // One overall deadline: past it no older page is asked for, and the window is limited with its reason, so a slow
+    // One overall deadline: past it no page is asked for, the first of a window included, and the window is limited with its reason, so a slow
     // journal ends a read as a gap in the evidence rather than as a request that times out.
-    if (page > 0 && expired()) return { rows, limited: true, note: `the read deadline passed after ${rows.length} rows` };
+    if (expired()) return { rows, limited: true, note: page === 0 ? 'the read deadline passed; journal not read' : `the read deadline passed after ${rows.length} rows` };
     const got = await read({ ...filter, limit: pageRows, ...(before ? { before } : {}) });
     if (before && got.some((r) => r.id === null || r.id >= before!)) {
       return { rows, limited: true, note: 'the journal read does not page (this deployment ignores `before`)' };

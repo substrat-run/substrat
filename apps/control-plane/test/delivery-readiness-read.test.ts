@@ -18,6 +18,7 @@ import {
   READINESS_KIND_ROWS,
   READINESS_PAGES,
   READINESS_MAX_SUBREQUESTS,
+  READINESS_OTHER_READS,
   ReadinessNotFound,
   readDeliveryReadiness,
   readinessQueryOf,
@@ -215,17 +216,23 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     const scopes = Array.from({ length: 25 }, () => scope({ tenantId: a }));
     const worst = depsOf({ scopes, journals: Object.fromEntries(scopes.map((s) => [s.id, rows])) });
     await readDeliveryReadiness(worst.deps, { tenantId: a, app: CRM, limit: 25 });
-    // Journal pages only: 2 windows x READINESS_PAGES x 25 scopes; the other reads are 3 per scope and 2 listings.
+    // Journal pages only: 2 windows x READINESS_PAGES x 25 scopes; the other reads are READINESS_OTHER_READS per scope and 2 listings.
     expect(worst.reads.journal).toHaveLength(2 * READINESS_PAGES * 25);
-    expect(worst.reads.journal.length + 25 * 3 + 2).toBeLessThanOrEqual(READINESS_MAX_SUBREQUESTS);
-    // A deadline already passed: the first page of each window is read, no older one, and each is limited with the reason.
-    const one = scope({ tenantId: a });
-    const slow = depsOf({ scopes: [one], journals: { [one.id]: rows } });
+    expect(worst.reads.journal.length + 25 * READINESS_OTHER_READS + 2).toBeLessThanOrEqual(READINESS_MAX_SUBREQUESTS);
+    // A deadline already passed: no page of any window is asked for, in any scope, and each is named as a gap.
+    const some = [scope({ tenantId: a }), scope({ tenantId: a })];
+    const slow = depsOf({ scopes: some, journals: Object.fromEntries(some.map((s) => [s.id, rows])) });
     const r = await readDeliveryReadiness({ ...slow.deps, deadlineMs: 0 }, { tenantId: a, app: CRM });
-    expect(slow.reads.journal).toHaveLength(2);
-    expect(r.scopes[0]!.evidence).toMatchObject({ read: READINESS_EVIDENCE_ROWS, limited: true });
-    expect(r.coverage.evidence.join(' ')).toMatch(/read deadline passed after 50 rows/);
-    expect(r.coverage.evidence.join(' ')).toMatch(/read the newest 50 settled/);
+    expect(slow.reads.journal).toHaveLength(0);
+    expect(r.scopes.every((s) => s.evidence?.limited === true && s.evidence.read === 0)).toBe(true);
+    expect(r.coverage.evidence.join(' ')).toMatch(/the read deadline passed; journal not read/);
+    // Partway: a clock that passes the deadline after the first page ends the window there, with the rows it holds.
+    let t = 0;
+    const one = scope({ tenantId: a });
+    const mid = depsOf({ scopes: [one], journals: { [one.id]: rows } });
+    const m = await readDeliveryReadiness({ ...mid.deps, deadlineMs: 1, now: () => t++ }, { tenantId: a, app: CRM });
+    expect(mid.reads.journal.length).toBeLessThan(2 * READINESS_PAGES);
+    expect(m.scopes[0]!.evidence?.limited).toBe(true);
   });
 
   it('names an inactive install: listed and judged by its version, its journal not read, never a copy', async () => {
