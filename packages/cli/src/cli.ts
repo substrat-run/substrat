@@ -102,7 +102,7 @@ import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { confirmDeleteData } from './environment-rm.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting, unsetMessage } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -629,8 +629,9 @@ Usage:
                                               =<value>: it is asked for without echo, or read
                                               from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
-                                              stop delivering it; the app keeps its last value
-                                              until a serve carries production's or none
+                                              stop delivering it and take it off the running
+                                              app: production's value for a key it carries,
+                                              otherwise removed. Says if the app did not confirm
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -2453,11 +2454,7 @@ async function cmdEnvironment(): Promise<void> {
     const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
-        ? r.changed
-          ? r.secret
-            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
-            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
-          : `'${name}' had no '${key}' of its own`
+        ? unsetMessage(r)
         : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
