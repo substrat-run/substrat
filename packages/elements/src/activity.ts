@@ -1,10 +1,10 @@
 /**
- * `<sub-activity>` — what happened to one record: its timeline, newest first, a page at a time. A
- * renderer over `activity-model.ts`.
+ * `<sub-activity>` — what happened to one record: its timeline, newest first, a page at a time, with
+ * comments when the app keeps them. A renderer over `activity-model.ts`.
  *
  * The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
- * app's own operation. The element takes that read as a function (`source.load`) and draws the
- * timeline shape only: what happened, when and by whom. In the app:
+ * app's own operation. The element takes that read as a function (`source.load`) and draws what
+ * happened, when and by whom. In the app:
  *
  * ```ts
  * // The declared output has no actor. It documents the wire for the client and OpenAPI, and the handler
@@ -46,12 +46,17 @@
  * Why not leave the actor out on the page: an id the browser was sent is told, to anyone who opens the
  * network tab, and is a stable identifier that can be matched across records and routes.
  *
- * Properties: `source` (`ActivitySource`: `load({ cursor })`), `types` (a label per event type,
- * `{ 'contract.signed': 'signed the contract' }`) and `labels`. Method: `reload()`.
+ * Properties: `source` (`ActivitySource`: `load({ cursor })`, and `comment(text)` for a comment box),
+ * `types` (a label per event type, `{ 'contract.signed': 'signed the contract' }`) and `labels`.
+ * Method: `reload()`.
  *
- * An entry is `{ id, type, occurredAt, who? }`, `who` being the words to show. An entry with none reads
- * "Someone". Anything else an entry carries is ignored: it never enters the element's state, the DOM or
- * an event. A type with no label reads "made a change", never the raw type.
+ * An entry is `{ id, type, occurredAt, who?, comment? }`, `who` being the words to show. An entry with
+ * none reads "Someone". One with `comment` shows that text under who wrote it, in place of the type's
+ * words. Anything else an entry carries is ignored: it never enters the element's state, the DOM or an
+ * event. A type with no label reads "made a change", never the raw type.
+ *
+ * Comments are stored by the app, not the platform: `comment(text)` saves one and resolves to its
+ * entry. Ctrl+Enter or Cmd+Enter sends; a comment that is not saved stays in the box.
  *
  * Words: `labels`, then the registry for `lang` (`registerActivityLabels('sv', {…})`), then English.
  */
@@ -79,6 +84,13 @@ export interface ActivityLabels {
   changed: string;
   erased: string;
   unreadable: string;
+  /** The comment box's name, the words in it while empty, and its button. */
+  commentLabel: string;
+  commentPlaceholder: string;
+  commentSend: string;
+  commentAdded: string;
+  commentForbidden: string;
+  commentFailed: string;
 }
 
 export const ACTIVITY_LABELS: Readonly<ActivityLabels> = {
@@ -93,6 +105,12 @@ export const ACTIVITY_LABELS: Readonly<ActivityLabels> = {
   changed: 'made a change',
   erased: 'This entry was erased.',
   unreadable: 'This entry could not be read.',
+  commentLabel: 'Add a comment',
+  commentPlaceholder: 'Write a comment…',
+  commentSend: 'Comment',
+  commentAdded: 'Comment added.',
+  commentForbidden: 'You may not comment on this record.',
+  commentFailed: 'Could not add the comment. Your text is still here.',
 };
 
 const PREFIX = 'sub-activity';
@@ -111,6 +129,7 @@ export class SubActivity extends SubstratElement {
     labels: { attribute: false },
     heading: {},
     view: { state: true },
+    added: { state: true },
   };
 
   declare source: ActivitySource | undefined;
@@ -118,6 +137,8 @@ export class SubActivity extends SubstratElement {
   declare labels: Partial<ActivityLabels> | undefined;
   declare heading: string | undefined;
   protected declare view: ActivityState | undefined;
+  /** The last comment was just saved, said to a screen reader. */
+  protected declare added: boolean;
 
   readonly #translations = new LabelsController<ActivityLabels>(this, PREFIX, ACTIVITY_LABELS);
   #model: ActivityModel | undefined;
@@ -134,6 +155,7 @@ export class SubActivity extends SubstratElement {
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
     if (!changed.has('source')) return;
+    this.added = false;
     const source = this.source;
     if (!source) {
       this.#model = undefined;
@@ -194,6 +216,39 @@ export class SubActivity extends SubstratElement {
     footer {
       margin-block-start: var(--wa-space-s);
     }
+    .body {
+      display: block;
+      margin-block-start: var(--wa-space-2xs);
+      white-space: pre-wrap;
+    }
+    .composer {
+      display: grid;
+      gap: var(--wa-space-xs);
+      justify-items: end;
+      margin-block-end: var(--wa-space-s);
+    }
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      resize: vertical;
+      padding: var(--wa-space-xs) var(--wa-space-s);
+      border: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-surface-border);
+      border-radius: var(--wa-border-radius-m);
+      background: var(--wa-color-surface-default);
+      color: inherit;
+      font: inherit;
+    }
+    textarea:focus-visible {
+      outline: var(--wa-focus-ring);
+      outline-offset: var(--wa-focus-ring-offset);
+    }
+    textarea::placeholder {
+      color: var(--wa-color-text-quiet);
+    }
+    .composer wa-callout {
+      justify-self: stretch;
+      margin: 0;
+    }
     .vh {
       position: absolute;
       width: 1px;
@@ -228,6 +283,7 @@ export class SubActivity extends SubstratElement {
 
   #ready(state: ActivityState, words: ActivityLabels, lang: string) {
     return html`
+      ${this.source?.comment ? this.#composer(state, words, lang) : nothing}
       ${state.problem ? html`<wa-callout lang=${lang} variant="danger" size="s" role="status">${words.moreFailed}</wa-callout>` : nothing}
       ${state.rows.length === 0
         ? html`<p class="quiet">${words.empty}</p>`
@@ -238,6 +294,42 @@ export class SubActivity extends SubstratElement {
     `;
   }
 
+  #composer(state: ActivityState, words: ActivityLabels, lang: string) {
+    return html`<div class="composer" part="composer">
+      <textarea
+        rows="2"
+        lang=${lang}
+        aria-label=${words.commentLabel}
+        placeholder=${words.commentPlaceholder}
+        ?readonly=${state.sending}
+        @input=${() => (this.added = false)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+            e.preventDefault();
+            void this.#send();
+          }
+        }}
+      ></textarea>
+      ${state.refused
+        ? html`<wa-callout lang=${lang} variant="danger" size="s" role="alert">${state.refused === 'forbidden' ? words.commentForbidden : words.commentFailed}</wa-callout>`
+        : nothing}
+      <wa-button lang=${lang} size="s" appearance="outlined" ?loading=${state.sending} @click=${this.#send}>${words.commentSend}</wa-button>
+      <span class="vh" role="status">${this.added ? words.commentAdded : ''}</span>
+    </div>`;
+  }
+
+  #send = async () => {
+    const model = this.#model;
+    const field = this.renderRoot.querySelector('textarea');
+    if (!model || !field) return;
+    this.added = false;
+    // Another record's source may have replaced this one while the comment was saving.
+    if ((await model.comment(field.value)) && this.#model === model) {
+      field.value = '';
+      this.added = true;
+    }
+  };
+
   #row(row: ActivityRow, words: ActivityLabels, lang: string) {
     const at = new Date(row.occurredAt);
     const valid = !Number.isNaN(at.getTime());
@@ -247,7 +339,10 @@ export class SubActivity extends SubstratElement {
         ? words.erased
         : row.kind === 'unreadable'
           ? words.unreadable
-          : html`<strong>${row.who ?? words.someone}</strong> ${this.types && Object.prototype.hasOwnProperty.call(this.types, row.type) ? this.types[row.type] : words.changed}`;
+          : row.kind === 'comment'
+            ? html`<strong>${row.who ?? words.someone}</strong>
+<span class="body">${row.comment}</span>`
+            : html`<strong>${row.who ?? words.someone}</strong> ${this.types && Object.prototype.hasOwnProperty.call(this.types, row.type) ? this.types[row.type] : words.changed}`;
     return html`<li>
       <span class="what">${what}</span>
       <time datetime=${valid ? at.toISOString() : nothing}>${exact}</time>

@@ -81,3 +81,48 @@ describe('reading', () => {
     expect(m.state.rows.map((r) => r.id)).toEqual(['fresh']);
   });
 });
+
+describe('comments', () => {
+  const said = (id: string, comment: string) => entry(id, { type: 'comment', who: 'Ada', comment });
+
+  it('puts a saved comment on top, keeping the older pages already read', async () => {
+    const sent: string[] = [];
+    const m = model({
+      load: async ({ cursor }) => (cursor ? { entries: [entry('1')], nextCursor: null } : { entries: [entry('2')], nextCursor: 'c' }),
+      comment: async (text) => (sent.push(text), said('3', text)),
+    });
+    await m.load();
+    await m.more();
+    expect(await m.comment('  ')).toBe(false);
+    expect(await m.comment('  Looks right.  ')).toBe(true);
+    expect(sent).toEqual(['Looks right.']);
+    expect(m.state.rows.map((r) => r.id)).toEqual(['3', '2', '1']);
+    expect(m.state.rows[0]).toMatchObject({ kind: 'comment', who: 'Ada', comment: 'Looks right.' });
+  });
+
+  it('keeps the timeline when a comment is refused or fails, and says which', async () => {
+    let status = 403;
+    const m = model({ load: async () => ({ entries: [entry('1')], nextCursor: null }), comment: () => Promise.reject(new Refusal(status)) });
+    await m.load();
+    expect(await m.comment('a')).toBe(false);
+    expect(m.state).toMatchObject({ phase: 'ready', refused: 'forbidden', sending: false, rows: [{ id: '1' }] });
+    status = 500;
+    await m.comment('a');
+    expect(m.state.refused).toBe('failed');
+  });
+
+  it('reads again when a refresh under way could answer without the new comment', async () => {
+    const answers: Array<(page: ActivityPage) => void> = [];
+    const m = model({ load: () => new Promise((resolve) => answers.push(resolve)), comment: async (text) => said('2', text) });
+    const first = m.load();
+    answers[0]!({ entries: [entry('1')], nextCursor: null });
+    await first;
+    void m.load();
+    await m.comment('late');
+    expect(answers).toHaveLength(3);
+    // The read begun before the save answers last-but-one, without it: it is not drawn.
+    answers[1]!({ entries: [entry('1')], nextCursor: null });
+    await Promise.resolve();
+    expect(m.state.rows.map((r) => r.id)).toEqual(['2', '1']);
+  });
+});

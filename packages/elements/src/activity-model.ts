@@ -1,15 +1,19 @@
 /**
- * What an activity strip knows, with no DOM in it: one record's timeline read a page at a time, and
- * who each entry is drawn as having done it.
+ * What an activity strip knows, with no DOM in it: one record's timeline read a page at a time, who
+ * each entry is drawn as having done it, and a comment added through the app's own write.
  *
  * It is the kernel's TIMELINE shape and nothing more — what happened (`type`), when, and by whom —
  * not `readHistory`'s payload, authorization chain or impersonation stamp. Those are a disclosure
  * decision for the app, which can put what it chooses into a type's label.
  *
  * Who. The app's operation decides, per caller, on the server: an entry carries `who`, the words to
- * show, or none. The element has no actor in its types: it copies the four fields it draws
- * (`id`, `type`, `occurredAt`, `who`) and the two flags that say an entry is erased or unreadable, and
- * ignores anything else an entry carries, so an extra field never reaches its state, the DOM or an event.
+ * show, or none. The element has no actor in its types: it copies the fields it draws
+ * (`id`, `type`, `occurredAt`, `who`, `comment`) and the two flags that say an entry is erased or
+ * unreadable, and ignores anything else an entry carries, so an extra field never reaches its state,
+ * the DOM or an event.
+ *
+ * Comments are the app's: the platform stores none. `load` puts a comment's text on its entry, and
+ * `comment`, when the source has one, saves a new one.
  *
  * A read is a page (`load`), then `more()` for the next. An answer to an older read never overwrites
  * a newer one.
@@ -25,6 +29,8 @@ export interface ActivityEntry {
   erased?: boolean;
   /** The row could not be read whole. */
   unreadable?: boolean;
+  /** What somebody wrote, for an entry that is a comment. Drawn as text, under who wrote it. */
+  comment?: string;
 }
 
 export interface ActivityPage {
@@ -35,6 +41,12 @@ export interface ActivityPage {
 export interface ActivitySource {
   /** The app's read of one record's timeline, behind its own permission check. A 403 is a wall. */
   load(query: { cursor?: string }): Promise<ActivityPage>;
+  /**
+   * The app's write of one comment on this record, behind its own permission check; resolves to the
+   * entry `load` would now give for it. Absent, there is no comment box, so leave it off for a person
+   * who may not comment.
+   */
+  comment?(text: string): Promise<ActivityEntry>;
 }
 
 /** What is drawn for one entry. No actor, no id of one. */
@@ -43,7 +55,9 @@ export interface ActivityRow {
   type: string;
   occurredAt: string;
   who: string | null;
-  kind: 'event' | 'erased' | 'unreadable';
+  kind: 'event' | 'comment' | 'erased' | 'unreadable';
+  /** The text, on a `comment` alone. */
+  comment?: string;
 }
 
 export type ActivityPhase = 'loading' | 'ready' | 'forbidden' | 'error';
@@ -57,6 +71,10 @@ export interface ActivityState {
   busy: boolean;
   /** A read over rows already shown failed; they stay. */
   problem: boolean;
+  /** A comment is being saved. */
+  sending: boolean;
+  /** The last comment was not saved: the app answered 403, or the write failed. */
+  refused: 'forbidden' | 'failed' | null;
 }
 
 const statusOf = (error: unknown): number | undefined => {
@@ -65,9 +83,11 @@ const statusOf = (error: unknown): number | undefined => {
 };
 
 export class ActivityModel {
-  state: ActivityState = { phase: 'loading', rows: [], more: false, busy: false, problem: false };
+  state: ActivityState = { phase: 'loading', rows: [], more: false, busy: false, problem: false, sending: false, refused: null };
 
   #generation = 0;
+  /** A read of the newest page is in flight. */
+  #loading = false;
   #cursor: string | null = null;
 
   constructor(
@@ -85,15 +105,35 @@ export class ActivityModel {
     const generation = ++this.#generation;
     const shown = this.state.phase === 'ready';
     this.#set(shown ? { busy: true, problem: false } : { phase: 'loading', problem: false });
+    this.#loading = true;
     try {
       const page = await this.source.load({});
       const rows = this.#rowsOf(page.entries);
       if (generation !== this.#generation) return;
+      this.#loading = false;
       this.#cursor = page.nextCursor;
       this.#set({ phase: 'ready', rows, more: page.nextCursor !== null, busy: false, problem: false });
     } catch (error) {
       if (generation !== this.#generation) return;
+      this.#loading = false;
       this.#fail(error, shown);
+    }
+  }
+
+  /** Save a comment and put its entry on top. Whether it was saved; a blank one is not sent. */
+  async comment(text: string): Promise<boolean> {
+    const body = text.trim();
+    if (!this.source.comment || !body || this.state.sending || this.state.phase !== 'ready') return false;
+    this.#set({ sending: true, refused: null });
+    try {
+      const [row] = this.#rowsOf([await this.source.comment(body)]);
+      this.#set({ sending: false, rows: [row!, ...this.state.rows.filter((r) => r.id !== row!.id)] });
+      // A read begun before the save may answer without it, and would take the row away again.
+      if (this.#loading) void this.load();
+      return true;
+    } catch (error) {
+      this.#set({ sending: false, refused: statusOf(error) === 403 ? 'forbidden' : 'failed' });
+      return false;
     }
   }
 
@@ -125,9 +165,11 @@ export class ActivityModel {
   /** Only the fields drawn are copied: whatever else an entry carries goes no further. */
   #rowsOf(entries: ActivityEntry[]): ActivityRow[] {
     return entries.map((e) => {
-      const kind = e.unreadable ? 'unreadable' : e.erased ? 'erased' : 'event';
-      const who = kind === 'event' && typeof e.who === 'string' && e.who.trim() !== '' ? e.who.trim() : null;
-      return { id: String(e.id), type: String(e.type), occurredAt: String(e.occurredAt), who, kind };
+      const comment = typeof e.comment === 'string' && e.comment.trim() !== '' ? e.comment : null;
+      const kind = e.unreadable ? 'unreadable' : e.erased ? 'erased' : comment !== null ? 'comment' : 'event';
+      const who = (kind === 'event' || kind === 'comment') && typeof e.who === 'string' && e.who.trim() !== '' ? e.who.trim() : null;
+      const row: ActivityRow = { id: String(e.id), type: String(e.type), occurredAt: String(e.occurredAt), who, kind };
+      return kind === 'comment' ? { ...row, comment: comment! } : row;
     });
   }
 }

@@ -27,9 +27,9 @@ element's attributes or slots.
   It keeps no query: it draws the one it is given and sends the next (`sub-filter-change`) for whoever
   holds the state to apply. `FilterBarModel` is its logic with no DOM.
 - **`<sub-activity>`** (import `@substrat-run/elements/activity`, not the root) — one record's timeline,
-  newest first: what happened, when and by whom. The app's own read is a function; a name appears only
-  through `resolveActor`, and an absent or unnamed actor reads "Someone". `ActivityModel` is its logic
-  with no DOM.
+  newest first: what happened, when and by whom. The app's own read is a function; a name is drawn only
+  when that read sends one, and an entry without one reads "Someone". With `comment(text)` on the source
+  there is a comment box; the app stores the comments. `ActivityModel` is its logic with no DOM.
 - **`context-menu` on `<sub-entity-table>`** (its menu loads from `@substrat-run/elements/row-menu` on first use) — the
   row's own actions at a right-click, the menu key or a long touch press, with the browser's menu kept on
   links, inputs and selected text; a danger action asks first.

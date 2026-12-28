@@ -66,3 +66,47 @@ describe('what is drawn', () => {
     expect(el.shadowRoot!.querySelector('footer')).toBeNull();
   });
 });
+
+describe('the comment box', () => {
+  const box = (el: SubActivity) => el.shadowRoot!.querySelector('textarea');
+  const send = async (el: SubActivity, text: string) => {
+    box(el)!.value = text;
+    box(el)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    await el.updateComplete;
+  };
+
+  it('is drawn only when the source can save one, and draws what is written as text', async () => {
+    expect(box(await shown({}))).toBeNull();
+    const el = await shown({ comment: async (text) => entry('9', { who: 'Ada', comment: text }) });
+    await send(el, '<img src=x onerror=alert(1)>');
+    expect(el.shadowRoot!.querySelector('img')).toBeNull();
+    expect(el.shadowRoot!.querySelector('li .body')!.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(box(el)!.value).toBe('');
+    expect(el.shadowRoot!.querySelector('.composer [role=status]')!.textContent).toBe('Comment added.');
+  });
+
+  it('keeps the text of a comment that was not saved, and says so', async () => {
+    const el = await shown({ comment: () => Promise.reject(new Error('x')) });
+    await send(el, 'Keep me');
+    expect(box(el)!.value).toBe('Keep me');
+    expect(el.shadowRoot!.querySelector('.composer wa-callout')!.textContent).toContain('Could not add the comment.');
+  });
+
+  it('starts empty for another record, and leaves its box alone when the earlier save lands', async () => {
+    let save!: (e: ActivityEntry) => void;
+    const el = await shown({ comment: () => new Promise((resolve) => (save = resolve)) });
+    await send(el, 'For the first record');
+    el.source = { load: async () => ({ entries: [], nextCursor: null }), comment: async () => entry('2') };
+    await el.updateComplete;
+    await flush();
+    await el.updateComplete;
+    expect(box(el)!.value).toBe('');
+    box(el)!.value = 'For the second';
+    save(entry('1', { comment: 'For the first record' }));
+    await flush();
+    await el.updateComplete;
+    expect(box(el)!.value).toBe('For the second');
+    expect(el.shadowRoot!.querySelector('li')).toBeNull();
+  });
+});

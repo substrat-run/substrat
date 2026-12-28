@@ -640,12 +640,12 @@ app.get('/api/contracts/:id/files', async (c) => {
 ## `<sub-activity>`
 
 What happened to one record: its timeline, newest first, a page at a time — what happened, when, and by
-whom. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
+whom, with comments when the app keeps them. The platform has no route for a record's history; the kernel's `readTimeline` is read inside an
 app's own operation, so the element takes that read as a function.
 
 Import `@substrat-run/elements/activity`. It is not exported from the package root and nothing in the
 root imports it: the root stays at 593.1 KiB minified (144.5 KiB gzipped), and the element alone is
-192.5 KiB minified (46.6 KiB gzipped), Web Awesome's button, callout and skeleton included.
+195.0 KiB minified (47.2 KiB gzipped), Web Awesome's button, callout and skeleton included.
 
 ```js
 const activity = document.querySelector('sub-activity');
@@ -656,7 +656,7 @@ activity.source = {
 };
 ```
 
-An entry is `{ id, type, occurredAt, who? }`, and `who` is the words to show. The app's operation decides
+An entry is `{ id, type, occurredAt, who?, comment? }`, and `who` is the words to show. The app's operation decides
 it per caller, on the server: one check for the record, one more, once per call, for whether this
 person may see who did what, and each entry mapped explicitly to those fields:
 
@@ -713,8 +713,22 @@ puts what it chooses into a type's label.
 - **A 403 is a wall, not an empty list**; a failed read says so with a retry, and a failed later page keeps
   the rows. Earlier pages come with "Show earlier" by `nextCursor`; an answer to an older read never
   overwrites a newer one.
-- **Comments are not here.** The platform has no read for a record's comments, so the element has no
-  comment box.
+- **Comments** are the app's to store: the platform has no read or write for them. An entry with
+  `comment` shows that text under who wrote it, as text, and a source with `comment(text)` gets a
+  comment box. Leave it off for a person who may not comment; the write checks again.
+
+  ```js
+  activity.source = {
+    load: ({ cursor }) => api.get(`/api/contracts/${id}/activity`, { cursor }),
+    comment: (text) => api.post(`/api/contracts/${id}/comments`, { text }), // the new entry
+  };
+  ```
+
+  `comment(text)` resolves to the entry `load` would now give, which goes on top; Ctrl+Enter or
+  Cmd+Enter sends. A 403 says the person may not comment, any other failure that it was not added,
+  and the text stays in the box. To page comments and events as one, have the write store the comment
+  and emit an event on the record, and have `load` put the text on that event's entry (`readHistory`
+  gives the payload that names it). Add `comment` to the declared output, or the parse drops it.
 - **Words.** `labels` (a partial `ActivityLabels`) or `registerActivityLabels('sv', {…})`.
 - `ActivityModel` (`/activity-model`) is its logic with no DOM.
 
