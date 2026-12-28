@@ -8,6 +8,16 @@ declare const TextDecoder: new (label: string, options: { fatal: boolean }) => {
 export const GRANT_CHILDREN_INDEX_DDL =
   'CREATE INDEX IF NOT EXISTS _substrat_tuples_object_relation_subject ON _substrat_tuples (object, relation, subject)';
 
+/**
+ * The tuples that expire, by when. Two reads ask only for the next one: whether a check a watched read made
+ * can change with time alone, and until when a socket's authority holds. Without it both read every tuple of
+ * the scope, parent links included. Partial, so a tuple that never expires costs nothing here; SQLite proves
+ * the WHERE from their `expires_at > ?`. In KERNEL_DDL on both adapters, which every wake re-runs: an
+ * existing scope reads its tuples once to build it, on its next wake.
+ */
+export const EXPIRING_TUPLES_INDEX_DDL =
+  'CREATE INDEX IF NOT EXISTS _substrat_tuples_expires ON _substrat_tuples (expires_at) WHERE expires_at IS NOT NULL';
+
 /** Ids can repeat across pages on multi-parent paths: only their union is complete. */
 export type GrantedEntityIdsMayRepeatPage = { kind: 'ids'; ids: string[]; nextCursor: string | null };
 
