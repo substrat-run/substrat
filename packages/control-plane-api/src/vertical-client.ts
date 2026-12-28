@@ -4799,7 +4799,7 @@ const sameObjects = (a: readonly DumpObjectRow[], b: readonly DumpObjectRow[]): 
   JSON.stringify([...a].sort((x, y) => x.name.localeCompare(y.name))) === JSON.stringify([...b].sort((x, y) => x.name.localeCompare(y.name)));
 
 const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpObjectRow[]): T[] => {
-  const objectsOf = dumpObjectsOf(rows);
+  const objectsOf = dumpObjectsOf(rows, tables.map((t) => t.name));
   return tables.map((t) => {
     if (namesSpineTable(t.name)) return t;
     const read = objectsOf(t.name);

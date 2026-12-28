@@ -236,11 +236,11 @@ async function readDump(file: string): Promise<Backup> {
   try {
     const tables: DumpTable[] = [];
     // #2820: the module tables' own indexes and triggers ride with them, as an export carries them.
-    const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[]);
-    const rows = db
-      .prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
-      .all() as { name: string; sql: string }[];
-    for (const t of rows.filter((r) => !isRuntimeTable(r.name))) {
+    const rows = (
+      db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`).all() as { name: string; sql: string }[]
+    ).filter((r) => !isRuntimeTable(r.name));
+    const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[], rows.map((r) => r.name));
+    for (const t of rows) {
       // `sqlite_master` is data in the file we were handed, so its names are as
       // untrusted as a JSON dump's — check before interpolating, not after.
       assertSqlIdentifier(t.name, 'table name');
@@ -252,6 +252,9 @@ async function readDump(file: string): Promise<Backup> {
     // A file holding none (a pull from before they were written, or a masked one) carries no
     // `objects` at all, so the restore records them as not carried rather than as none.
     if (!tables.some((t) => t.objects?.length)) for (const t of tables) delete t.objects;
+    // Nor does it say it looked for views when it holds none: a file pulled before views were carried
+    // cannot be told from one that had none, so the restore refuses it only when the app's migrations make one.
+    if (!tables.some((t) => t.objects?.some((o) => o.type === 'view'))) for (const t of tables) delete t.objectKinds;
     const namedOrigin = /^([0-9A-HJKMNP-TV-Z]{26})__([0-9A-HJKMNP-TV-Z]{26})\.sqlite$/i.exec(basename(file));
     const origin = namedOrigin
       ? { tenantId: tenantId.parse(namedOrigin[1]!.toUpperCase()), scopeId: scopeId.parse(namedOrigin[2]!.toUpperCase()) }

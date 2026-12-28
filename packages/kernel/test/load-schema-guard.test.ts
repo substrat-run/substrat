@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dumpObjectsPlan, type DumpObjectRow } from '@substrat-run/contracts';
+import { DUMP_OBJECT_KINDS, dumpObjectsOf, dumpObjectsPlan, type DumpObjectRow } from '@substrat-run/contracts';
 import { assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy } from '../src/load-schema-guard.js';
 
 const row = (type: string, name: string, tbl: string, sql: string): DumpObjectRow => ({ type, name, tbl_name: tbl, sql });
@@ -31,7 +31,7 @@ describe('loadSchemaLoss', () => {
     const loss = loadSchemaLoss({ before: [], ...loaded([writes]) });
     expect(() => assertNoSchemaLoss(loss, undefined)).toThrow(/it names items_log, which a load cannot put back/);
     const copied = assertNoSchemaLoss(loss, undefined, { copy: true });
-    expect(copied && loadSchemaRecord(copied)).toEqual({ unknown: [], skipped: ['items_log'], lacking: [] });
+    expect(copied && loadSchemaRecord(copied)).toEqual({ unknown: [], skipped: ['items_log'], unknownViews: [], lacking: [] });
     expect(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], ...loaded() }), undefined, { copy: true })).toThrow(/does not say which indexes/);
   });
 
@@ -40,6 +40,22 @@ describe('loadSchemaLoss', () => {
     expect(() => assertNoSchemaLoss(loss, { reason: ' ' })).toThrow(/takes a reason/);
     const accepted = assertNoSchemaLoss(loss, { reason: 'the only copy' });
     expect(accepted && loadSchemaRecord(accepted)).toEqual({ reason: 'the only copy', unknown: ['items'], skipped: [], unknownViews: [], lacking: [] });
+  });
+
+  it('asks every module table whether the dump looked for views: one table saying it and another not has not said it', () => {
+    const other = { name: 'other', ddl: 'CREATE TABLE other (id TEXT)', columns: ['id'], objects: [] };
+    const tables = [{ name: 'items', ddl: TABLE.sql, columns: ['id', 'code'], objects: [], objectKinds: [...DUMP_OBJECT_KINDS] }, other];
+    const loss = loadSchemaLoss({ before: [], tables, plan: dumpObjectsPlan(tables), viewsMade: ['items_view'] });
+    expect(() => assertNoSchemaLoss(loss, undefined)).toThrow(/items_view/);
+    const said = tables.map((t) => ({ ...t, objectKinds: [...DUMP_OBJECT_KINDS] }));
+    expect(assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: said, plan: dumpObjectsPlan(said), viewsMade: ['items_view'] }), undefined)).toBeNull();
+  });
+
+  it('files the views under the first table the dump carries, never under one it leaves out', () => {
+    const gone = row('table', 'aa_index', 'aa_index', 'CREATE TABLE aa_index (id TEXT)');
+    const objectsOf = dumpObjectsOf([gone, TABLE, VIEW], ['items']);
+    expect(objectsOf('items').objects).toEqual([{ type: 'view', name: 'items_view', ddl: VIEW.sql }]);
+    expect(objectsOf('aa_index').objects).toEqual([]);
   });
 
   it('reads the views a module’s migrations leave made, a view dropped again not among them', () => {

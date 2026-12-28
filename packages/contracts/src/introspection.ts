@@ -1119,8 +1119,15 @@ export const DUMP_OBJECTS_QUERY = `SELECT type, name, tbl_name, sql FROM sqlite_
   WHERE type IN ('table', 'index', 'trigger', 'view') AND sql IS NOT NULL ORDER BY name`;
 export type DumpObjectRow = { type: string; name: string; tbl_name: string; sql: string };
 
-/** A dumped table's `objects` field and the kinds it looked for, by table name: `[]` for a module table with none. */
-export function dumpObjectsOf(rows: readonly DumpObjectRow[]): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
+/**
+ * A dumped table's `objects` field and the kinds it looked for, by table name: `[]` for a module table with none.
+ * `carried` names the tables the dump carries: the views go under the first of them, never under a table the dump
+ * leaves out (an app's text index whose content table is gone), which would lose them without a word.
+ */
+export function dumpObjectsOf(
+  rows: readonly DumpObjectRow[],
+  carried?: Iterable<string>,
+): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
   const byTable = new Map<string, ScopeDumpObject[]>();
   const views: ScopeDumpObject[] = [];
   const tables: string[] = [];
@@ -1133,7 +1140,8 @@ export function dumpObjectsOf(rows: readonly DumpObjectRow[]): (table: string) =
       byTable.set(key, [...(byTable.get(key) ?? []), { type, name, ddl: sql }]);
     }
   }
-  const host = [...tables].sort()[0];
+  const kept = carried === undefined ? undefined : new Set([...carried].map((n) => n.toLowerCase()));
+  const host = tables.filter((t) => kept === undefined || kept.has(t)).sort()[0];
   return (table) => {
     if (namesSpineTable(table)) return {};
     const key = table.toLowerCase();
@@ -1161,7 +1169,9 @@ export function dumpObjectsPlan(tables: readonly ReplayableTable[]): DumpObjects
   }
   // Views last, after every table, row, index and trigger: SQLite does not resolve what a view reads
   // until it is used, so their order among themselves does not matter, and each is read once made.
-  const viewsKnown = tables.some((t) => t.objectKinds?.includes('view') === true);
+  // Asked of every module table: a dump (or a stage) whose tables say it both ways has not said it.
+  const modules = tables.filter((t) => !namesSpineTable(t.name));
+  const viewsKnown = modules.length > 0 && modules.every((t) => t.objectKinds?.includes('view') === true);
   return { replay: [...replay, ...views], skipped, carried, viewsKnown };
 }
 
@@ -1185,8 +1195,14 @@ export function dumpObjectsAudit(plan: DumpObjectsPlan): ModuleObjectsRecord {
  * Put a plan's objects back, inside the load's transaction, after the rows. A unique index the
  * dump's own rows break is refused in a sentence, and so is a view that reads what the load does
  * not hold (each is read once all are made); the load rolls back with it.
+ *
+ * `leaveOutUnreadableViews`: a person gave a reason to load past a loss (`acceptSchemaLoss`). A view
+ * that reads what the load does not hold (one already broken at the source, over a table dropped
+ * there) is then dropped again and named in the answer, for the load's admin row, rather than
+ * refusing the load.
  */
-export function replayDumpObjects(plan: DumpObjectsPlan, run: (ddl: string) => void): void {
+export function replayDumpObjects(plan: DumpObjectsPlan, run: (ddl: string) => void, opts: { readonly leaveOutUnreadableViews?: boolean } = {}): string[] {
+  const leftOut: string[] = [];
   const failed = (o: ScopeDumpObject & { table: string }, e: unknown, over: string): never => {
     throw new Error(
       `refusing this dump: the ${o.type} ${JSON.stringify(o.name)}${o.type === 'view' ? '' : ` on table ${JSON.stringify(o.table)}`} could not be put ` +
@@ -1205,9 +1221,12 @@ export function replayDumpObjects(plan: DumpObjectsPlan, run: (ddl: string) => v
     try {
       run(`SELECT * FROM "${o.name}" LIMIT 0`);
     } catch (e) {
-      failed(o, e, 'over the tables the load holds');
+      if (!opts.leaveOutUnreadableViews) failed(o, e, 'over the tables the load holds');
+      run(`DROP VIEW IF EXISTS "${o.name}"`);
+      leftOut.push(o.name);
     }
   }
+  return leftOut;
 }
 
 const RAISE_ACTIONS = new Set(['abort', 'fail', 'rollback']);

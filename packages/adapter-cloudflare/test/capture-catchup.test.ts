@@ -262,6 +262,8 @@ describe('a copy catches up on the writes its source took while it was read (#24
     ['a table', 'CREATE TABLE cc_late (x TEXT)'],
     // #2820: a dumped table's trigger travels in its pages, so one added after them moves the schema too.
     ['a trigger', `CREATE TRIGGER cc_notes_kept BEFORE DELETE ON cc_notes BEGIN SELECT RAISE(ABORT, 'kept'); END`],
+    // The scope's views travel in the pages too, under one table: one made after them would be lost without a word.
+    ['a view', 'CREATE VIEW cc_notes_all AS SELECT id FROM cc_notes'],
   ])('%s added while the copy reads ends the capture and refuses it', async (_, ddl) => {
     const source = await seed();
     const copyId = ulid();

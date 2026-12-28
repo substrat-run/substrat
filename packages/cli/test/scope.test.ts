@@ -112,6 +112,15 @@ describe('scope restore backup provenance (#1880)', () => {
     const posts = capturePost();
     await restoreScope(opts(file));
     expect(posts[0]!.body).toMatchObject({ tables: [{ name: 'notes', objects }] });
+    // A file holding no view does not say it looked for views: one pulled before views were carried reads the same.
+    expect((posts[0]!.body.tables as { objectKinds?: unknown }[])[0]).not.toHaveProperty('objectKinds');
+    const viewed = new DatabaseSync(file);
+    viewed.exec('CREATE VIEW notes_all AS SELECT id FROM notes');
+    viewed.close();
+    await restoreScope(opts(file));
+    expect(posts[1]!.body).toMatchObject({
+      tables: [{ name: 'notes', objects: [...objects, { type: 'view', name: 'notes_all' }], objectKinds: ['index', 'trigger', 'view'] }],
+    });
   });
 
   it('a pull carrying a trigger a restore leaves out is written as the JSON dump, which keeps it (#2820)', async () => {

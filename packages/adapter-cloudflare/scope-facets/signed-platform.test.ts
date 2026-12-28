@@ -103,6 +103,16 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
     expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+    // A person's reason to load past a schema loss is held to the body too, and once signed it loads a dump
+    // that cannot say what its tables had.
+    const unsaid = tables.map(({ objects: _objects, objectKinds: _kinds, ...table }) => table);
+    const plain = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid }));
+    await expect(host.withPlatformProof(plain).restoreScopeLocal(s, unsaid, { tenantId: t })).rejects.toThrow(/load refused: the dump does not say/);
+    const reason = { reason: 'support: the export predates objects' };
+    const unsigned = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid }));
+    await expect(host.withPlatformProof(unsigned).restoreScopeLocal(s, unsaid, { tenantId: t, acceptSchemaLoss: reason })).rejects.toThrow(FINALLY);
+    const accepted = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables: unsaid, acceptSchemaLoss: reason }));
+    expect((await host.withPlatformProof(accepted).restoreScopeLocal(s, unsaid, { tenantId: t, acceptSchemaLoss: reason })).tables).toBe(tables.length);
   });
 
   it("logs the clock as the reason when the only fault is a time the host stamped, out of the margin of the supervisor's clock", async () => {

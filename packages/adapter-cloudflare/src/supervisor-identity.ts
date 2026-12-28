@@ -537,7 +537,7 @@ function doorFragment(table: unknown): unknown {
 }
 
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'acceptSchemaLoss']);
 
 /**
  * A restore's arguments against its signed body: the scope and the load options the door derives, and
@@ -578,6 +578,8 @@ function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>
       fence: body.fence,
       // #5260: present only when the door was told the text follows the load.
       ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+      // A person's reason to load past a schema loss, word for word as the control plane signed it.
+      ...(body.acceptSchemaLoss !== undefined ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
     })
   ) {
     return false;

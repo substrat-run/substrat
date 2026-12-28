@@ -76,6 +76,7 @@ const load = (t: string) => ({
   expect: MARKER,
   fence: 'fence-1',
   carriesAttachmentText: true,
+  acceptSchemaLoss: { reason: 'r1' },
   switchedOff: ['module-a'],
   tenantHeld: ['module-a'],
   tenantId: t,
@@ -89,6 +90,7 @@ const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
   expect: body.expect,
   fence: body.fence,
   carriesAttachmentText: true,
+  acceptSchemaLoss: body.acceptSchemaLoss,
   switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: new Date().toISOString() },
 });
 /** The changes that hold for a load's options at `index` (and for the tenant of the role repair, when judged). */
@@ -100,6 +102,7 @@ const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
   expect: (a) => within(a, index, 'expect', { ...MARKER, revision: 'r2' }),
   fence: (a) => within(a, index, 'fence', 'fence-2'),
   carriesAttachmentText: (a) => without(a, index, 'carriesAttachmentText'),
+  acceptSchemaLoss: (a) => within(a, index, 'acceptSchemaLoss', { reason: 'r2' }),
   switchedOff: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, moduleIds: ['module-b'] }),
   tenantHeld: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, tenantHeld: ['module-b'] }),
   tenantId: (a, t) => within(a, index, 'provisionedFor', `${t}x`),

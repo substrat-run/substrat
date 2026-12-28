@@ -231,6 +231,8 @@ export interface DumpTable {
   rows: unknown[][];
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects?: { type: string; name: string; ddl: string }[];
+  /** The kinds of object the export looked for (`['index', 'trigger', 'view']`); absent from one that did not say it looked for views. */
+  objectKinds?: string[];
 }
 
 /** `GET …/scopes/:id/export` — a scope's data as the control plane released it. */

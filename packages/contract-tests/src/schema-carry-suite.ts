@@ -133,6 +133,12 @@ export function schemaCarryContractSuite(
       const partial = await dumpOf(s, (tables) => tables.filter((x) => x.name !== 'sc_kinds'));
       await expect(host.restoreScope(staff, t, s, partial)).rejects.toThrow(/the view "sc_(big_)?labelled" could not be put back over the tables the load holds/);
       expect(await schemaOf(t, s)).toEqual(before);
+      // With a person's reason it loads: the views that cannot be read are left out, and its admin row names them.
+      const reason = 'the source had lost sc_kinds';
+      await host.restoreScope(staff, t, s, partial, { acceptSchemaLoss: { reason } });
+      expect((await schemaOf(t, s)).filter((r) => r.startsWith('view sc_')).map((r) => r.split(' ').slice(0, 2).join(' '))).toEqual(['view sc_big']);
+      const rows = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope');
+      expect(rows.at(-1)?.after).toMatchObject({ schemaRecord: { reason, skipped: expect.arrayContaining(['sc_labelled', 'sc_big_labelled']) } });
     });
 
     // Provisioned, migrated, its own dump taken and restored into it moments later, then the app's next migration.

@@ -1390,7 +1390,7 @@ import {
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
 import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type ImportAnswer, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, withViewsLeftOut, type AcceptSchemaLoss, type ImportAnswer, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 
 /** What a load did with the dump's objects, and what its schema guard recorded. */
 type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason?: string } };
@@ -6185,7 +6185,7 @@ export class SqliteScopeHost implements ScopeHost {
       const objects = assertReplayableDump(replayable);
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before anything is dropped, unless a person said so.
-      const schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss, { copy: dump.copy === true });
+      let schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss, { copy: dump.copy === true });
       // Views first: a view left over a table the load does not bring back would fail every
       // later ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
       for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all() as { name: string }[]) {
@@ -6245,7 +6245,9 @@ export class SqliteScopeHost implements ScopeHost {
       // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
       // says the migrations that made them ran. Put back from the dump, after the rows they judge
       // and before the kernel derives its own. One statement each, as `prepare` compiles one.
-      replayDumpObjects(objects, (ddl) => db.prepare(blankSqlComments(ddl)).run());
+      // Under a person's reason, a view the source had already broken is left out and recorded.
+      const viewsLeftOut = replayDumpObjects(objects, (ddl) => db.prepare(blankSqlComments(ddl)).run(), { leaveOutUnreadableViews: dump.acceptSchemaLoss !== undefined });
+      schemaLoss = withViewsLeftOut(schemaLoss, viewsLeftOut, dump.acceptSchemaLoss?.reason ?? '');
       // #827 / #119 / #811: the search triggers, the archive/trash guard triggers, the purge
       // sweep's index and the derived list indexes went with the dropped tables, and the search index points at rows that are
       // gone. Put back, and the search index rebuilt, AFTER the rows — which may legitimately
@@ -16602,7 +16604,7 @@ export class SqliteScopeHost implements ScopeHost {
         const carried = defs.filter(({ name }) => !leaveOut.has(name.toLowerCase()));
         const leftOut = unreadable.filter(({ name }) => !isSearchIndexTable(name));
         // #2820: each module table's own indexes and triggers ride with it; a spine table has none.
-        const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[]);
+        const objects = dumpObjectsOf(db.prepare(DUMP_OBJECTS_QUERY).all() as DumpObjectRow[], carried.map((d) => d.name));
         const tables: ScopeDumpTable[] = carried.map(({ name, sql }) => {
           // `.raw(true)` gives positional rows; cells stay as-is (blobs are Buffers, not
           // nulled as in a UI read) so the dump is byte-faithful. The name is from the live

@@ -98,6 +98,20 @@ const listed = (names: readonly string[]): string =>
   `${names.slice(0, LISTED).join(', ')}${names.length > LISTED ? ` and ${names.length - LISTED} more` : ''}`;
 
 /**
+ * The loss a load records once its replay left out views it could not read (`replayDumpObjects`,
+ * under a person's reason): each joins what it skipped. `loss` is null when the guard had nothing to record.
+ */
+export function withViewsLeftOut(
+  loss: (LoadSchemaLoss & { readonly reason?: string }) | null,
+  views: readonly string[],
+  reason: string,
+): (LoadSchemaLoss & { readonly reason?: string }) | null {
+  if (views.length === 0) return loss;
+  const base = loss ?? { unknown: [], skipped: [], unknownViews: [], lacking: [] };
+  return { ...base, skipped: [...base.skipped, ...views], reason };
+}
+
+/**
  * Refuses a load whose dump cannot say what it had, or names what it cannot put back, unless a person
  * accepted that. Answers what the load's admin row records, or null when there is nothing to record.
  *

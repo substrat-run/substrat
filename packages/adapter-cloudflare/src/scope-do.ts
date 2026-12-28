@@ -431,7 +431,7 @@ import {
   ancestorsWithin,
   type ScheduleStateKind,
 } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, withViewsLeftOut, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
   OfferSpec,
@@ -2163,6 +2163,8 @@ type LoadOpened = {
   parentBefore: string | null;
   capBefore: string | null;
   flagsBefore: readonly (readonly [string, string | null])[];
+  /** What the guard recorded at the open, which the close adds a view it left out to. */
+  schemaLoss?: LoadSchemaLoss & { reason?: string };
 };
 
 /**
@@ -14509,8 +14511,9 @@ function scopeClass(
      * with the scope's identity after the K-3 check (host.ts admin.exportScope).
      */
     exportDump(): ScopeDumpTable[] {
-      const objects = this.dumpObjects();
-      return this.dumpTableDefs().map(({ name, sql }) => {
+      const defs = this.dumpTableDefs();
+      const objects = this.dumpObjects(defs);
+      return defs.map(({ name, sql }) => {
         // Raw positional rows, cells as-is (blobs kept as bytes, not nulled like a UI
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
@@ -14522,8 +14525,8 @@ function scopeClass(
     }
 
     /** #2820: each module table's own indexes and triggers, as a dump carries them beside the table. */
-    private dumpObjects(): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
-      return dumpObjectsOf(this.sql.exec(DUMP_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[]);
+    private dumpObjects(defs: readonly { name: string }[]): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
+      return dumpObjectsOf(this.sql.exec(DUMP_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[], defs.map((d) => d.name));
     }
 
     /**
@@ -14588,7 +14591,7 @@ function scopeClass(
         this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, loadStamp);
       }
       const defs = this.dumpTableDefs();
-      const objects = this.dumpObjects();
+      const objects = this.dumpObjects(defs);
       if (capture !== undefined) {
         if (cursor === null) this.openCapture(capture, this.captureDefsOf(defs));
         else this.heldCapture(capture, this.captureDefsOf(defs));
@@ -14838,8 +14841,8 @@ function scopeClass(
     }
 
     /**
-     * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes and
-     * (#2820) their triggers, which the pages carry as the tables' own objects. The capture's own
+     * What a capture's pages read the schema as (#2450): the dumped tables, their explicit indexes,
+     * (#2820) their triggers and the scope's views, which the pages carry as the tables' own objects. The capture's own
      * triggers are not part of it: they come and go with captures.
      */
     private captureSchema(defs: { name: string; sql: string }[]): string {
@@ -14853,9 +14856,16 @@ function scopeClass(
           .toArray() as { type: string; tbl_name: string; name: string; sql: string }[]
       ).filter((o) => names.has(o.tbl_name));
       const of = (type: string) => objects.filter((o) => o.type === type).map((o) => [o.name, o.sql]);
-      // Named only when there are some, so a capture opened before triggers were part of it still reads alike.
+      // The scope's views, which the pages carry under one table: a view made or dropped under an open
+      // capture would otherwise load as the first page saw it, without a word.
+      const views = (
+        this.sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'view' AND sql IS NOT NULL ORDER BY name`).toArray() as { name: string; sql: string }[]
+      )
+        .filter((v) => !v.name.toLowerCase().startsWith('_substrat_') && !v.name.toLowerCase().startsWith('sqlite_') && !isRuntimeTable(v.name))
+        .map((v) => [v.name, v.sql]);
+      // Each named only when there are some, so a capture opened before triggers or views were part of it still reads alike.
       const triggers = of('trigger');
-      return JSON.stringify({ tables: defs, indexes: of('index'), ...(triggers.length ? { triggers } : {}) });
+      return JSON.stringify({ tables: defs, indexes: of('index'), ...(triggers.length ? { triggers } : {}), ...(views.length ? { views } : {}) });
     }
 
     /**
@@ -15612,7 +15622,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, acceptSchemaLoss, onSchemaLoss, ...(movedPeerCap !== undefined ? { movedPeerCap } : {}) },
             repair,
             directory,
             stageId,
@@ -15811,7 +15821,7 @@ function scopeClass(
       for (const t of replayable) {
         if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) this.sql.exec(alter);
       }
-      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore };
+      return { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore, ...(schemaLoss !== null ? { schemaLoss } : {}) };
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
@@ -15904,8 +15914,8 @@ function scopeClass(
     private loadClose(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
-      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap }: ImportDumpOptions,
+      { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore, schemaLoss }: LoadOpened,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText, movedPeerCap, acceptSchemaLoss, onSchemaLoss }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -16002,7 +16012,9 @@ function scopeClass(
       // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
       // says the migrations that made them ran. Put back from the dump, after the rows they judge
       // and before the kernel derives its own.
-      replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)));
+      // Under a person's reason, a view the source had already broken is left out and recorded.
+      const viewsLeftOut = replayDumpObjects(objects, (ddl) => this.sql.exec(blankSqlComments(ddl)), { leaveOutUnreadableViews: acceptSchemaLoss !== undefined });
+      if (viewsLeftOut.length > 0) onSchemaLoss?.(withViewsLeftOut(schemaLoss ?? null, viewsLeftOut, acceptSchemaLoss?.reason ?? '')!);
       repairDerivedObjects(doSpineSql(this.sql), (ddl) => this.runScript(ddl), this.derivedPlans(), {
         after: 'the restored dump',
         absentTable: 'skip',
@@ -17266,7 +17278,7 @@ function scopeClass(
      * is said too (`objectsRefused`, the plan's own words), so the move refuses it before it copies as well.
      */
     private objectsALoadDrops(defs: { name: string; sql: string }[]): { dropsObjects: FacetMoveDroppedObject[]; objectsRefused?: string } {
-      const objects = this.dumpObjects();
+      const objects = this.dumpObjects(defs);
       const tables = defs.map(({ name, sql }) => ({ name, ddl: sql, ...objects(name) }));
       let skipped: readonly string[];
       try {
@@ -17275,6 +17287,18 @@ function scopeClass(
         return { dropsObjects: [], objectsRefused: err instanceof Error ? err.message : String(err) };
       }
       const named = new Map(tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, { type: o.type, name: o.name, table: t.name }] as const)));
+      // A view already broken here (its table dropped) would refuse the move's last step, after the whole copy:
+      // said now, before it copies, and the scope stays where it is and serves.
+      for (const view of tables.flatMap((t) => (t.objects ?? []).filter((o) => o.type === 'view'))) {
+        try {
+          this.sql.exec(`SELECT * FROM ${quoteIdent(view.name)} LIMIT 0`);
+        } catch (err) {
+          return {
+            dropsObjects: [],
+            objectsRefused: `refusing this dump: the view ${JSON.stringify(view.name)} could not be put back over the tables the load holds (${err instanceof Error ? err.message : String(err)}). Nothing was changed.`,
+          };
+        }
+      }
       return { dropsObjects: skipped.map((name) => named.get(name) ?? { type: UNKNOWN_DROPPED_OBJECT, name, table: '' }) };
     }
 
