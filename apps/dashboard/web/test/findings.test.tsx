@@ -871,10 +871,14 @@ describe('Findings view', () => {
     const render = (nonce: number) => act(async () => root.render(<Findings client={client} tab="open" canManage nonce={nonce} onTab={vi.fn()} />));
     await render(0); // read 1 is in flight
     await render(1); // Refresh
+    // The store sends its asks on the next task, so wait until each read has been asked before releasing it.
+    const asked = (n: number) => act(() => vi.waitFor(() => expect(pending[n]).toHaveLength(perRead)));
+    await asked(1);
     // The store asks again once the read in flight has answered, and the page shows only the newer answer.
     await act(async () => release[1]!());
     await settle();
     expect(host.textContent).not.toContain('read 1');
+    await asked(2);
     await act(async () => release[2]!());
     await settle();
     expect(host.textContent).toContain('read 2');
