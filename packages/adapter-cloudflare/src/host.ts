@@ -410,7 +410,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
-import type { AcceptSchemaLoss, SchemaLossAccepted } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
@@ -1990,7 +1990,7 @@ export interface LocalLoadAnswer {
   rolesProjected?: true;
   moduleObjects?: ModuleObjectsRecord;
   /** What a load let through under `acceptSchemaLoss`, and why. */
-  schemaLossAccepted?: SchemaLossAccepted;
+  schemaRecord?: LoadSchemaRecord;
   /** How many subjects the caller sent as owed: present whenever it sent the field, so a caller can
    *  tell a deployment that took them from one built before it could. */
   erasuresOwed?: number;
@@ -2973,7 +2973,7 @@ interface ScopeStubRpc {
   ): Promise<
     | { refused: 'changed' | 'kept' | 'lapsed' }
     | { refused: 'tenant' | 'roles'; message: string }
-    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaLossAccepted?: SchemaLossAccepted; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string }
+    | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string }
   >;
   /** #2531: `importDumpChecked` with the role repair judged and projected in the load's transaction. */
   importDumpJudged(
@@ -2988,7 +2988,7 @@ interface ScopeStubRpc {
     destScopeId: ScopeId,
     opts: { switchOff?: RecordedOffCarry & { at: string }; sourceScopeId?: ScopeId; exact?: boolean; owedErasures?: readonly string[]; owedStage?: string; acceptSchemaLoss?: AcceptSchemaLoss },
     projection: LoadProjection | null,
-  ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaLossAccepted?: SchemaLossAccepted } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
+  ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>>;
   /** #2531: `commitStagedDumpChecked` with the role repair in the load's transaction. */
   commitStagedDumpJudged(
     stageId: string,
@@ -6281,7 +6281,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // Only a load that ran the judged method can say the repair landed in it.
         ...(repair && out.rolesProjected === true ? { rolesProjected: true as const } : {}),
         ...(out.moduleObjects ? { moduleObjects: out.moduleObjects } : {}),
-        ...(out.schemaLossAccepted ? { schemaLossAccepted: out.schemaLossAccepted } : {}),
+        ...(out.schemaRecord ? { schemaRecord: out.schemaRecord } : {}),
         ...(opts?.owedErasures || opts?.owedStage ? { erasuresOwed: opts.owedErasures?.length ?? 0 } : {}),
         ...(out.erasuresReapplied !== undefined ? { erasuresReapplied: out.erasuresReapplied } : {}),
         ...(out.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
@@ -8061,7 +8061,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const shredded = await this.shreddedForLoad(actor, tenantId, scopeId, source);
     // As on the pure host: the load will owe these erasures, so the epoch moves before it, and a refused move refuses the restore.
     if (owedSubjectsOf(shredded).length > 0) await this.cp.bumpScopeErasureEpoch(tenantId, scopeId);
-    const { switchedOff, moduleObjects, erasures, schemaLossAccepted } = await this.loadProjected(
+    const { switchedOff, moduleObjects, erasures, schemaRecord } = await this.loadProjected(
       scopeId,
       dump.tables,
       {
@@ -8095,7 +8095,7 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(ownStore ? { moduleObjects } : {}),
         // Asked is recorded whether or not this copy lost anything: a person said it, and a deployment may have.
         ...(opts?.acceptSchemaLoss ? { acceptSchemaLossAsked: opts.acceptSchemaLoss.reason } : {}),
-        ...(schemaLossAccepted ? { schemaLossAccepted } : {}),
+        ...(schemaRecord ? { schemaRecord } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
       },
@@ -17450,14 +17450,14 @@ export class CloudflareScopeHost implements ScopeHost {
     opts: Parameters<ScopeStubRpc['importDumpProjected']>[2],
     projection: LoadProjection | null,
     verb: 'restore' | 'import',
-  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord; erasures?: ErasureReapply; schemaLossAccepted?: SchemaLossAccepted }> {
+  ): Promise<{ switchedOff: SwitchedOff[]; moduleObjects: ModuleObjectsRecord; erasures?: ErasureReapply; schemaRecord?: LoadSchemaRecord }> {
     const loaded = unwrapReply(await this.scopeStub(scopeId).importDumpProjected(tables, scopeId, opts, projection));
     // #2820: what the load did with the dump's own objects; a store that does not say put none back.
     if ('switchedOff' in loaded) {
       return {
         switchedOff: loaded.switchedOff,
         moduleObjects: loaded.moduleObjects ?? MODULE_OBJECTS_NOT_CARRIED,
-        ...(loaded.schemaLossAccepted ? { schemaLossAccepted: loaded.schemaLossAccepted } : {}),
+        ...(loaded.schemaRecord ? { schemaRecord: loaded.schemaRecord } : {}),
         ...(loaded.erasuresReapplied !== undefined
           ? { erasures: { erasuresReapplied: loaded.erasuresReapplied, erasureIncomplete: loaded.erasureIncomplete === true, ...(typeof loaded.erasureFailure === 'string' ? { erasureFailure: loaded.erasureFailure } : {}) } }
           : {}),

@@ -1363,6 +1363,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
   'loadDropsRowsOf',
   'loadSchemaLoss',
+  'loadSchemaRecord',
   // #3721: the sentence a restore's role refusal ends with when its data came from another scope,
   // shared by vertical-host's restore route and adapter-cloudflare's load so both name it alike.
   'loadedFromScopeNote',
@@ -1434,7 +1435,6 @@ export const INDEX_VALUE_EXPORTS = [
   'moveSwitch',
   // D-83 (#3530 step 5): the named environment a scope is and may act as now (active, pinned), or null.
   'namedEnvironmentScopeIn',
-  'namesCreatedBy',
   'newImpersonationSession',
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -1901,7 +1901,6 @@ export const INDEX_VALUE_EXPORTS = [
   // #3540: the earliest due-by-event schedule, which a scope arms its alarm for.
   'scheduleDueAt',
   'scheduleStateHasKind',
-  'schemaLossAccepted',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   // D-83 with D-89: the contract bindings to a scope, a named environment's derived from its install's.
@@ -2065,7 +2064,6 @@ export const INDEX_VALUE_EXPORTS = [
   'systemScheduleState',
   'systemSwitchedOff',
   'systemSwitchedOffMessage',
-  'tablesGivenObjectsBy',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'tablesNamed',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.

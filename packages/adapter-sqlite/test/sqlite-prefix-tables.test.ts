@@ -17,6 +17,7 @@ const table = (name: string, rows: unknown[][]): ScopeDumpTable => ({
   name,
   ddl: `CREATE TABLE ${name} (id INTEGER PRIMARY KEY, v TEXT)`,
   columns: ['id', 'v'],
+  objects: [],
   rows,
 });
 const SQLITEDATA = table('sqlitedata', [[1, 'a'], [2, 'b']]);
@@ -53,7 +54,7 @@ describe('tables named like the sqlite_ prefix (#1881)', () => {
       expect(ours(second.tables).find((x) => x.name === 'sqlitedata')?.rows).toEqual(SQLITEDATA.rows);
       // The drop sweep: restoring a dump that lacks them must replace, not keep, the old copies.
       // A load that drops tables the scope holds is refused unless a person accepts it (`loadSchemaLoss`); here it is the point.
-      await host.restoreScope(staff, t, s, base, { acceptSchemaLoss: { reason: 'the test drops them' } });
+      await host.restoreScope(staff, t, s, base);
       expect(ours((await host.admin.exportScope(staff, t, s)).tables)).toEqual([]);
     } finally {
       await done();
@@ -68,6 +69,7 @@ describe('tables named like the sqlite_ prefix (#1881)', () => {
         name: 'sqlitecounter',
         ddl: 'CREATE TABLE sqlitecounter (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)',
         columns: ['id', 'v'],
+        objects: [],
         rows: [[1, 'a']],
       };
       await host.restoreScope(staff, t, s, { ...base, tables: [...base.tables, auto] });

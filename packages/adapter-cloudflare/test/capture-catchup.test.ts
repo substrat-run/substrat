@@ -18,6 +18,7 @@ const notes = (n: number): ScopeDumpTable => ({
   name: 'cc_notes',
   ddl: 'CREATE TABLE cc_notes (id TEXT, body TEXT)',
   columns: ['id', 'body'],
+  objects: [],
   rows: Array.from({ length: n }, (_, i) => [`n${i}`, `body ${i} `.repeat(10)]),
 });
 // Read by offset: no rowid names its rows, so a write marks the whole table.
@@ -25,9 +26,10 @@ const tags = (n: number): ScopeDumpTable => ({
   name: 'cc_tags',
   ddl: 'CREATE TABLE cc_tags (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID',
   columns: ['k', 'v'],
+  objects: [],
   rows: Array.from({ length: n }, (_, i) => [`k${i}`, `v${i}`]),
 });
-const audit: ScopeDumpTable = { name: 'cc_audit', ddl: 'CREATE TABLE cc_audit (note TEXT)', columns: ['note'], rows: [] };
+const audit: ScopeDumpTable = { name: 'cc_audit', ddl: 'CREATE TABLE cc_audit (note TEXT)', columns: ['note'], objects: [], rows: [] };
 
 type TestStub = {
   testSql(query: string, ...bindings: unknown[]): Promise<Record<string, unknown>[]>;
@@ -335,7 +337,7 @@ describe('a copy catches up on the writes its source took while it was read (#24
     async (_, key, write) => {
       const source = scopeId.parse(ulid());
       const rk: ScopeDumpTable = {
-        name: 'rk', ddl: key.ddl, columns: ['id', 'code', 'v'],
+        name: 'rk', ddl: key.ddl, columns: ['id', 'code', 'v'], objects: [],
         rows: Array.from({ length: 4 }, (__, n) => ['a', key.rowKey(n), `v${n}`]),
       };
       await host.restoreScopeLocal(source, [rk], { sourceScopeId: source });
@@ -350,7 +352,10 @@ describe('a copy catches up on the writes its source took while it was read (#24
       const changes = await host.exportScopeChangesLocal(source, copyId, 0);
       expect(changes.final).toBe(true);
       await host.stageScopeChangesLocal(dest, stageId, 1, changes.tables);
-      await host.restoreStagedScopeLocal(dest, stageId, { sourceScopeId: source });
+      // An index whose name a dump's reader does not take back is one a load cannot put back: the
+      // schema guard refuses the copy unless a person says so. The rows are what this test is about.
+      const awkward = key.index?.startsWith('CREATE UNIQUE INDEX "') === true;
+      await host.restoreStagedScopeLocal(dest, stageId, { sourceScopeId: source, ...(awkward ? { acceptSchemaLoss: { reason: 'the rows, not the index' } } : {}) });
       const rows = async (sid: ScopeId) => (await sql(sid, 'SELECT id, code, v FROM rk ORDER BY v, code')).map((r) => JSON.stringify(r));
       expect(await rows(dest)).toEqual(await rows(source));
     },

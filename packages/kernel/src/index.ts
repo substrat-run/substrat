@@ -2502,5 +2502,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
-export { assertNoSchemaLoss, loadSchemaLoss, namesCreatedBy, schemaLossAccepted, tablesGivenObjectsBy } from './load-schema-guard.js';
-export type { AcceptSchemaLoss, LoadSchemaLoss, SchemaLossAccepted } from './load-schema-guard.js';
+export { assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord } from './load-schema-guard.js';
+export type { AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord } from './load-schema-guard.js';

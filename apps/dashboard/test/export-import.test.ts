@@ -108,6 +108,7 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
         name: 'imported_notes',
         ddl: 'CREATE TABLE imported_notes (id TEXT PRIMARY KEY, body TEXT)',
         columns: ['id', 'body'],
+        objects: [],
         rows: [['n1', 'hello from local dev']],
       },
     ];

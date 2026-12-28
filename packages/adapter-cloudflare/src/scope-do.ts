@@ -431,7 +431,7 @@ import {
   ancestorsWithin,
   type ScheduleStateKind,
 } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, namesCreatedBy, schemaLossAccepted, tablesGivenObjectsBy, type AcceptSchemaLoss, type LoadSchemaLoss, type SchemaLossAccepted } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 import type {
   PeerCoverage,
   OfferSpec,
@@ -1388,6 +1388,8 @@ const tenantRefusals = new WeakSet<Error>();
 const fenceRefusals = new WeakSet<Error>();
 /** #2531: a role set refused inside the unit writing it (`refuseRoleSetInUnit`), told apart by identity. */
 const roleRefusals = new WeakSet<Error>();
+/** A load the schema guard refused (`assertNoSchemaLoss`): thrown on with its sentence, never read as a store that moved. */
+const schemaRefusals = new WeakSet<Error>();
 
 /**
  * #2531: what a unit that writes a role set judges it with, beyond what this scope holds: the
@@ -1990,8 +1992,8 @@ type ImportDumpOptions = {
   onObjects?: (plan: DumpObjectsPlan) => void;
   /** A person's way past the schema guard in an emergency (`loadSchemaLoss`), never a default. */
   acceptSchemaLoss?: AcceptSchemaLoss;
-  /** Called with what a load let through under `acceptSchemaLoss`, for the admin row. */
-  onSchemaLoss?: (loss: LoadSchemaLoss & { reason: string }) => void;
+  /** Called with what the schema guard records of a load (`assertNoSchemaLoss`), for the admin row. */
+  onSchemaLoss?: (loss: LoadSchemaLoss & { reason?: string }) => void;
   /**
    * D-83: a scope class move only (`copyAndSeal`). The peer cap the source held when the move read
    * it, as the move's own state and never a dump's row: the load writes it in place of this store's
@@ -2104,7 +2106,7 @@ const PERMISSION_FLAG_KEYS = ['permission_source', 'entitlements_enforced'] as c
 type CheckedLoad =
   | { refused: 'changed' | 'kept' | 'lapsed' }
   | { refused: 'tenant' | 'roles'; message: string }
-  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaLossAccepted?: SchemaLossAccepted; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string };
+  | { refused: false; switchedOff: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord; erasuresReapplied?: number; erasureIncomplete?: true; erasureFailure?: string };
 
 /** #2450: a commit or a page naming a stage this store no longer holds. */
 const STAGE_GONE = 'the staged load is not here any more (another carry replaced it, or it was already loaded); nothing was loaded';
@@ -15628,29 +15630,10 @@ function scopeClass(
       return switched;
     }
 
-    /**
-     * What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged against
-     * what the scope holds. A Durable Object has no empty database to replay migrations in, so a
-     * table a migration the dump's journal names gives an index or a trigger, arriving without its
-     * objects into a scope that does not hold it, is `unknown` instead.
-     */
+    /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
     private schemaLossOf(replayable: readonly LoadTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
       const before = this.sql.exec(SCHEMA_OBJECTS_QUERY).toArray() as unknown as DumpObjectRow[];
-      const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
-      const applied = new Set<string>();
-      if (journal) {
-        const [m, v] = [journal.columns.indexOf('module_id'), journal.columns.indexOf('version')];
-        for (const row of journal.rows()) applied.add(`${String(row[m])}@${String(row[v])}`);
-      }
-      const made = new Set<string>();
-      const pending = new Set<string>();
-      for (const mod of this.modules.values()) {
-        for (const { version, sql } of mod.migrations) {
-          if (!applied.has(`${mod.id}@${version}`)) for (const name of namesCreatedBy(sql)) pending.add(name);
-          else for (const table of tablesGivenObjectsBy(sql)) made.add(table);
-        }
-      }
-      return loadSchemaLoss({ before, tables: replayable.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, ...(t.objects !== undefined ? { objects: t.objects } : {}) })), plan, pending, made });
+      return loadSchemaLoss({ before, tables: replayable.map((t) => ({ name: t.name, ddl: t.ddl, columns: t.columns, ...(t.objects !== undefined ? { objects: t.objects } : {}) })), plan });
     }
 
     /**
@@ -15738,11 +15721,18 @@ function scopeClass(
         }
       }
       // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
-      // A load that would end with less schema than the scope has is refused here, before the first
-      // drop: a staged load drops in this step and closes in a later one, so its close is too late.
+      // A dump that cannot say what a module table had, or names what the load cannot put back, is
+      // refused here, before the first drop: a staged load drops in this step and closes in a later
+      // one, so its close is too late.
       // A carried-away tombstone is the one load meant to leave nothing (#1722).
-      const schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss);
-      if (schemaLoss !== null) onSchemaLoss?.({ ...schemaLoss, reason: acceptSchemaLoss!.reason });
+      let schemaLoss: ReturnType<typeof assertNoSchemaLoss> = null;
+      try {
+        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss);
+      } catch (e) {
+        if (e instanceof Error) schemaRefusals.add(e);
+        throw e;
+      }
+      if (schemaLoss !== null) onSchemaLoss?.(schemaLoss);
       this.revisionSuspended = true;
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // Real tables only; `sqlite_*` internals are auto-managed and un-droppable.
@@ -16123,12 +16113,12 @@ function scopeClass(
       destScopeId: ScopeId,
       opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss'>,
       projection: LoadProjection | null,
-    ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaLossAccepted?: SchemaLossAccepted } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
+    ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
       return replyOf(async () => {
         try {
           let plan: DumpObjectsPlan | undefined;
           let erasures: ErasureReapply | undefined;
-          let accepted: SchemaLossAccepted | undefined;
+          let recorded: LoadSchemaRecord | undefined;
           const switchedOff = await this.importDump(tables, destScopeId, {
             switchOff: opts.switchOff,
             sourceScopeId: opts.sourceScopeId,
@@ -16137,11 +16127,12 @@ function scopeClass(
             ...(projection ? { projection } : {}),
             ...(opts.owedErasures ? { owedErasures: opts.owedErasures } : {}),
             ...(opts.owedStage ? { owedStage: opts.owedStage } : {}),
-            ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss, onSchemaLoss: (loss) => (accepted = schemaLossAccepted(loss)) } : {}),
+            ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+            onSchemaLoss: (loss) => (recorded = loadSchemaRecord(loss)),
             onObjects: (judged) => (plan = judged),
             onErasures: (reapply) => (erasures = reapply),
           });
-          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}), ...(accepted ? { schemaLossAccepted: accepted } : {}), ...(erasures ?? {}) };
+          return { switchedOff, ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}), ...(recorded ? { schemaRecord: recorded } : {}), ...(erasures ?? {}) };
         } catch (e) {
           if (e instanceof Error && roleRefusals.has(e)) return { refusedRoles: e.message };
           throw e;
@@ -16930,24 +16921,25 @@ function scopeClass(
       run: (
         onObjects: (plan: DumpObjectsPlan) => void,
         onErasures: (reapply: ErasureReapply) => void,
-        onSchemaLoss: (loss: LoadSchemaLoss & { reason: string }) => void,
+        onSchemaLoss: (loss: LoadSchemaLoss & { reason?: string }) => void,
       ) => Promise<SwitchedOff[]>,
     ): Promise<CheckedLoad> {
       try {
         let plan: DumpObjectsPlan | undefined;
         let erasures: ErasureReapply | undefined;
-        let accepted: SchemaLossAccepted | undefined;
-        const switchedOff = await run((judged) => (plan = judged), (reapply) => (erasures = reapply), (loss) => (accepted = schemaLossAccepted(loss)));
+        let recorded: LoadSchemaRecord | undefined;
+        const switchedOff = await run((judged) => (plan = judged), (reapply) => (erasures = reapply), (loss) => (recorded = loadSchemaRecord(loss)));
         return {
           refused: false,
           switchedOff,
           ...(plan ? { moduleObjects: dumpObjectsAudit(plan) } : {}),
-          ...(accepted ? { schemaLossAccepted: accepted } : {}),
+          ...(recorded ? { schemaRecord: recorded } : {}),
           ...(erasures ? { erasuresReapplied: erasures.erasuresReapplied, ...(erasures.erasureIncomplete ? { erasureIncomplete: true as const, ...(erasures.erasureFailure ? { erasureFailure: erasures.erasureFailure } : {}) } : {}) } : {}),
         };
       } catch (e) {
         if (e instanceof Error && fenceRefusals.has(e)) return { refused: 'lapsed' };
         if (e instanceof Error && roleRefusals.has(e)) return { refused: 'roles', message: e.message };
+        if (e instanceof Error && schemaRefusals.has(e)) throw toRpcError(e);
         const code = errorCodeOf(e);
         if (code === 'precondition_failed') return { refused: 'changed' };
         if (e instanceof Error && tenantRefusals.has(e)) return { refused: 'tenant', message: e.message };

@@ -1390,14 +1390,14 @@ import {
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
 import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, appliedSchemaObjects, assertNoSchemaLoss, loadSchemaLoss, namesCreatedBy, schemaLossAccepted, type AcceptSchemaLoss, type AppliedStep, type LoadSchemaLoss, type SchemaLossAccepted } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 
-/** What a load did with the dump's objects, and the schema loss a person accepted for it. */
-type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason: string } };
+/** What a load did with the dump's objects, and what its schema guard recorded. */
+type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason?: string } };
 
-/** The admin row's record of a load a person let through with less schema. */
-function schemaLossAudit(loaded: LoadedObjects): { schemaLossAccepted?: SchemaLossAccepted } {
-  return loaded.schemaLoss ? { schemaLossAccepted: schemaLossAccepted(loaded.schemaLoss) } : {};
+/** The admin row's record of the load's schema: what a person accepted, and what the scope held that the dump did not. */
+function schemaLossAudit(loaded: LoadedObjects): { schemaRecord?: LoadSchemaRecord } {
+  return loaded.schemaLoss ? { schemaRecord: loadSchemaRecord(loaded.schemaLoss) } : {};
 }
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
@@ -6110,36 +6110,9 @@ export class SqliteScopeHost implements ScopeHost {
     return replay;
   }
 
-  /**
-   * What a load of `replayable` would leave this scope without (`loadSchemaLoss`). The migrations
-   * the dump's journal names are replayed into an empty in-memory database for what they make.
-   */
+  /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
   private schemaLossOf(db: Database.Database, replayable: readonly ScopeDumpTable[], plan: DumpObjectsPlan): LoadSchemaLoss {
-    const before = db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[];
-    const journal = replayable.find((t) => t.name.toLowerCase() === '_substrat_migrations');
-    const applied = new Set<string>();
-    if (journal) {
-      const [m, v] = [journal.columns.indexOf('module_id'), journal.columns.indexOf('version')];
-      for (const row of journal.rows) applied.add(`${String(row[m])}@${String(row[v])}`);
-    }
-    const steps: AppliedStep[] = [];
-    const pending = new Set<string>();
-    for (const mod of this.modules.values()) {
-      for (const { version, sql } of mod.migrations) {
-        if (applied.has(`${mod.id}@${version}`)) steps.push({ moduleId: mod.id, version, sql });
-        else for (const name of namesCreatedBy(sql)) pending.add(name);
-      }
-    }
-    const scratch = new Database(':memory:');
-    try {
-      const made = appliedSchemaObjects(
-        { exec: (sql) => void scratch.exec(sql), query: <T>(sql: string) => scratch.prepare(sql).all() as T[] },
-        { steps, spineDdl: KERNEL_DDL },
-      );
-      return loadSchemaLoss({ before, tables: replayable, plan, pending, ...(made.checked ? { applied: made.rows } : {}) });
-    } finally {
-      scratch.close();
-    }
+    return loadSchemaLoss({ before: db.prepare(SCHEMA_OBJECTS_QUERY).all() as DumpObjectRow[], tables: replayable, plan });
   }
 
   /** Drop-then-replay a dump into a scope's db, refreshing the migration frontier. */
@@ -6199,8 +6172,8 @@ export class SqliteScopeHost implements ScopeHost {
       // TABLE. Judged as a whole before any of it executes, and before the drops: what it
       // puts back is what the schema guard below judges the load's end by.
       const objects = assertReplayableDump(replayable);
-      // A load that would end with less schema than the scope has, or than the migrations its
-      // journal names make, is refused here, before anything is dropped, unless a person said so.
+      // A dump that cannot say what a module table had, or names what the load cannot put back, is
+      // refused here, before anything is dropped, unless a person said so.
       const schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss);
       // Drop the current schema: a vertical's tables are rebuilt from the dump's DDL, the
       // spine from KERNEL_DDL (below). Only real tables (never `sqlite_*` internals, which
@@ -6288,7 +6261,7 @@ export class SqliteScopeHost implements ScopeHost {
       // #1742: inside the replay's transaction, so a failure here rolls the whole load back and
       // the dump's grants never commit without the switch that should cover them.
       afterLoad?.(rt);
-      return schemaLoss === null ? objects : { ...objects, schemaLoss: { ...schemaLoss, reason: dump.acceptSchemaLoss!.reason } };
+      return schemaLoss === null ? objects : { ...objects, schemaLoss };
     });
     // Owed before the load, so no call is served between the load and the erasures it undid: the
     // next call through `applyPendingMigrations` finishes them first. A refused load leaves them

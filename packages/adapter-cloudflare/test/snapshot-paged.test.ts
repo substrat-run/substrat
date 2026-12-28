@@ -19,6 +19,7 @@ const notes: ScopeDumpTable = {
   name: 'sp_notes',
   ddl: 'CREATE TABLE sp_notes (id TEXT, body TEXT)',
   columns: ['id', 'body'],
+  objects: [],
   rows: Array.from({ length: ROWS }, (_, i) => [`n${i}`, `body ${i} `.repeat(10)]),
 };
 
@@ -27,6 +28,7 @@ const gen: ScopeDumpTable = {
   name: 'sp_gen',
   ddl: `CREATE TABLE sp_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, dbl INTEGER GENERATED ALWAYS AS (n * 2) VIRTUAL, tag TEXT GENERATED ALWAYS AS ('t' || id) STORED)`,
   columns: ['id', 'n'],
+  objects: [],
   rows: Array.from({ length: ROWS }, (_, i) => [`g${i}`, i]),
 };
 

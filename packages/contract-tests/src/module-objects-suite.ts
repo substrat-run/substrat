@@ -41,13 +41,15 @@ export function moduleObjectsContractSuite(
     });
 
     /** A scope holding one lead, restored in place from its own dump as `edit` leaves it. */
-    const restored = async (edit: (dump: ScopeDump) => ScopeDump = (d) => d) => {
+    const restored = async (edit: (dump: ScopeDump) => ScopeDump = (d) => d, refusedFirst?: RegExp) => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'module-objects' });
       await host.admin.activateScope(staff, t, s);
       const stub = await host.getScope(anyone, t, s);
       await stub.invoke('mo/insert', { id: 'a', who: 'x', lead: 1 });
-      await host.restoreScope(staff, t, s, edit(await host.admin.exportScope(staff, t, s)));
+      const dump = edit(await host.admin.exportScope(staff, t, s));
+      if (refusedFirst) await expect(host.restoreScope(staff, t, s, dump)).rejects.toThrow(refusedFirst);
+      await host.restoreScope(staff, t, s, dump, refusedFirst ? { acceptSchemaLoss: { reason: 'a load past the guard' } } : undefined);
       const [entry] = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope');
       return { stub, moduleObjects: (entry?.after as { moduleObjects?: unknown }).moduleObjects };
     };
@@ -58,11 +60,14 @@ export function moduleObjectsContractSuite(
       ddl: 'CREATE TRIGGER mo_count AFTER INSERT ON mo_ledger BEGIN UPDATE mo_counter SET n = n + 1; END',
     };
 
-    it('puts back the partial unique index and the append-only trigger, and names the trigger it left out', async () => {
-      const { stub, moduleObjects } = await restored((dump) => ({
-        ...dump,
-        tables: dump.tables.map((table) => (table.name === 'mo_ledger' ? { ...table, objects: [...table.objects!, COUNTS] } : table)),
-      }));
+    it('refuses a dump naming a trigger it cannot put back, and with a person’s word puts back the rest and names the one it left out', async () => {
+      const { stub, moduleObjects } = await restored(
+        (dump) => ({
+          ...dump,
+          tables: dump.tables.map((table) => (table.name === 'mo_ledger' ? { ...table, objects: [...table.objects!, COUNTS] } : table)),
+        }),
+        /load refused: it names mo_count, which a load cannot put back; nothing was loaded/,
+      );
       await expect(stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
       await expect(stub.invoke('mo/demote', { id: 'a' })).rejects.toThrow(/append-only/);
       // The counting trigger was not put back: an insert the index admits leaves the count alone.
@@ -90,7 +95,7 @@ export function moduleObjectsContractSuite(
       await expect(stub.invoke('mo/insert', { id: 'c', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
     });
 
-    it('refuses a dump written before objects were carried, naming what the scope would lose, and loads it when a person accepts that', async () => {
+    it('refuses a dump written before objects were carried, and loads it when a person accepts that, recording what the scope held and the dump did not', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'module-objects' });
       await host.admin.activateScope(staff, t, s);
@@ -99,7 +104,7 @@ export function moduleObjectsContractSuite(
       const dump = await host.admin.exportScope(staff, t, s);
       const old = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
       await expect(host.restoreScope(staff, t, s, old)).rejects.toThrow(
-        /load refused: it would end without .*unique index mo_one_lead on mo_ledger.*guard trigger mo_no_update on mo_ledger.*nothing was loaded/,
+        /load refused: the dump does not say which indexes, triggers and views .* had; nothing was loaded/,
       );
       // Refused before the drops: the scope keeps its index.
       await expect(stub.invoke('mo/insert', { id: 'b', who: 'x', lead: 1 })).rejects.toThrow(/UNIQUE constraint failed/);
@@ -110,7 +115,12 @@ export function moduleObjectsContractSuite(
         audited
           ? {
               moduleObjects: { carried: 'not carried', skipped: [] },
-              schemaLossAccepted: { reason: 'the only copy left', lost: expect.arrayContaining(['unique index mo_one_lead', 'guard trigger mo_no_update']), unknown: [] },
+              schemaRecord: {
+                reason: 'the only copy left',
+                unknown: expect.arrayContaining(['mo_ledger']),
+                skipped: [],
+                lacking: expect.arrayContaining(['unique index mo_one_lead', 'guard trigger mo_no_update']),
+              },
             }
           : {},
       );

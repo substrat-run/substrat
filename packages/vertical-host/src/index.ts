@@ -354,7 +354,7 @@ export interface LocalLoadResult {
   rolesProjected?: true;
   moduleObjects?: ModuleObjectsRecord;
   /** What the load let through under `acceptSchemaLoss`, and why. A host built before it never says. */
-  schemaLossAccepted?: { reason: string; lost: readonly string[]; unknown: readonly string[] };
+  schemaRecord?: { reason?: string; unknown: readonly string[]; skipped: readonly string[]; lacking: readonly string[] };
   /** How many subjects the platform sent as owed: present whenever it sent the field, so the platform
    *  can tell a deployment that took them from one built before it could. */
   erasuresOwed?: number;
@@ -2386,7 +2386,7 @@ export function mountPlatformSurface<Env extends object>(
       tables: result.tables,
       ...switchedOffAnswer(result.switchedOff),
       ...moduleObjectsAnswer(result.moduleObjects),
-      ...(result.schemaLossAccepted ? { schemaLossAccepted: result.schemaLossAccepted } : {}),
+      ...(result.schemaRecord ? { schemaRecord: result.schemaRecord } : {}),
       ...erasuresAnswer(result),
     });
   });
@@ -2529,7 +2529,7 @@ export function mountPlatformSurface<Env extends object>(
       tables: result.tables,
       ...switchedOffAnswer(result.switchedOff),
       ...moduleObjectsAnswer(result.moduleObjects),
-      ...(result.schemaLossAccepted ? { schemaLossAccepted: result.schemaLossAccepted } : {}),
+      ...(result.schemaRecord ? { schemaRecord: result.schemaRecord } : {}),
       ...erasuresAnswer(result),
     });
   });

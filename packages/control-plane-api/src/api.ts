@@ -16114,7 +16114,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         tables: tables.length,
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
-        ...(restored?.schemaLossAccepted ? { schemaLossAccepted: restored.schemaLossAccepted } : {}),
+        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : {}),
         ...storeReplayFields(replays),
       };
     } catch (e) {

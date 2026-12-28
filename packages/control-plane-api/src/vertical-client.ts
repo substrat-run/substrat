@@ -225,12 +225,12 @@ import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo
 import { outboxAlarmPruned, outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, OWED_ERASURE_STAGE_MAX, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
-/** A deployment's record of a load it let through with less schema (`schemaLossAccepted` in the kernel). */
-const schemaLossAcceptedWire = z.object({ reason: z.string(), lost: z.array(z.string()), unknown: z.array(z.string()) });
-export type SchemaLossAcceptedWire = z.infer<typeof schemaLossAcceptedWire>;
-const schemaLossAcceptedOf = (raw: unknown): { schemaLossAccepted?: SchemaLossAcceptedWire } => {
-  const parsed = schemaLossAcceptedWire.safeParse(raw);
-  return parsed.success ? { schemaLossAccepted: parsed.data } : {};
+/** A deployment's record of a load's schema (`loadSchemaRecord` in the kernel): what a person accepted, and what the scope held that the dump did not. */
+const schemaRecordWire = z.object({ reason: z.string().optional(), unknown: z.array(z.string()), skipped: z.array(z.string()), lacking: z.array(z.string()) });
+export type SchemaRecordWire = z.infer<typeof schemaRecordWire>;
+const schemaRecordOf = (raw: unknown): { schemaRecord?: SchemaRecordWire } => {
+  const parsed = schemaRecordWire.safeParse(raw);
+  return parsed.success ? { schemaRecord: parsed.data } : {};
 };
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
@@ -2798,7 +2798,7 @@ export class VerticalClient {
     switchedOff?: SwitchedOffInUnit[];
     moduleObjects: ModuleObjectsRecord;
     /** What the deployment's load let through under `acceptSchemaLoss`, and why. */
-    schemaLossAccepted?: SchemaLossAcceptedWire;
+    schemaRecord?: SchemaRecordWire;
     /** Present when the deployment took `owedErasures`: how many it was sent. */
     erasuresOwed?: number;
     /** How many of them the load had brought anything back of, erased again before the scope served. */
@@ -2821,7 +2821,7 @@ export class VerticalClient {
       tables: number;
       switchedOff?: unknown;
       moduleObjects?: unknown;
-      schemaLossAccepted?: unknown;
+      schemaRecord?: unknown;
       erasuresOwed?: unknown;
       erasuresReapplied?: unknown;
       erasureIncomplete?: unknown;
@@ -2857,7 +2857,7 @@ export class VerticalClient {
       tables: count,
       ...switchedOffFrom(switchedOff),
       moduleObjects: objects.success ? objects.data : MODULE_OBJECTS_NOT_CARRIED,
-      ...schemaLossAcceptedOf(answer.schemaLossAccepted),
+      ...schemaRecordOf(answer.schemaRecord),
       ...(count0(answer.erasuresOwed) ? { erasuresOwed: answer.erasuresOwed } : {}),
       ...(count0(answer.erasuresReapplied) ? { erasuresReapplied: answer.erasuresReapplied } : {}),
       ...(answer.erasureIncomplete === true ? { erasureIncomplete: true as const } : {}),

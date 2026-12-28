@@ -7,4 +7,4 @@
 '@substrat-run/contract-tests': minor
 ---
 
-A restore, import or move that would leave a scope without a table, index, trigger or view it holds (or, on the pure host, that its applied migrations make) is refused before anything is dropped, naming what would go. A governed restore can go ahead with `acceptSchemaLoss: { reason }`, which the admin row records. A move into a facet refuses a scope holding a view.
+A load (a restore, an import, a copy or a move) checks the dump before anything is dropped. A dump with no word about a module table's indexes and triggers, or one naming an index or trigger a load cannot put back, is refused with the names. A governed restore can go ahead with `acceptSchemaLoss: { reason }`, which the admin row records, and the admin row also names what the scope held that the dump does not. A move into a facet refuses a scope holding a view. An app's object read for an older export pages by rowid, has a deadline, and throws on any failure but a refusal of the query.

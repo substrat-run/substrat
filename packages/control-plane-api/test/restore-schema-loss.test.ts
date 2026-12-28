@@ -40,19 +40,19 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-it('refuses a dump without the scope’s objects, then loads it when a person accepts the loss, and records why', async () => {
+it('refuses a dump with no word about its objects, then loads it when a person accepts that, and records why', async () => {
   const dump = await host.admin.exportScope(staff, t, s);
   // A dump written before objects were carried.
   const old = { ...dump, tables: dump.tables.map(({ objects: _, ...table }) => table) };
   const refused = await restore(old);
   expect(refused.status).toBe(422);
-  expect(JSON.stringify(await refused.json())).toMatch(/unique index mo_one_lead on mo_ledger.*nothing was loaded/);
+  expect(JSON.stringify(await refused.json())).toMatch(/does not say which indexes, triggers and views .*mo_ledger.* had; nothing was loaded/);
   expect((await restore({ ...old, acceptSchemaLoss: { reason: ' ' } })).status).toBe(400);
   const accepted = await restore({ ...old, acceptSchemaLoss: { reason: 'the only copy left' } });
   expect(accepted.status).toBe(200);
   const [row] = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope');
   expect(row?.after).toMatchObject({
     acceptSchemaLossAsked: 'the only copy left',
-    schemaLossAccepted: { reason: 'the only copy left', lost: expect.arrayContaining(['unique index mo_one_lead']) },
+    schemaRecord: { reason: 'the only copy left', lacking: expect.arrayContaining(['unique index mo_one_lead']) },
   });
 });

@@ -98,7 +98,7 @@ export function scopeStoreContractSuite(
     });
 
     /** A valid table no scope has: present after a restore only if the dump's tables loaded. */
-    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], rows: [['x']] };
+    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], rows: [['x']] };
     const tableNames = async (scope: typeof scopeA) =>
       (await host.admin.exportScope(staff, tenant, scope)).tables.map((table) => table.name);
 
