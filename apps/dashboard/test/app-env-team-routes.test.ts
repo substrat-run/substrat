@@ -287,6 +287,28 @@ it('removes a deleted env value from the running app and says when the app did n
     expect(await saved.text()).not.toContain('value-of-');
     expect(sent).toMatchObject([{ entries: [{ key: 'COLOR' }] }, { entries: [], remove: ['COLOR'] }]);
     expect(await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appScope })).toEqual([]);
+    // Unconfirmed, the save is not called applied, and the page shows why.
+    answer = () => Response.json({ applied: 1, enforces: [] });
+    const unsure = await app.request(`/api/teams/${team}/apps/${appScope}/env`, {
+      method: 'PUT', headers: { cookie: `sb_session=${sub}; sb_team=${team}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ entries: [{ key: 'COLOR', value: 'value-of-COLOR', secret: true }] }),
+    }, env);
+    expect(await unsure.json()).toMatchObject({ delivered: false, note: expect.stringContaining('may still hold it') });
+    env.CONTROL_PLANE_SVC.fetch = saving;
+
+    // Saved again while a removal is delivered: a plain value is handed back to the app.
+    await dash.invoke('dashboard/set-app-env', { appScopeId: appScope, modelKeys: [], entries: [{ key: 'COLOR', value: 'value-of-first', secret: false }] });
+    sent.length = 0;
+    answer = () => Response.json({ applied: 0, enforces: [], removed: ['COLOR'] });
+    env.CONTROL_PLANE_SVC.fetch = async (url: string, init: RequestInit) => {
+      if (url.endsWith('/configure') && JSON.parse(String(init.body)).remove) {
+        await dash.invoke('dashboard/set-app-env', { appScopeId: appScope, modelKeys: [], entries: [{ key: 'COLOR', value: 'value-of-newer', secret: false }] });
+      }
+      return saving(url, init);
+    };
+    expect((await remove('COLOR')).body).toMatchObject({ removedFromApp: false, note: expect.stringContaining('the running app has it') });
+    expect(sent).toEqual([{ entries: [], remove: ['COLOR'] }, { entries: [{ key: 'COLOR', value: 'value-of-newer' }] }]);
+    env.CONTROL_PLANE_SVC.fetch = saving;
   } finally {
     await host.close();
     rmSync(dir, { recursive: true, force: true });

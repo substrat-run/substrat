@@ -3634,15 +3634,6 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
       predecessor,
     );
     delivered = true;
-    // A value removed here while this save was delivering it is taken off the app again, so the app
-    // never holds a value the tab does not list.
-    const stored = new Set((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).map((entry) => entry.key));
-    const gone = authored.filter((entry) => entry.value !== '' && !stored.has(entry.key)).map((entry) => entry.key);
-    if (gone.length > 0) {
-      const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, gone);
-      const kept = gone.filter((key) => !taken.removed.includes(key));
-      if (kept.length > 0) note = `${kept.join(', ')} was removed while it was being saved, and the running app may still hold it. Save it again to replace it.`;
-    }
   } catch (e) {
     const cause = e instanceof Error ? e.message : String(e);
     note =
@@ -3651,6 +3642,18 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
           `A hosted vertical must read its per-scope config at runtime (add /internal/configure ` +
           `support and bind a version); save again to retry once it does.`
         : `Saved, but not applied: ${cause}`;
+  }
+  // A value removed here while this save was delivering it is taken off the app again, so the app never
+  // holds a value the tab does not list. Unconfirmed, the save is not called applied.
+  if (delivered) {
+    const stored = new Set((await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).map((entry) => entry.key));
+    const gone = authored.filter((entry) => entry.value !== '' && !stored.has(entry.key)).map((entry) => entry.key);
+    const removed = gone.length > 0 ? (await takeAppEnvOff(ctx, appRow.app_scope_id, gone)).removed : [];
+    const kept = gone.filter((key) => !removed.includes(key));
+    if (kept.length > 0) {
+      delivered = false;
+      note = `${kept.join(', ')} was removed while it was being saved, and the running app may still hold it. Save it again to replace it.`;
+    }
   }
   return { ...saved, delivered, ...(note ? { note } : {}) };
 }
@@ -3667,6 +3670,24 @@ async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string)
   // An install that did not finish is retried under a new scope, built from the values held here.
   if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
   const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
+  // A newer value saved while this removal was delivered: a plain one is handed back to the app; a secret
+  // cannot be read back here, so the page asks for it again.
+  const newer = (await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id })).find((entry) => entry.key === key);
+  if (newer) {
+    let handedBack = false;
+    if (!newer.isSecret && newer.value) {
+      try {
+        await controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal).configureInstance(scopeId.parse(appRow.app_scope_id), [{ key, value: newer.value }]);
+        handedBack = true;
+      } catch {
+        // said below
+      }
+    }
+    return {
+      deleted: key, removedFromApp: false,
+      note: handedBack ? `A new ${key} was saved meanwhile, and the running app has it.` : `A new ${key} was saved meanwhile. Save it again so the running app has it.`,
+    };
+  }
   if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
   return {
     deleted: key, removedFromApp: false,

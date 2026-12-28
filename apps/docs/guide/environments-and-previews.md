@@ -471,7 +471,8 @@ revoke the old one at its provider.
 
 In the dashboard, pick the environment in the app's switcher and open **Settings**: each setting it
 can hold is listed with production's value beside it. **Save** gives the environment its own value,
-and **Follow production** stops delivering it and gives the running app production's value, as unsetting does.
+and **Follow production** stops delivering it and takes it off the running app, as unsetting does:
+production's value for a key your app carries from production, otherwise none.
 A secret is shown as set or not set, with a field that replaces it and **Remove**, which removes it
 here and from the running app. The page says when the app did not confirm a removal.
 
