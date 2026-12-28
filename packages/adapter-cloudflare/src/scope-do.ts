@@ -85,6 +85,7 @@ import {
   countedPageOf,
   requestFingerprint,
   substratError,
+  SCOPE_GATE_REASONS,
   errorCodeOf,
   assertReplayableDump,
   DUMP_OBJECTS_QUERY,
@@ -2195,6 +2196,8 @@ const hasRowid = (table: { ddl: string; columns: readonly string[] }): boolean =
 export const STAGED_LOAD_PIECE_ROWS = 5_000;
 const FOREIGN_KEYS_OFF_REFUSAL =
   'foreign keys are not on again yet after a piece of a load into this store; nothing ran, make the call again';
+/** What a held scope's refusal adds where a migration is pending (`migrateUnlessHeld`). */
+const HELD_BEHIND = '; its data waits to be migrated to this version until the scope is active again';
 const STAGED_LOAD_REFUSAL =
   'a load into this store is not finished (a scope move loads it in pieces); it serves nothing until the load ' +
   'finishes, or the copy is wiped';
@@ -4015,9 +4018,13 @@ function scopeClass(
      * may apply. Reporting on each of the cached ones would bill a control-plane
      * RPC per stub mint to store a number that has not moved — hence the
      * once-per-instance latch.
+     *
+     * The host makes this call in front of the platform's reads and settles too, which a held scope still
+     * answers, so a held scope with a migration pending goes on without it (`migrateUnlessHeld`). What needs
+     * the app's own tables asks for the migration again itself, and is refused there.
      */
     async migrate(): Promise<number | null> {
-      const applied = await this.ensureMigrations();
+      const applied = await this.ensureMigrations('skip');
       await this.armDueFacetMove();
       if (!applied || this.schemaVersionReported) return null;
       this.schemaVersionReported = true;
@@ -4265,7 +4272,7 @@ function scopeClass(
 
     /** #1705: what this deployment imports, and this scope's watermark per producer. */
     async importStateRead(): Promise<ImportState> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       const consumes = this.crossVertical.consumes();
       if (consumes.length === 0) return { consumes: [], cursors: [] };
       const cursors = this.sql
@@ -7580,6 +7587,9 @@ function scopeClass(
         // waits for it, or answers `held: false` if it outlasts the bound. A facet's alarm is deferred by its
         // supervisor, whose door is the one a rollback holds.
         const ran = await this.#door.unlessHeld(async () => {
+          // A held scope with a migration pending stands still (`migrateUnlessHeld`): what its alarm was armed for
+          // stays recorded, and `setLifecycle` arms it again when the scope is active.
+          if (!this.migrationPromise && this.heldRefusal() !== null && (await this.migrationPending())) return;
           // Its own catch: a throw here used to skip the four steps below and fail the alarm, which the runtime
           // retries a few times and then drops.
           try {
@@ -8373,7 +8383,7 @@ function scopeClass(
       if (runtime === 'facet' || (await this.isReaped())) return { noted: false };
       if ((await this.scopeClassHere()) === 'supervised') return { noted: false };
       const tenant = tenantIdOf.parse(tenantId);
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       if (this.provisionedFor() !== tenant) return { noted: false };
       this.ctx.storage.kv.put(SCOPE_SERVED_KEY, tenant);
       await this.armDueAtProjection(tenant);
@@ -11905,7 +11915,7 @@ function scopeClass(
       id: string,
       actor: PlatformActorId,
     ): Promise<CapabilityRecord | null> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       return await this.queue.enqueue(
         () =>
           this.revision.transactionSync(() =>
@@ -11920,7 +11930,7 @@ function scopeClass(
      * Authorization and the K-3 cross-check happen on the coordinator first.
      */
     async listCapabilities(filter?: CapabilityFilter): Promise<CapabilityPage> {
-      await this.ensureMigrations();
+      await this.ensureMigrations('skip');
       return readCapabilityPage(doSpineSql(this.sql), filter);
     }
 
@@ -12779,13 +12789,50 @@ function scopeClass(
      * done (`holdWhileOwed` holds every other entry the same way): a pass that throws refuses the
      * caller, and the next call tries again.
      */
-    private ensureMigrations(): Promise<boolean> {
-      const migrated = this.migrateOnce();
+    private ensureMigrations(whenHeld: 'refuse' | 'skip' | 'migrate' = 'refuse'): Promise<boolean> {
+      const migrated = whenHeld === 'migrate' ? this.migrateOnce() : this.migrateUnlessHeld(whenHeld);
       if (!this.owedErasures) return migrated;
       return migrated.then((applied) => {
         this.finishOwedErasures();
         return applied;
       });
+    }
+
+    /**
+     * `migrateOnce`, unless the scope is held and has a migration pending: refused then, in the words of the
+     * lifecycle gate, with nothing run and nothing remembered, so the first call after the scope is active again
+     * migrates it. The platform copies a held scope before it makes it active, and a migration that ran while
+     * it was held would have changed the data before that copy. With nothing pending a held scope answers as it did.
+     * `skip`, for a call that needs the platform's own tables alone (a revoke, a settle, an operator's list), goes
+     * on unmigrated instead. Two callers migrate a held scope all the same: a subject's erasure (`migrate`), before
+     * which the platform takes the copy, and a load's owed ones, which run on data just loaded from a copy.
+     */
+    private migrateUnlessHeld(whenHeld: 'refuse' | 'skip'): Promise<boolean> {
+      // A pass this instance has begun was let through, so a warm scope reads nothing here.
+      if (this.migrationPromise || this.owedErasures) return this.migrateOnce();
+      const refusal = this.heldRefusal();
+      if (refusal === null) return this.migrateOnce();
+      return this.migrationPending().then((pending) => {
+        if (!pending) return this.migrateOnce();
+        if (whenHeld === 'skip') return false;
+        throw substratError('conflict', `${refusal}${HELD_BEHIND}`, { reason: SCOPE_GATE_REASONS.notActive });
+      });
+    }
+
+    /**
+     * Why the scope is held itself (suspended, or archived or on its way there), or null. Not its tenant: a
+     * promote copies a suspended team's active scopes as it copies any other.
+     */
+    private heldRefusal(): string | null {
+      const state = readLifecycle(this.switchSql());
+      if (state === null || state.scope === 'active' || state.scope === 'provisioning') return null;
+      return lifecycleRefusal({ scope: state.scope, tenant: 'active' });
+    }
+
+    /** Whether this code has a migration the scope's journal does not. Runs none. */
+    private async migrationPending(): Promise<boolean> {
+      if ((await this.migrationProofState()).holds) return false;
+      return (await planMigrations(this.modulesRun(), this.applied)).pending.length > 0;
     }
 
     /**
@@ -13655,15 +13702,17 @@ function scopeClass(
     /**
      * Store a lifecycle the platform delivered (#1713, `writeLifecycle`): kept only when it is not
      * older than the one held. Bookkeeping, like the copy marker: it changes what runs here, not
-     * the scope's data, so it does not advance the write revision a carry fences on.
+     * the scope's data, so it does not advance the write revision a carry fences on. A scope that
+     * is active again has its alarm armed for now.
      */
-    setLifecycle(
+    async setLifecycle(
       next: ScopeLifecycle,
       /** #2016: the tenant the directory delivered this lifecycle for. A scope it is foreign to
        *  (`tenantVerdict`) refuses the delivery untouched; one provisioned before the receipt
        *  existed, whose role rows name this tenant, records it — the back-fill. */
       tenantId?: TenantId,
-    ): LifecycleDelivery | { refused: 'tenant'; message: string } {
+    ): Promise<LifecycleDelivery | { refused: 'tenant'; message: string }> {
+      const wasHeld = this.heldRefusal() !== null;
       const { verdict, held } = tenantId === undefined ? { verdict: null, held: null } : this.tenantVerdict(tenantId);
       if (verdict === 'foreign') {
         return { refused: 'tenant', message: `lifecycle delivery ${foreignTenant(held, tenantId!)}` };
@@ -13680,6 +13729,8 @@ function scopeClass(
         }
         out = { ...this.revision.bookkeeping(() => writeLifecycle(this.switchSql(), next)), tenantRecorded: this.provisionedFor() !== null };
       });
+      // Its alarm may have stood still while it was held (`alarm`): what that left due is looked at now.
+      if (wasHeld && this.heldRefusal() === null && !this.carriedAwayCopy) await this.armRecovery(Date.now());
       return out;
     }
 
@@ -19119,8 +19170,9 @@ function scopeClass(
 
     /** `redactSubject` once a move left nothing of the scope outside this object, under its claim. */
     private async redactSubjectHeld(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
-      // #2068: the module half reaches the scope's own tables, so they have to exist.
-      await this.ensureMigrations();
+      // #2068: the module half reaches the scope's own tables, so they have to exist. On a held scope too: an
+      // erasure waits for no lifecycle.
+      await this.ensureMigrations('migrate');
       // One instant for the whole erasure — the intent tombstones must not disagree with
       // each other about when a person was erased.
       const at = new Date().toISOString();

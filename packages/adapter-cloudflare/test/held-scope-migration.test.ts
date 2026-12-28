@@ -1,0 +1,135 @@
+/**
+ * A suspended or archived scope runs no pending migration. The platform copies a held scope before it makes
+ * it active, so a migration that ran while it was held would have changed the data before that copy. What a
+ * held scope still answers it answers unmigrated, its alarm stands still, and once it is active again the
+ * first call migrates it and its alarm does what it left. `due_reminders` is the pending migration's table.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  capabilityId, dataSubjectId, permissionKey, platformActorId, principalId, scopeId, tenantId, type ScopeId, type ScopeLifecycle,
+} from '@substrat-run/contracts';
+import { DUE_MODULE_ID, TBOX_PURGE_DAYS } from '@substrat-run/contract-tests';
+import { ulid } from '@substrat-run/kernel';
+import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
+import { purgeDueHost } from './worker.js';
+import { warmDurableObject } from './do-warmup.js';
+
+const DAY = 86_400_000;
+const host = purgeDueHost(env.PURGE_DUE_SCOPE);
+const tenant = tenantId.parse(ulid());
+const owner = principalId.parse(ulid());
+const staff = platformActorId.parse(ulid());
+const sweeper = () => env.PURGE_DUE_SWEEPER.get(env.PURGE_DUE_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
+// A fresh stub each time: a restart poisons the one it was made through.
+const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+const storage = <T>(s: ScopeId, run: (state: DurableObjectState) => T | Promise<T>): Promise<T> =>
+  runInDurableObject(scopeDo(s), (_i, state) => run(state));
+const migrated = (s: ScopeId) =>
+  storage(s, ({ storage: { sql } }) => sql.exec('SELECT 1 FROM _substrat_migrations WHERE module_id = ?', DUE_MODULE_ID).toArray().length > 0);
+const boxes = (s: ScopeId) => storage(s, ({ storage: { sql } }) => sql.exec('SELECT id FROM trash_boxes').toArray().length);
+
+let revision = 0;
+const deliver = (s: ScopeId, scope: ScopeLifecycle['scope'], team: ScopeLifecycle['tenant'] = 'active') => {
+  revision += 1;
+  return host.setLifecycleLocal(s, { scope, tenant: team, at: new Date().toISOString() as ScopeLifecycle['at'], revision: { epoch: 1, scope: revision, tenant: revision } });
+};
+
+/** A scope with a box overdue for its purge and its alarm set, then, when `behind`, on code one migration ahead of it. */
+const world = async ({ behind = true } = {}) => {
+  const s = scopeId.parse(ulid());
+  await host.provisionScopeLocal({
+    tenantId: tenant, scopeId: s, owner, ownerRoleKey: 'boxer',
+    roles: [{ key: 'boxer', permissions: ['box:write', 'box:trash', 'box:delete'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
+  });
+  await sweeper().noteScope(tenant, s);
+  const stub = await host.getScope(owner, tenant, s);
+  const id = ulid();
+  await stub.invoke('trash/add-box', { id, name: 'box' });
+  await stub.invoke('trash/trash-box', { boxId: id });
+  await storage(s, async ({ storage: held }) => {
+    held.sql.exec(`INSERT INTO _substrat_state_moves (entity_type, entity_id) VALUES ('tbox', ?)`, id);
+    held.sql.exec('UPDATE trash_boxes SET _substrat_trashed_at = ? WHERE id = ?', new Date(Date.now() - (TBOX_PURGE_DAYS + 1) * DAY).toISOString(), id);
+    held.sql.exec(`DELETE FROM _substrat_state_moves WHERE entity_type = 'tbox'`);
+    await held.put(PURGE_ALARM_KEY, { tenantId: tenant, scopeId: s } satisfies PurgeAlarmState);
+    // Far enough that only the test runs it.
+    await held.setAlarm(Date.now() + 365 * DAY);
+    if (!behind) return;
+    held.sql.exec('DELETE FROM _substrat_migrations WHERE module_id = ?', DUE_MODULE_ID);
+    held.sql.exec('DROP TABLE due_reminders');
+  });
+  return s;
+};
+const restart = async (s: ScopeId) => {
+  await storage(s, (state) => state.abort('new code')).catch(() => undefined);
+};
+
+beforeAll(() => warmDurableObject(() => runInDurableObject(sweeper() as unknown as DurableObjectStub, (_i, state) => state.storage.getAlarm())));
+
+describe('a held scope runs no pending migration', () => {
+  it.each(['suspended', 'archived'] as const)('%s: refused or answered unmigrated, its alarm standing still, until it is active again', async (status) => {
+    const s = await world();
+    await deliver(s, status);
+    await restart(s);
+
+    // What reads the app's own tables is refused in the lifecycle's words…
+    await expect(host.readSubjectLocal(s, dataSubjectId.parse(ulid()))).rejects.toThrow(`scope not active (status: ${status}); its data waits to be migrated`);
+    // …and what needs only the platform's own goes on: an operator's reads, a settle's gate, a revoke.
+    expect((await host.listCapabilitiesLocal(s)).entries).toEqual([]);
+    expect(await host.revokeCapabilityLocal(s, capabilityId.parse(ulid()), staff)).toBeNull();
+    expect(await host.listPlatformRequests(tenant, s)).toEqual([]);
+    expect(await host.jobRuns(tenant, s)).toEqual([]);
+    expect(await host.importStateLocal(tenant, s)).toMatchObject({ cursors: [] });
+    expect(await host.noteServedLocal(tenant, s)).toEqual({ noted: true });
+    expect(await migrated(s)).toBe(false);
+
+    expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
+    expect(await migrated(s)).toBe(false);
+    expect(await boxes(s)).toBe(1);
+    // Standing still: nothing tried, nothing armed for a next try, and what it was armed for still recorded.
+    expect(await storage(s, ({ storage: held }) => held.getAlarm())).toBeNull();
+    expect(await storage(s, ({ storage: held }) => held.get(PURGE_ALARM_KEY))).toEqual({ tenantId: tenant, scopeId: s });
+
+    // Active again: nothing calls it here but its own alarm, armed by the delivery.
+    await deliver(s, 'active');
+    await vi.waitFor(async () => expect([await migrated(s), await boxes(s)]).toEqual([true, 0]), { timeout: 10_000, interval: 50 });
+  }, 30_000);
+
+  it('with nothing pending a held scope answers, and its alarm runs as it did', async () => {
+    const s = await world({ behind: false });
+    await deliver(s, 'suspended');
+    await restart(s);
+    expect((await host.readSubjectLocal(s, dataSubjectId.parse(ulid()))).events).toEqual([]);
+    expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
+    // The run met the lifecycle at the host's door and waits its cadence: it was not stood still.
+    expect((await storage(s, ({ storage: held }) => held.get<PurgeAlarmState>(PURGE_ALARM_KEY)))?.notBefore).toBeGreaterThan(Date.now());
+  });
+
+  it("a person's erasure migrates a held scope and runs, and so do the erasures a load left owing", async () => {
+    const erased = await world();
+    await deliver(erased, 'archived');
+    await restart(erased);
+    expect((await host.redactSubjectLocal(erased, dataSubjectId.parse(ulid()))).events).toBe(0);
+    expect(await migrated(erased)).toBe(true);
+
+    const owing = await world();
+    await deliver(owing, 'suspended');
+    await storage(owing, ({ storage: { kv } }) => {
+      kv.put('owed-erasures', new Date().toISOString());
+      kv.put(`owed-erasure:${ulid()}`, new Date().toISOString());
+    });
+    await restart(owing);
+    await host.listCapabilitiesLocal(owing);
+    expect(await migrated(owing)).toBe(true);
+    expect(await storage(owing, ({ storage: { kv } }) => kv.get('owed-erasures'))).toBeUndefined();
+  });
+
+  it("a suspended team's active scope migrates, since a promote copies it as any other", async () => {
+    const s = await world();
+    await deliver(s, 'active', 'suspended');
+    await restart(s);
+    await host.listCapabilitiesLocal(s);
+    expect(await migrated(s)).toBe(true);
+  });
+});
