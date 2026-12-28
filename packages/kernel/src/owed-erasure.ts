@@ -199,6 +199,10 @@ export function recordOwedErasureIn(
       audit: { subjectId: key.subjectId, outcome: attempt.outcome, attempts, ...(attempt.outcome === 'refused' ? { reason: attempt.reason } : {}) },
     };
   }
+  // A claimed try whose row has gone was settled by someone else meanwhile (the request's own try, which claims nothing):
+  // there is nothing left to owe, and writing the row again would owe an erasure that has landed. Recorded as nothing.
+  // The two tries may both have run; an erasure is idempotent, so that costs a second redaction and nothing else.
+  if (attempt.claimed && !before) return { owed: null, audit: null };
   const reason = attempt.reason.slice(0, OWED_ERASURE_ERROR_MAX) || 'the erasure did not finish';
   const nextAt = deferredTo ?? nextOwedErasureAt(now, attempts);
   sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
