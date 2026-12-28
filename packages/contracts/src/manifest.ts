@@ -441,6 +441,13 @@ export const PLATFORM_BROKER_SWEEP_HANDOFF_MARK = 'handOffPlatformIntent';
  */
 export const KERNEL_SCOPE_MARK = 'CREATE TABLE IF NOT EXISTS _substrat_outbox';
 
+/**
+ * The mark as it is searched for: both sides are lower-cased with every whitespace run (and a `\n`, `\t` or `\r` escape in a
+ * string literal) read as one space, so a reformatted or lower-case statement is still found. The match is a PREFIX on purpose: the
+ * kernel's own `_substrat_outbox_pruned` table matches too, and every error here leans towards "a kernel scope", the safe side.
+ */
+const MARK_NORMALISED = KERNEL_SCOPE_MARK.toLowerCase().replace(/\s+/g, ' ');
+
 /** One module of an upload, as {@link kernelScopeOf} reads it. */
 export interface UploadedModule {
   name: string;
@@ -475,10 +482,13 @@ export function kernelScopeOf(
       .decode(m.content)
       .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
       .replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-      .replace(/["'`]\s*\+\s*["'`]/g, '');
-    if (text.includes(KERNEL_SCOPE_MARK)) return { kernelScope: true };
+      .replace(/["'`]\s*\+\s*["'`]/g, '')
+      .replace(/\\[nrt]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+    if (text.includes(MARK_NORMALISED)) return { kernelScope: true };
   }
-  if (unreadable.length > 0) return { kernelScope: 'unknown', why: `${unreadable.slice(0, 3).join(', ')} is not text the platform can read` };
+  if (unreadable.length > 0) return { kernelScope: 'unknown', why: `${unreadable.slice(0, 3).join(', ')} is a binary module (wasm or bytes), not text the platform can read, so it cannot tell whether it holds a kernel scope` };
   if (read === 0) return { kernelScope: 'unknown', why: 'the upload holds no module the platform can read' };
   return { kernelScope: false };
 }

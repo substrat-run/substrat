@@ -89,6 +89,32 @@ export interface VerticalDetailProps {
  * acknowledged here), list/unlist, block installs, grant the provisioner capability,
  * retire bound scopes, and delete.
  */
+/**
+ * K-74: a version's kernel-scope record. `none` is what the platform read off the upload at push: the version carries no kernel scope,
+ * so it has nothing to deliver and the delivery-broker gate does not apply to it. Anything else shows nothing: a version pushed before
+ * the record says nothing of its code.
+ */
+function KernelScopeCell({ api, slug, versionId }: { api: Api; slug: string; versionId: string }) {
+  const [answer, setAnswer] = useState<'none' | 'unrecorded' | 'unread'>('unread');
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .versionKernelScope(slug, versionId)
+      .then((r) => !cancelled && setAnswer(r.kernelScope))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, slug, versionId]);
+  return answer === 'none' ? (
+    <span title="The platform read this upload as carrying no kernel scope: it has nothing to deliver, so the delivery-broker gate does not apply to it. The scheduled pass still holds its pair.">
+      <Badge status="neutral">no kernel scope</Badge>
+    </span>
+  ) : (
+    <span style={{ color: 'var(--text-placeholder)' }}>—</span>
+  );
+}
+
 export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailures, onToast }: VerticalDetailProps) {
   const [versions, setVersions] = useState<VerticalVersion[]>([]);
   const [channels, setChannels] = useState<VerticalChannel[]>([]);
@@ -604,6 +630,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         );
       },
     },
+    { header: 'Kernel scope', render: (v) => <KernelScopeCell api={api} slug={vertical.slug} versionId={v.id} />, width: 'auto' },
     {
       // The declared outbound surface (#303, D-46) — part of what admitting means, so it
       // renders beside the Admit button: which third-party hosts this version's worker may

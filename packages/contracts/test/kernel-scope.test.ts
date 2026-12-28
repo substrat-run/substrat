@@ -16,6 +16,17 @@ describe('kernelScopeOf: whether an upload carries a kernel scope', () => {
     expect(kernelScopeOf([js('worker.js', 'SELECT id FROM _substrat_outbox WHERE 1')])).toEqual({ kernelScope: false });
   });
 
+  it('finds the mark through formatting: a newline, a tab, a run of spaces, lower case, an escaped newline in a literal', () => {
+    for (const text of [
+      'db.exec(`create table if not exists\n  _substrat_outbox (id TEXT)`)',
+      'db.exec("CREATE TABLE IF NOT EXISTS\\n\\t_substrat_outbox (id TEXT)")',
+      'db.exec("CREATE   TABLE IF  NOT EXISTS _substrat_outbox(id TEXT)")',
+      'db.exec("create table if not exists _substrat_outbox_pruned (id TEXT)")',
+    ]) {
+      expect(kernelScopeOf([js('worker.js', text)])).toEqual({ kernelScope: true });
+    }
+  });
+
   it('is in doubt, not exempt, when a module is not text it can read or nothing was readable; the platform\'s own modules are skipped', () => {
     expect(kernelScopeOf([js('worker.js', 'x'), { name: 'm.wasm', contentType: 'application/wasm', content: new Uint8Array([0, 97, 115, 109]) }])).toMatchObject({ kernelScope: 'unknown' });
     expect(kernelScopeOf([])).toMatchObject({ kernelScope: 'unknown' });

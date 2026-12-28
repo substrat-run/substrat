@@ -33,8 +33,8 @@ describe('the retirement census, per tenant and app (#3473)', () => {
     );
     expect(census).toMatchObject({ ready: true, scopes: { noKernelScope: 2, leaves: 1, withoutBroker: 0 }, apps: { noKernelScope: 2 }, owedApps: { withoutBroker: [], withoutSweepHandOff: [], unreadable: [] } });
     const rows = Object.fromEntries(census.pairs.map((p) => [p.app, p]));
-    expect(rows['acme/trial']).toMatchObject({ status: 'noKernelScope', blockers: [], next: null });
-    expect(rows['acme/crm']).toMatchObject({ status: 'retired', scopes: { leaves: 1, noKernelScope: 1 } });
+    expect(rows['acme/trial']).toMatchObject({ status: 'noKernelScope', blockers: [], next: { step: expect.stringMatching(/still reads it as without a broker and holds the pair/) } });
+    expect(rows['acme/crm']).toMatchObject({ status: 'retired', scopes: { leaves: 1, noKernelScope: 1 }, next: { step: expect.stringMatching(/holds the pair/) } });
     expect(census.pairsByStatus.noKernelScope).toBe(1);
   });
 

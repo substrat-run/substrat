@@ -174,7 +174,16 @@ export function pairReadiness(
   // An issuer's verdict is its app's, so every scope of the pair is exempt or none is.
   if (versions.every((v) => v.verdict === 'exempt')) return { ...row, status: 'exempt', blockers: [], next: null };
   // Versions with no kernel scope (and an issuer's) have nothing to deliver: not owed, not delivered, a line of their own.
-  if (versions.every((v) => v.verdict === 'exempt' || v.verdict === 'noKernelScope')) return { ...row, status: 'noKernelScope', blockers: [], next: null };
+  // The pass is unchanged: it still reads such a version as `withoutBroker`, so it holds the pair (`heldUnproven`) for as long as the
+  // pass exists. Safe, but the census says "not owed" and the pass says "held", so the row says both.
+  // Whether the exemption is WRONG (an upload that did carry a scope the platform could not see) is not read here: a kernel scope
+  // leaves a plane-side trace (its wake's kick, the tenant due index), but none that is both always written and readable without a
+  // call per tenant or install (the due index is noted only for apps `INTENT_DRAIN_NET` names), and the census makes no such calls.
+  // The per-app readiness read answers it from the install's own journal, and the evidence tool blocks on that answer.
+  if (versions.every((v) => v.verdict === 'exempt' || v.verdict === 'noKernelScope')) {
+    const next: PairReadiness['next'] = versions.some((v) => v.verdict === 'noKernelScope') ? PASS_HOLDS_NOTE(app) : null;
+    return { ...row, status: 'noKernelScope', blockers: [], next };
+  }
 
   const blockers: PairBlocker[] = [];
   const pushOwed = versions.some((v) => v.verdict === 'withoutBroker' || v.verdict === 'withoutSweepHandOff');
@@ -200,5 +209,11 @@ export function pairReadiness(
           : blockers.includes('caps-not-selected')
             ? { step: `add ${app} to VERTICAL_INTENT_CAPS_BROKER, and upload its running version again`, by: 'platform staff' }
             : null;
-  return { ...row, status, blockers, next };
+  // A pair beside a version with no kernel scope is held by the pass too, whatever its other versions say.
+  return { ...row, status, blockers, next: next ?? (versions.some((v) => v.verdict === 'noKernelScope') ? PASS_HOLDS_NOTE(app) : null) };
 }
+
+const PASS_HOLDS_NOTE = (app: string): { step: string; by: 'platform staff' } => ({
+  step: `nothing to push for ${app}'s version with no kernel scope. The scheduled pass still reads it as without a broker and holds the pair until the pass is removed`,
+  by: 'platform staff',
+});

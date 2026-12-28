@@ -18632,6 +18632,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * carrying no kernel scope (`platformKernelScope: false`, read off its upload at push) is `noKernelScope`: it has nothing to
    * deliver, so it is neither owed a push nor delivered. The pass keeps reading `brokerRetirementVerdict`, which still calls
    * such a version `withoutBroker`: this changes what the census SHOWS, not what the pass does.
+   * It reads the app and the version again on every call: the census asks once per (app, serving reference, version) and keeps the
+   * answer (`reads` in its result), so the cost is a few reads per distinct version, never one per scope.
    */
   async censusRetirementVerdict(scope: Scope): Promise<BrokerRetirementVerdict | 'noKernelScope'> {
     const verdict = await this.brokerRetirementVerdict(scope);

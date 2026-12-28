@@ -64,7 +64,6 @@ import {
   type PlatformHostBuild,
   type PlatformHostBuildState,
 } from '@substrat-run/contracts';
-import { isPrimaryScope } from '@substrat-run/kernel';
 import type { VerticalBundle } from './deploy.js';
 import {
   PLATFORM_ENTRY_ALS_FALLBACK,
@@ -319,22 +318,55 @@ export function platformKernelScopeDecision(bundle: Pick<VerticalBundle, 'module
 
 /** What {@link kernelScopeRunning} reads of the host. */
 export interface InstallsReader {
-  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly { verticalVersionId: string | null; kind: string; forkedFrom: string | null }[]>;
+  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly { verticalVersionId: string | null }[]>;
   versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
-  getVersion(actor: PlatformActorId, versionId: string, verticalSlug?: string): Promise<{ deploymentRef: string | null } | undefined>;
+  getVersion(actor: PlatformActorId, versionId: string, verticalSlug?: string): Promise<{ deploymentRef: string | null; verticalSlug?: string } | undefined>;
 }
 
-/** The most installs one check lists; a list that reaches it was cut, and is refused, never passed. */
+/** The most installs one check lists; a list that reaches it was cut, and is refused, never passed (accepted: an app with that many installs is refused by design). */
 export const INSTALLS_READ = 200;
 /** The most distinct unrecorded versions one check reads a stored bundle of; more is in doubt, and refused. */
 export const BUNDLES_READ = 10;
+/** Every status a scope can still hold rows in: all but the reaped tombstone. */
+const SCOPE_STATUSES_WITH_ROWS: ScopeStatus[] = ['provisioning', 'active', 'suspended', 'archiving', 'archived'];
+
+/** Whether a version's manifest records `platformKernelScope: false`, the platform's own mark of a version with none. */
+async function recordedKernelFree(admin: InstallsReader, actor: PlatformActorId, slug: string, versionId: string): Promise<boolean> {
+  const json = await admin.versionManifest(actor, slug, versionId);
+  const manifest: unknown = json === null ? null : JSON.parse(json);
+  return manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false;
+}
+
+/**
+ * Why `versionId` is not KNOWN to carry no kernel scope, or `undefined` when it is: recorded `platformKernelScope: false`, or a
+ * stored bundle {@link kernelScopeOf} reads as having none (an app that never had a scope, pushed before the key existed, is not
+ * locked out). A missing or unreadable bundle is in doubt.
+ */
+async function notKnownKernelFree(
+  admin: InstallsReader,
+  actor: PlatformActorId,
+  slug: string,
+  versionId: string,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+): Promise<string | undefined> {
+  if (await recordedKernelFree(admin, actor, slug, versionId)) return undefined;
+  const ref = (await admin.getVersion(actor, versionId, slug))?.deploymentRef;
+  if (!ref || !fetchModules) return `version ${versionId} has no stored bundle the platform can read`;
+  let verdict: ReturnType<typeof kernelScopeOf>;
+  try {
+    verdict = kernelScopeOf(await fetchModules(ref), PLATFORM_MODULES);
+  } catch {
+    return `the stored bundle of version ${versionId} could not be read`;
+  }
+  return verdict.kernelScope === false ? undefined : `version ${versionId}, which installs run, carries a kernel scope or could not be told apart from one`;
+}
 
 /**
  * K-74: why a version with no kernel scope may not replace what installs of `slug` run, or `undefined` when it may. Such a version
  * leaves a kernel scope's undelivered rows, and the drain's work for them, with nowhere to go, and the plane cannot see those rows
- * from here. So it is refused while any install runs a version not KNOWN to have none: recorded `platformKernelScope: false`, or a
- * stored bundle `kernelScopeOf` reads as having none (an app that never had a scope, pushed before the key existed, is not locked
- * out). A missing or unreadable bundle, an install on no version, and a list cut at {@link INSTALLS_READ} are all in doubt: refused.
+ * from here. So it is refused while any install runs a version not KNOWN to have none ({@link notKnownKernelFree}). Every scope
+ * counts, copies and previews included (a copy's records still need the old path), in every status but `reaped`. An install on no
+ * version, more than {@link BUNDLES_READ} unrecorded versions, and a list cut at {@link INSTALLS_READ} are all in doubt: refused.
  */
 export async function kernelScopeRunning(
   admin: InstallsReader,
@@ -342,31 +374,64 @@ export async function kernelScopeRunning(
   slug: string,
   fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
 ): Promise<string | undefined> {
-  const scopes = await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archiving', 'archived'], limit: INSTALLS_READ });
-  if (scopes.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
-  // The drain's own test of a copy, so the two cannot drift.
-  const installs = scopes.filter((s) => isPrimaryScope({ kind: s.kind, forkedFrom: s.forkedFrom as never }));
+  const installs = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ });
+  if (installs.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
   if (installs.some((s) => !s.verticalVersionId)) return 'an install runs no recorded version';
   const unrecorded: string[] = [];
   for (const id of new Set(installs.map((s) => s.verticalVersionId!))) {
-    const json = await admin.versionManifest(actor, slug, id);
-    const manifest: unknown = json === null ? null : JSON.parse(json);
-    if (manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false) continue;
-    unrecorded.push(id);
+    if (!(await recordedKernelFree(admin, actor, slug, id))) unrecorded.push(id);
   }
   if (unrecorded.length > BUNDLES_READ) return `installs run ${unrecorded.length} versions with no record of a kernel scope, more than the platform reads the bundles of`;
   for (const id of unrecorded) {
-    const ref = (await admin.getVersion(actor, id, slug))?.deploymentRef;
-    if (!ref || !fetchModules) return `version ${id} has no stored bundle the platform can read`;
-    let verdict: ReturnType<typeof kernelScopeOf>;
-    try {
-      verdict = kernelScopeOf(await fetchModules(ref), PLATFORM_MODULES);
-    } catch {
-      return `the stored bundle of version ${id} could not be read`;
-    }
-    if (verdict.kernelScope !== false) return `version ${id}, which installs run, carries a kernel scope or could not be told apart from one`;
+    const why = await notKnownKernelFree(admin, actor, slug, id, fetchModules);
+    if (why) return why;
   }
   return undefined;
+}
+
+/** What {@link guardKernelFreeBinds} reads of the host. */
+export type BindGuardAdmin = InstallsReader & {
+  getScopeRecord(actor: PlatformActorId, tenantId: never, scopeId: never): Promise<{ verticalVersionId?: string | null; vertical?: string | null } | undefined>;
+};
+
+/**
+ * K-74, where a version comes INTO USE: `bindScopeVersion` is the one door every move of an install passes through (a promote's
+ * adoption, adopt-serving of a scope or of a vertical, a pin, a rollback), and a push alone moves none. Binding a scope to a version
+ * recorded as carrying no kernel scope is refused unless the version the scope runs now is KNOWN to have none: its undelivered rows
+ * would have nowhere to go. A move onto any other version, a rollback away from an exempt one included, is free, and so is a scope
+ * with no version yet. Only where the plane requires the hand-off, like the push check.
+ */
+export function guardKernelFreeBinds<A extends object>(
+  admin: A & BindGuardAdmin,
+  required: boolean,
+  fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
+  refuse: (reason: string) => Error,
+): A {
+  if (!required) return admin;
+  return new Proxy(admin, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (prop === 'attributed' && typeof value === 'function') {
+        return (...args: unknown[]) => guardKernelFreeBinds((value as (...a: unknown[]) => A & BindGuardAdmin).apply(target, args), required, fetchModules, refuse);
+      }
+      if (prop !== 'bindScopeVersion' || typeof value !== 'function') return value;
+      return async (actor: PlatformActorId, tenantId: never, scopeId: never, versionId: string, ...rest: unknown[]) => {
+        const scope = await target.getScopeRecord(actor, tenantId, scopeId);
+        const slug = scope?.vertical;
+        const running = scope?.verticalVersionId;
+        const targetSlug = slug && running && running !== versionId ? (await target.getVersion(actor, versionId))?.verticalSlug : undefined;
+        if (slug && running && targetSlug && (await recordedKernelFree(target, actor, targetSlug, versionId))) {
+          const why = await notKnownKernelFree(target, actor, slug, running, fetchModules);
+          if (why) {
+            throw refuse(
+              `this version carries no kernel scope, but the scope runs one or may (${why}): its undelivered messages would have nowhere to go. Keep it on a version with the kernel scope, or retire the scope first`,
+            );
+          }
+        }
+        return (value as (...a: unknown[]) => unknown).call(target, actor, tenantId, scopeId, versionId, ...rest);
+      };
+    },
+  });
 }
 
 /**
@@ -392,7 +457,7 @@ export function brokerHandOffRefusal(
   if (kernel.kernelScope === 'unknown') {
     return (
       'this platform could not tell whether this version carries a kernel scope, so it cannot tell whether it needs the ' +
-      `platform's delivery broker (${kernel.why}). Push it as plain script modules, and push again`
+      `platform's delivery broker (${kernel.why}). A binary module (wasm, bytes) is the usual cause: ship it as text if you can, otherwise this version is refused by design, and staff decide`
     );
   }
   if (!broker.supply) {

@@ -73,6 +73,7 @@ import {
   platformBrokerDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
+  guardKernelFreeBinds,
   brokerHandOffRefusal,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
@@ -1038,14 +1039,49 @@ describe('the delivery-broker gate and a version with no kernel scope (K-74)', (
     expect(await run(world([{ v: 'v1' }], { v1: exempt }))).toBeUndefined();
     expect(await run(world([{ v: 'old' }], { old: JSON.stringify({ platformBroker: false }) }))).toBeUndefined();
     expect(await run(world([], {}))).toBeUndefined();
-    // A kernel scope, or one it cannot tell: refused. A copy is no install.
+    // A kernel scope, or one it cannot tell: refused. A copy counts too: its records still need the old path.
     expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: true }) }))).toMatch(/carries a kernel scope/);
     expect(await run(world([{ v: 'kernel' }], { kernel: JSON.stringify({ platformBroker: false }) }))).toMatch(/carries a kernel scope/);
-    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'kernel', forkedFrom: 'x' }], {}))).toBeUndefined();
+    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'kernel', forkedFrom: 'x' }], {}))).toMatch(/carries a kernel scope/);
+    expect(await run(world([{ v: 'old', kind: 'preview' }, { v: 'old', forkedFrom: 'x' }], {}))).toBeUndefined();
     // Missing or unreadable bundle, an install on no version, and a cut list are in doubt.
     expect(await run(world([{ v: 'gone' }], {}, { gone: 'ref-gone' }))).toMatch(/could not be read/);
     expect(await run(world([{ v: 'nobundle' }], {}, { nobundle: null }))).toMatch(/no stored bundle/);
     expect(await run(world([{ v: null }], {}))).toMatch(/no recorded version/);
     expect(await run(world(Array.from({ length: 200 }, () => ({ v: 'v1' })), { v1: exempt }))).toMatch(/200 or more installs/);
+  });
+
+  it('guards the one door an install moves through: onto a kernel-free version only from one known to have none (K-74)', async () => {
+    const actor = 'a' as never;
+    const text = (t: string) => ({ name: 'worker.js', contentType: 'application/javascript+module', content: new TextEncoder().encode(t) });
+    const exempt = JSON.stringify({ platformKernelScope: false });
+    const manifests: Record<string, string | null> = { free: exempt, free2: exempt, kernel: JSON.stringify({ platformBroker: true }), old: JSON.stringify({}) };
+    const bundles: Record<string, ReturnType<typeof text>[]> = { 'ref-kernel': [text(KERNEL_SCOPE_MARK)], 'ref-old': [text('export default {}')] };
+    const bound: string[] = [];
+    const make = (running: string | null) => {
+      const admin = {
+        listScopes: async () => [],
+        versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+        getVersion: async (_a: never, id: string) => ({ deploymentRef: `ref-${id}`, verticalSlug: 'app' }),
+        getScopeRecord: async () => ({ vertical: 'app', verticalVersionId: running }),
+        bindScopeVersion: async (_a: never, _t: never, _s: never, v: string) => void bound.push(v),
+        attributed: () => admin,
+      };
+      return guardKernelFreeBinds(admin, true, async (ref) => (bundles[ref] ?? []) as never, (m) => new Error(m));
+    };
+    const bind = (running: string | null, to: string) => make(running).bindScopeVersion(actor, 't' as never, 's' as never, to);
+    // Onto a kernel-free version: from a kernel version refused; from a recorded or stored-bundle kernel-free one, or a scope with no version yet, free.
+    await expect(bind('kernel', 'free')).rejects.toThrow(/carries no kernel scope, but the scope runs one/);
+    await bind('free2', 'free');
+    await bind('old', 'free');
+    await bind(null, 'free');
+    // Away from a kernel-free version, onto a kernel one, or onto the same version: never refused.
+    await bind('free', 'kernel');
+    await bind('kernel', 'kernel');
+    expect(bound).toEqual(['free', 'free', 'free', 'kernel', 'kernel']);
+    // The attributed view of the admin is guarded too, and where the hand-off is not required nothing is.
+    await expect(make('kernel').attributed!({} as never).bindScopeVersion(actor, 't' as never, 's' as never, 'free')).rejects.toThrow(/no kernel scope/);
+    const open = guardKernelFreeBinds({ ...make(null), bindScopeVersion: async () => true } as never, false, undefined, (m) => new Error(m)) as { bindScopeVersion(): Promise<boolean> };
+    expect(await open.bindScopeVersion()).toBe(true);
   });
 });

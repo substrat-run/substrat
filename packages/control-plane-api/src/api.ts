@@ -704,6 +704,7 @@ import {
   platformBrokerSweepHandOffDecision,
   platformKernelScopeDecision,
   kernelScopeRunning,
+  guardKernelFreeBinds,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -4367,7 +4368,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // never a header or a body — and only the staff mint writes that claim.
     const view = viewOf(principal);
     c.set('host', view);
-    c.set('admin', view.admin);
+    // K-74: an install moves onto a version with no kernel scope only from one known to have none (the one door every move passes).
+    c.set(
+      'admin',
+      guardKernelFreeBinds(view.admin, options.brokerHandOffRequired === true, options.fetchVerticalModules, (m) => new ControlPlaneError(422, m)),
+    );
     await next();
   });
 
@@ -17356,6 +17361,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
     const registry = json ? (storedDeployManifest.parse(JSON.parse(json)).registry ?? null) : null;
     return c.json({ registry });
+  });
+
+  // K-74: whether the platform recorded this version as carrying no kernel scope (`platformKernelScope: false`, written at push from
+  // the upload, never from what the app declares). `none` is that record; `unrecorded` is everything else, a kernel version and a
+  // version pushed before the record alike, and says nothing of the code. Staff-only by being absent from BUILDER_ROUTES, and read
+  // through the audited `admin.versionManifest` like `/connectors`.
+  app.get('/verticals/:slug/versions/:id/kernel-scope', async (c) => {
+    const slug = await resolveVerticalId(c, c.req.param('slug'));
+    const json = await c.var.admin.versionManifest(c.get('actor'), slug, c.req.param('id'));
+    const recorded = json !== null && storedDeployManifest.parse(JSON.parse(json)).platformKernelScope === false;
+    return c.json({ kernelScope: recorded ? 'none' : 'unrecorded' });
   });
 
   // What one version's STORED manifest declares about vertical-defined connectors (K-69, #3376):

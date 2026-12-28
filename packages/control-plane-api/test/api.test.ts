@@ -5835,6 +5835,36 @@ describe('control-plane API — deploy', () => {
     expect((await pushRequired('fsm-never', form(manifest(), 'worker.js', 'export default { fetch() {} }'))).status).toBe(201);
   });
 
+  it('refuses to pin an install that runs a kernel scope onto a version with none, through the real pin route (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async () => {},
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushRequired = (fd: FormData) => required.request('/verticals/fsm-pin/deploy', { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    // With nothing installed a version with no kernel scope is accepted; then a kernel version, which an install runs.
+    const free = ((await (await pushRequired(form(manifest(), 'worker.js', 'export default { fetch() {} }'))).json()) as { id: string }).id;
+    const kernel = ((await (await pushRequired(form(manifest({ version: '0.2.0' }), 'worker.js', kernelBody))).json()) as { id: string }).id;
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `pin-${tenant.toLowerCase()}`, name: 'Pin' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-pin' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, kernel);
+    const pin = (versionId: string) =>
+      required.request(`/tenants/${tenant}/scopes/${sid}/version`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }) });
+    const refused = await pin(free);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/carries no kernel scope, but the scope runs one/);
+    // The record is readable by staff, for the console's version list: only the platform's own mark reads `none`.
+    const read = async (id: string) => ((await (await required.request(`/verticals/fsm-pin/versions/${id}/kernel-scope`, { headers: auth })).json()) as { kernelScope: string }).kernelScope;
+    expect([await read(free), await read(kernel)]).toEqual(['none', 'unrecorded']);
+  });
+
   /**
    * #2071 (Codex r2): a reconcile tops holders up to the shapes in the REVIEWED registry of the
    * version it reaches, the object the permission digest covers, and nothing a vertical names
