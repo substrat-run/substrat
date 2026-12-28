@@ -627,8 +627,11 @@ import {
   PASS_SUMMARY_PREFIX,
   claimScheduledPass,
   passSummaryKeeper,
+  reportUnclosedPass,
   type PassSummaryStore,
   decideScheduledPass,
+  releaseScheduledPassState,
+  type ScheduledPassAnswer,
   type ScheduledPassClaim,
   type ScheduledPassClaims,
   type ScheduledPassState,
@@ -971,17 +974,19 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
    * #4189: the scheduled pass and each regional deploy use separately named instances
    * that drain nothing. No other call is delivered between the read and the write.
    */
-  async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
+  async claimScheduledPass(holder: string, slot: number | null, detailed?: boolean): Promise<ScheduledPassClaim | ScheduledPassAnswer> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
-    const { claim, state } = decideScheduledPass(held, { holder, slot, now: Date.now() });
+    const { claim, state, unclosedSince } = decideScheduledPass(held, { holder, slot, now: Date.now() });
     if (claim === 'claimed') await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, state);
-    return claim;
+    // The string is what a caller on the other version of the code, at a deploy or a rollback, reads.
+    return detailed ? { claim, unclosedSince: unclosedSince === null ? null : new Date(unclosedSince).toISOString() } : claim;
   }
 
   /** Ends the claim, if `holder` still has it: one that ran past its claim must not end the next pass's. */
   async releaseScheduledPass(holder: string): Promise<void> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
-    if (held?.running?.holder === holder) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, { ...held, running: null });
+    const next = releaseScheduledPassState(held, holder);
+    if (JSON.stringify(next) !== JSON.stringify(held)) await this.ctx.storage.put(SCHEDULED_PASS_OBJECT, next);
   }
 
   /** K-73: the running pass's access summary, kept beside its claim until its row is written. */
@@ -8548,6 +8553,38 @@ export default {
     // so is every other host the pass builds from this `env`. A pass killed before it ends leaves the
     // copy `passEnvOf`'s keeper holds, and a later pass writes its row.
     await host.admin.summarizeAccess?.(SWEEP_ACTOR);
+    // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep: a drained batch this
+    // pass lands carries its vertical's own pass time, and read afterwards it would pose as the previous
+    // pass and hide failures nobody mailed. Skipped entirely when nobody has opted in.
+    let digestSince = env.STAFF_ALERT_EMAIL
+      ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
+      : undefined;
+    // A pass that spends its calls cannot say so itself, and the digest is the last phase, the one it
+    // loses first. The claim knows a pass started and never released, so this one says it, now, while
+    // its own calls are there: one row and one mail a day at most (`reportUnclosedPass`). Never throws.
+    // That mail is the digest for the window so far, so when it went the last one starts after it and
+    // does not name the row again; when it did not, the last digest is the retry and keeps it.
+    if (pass.unclosedSince) {
+      const told = await reportUnclosedPass({
+        unclosedSince: pass.unclosedSince,
+        admin: host.admin,
+        actor: SWEEP_ACTOR,
+        mail: async () =>
+          digestSince === undefined
+            ? { status: 'skipped' }
+            : sendFailureDigest({
+                admin: host.admin,
+                actor: SWEEP_ACTOR,
+                transport: countedTransport(env, transportFor(env), async () => 'kept'),
+                from: senderFor(env, 'Substrat alerts'),
+                recipients: env.STAFF_ALERT_EMAIL,
+                since: digestSince,
+                reportErrors: [],
+                consoleUrl: env.PLATFORM_CP_URL,
+              }),
+      });
+      if (told.mailed) digestSince = new Date().toISOString();
+    }
     try {
       const resolveVersion = resolveVerticalVersionFor(env);
       const resolveRef = resolveVerticalRefFor(env);
@@ -8586,13 +8623,6 @@ export default {
       } catch (err) {
         console.error('owed erasures: retry failed', err);
       }
-      // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep:
-      // a drained batch this pass lands carries its vertical's own pass time, and read
-      // afterwards it would pose as the previous pass and hide failures nobody mailed.
-      // Skipped entirely when nobody has opted in — no read, no ledger row.
-      const digestSince = env.STAFF_ALERT_EMAIL
-        ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
-        : undefined;
       const crossVertical = crossVerticalFor(env, host);
       const orphanSweep = orphanAttachmentSweepFor(env, host.admin, resolveRef);
       // K-69 (#3540): with ORPHAN_ATTACHMENT_OWNER, the window's visits are made on the tenants' alarms.
