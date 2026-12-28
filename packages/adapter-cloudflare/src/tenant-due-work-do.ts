@@ -1,3 +1,4 @@
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
@@ -480,7 +481,12 @@ export function defineTenantDueWorkDO<Env>(
       return result.recheck;
     }
 
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       const tenantId = await this.ctx.storage.get<string>(TENANT_KEY);
       if (tenantId === undefined) return;
       const now = Date.now();
@@ -706,7 +712,7 @@ export function defineTenantDueWorkDO<Env>(
       await this.ctx.blockConcurrencyWhile(async () => {
         const current = await this.ctx.storage.getAlarm();
         const recoveryAt = now + backoffMs(1);
-        if (current === null || current > recoveryAt) await this.ctx.storage.setAlarm(recoveryAt);
+        if (current === null || current > recoveryAt) await setAlarmAfterRunning(this.ctx.storage, recoveryAt);
       });
     }
 
@@ -731,7 +737,7 @@ export function defineTenantDueWorkDO<Env>(
     async #armFor(now: number, due: number, reset: boolean): Promise<void> {
       const earliest = Math.max(due, now + MIN_GAP_MS);
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
+      if (current === null || current > earliest || reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
     }
 
     /** The caller leaves its tombstone in `NOTED_KEY`, or removes it (`#note` without a note-first pilot). */

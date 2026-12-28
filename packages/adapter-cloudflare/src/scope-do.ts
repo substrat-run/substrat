@@ -105,6 +105,7 @@ import {
   type ScopeQueryParams,
   SUBJECT_SCAN_ROWS_DEFAULT,
 } from '@substrat-run/contracts';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import {
   ulid,
   DO_SQL_LIMITS,
@@ -7529,7 +7530,9 @@ function scopeClass(
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
-      if (current === null || current > at || stuck) await this.ctx.storage.setAlarm(at);
+      // A request's due time is set exactly, so it fires at once (the K-69 counts read what it did); one made
+      // while this scope's own alarm runs, interleaved or inside it, is set after the time that run is for.
+      if (current === null || current > at || stuck) await setAlarmAfterRunning(this.ctx.storage, at, { exact: this.#alarmRuns === 0 });
       // Noted after the alarm is set, so nothing waits between reading the alarm and setting it.
       if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
     }
@@ -7540,7 +7543,12 @@ function scopeClass(
      * broker handoff retries (K-74), and the purge alarm (#3540) asks for the purges its bins have
      * made due. Each re-arms for what it has next, earliest wins.
      */
-    async alarm(info?: { isRetry?: boolean }): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm(info));
+    }
+
+    async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       // The runtime runs an alarm again when its run did not finish (the object was reset inside it, or its isolate was
       // ended where no catch sees it, as at the CPU limit), and drops it after a few retries. A retry arms the next look
       // first, so a scope whose alarm ends that way again and again is never left to the runtime's cap: the alarm it sets

@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /**
  * What `defineCopyJobDO` needs of a job record (#2450): the rest of it is the caller's, and is
@@ -130,7 +131,7 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
       const held = await this.ctx.storage.get<R>(KEY);
       if (held) return held;
       await this.ctx.storage.put({ [KEY]: record, [RUN]: crypto.randomUUID() });
-      await this.ctx.storage.setAlarm(Date.now());
+      await setAlarmAfterRunning(this.ctx.storage, Date.now());
       return record;
     }
 
@@ -153,7 +154,7 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
         if (held.status !== 'copying' && (held.status !== 'done' || claimedNow(held))) return held;
         const cancelled = { ...held, status: 'cancelled', nextDelayMs: 0, updatedAt: Date.now() } as R;
         await this.ctx.storage.put(KEY, cancelled);
-        await this.ctx.storage.setAlarm(Date.now() + retainMs);
+        await setAlarmAfterRunning(this.ctx.storage, Date.now() + retainMs);
         return cancelled;
       });
     }
@@ -172,7 +173,7 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
       const mark: Mark = { order, until: now + holdMs };
       await this.ctx.storage.put(MARK, mark);
       // Its alarm drops it once held; never over a job's alarm, should a caller ever share an object.
-      if (!(await this.ctx.storage.get(KEY))) await this.ctx.storage.setAlarm(mark.until);
+      if (!(await this.ctx.storage.get(KEY))) await setAlarmAfterRunning(this.ctx.storage, mark.until);
       return order;
     }
 
@@ -182,7 +183,12 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
       return (now.get(KEY) as R | undefined)?.status === 'copying' && now.get(RUN) === run;
     }
 
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       // Registered before the first await, so a cancel or forget arriving at any point finds it.
       let ended!: () => void;
       const step = { stopped: this.stopping > 0, over: new Promise<void>((resolve) => { ended = resolve; }) };
@@ -203,13 +209,13 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
         // An object that keeps a mark: gone once it has had its hold.
         const mark = stored.get(MARK) as Mark | undefined;
         if (mark && mark.until <= Date.now()) await this.ctx.storage.delete(MARK);
-        else if (mark) await this.ctx.storage.setAlarm(mark.until);
+        else if (mark) await setAlarmAfterRunning(this.ctx.storage, mark.until);
         return;
       }
       if (held.status !== 'copying') {
         // Kept for the route to read; gone once it has had its retention.
         if (Date.now() - held.updatedAt >= retainMs) await this.ctx.storage.deleteAll();
-        else await this.ctx.storage.setAlarm(held.updatedAt + retainMs);
+        else await setAlarmAfterRunning(this.ctx.storage, held.updatedAt + retainMs);
         return;
       }
       // A cancel or forget is waiting: it acts on the record as it is.
@@ -220,14 +226,14 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
       } catch (err) {
         config.onError?.(err, this.env);
         // Not over a cancel's retention alarm, nor over the alarm a job started since has set.
-        if (await this.stillRunning(run)) await this.ctx.storage.setAlarm(Date.now() + (config.threwRetryMs?.(held) ?? THREW_RETRY_MS));
+        if (await this.stillRunning(run)) await setAlarmAfterRunning(this.ctx.storage, Date.now() + (config.threwRetryMs?.(held) ?? THREW_RETRY_MS));
         return;
       }
       // A cancel, a forget, or a forget and a new start, that landed while the step ran wins: its
       // answer is dropped.
       if (!(await this.stillRunning(run))) return;
       await this.ctx.storage.put(KEY, next);
-      await this.ctx.storage.setAlarm(
+      await setAlarmAfterRunning(this.ctx.storage, 
         next.status === 'copying' ? Date.now() + Math.max(1, next.nextDelayMs) : Date.now() + retainMs,
       );
     }

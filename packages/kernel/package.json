@@ -25,6 +25,10 @@
       "types": "./dist/ulid.d.ts",
       "default": "./dist/ulid.js"
     },
+    "./alarm": {
+      "types": "./dist/alarm.d.ts",
+      "default": "./dist/alarm.js"
+    },
     "./container-pass": {
       "types": "./dist/container-pass-sdk.d.ts",
       "default": "./dist/container-pass-sdk.js"

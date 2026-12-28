@@ -119,6 +119,7 @@ import {
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
 import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -1082,7 +1083,7 @@ export function defineScopeSupervisorDO(
       const before = this.#alarmBefore(current);
       let wrote: number | null = null;
       if (current === null || current > at) {
-        await this.ctx.storage.setAlarm(at);
+        await setAlarmAfterRunning(this.ctx.storage, at);
         this.#prearmed = { at, found: before };
         wrote = at;
       }
@@ -1143,12 +1144,12 @@ export function defineScopeSupervisorDO(
         if (current === null && this.#inflight > 0) {
           const at = Date.now() + prearmMs;
           if (target === null || at < target) {
-            await this.ctx.storage.setAlarm(at);
+            await setAlarmAfterRunning(this.ctx.storage, at);
             this.#prearmed = { at, found: target };
             return;
           }
         }
-        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target);
         else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
           const found = this.#prearmed.found;
@@ -1161,7 +1162,7 @@ export function defineScopeSupervisorDO(
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
-        await this.ctx.storage.setAlarm(target);
+        await setAlarmAfterRunning(this.ctx.storage, target);
       }
     }
 
@@ -1340,7 +1341,12 @@ export function defineScopeSupervisorDO(
       }
     }
 
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
     async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm(info));
+    }
+
+    async #alarm(info?: AlarmInvocationInfo): Promise<void> {
       if (this.#fenced !== null) return;
       this.#inflight += 1;
       // Whatever stood, pre-arm or not, has fired: the run settles the alarm anew.
