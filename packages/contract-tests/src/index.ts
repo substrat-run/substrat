@@ -308,6 +308,8 @@ export { moduleObjectsContractSuite } from './module-objects-suite.js';
 export { generatedColumnsContractSuite } from './generated-columns-suite.js';
 export { generatedColumnsMod } from './generated-columns.js';
 export { moduleObjectsMod } from './module-objects.js';
+export { schemaCarryContractSuite, type SchemaCarryPaths } from './schema-carry-suite.js';
+export { schemaCarryMod } from './schema-carry.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
 export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';

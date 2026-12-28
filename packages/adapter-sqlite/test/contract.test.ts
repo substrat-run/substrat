@@ -115,6 +115,7 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  schemaCarryContractSuite,
   generatedColumnsContractSuite,
   manyMigrationsContractSuite,
   scopeTypesContractSuite,
@@ -1530,6 +1531,19 @@ bindingInviteContractSuite(
     return [];
   },
 );
+
+// A copied scope keeps its tables, indexes, triggers and views.
+schemaCarryContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-schema-carry-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #2820: a module's own index and triggers across a restore.
 moduleObjectsContractSuite(

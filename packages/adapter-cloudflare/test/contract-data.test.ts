@@ -112,6 +112,7 @@ import {
   subjectAccessContractSuite,
   migrationCommentsContractSuite,
   moduleObjectsContractSuite,
+  schemaCarryContractSuite,
   generatedColumnsContractSuite,
   manyMigrationsContractSuite,
   untypedScopeTypeContractSuite,
@@ -1867,6 +1868,25 @@ moduleObjectsContractSuite(
   },
   { audited: false },
 );
+
+// A copied scope keeps its tables, indexes, triggers and views. `schemaCarryMod` is in `contractTestModules`.
+schemaCarryContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+}, [
+  [
+    "a deployment's own restore (`/internal/restore`: adopt-serving, a rebind, a carry)",
+    async (host, staff, t, s) => {
+      await (host as CloudflareScopeHost).restoreScopeLocal(s, (await host.admin.exportScope(staff, t, s)).tables, { tenantId: t, sourceScopeId: s });
+      return s;
+    },
+  ],
+]);
 
 // A table with generated columns across export, restore and copy. `generatedColumnsMod` is in `contractTestModules`.
 generatedColumnsContractSuite('adapter-cloudflare', async () => {

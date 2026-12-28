@@ -56,6 +56,7 @@ import { retentionMod, retentionPurgeMod } from './system-remove-module.js';
 import { manyMigrationsMod } from './many-migrations.js';
 import { commentedDdlMod } from './migration-comments.js';
 import { moduleObjectsMod } from './module-objects.js';
+import { schemaCarryMod } from './schema-carry.js';
 import { generatedColumnsMod } from './generated-columns.js';
 import { fenceDeclaredMod, fenceReusedRightMod, fenceReusedWrongMod, fenceUndeclaredMod, fenceWideMod } from './migration-fence.js';
 import {
@@ -3332,6 +3333,8 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2820: a module's own index and triggers across a restore. Inert for every other suite — only
   // `moduleObjectsContractSuite` grants its entitlement.
   moduleObjectsMod,
+  // `schemaCarryContractSuite` grants its entitlement.
+  schemaCarryMod,
   // A table with generated columns across a restore. Inert for every other suite — only
   // `generatedColumnsContractSuite` grants its entitlement or reads `gen_items`.
   generatedColumnsMod,

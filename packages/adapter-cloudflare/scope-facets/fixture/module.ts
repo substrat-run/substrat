@@ -54,6 +54,22 @@ const sum = (async (ctx) => {
   return ctx.sql.query<{ n: number }>('SELECT COALESCE(SUM(n), 0) AS n FROM fixture_notes')[0]!.n;
 }) as OperationHandler<never, unknown>;
 
+/**
+ * The store's schema as its own SQL reads it, in either form: every table, index, trigger and view but SQLite's, a
+ * runtime's and a load's working tables, so a move or a rollback that left one out shows here.
+ */
+const schema = (async (ctx) => {
+  assertAllowed(await ctx.check(READ));
+  return ctx.sql
+    .query<{ type: string; name: string; tbl_name: string; sql: string | null }>(
+      `SELECT type, name, tbl_name, sql FROM sqlite_master
+        WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*'
+          AND name NOT GLOB '_substrat_stage*' AND name NOT GLOB '_substrat_capture*'
+        ORDER BY type, name`,
+    )
+    .map((r) => `${r.type} ${r.name} on ${r.tbl_name}: ${String(r.sql ?? '').replace(/\s+/g, ' ').trim()}`);
+}) as OperationHandler<never, unknown>;
+
 export const facetsModule: ModuleRegistration = {
   manifest: moduleManifest.parse({
     id: '@fixture/facets',
@@ -69,13 +85,27 @@ export const facetsModule: ModuleRegistration = {
     liveTargets: [{ entityType: 'note', readPermission: READ }],
     entitlementKey: 'facets',
   }),
-  migrations: [{ version: '0001-init', sql: 'CREATE TABLE fixture_notes (id TEXT PRIMARY KEY, n INTEGER NOT NULL)' }],
+  migrations: [
+    { version: '0001-init', sql: 'CREATE TABLE fixture_notes (id TEXT PRIMARY KEY, n INTEGER NOT NULL)' },
+    {
+      // A table made with each kind of object a module may own in one step, for `move-schema.test.ts`.
+      version: '0002-objects',
+      sql: `
+        CREATE TABLE fixture_items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, code TEXT NOT NULL, size INTEGER NOT NULL);
+        CREATE INDEX fixture_items_kind ON fixture_items (kind, size);
+        CREATE UNIQUE INDEX fixture_items_code ON fixture_items (code);
+        CREATE INDEX fixture_items_big ON fixture_items (size) WHERE size > 10;
+        CREATE TRIGGER fixture_items_no_delete BEFORE DELETE ON fixture_items BEGIN SELECT RAISE(ABORT, 'fixture_items keeps its rows'); END;
+        CREATE VIEW fixture_big_items AS SELECT id, kind FROM fixture_items WHERE size > 10;`,
+    },
+  ],
   ...undeclaredOperations('a fixture app that exists to run as a facet, with no declared surface', {
     'facets/touch': touch,
     'facets/fail': fail,
     'facets/count': count,
     'facets/sum': sum,
     'facets/request': request,
+    'facets/schema': schema,
   }),
 };
 
