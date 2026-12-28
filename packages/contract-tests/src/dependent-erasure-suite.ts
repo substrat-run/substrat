@@ -132,26 +132,21 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
         .toMatchObject([{ attempts: 1 }]);
     });
 
-    it('makes the own data a starter left waiting for its door due once that door answers, and no other', async () => {
+    it('counts no try for an erasure only put off to a later time, claimed or not, and keeps it due then', async () => {
       const subject = ulid();
-      const answered = scopeId.parse(ulid());
-      const held = scopeId.parse(ulid());
-      const stillDown = scopeId.parse(ulid());
-      const doors = [answered, held, stillDown].map((s) => ({ vertical: 'notes', scopeId: s }));
-      await host.admin.holdDependentErasures!(staff, tenant, subject, doors);
-      for (const s of [answered, held, stillDown]) await host.admin.holdOwedErasure!(staff, tenant, s, subject, null);
-      // A starter found two doors still owed, and left their own data a rung on; the third is the request's, untried.
-      for (const s of [answered, stillDown]) {
-        await host.admin.recordOwedErasure!(staff, tenant, s, subject, { outcome: 'owed', reason: 'waits for its people door', actors: null });
-      }
-      await host.admin.recordDependentErasures!(staff, tenant, subject, [
-        { vertical: 'notes', scopeId: answered, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
-        { vertical: 'notes', scopeId: held, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
-        { vertical: 'notes', scopeId: stillDown, outcome: 'outstanding', attempts: 1, error: 'away' },
-      ]);
-      // Due at once, its try not counted; the request's row and the one whose door is down keep their times.
-      const due = (await host.admin.dueOwedErasures!(staff, later(1_000), 100, tenant)).filter((e) => e.subjectId === subject);
-      expect(due).toMatchObject([{ scopeId: answered, attempts: 1 }]);
+      const scope = scopeId.parse(ulid());
+      const held = await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
+      const doorAt = later(3_000);
+      // Claimed first, as a starter does: the claim counted the try, and the record takes it back.
+      expect(await host.admin.claimOwedErasure!(staff, tenant, scope, subject, held.nextAt, later(DEPENDENT_ERASURE_RETRY_MS))).toBe(true);
+      const claimed = await host.admin.recordOwedErasure!(staff, tenant, scope, subject,
+        { outcome: 'owed', reason: 'waits for its people door', actors: null, claimed: true, deferredTo: doorAt });
+      expect(claimed).toMatchObject({ attempts: 0, nextAt: doorAt });
+      // Unclaimed, after one real try: that try stays counted, and this one adds none.
+      await host.admin.recordOwedErasure!(staff, tenant, scope, subject, { outcome: 'owed', reason: 'a store failed', actors: null });
+      const later2 = later(DEPENDENT_ERASURE_RETRY_MS * 3);
+      expect(await host.admin.recordOwedErasure!(staff, tenant, scope, subject,
+        { outcome: 'owed', reason: 'waits for its people door', actors: null, deferredTo: later2 })).toMatchObject({ attempts: 1, nextAt: later2 });
     });
   });
 }

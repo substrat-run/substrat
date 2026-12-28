@@ -882,7 +882,6 @@ import {
   DEPENDENT_ERASURES_DDL,
   DEPENDENT_ERASURE_LIST_SQL,
   OWED_ERASURES_DDL,
-  OWED_ERASURE_DOOR_ANSWERED_SQL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   claimOwedErasureIn,
@@ -16904,8 +16903,6 @@ export class SqliteScopeHost implements ScopeHost {
           for (const o of outcomes) {
             if (o.outcome === 'erased') {
               this.directory.prepare(DEPENDENT_ERASURE_SETTLE_SQL).run(tenantId, subjectId, o.scopeId);
-              // K-63: the own data waiting for this door is due at once, in the same transaction.
-              this.directory.prepare(OWED_ERASURE_DOOR_ANSWERED_SQL).run(now, tenantId, o.scopeId, subjectId, now);
             } else {
               this.directory
                 .prepare(DEPENDENT_ERASURE_OWE_SQL)

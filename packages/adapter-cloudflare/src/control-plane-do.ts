@@ -218,7 +218,6 @@ import {
   DEPENDENT_ERASURE_DUE_SQL,
   DEPENDENT_ERASURE_LIST_SQL,
   OWED_ERASURES_DDL,
-  OWED_ERASURE_DOOR_ANSWERED_SQL,
   OWED_ERASURE_LIST_SQL,
   OWED_ERASURE_SQL,
   OWED_ERASURE_SUBJECTS_SQL,
@@ -9032,27 +9031,14 @@ export class ControlPlaneDO extends DurableObject {
     // K-69: an outcome still owed arms the tenant's `erasures` item at its next try, once the ledger has it.
     const owedAt = outcomes.filter((o) => o.outcome === 'outstanding').map((o) => nextDependentErasureAt(audit.at, o.attempts)).sort()[0];
     if (this.switchesCutOver(tenantId)) {
-      // The doors' ledger is the tenant's object's, the subject erasures' this directory's: the own data is made due
-      // once the settle has committed there. A stop in between leaves it on its own next try, a rung at most.
       return this.switchFirst(tenantId, { kind: 'erasures', subjectId, outcomes: [...outcomes], audit: audit as unknown as SwitchAdminEntry & { at: string } })
-        .then(() => {
-          this.ctx.storage.transactionSync(() => this.ownDataAfterDoors(tenantId, subjectId, outcomes, audit.at));
-          if (owedAt) this.armOwedErasures(tenantId, owedAt);
-        });
+        .then(() => { if (owedAt) this.armOwedErasures(tenantId, owedAt); });
     }
     this.writeAndAudit(() => {
       recordDependentErasuresIn(this.switchStore(), tenantId, subjectId, outcomes, audit.at);
-      this.ownDataAfterDoors(tenantId, subjectId, outcomes, audit.at);
       return true;
     }, audit);
     if (owedAt) this.armOwedErasures(tenantId, owedAt);
-  }
-
-  /** K-63: the own data waiting for each door that answered is due at once (`OWED_ERASURE_DOOR_ANSWERED_SQL`). */
-  private ownDataAfterDoors(tenantId: string, subjectId: string, outcomes: readonly DependentErasure[], at: string): void {
-    for (const o of outcomes) {
-      if (o.outcome === 'erased') this.sql.exec(OWED_ERASURE_DOOR_ANSWERED_SQL, at, tenantId, o.scopeId, subjectId, at);
-    }
   }
 
   /**

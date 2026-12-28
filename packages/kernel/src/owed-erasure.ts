@@ -55,18 +55,6 @@ export const OWED_ERASURES_LEDGER: OwedLedger = {
 /** The ledger's statements (`owedLedgerSql`): owe, hold, settle, due, dueOf, row and claim. */
 export const OWED_ERASURE_SQL = owedLedgerSql(OWED_ERASURES_LEDGER);
 
-/**
- * K-63: a dependent's own data waits for its people door (`doorFirst`), and each try that finds the door still owed
- * leaves the row on its next rung. When the door answers, that row is due at once, in the same write as the door's
- * settle: the starter that asked the door reads the subject erasures due after its doors, so the own data goes on in
- * the same run instead of a rung behind its door, and a starter that stops in between leaves it due for the next.
- * Only a row a starter has tried (`attempts > 0`): one held by the request with no try yet is the request's to try
- * straight after its doors, and is left at its time, so no starter takes it beside the request. A row already due
- * keeps its time. at, tenant, scope, subject, at.
- */
-export const OWED_ERASURE_DOOR_ANSWERED_SQL = `UPDATE ${OWED_ERASURES_TABLE} SET next_at = ?
-  WHERE tenant_id = ? AND scope_id = ? AND subject_id = ? AND attempts > 0 AND next_at > ?`;
-
 /** What a tenant is owed, oldest first: tenant. */
 export const OWED_ERASURE_LIST_SQL = `SELECT tenant_id, scope_id, subject_id, attempts, next_at, last_error, first_at
   FROM ${OWED_ERASURES_TABLE} WHERE tenant_id = ? ORDER BY first_at, scope_id, subject_id`;
@@ -91,8 +79,12 @@ export type OwedErasureAttempt = (
   | { outcome: 'done' }
   /** A real no, or nothing left to erase: the row settles, with the reason. */
   | { outcome: 'refused'; reason: string }
-  /** Refused for a reason that passes: the row is kept, with its next try. */
-  | { outcome: 'owed'; reason: string; actors: readonly string[] | null }
+  /**
+   * Refused for a reason that passes: the row is kept, with its next try. With `deferredTo` it was not tried at all,
+   * only put off until then (K-63: a dependent's own data whose people door is still owed is due with that door's
+   * next try): the try is not counted, and the row is due at `deferredTo` rather than a rung on.
+   */
+  | { outcome: 'owed'; reason: string; actors: readonly string[] | null; deferredTo?: string }
 ) & {
   /** The try was claimed first (`claimOwedErasureIn`), which counted it already: the record does not count it again. */
   claimed?: boolean;
@@ -195,7 +187,8 @@ export function recordOwedErasureIn(
   const before = sql.one(OWED_ERASURE_SQL.row, ...k);
   // The tries before this one: a claim counted this one already.
   const prior = Math.max(0, Number(before?.attempts ?? 0) - (attempt.claimed && before ? 1 : 0));
-  const attempts = prior + 1;
+  const deferredTo = attempt.outcome === 'owed' ? attempt.deferredTo : undefined;
+  const attempts = deferredTo === undefined ? prior + 1 : prior;
   if (attempt.outcome !== 'owed') {
     sql.run(OWED_ERASURE_SQL.settle, ...k);
     // A landing on the first try is the erasure's own admin row alone. A settle without erasing (the scope
@@ -207,7 +200,7 @@ export function recordOwedErasureIn(
     };
   }
   const reason = attempt.reason.slice(0, OWED_ERASURE_ERROR_MAX) || 'the erasure did not finish';
-  const nextAt = nextOwedErasureAt(now, attempts);
+  const nextAt = deferredTo ?? nextOwedErasureAt(now, attempts);
   sql.run(OWED_ERASURE_SQL.owe, ...k, actorsColumn(attempt.actors), attempts, nextAt, reason, before?.first_at ?? now);
   const owed = dueOwedErasureOf(sql.one(OWED_ERASURE_SQL.row, ...k)!);
   return { owed, audit: { subjectId: key.subjectId, outcome: 'owed', attempts, nextAt, reason } };

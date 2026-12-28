@@ -13609,11 +13609,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
-  /** One ops failure when an owed erasure crosses `OWED_ERASURE_ALERT_MS` with this try, never again. */
-  const alertLongOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
+  /**
+   * One ops failure when an owed erasure crosses `OWED_ERASURE_ALERT_MS` with this try, never again. A try put off for a
+   * door that is down (`deferred`) counts no attempt, so the last try cannot be read back from `next_at`: it is judged
+   * by the time it was due and the time it is due next, which follow on from one another, so the week falls in one of
+   * them and staff are told once, at most one wait before the week.
+   */
+  const alertLongOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure, deferred = false): Promise<void> => {
     const mark = Date.parse(after.firstAt) + OWED_ERASURE_ALERT_MS;
-    const previous = owedTriedAt(before);
-    const now = owedTriedAt(after);
+    const previous = deferred ? Date.parse(before.nextAt) : owedTriedAt(before);
+    const now = deferred ? Date.parse(after.nextAt) : owedTriedAt(after);
     if (!(previous < mark && mark <= now)) return;
     await c.var.admin.recordOpsFailure({
       actor: c.get('actor'),
@@ -13771,20 +13776,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const due = input.due ?? await admin.dueOwedErasures(input.actor, now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
     const c: ReqCtx = { get: () => input.actor, var: { host, admin } };
     /** K-63: each tenant's owed people doors, read once per pass, for `doorFirst`. */
-    const doorsOwed = new Map<string, Promise<readonly { subjectId: string; scopeId: string; reason: string }[]>>();
+    const doorsOwed = new Map<string, Promise<readonly { subjectId: string; scopeId: string; reason: string; nextAt: string }[]>>();
     /**
      * K-63: door first. An erasure owed at a scope whose people door is still owed for the same person (a dependent's
      * own data, held by its master's erasure) waits until the door has answered: otherwise an admission could write
      * rows as the person after their own data was redacted. The door is the dependents' retry's to ask, which both
      * starters make just before this one (the scheduled pass, and the tenant alarm's `erasures` item, K-69), so this
      * only reads its ledger: no second ask and no admin row here.
-     * Answers why it waits, or null to go on.
+     * Answers the door's row it waits for (why, and when the door is next asked), or null to go on.
      */
-    const doorFirst = async (row: DueOwedErasure): Promise<string | null> => {
+    const doorFirst = async (row: DueOwedErasure): Promise<{ reason: string; nextAt: string } | null> => {
       if (!admin.owedErasures) return null;
       if (!doorsOwed.has(row.tenantId)) doorsOwed.set(row.tenantId, admin.owedErasures(input.actor, row.tenantId as TenantId).then((l) => l.dependents));
-      const door = (await doorsOwed.get(row.tenantId)!).find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
-      return door ? door.reason : null;
+      return (await doorsOwed.get(row.tenantId)!).find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId) ?? null;
     };
     /** K-63: the scopes whose people door is still owed for the row's person: erased on rows of their own, after their door, never as a fork. */
     const doorsWaiting = async (row: DueOwedErasure): Promise<string[]> =>
@@ -13808,7 +13812,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           tally.settled += 1;
           continue;
         }
-        const doorReason = await doorFirst(row);
+        const door = await doorFirst(row);
+        const doorReason = door?.reason ?? null;
         const waiting = doorReason === null ? null : ownDataWaitReason(doorReason);
         const rounds = ownDataRoundsOf(row.reason);
         if (doorReason !== null && waiting !== null && ownDataWaitOf(waiting) === 'door-missing' && rounds < 2) {
@@ -13833,10 +13838,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // and has had both rounds waits for the round after it first answers. Staff are told once it has been owed a
           // week, and of a missing door after a few tries.
           const reason = rounds === 2 ? ownDataRoundReason(2, null, doorReason) : waiting;
+          // A door that is down: the own data was not tried, only put off, so the try is not counted and the row is due
+          // with the door's next ask rather than a rung on. Both starters ask the doors before the subject erasures, so
+          // the run that door answers in goes on to the own data. A missing door keeps counting: its tries are what
+          // tells staff of it (`DOOR_MISSING_ALERT_ATTEMPTS`), and its rounds run on the own data's ladder.
+          const deferredTo = ownDataWaitOf(waiting) === 'door-down' ? door!.nextAt : undefined;
           const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'owed', reason, actors: row.actors ?? null, ...(claimed ? { claimed } : {}) });
+            { outcome: 'owed', reason, actors: row.actors ?? null, ...(claimed ? { claimed } : {}), ...(deferredTo === undefined ? {} : { deferredTo }) });
           if (owed) {
-            await alertLongOwed(c, row, owed);
+            await alertLongOwed(c, row, owed, deferredTo !== undefined);
             if (ownDataWaitOf(waiting) === 'door-missing' && owed.attempts === DOOR_MISSING_ALERT_ATTEMPTS) await alertDoorMissing(c, owed);
           }
           tally.owed += 1;

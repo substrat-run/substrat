@@ -179,31 +179,36 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     expect(alarm).toBe(Math.min(...next));
   });
 
-  it('takes own data held 3 s before its door in the run that door answers in; with the door still down, neither is due again before its rung', async () => {
+  it('puts own data due 3 s before its door off to that door, counting no try, and takes it in the run the door answers in; with the door still down, nothing is due before the door', async () => {
     for (const door of ['up', 'down'] as const) {
       const subject = ulid();
       doorOf.set(flip, 'down');
       await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
       await host().admin.holdOwedErasure!(actor, t, flip, subject, null);
-      // The trial's case: the own data due, its door 3 s after it. The run finds the door owed, and the own data waits.
+      // The trial's case: the own data due, its door 3 s after it. The run finds the door owed: the own data is not tried,
+      // only put off to the door's next ask, and the item wakes for that, not a rung later.
       await dueIn(subject, { own: -1_000, door: 3_000 });
+      const doorAt = (await doorsOf(t)).find((d) => d.subjectId === subject)!.nextAt;
       asked.length = 0;
       await fire(t);
       expect(asked, door).toEqual([]);
-      expect(await ownOf(subject), door).toMatchObject({ attempts: 1, reason: expect.stringContaining('people door') });
-      // 3 s on, the door is due and asked first.
-      await dueIn(subject, { door: -1_000 });
+      expect(await ownOf(subject), door).toMatchObject({ attempts: 0, nextAt: doorAt, reason: expect.stringContaining('people door') });
+      expect((await itemOf(t)).row?.nextAt, door).toBe(Date.parse(doorAt));
+      // 3 s on, both are due, and the door is asked first.
+      await dueIn(subject, { door: -1_000, own: -1_000 });
       doorOf.set(flip, door);
       await fire(t);
       expect(asked, door).toEqual([door]);
       const own = await ownOf(subject);
       if (door === 'up') {
-        // Its door answered, so the own data was tried in the same run, once: not a rung behind its door.
-        expect(own === undefined || (own.attempts === 2 && !own.reason.includes('people door')), JSON.stringify(own)).toBe(true);
+        // Its door answered, so the own data was tried in the same run, once.
+        expect(own === undefined || (own.attempts === 1 && !own.reason.includes('people door')), JSON.stringify(own)).toBe(true);
       } else {
-        // The door stays owed, one rung on, and the own data keeps its rung: nothing is due a second from now, and the
-        // item does not wake within a minute.
-        expect(own).toMatchObject({ attempts: 1 });
+        // The door is one try on, a rung away, and the own data is put off to it again, still with no try counted:
+        // nothing is due a second from now, and the item does not wake within a minute.
+        const [kept] = (await doorsOf(t)).filter((d) => d.subjectId === subject);
+        expect(kept).toMatchObject({ attempts: 1 });
+        expect(own).toMatchObject({ attempts: 0, nextAt: kept!.nextAt });
         const soon = new Date(Date.now() + 1_000).toISOString();
         expect((await host().admin.dueOwedErasures!(actor, soon, 100, t)).filter((e) => e.subjectId === subject)).toEqual([]);
         expect((await host().admin.dueDependentErasures!(actor, soon, 100, t)).filter((d) => d.subjectId === subject)).toEqual([]);
@@ -212,44 +217,26 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     }
   });
 
-  it("leaves the own data due when a run stops between its door's answer and the own data, and the next run tries it once", async () => {
+  it("leaves the own data due with its door when a run stops between the door's answer and the own data, and the next run tries it once", async () => {
     const subject = ulid();
+    doorOf.set(flip, 'down');
     await host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: flip }]);
     await host().admin.holdOwedErasure!(actor, t, flip, subject, null);
-    // A run found the door owed and left the own data a rung on.
-    await host().admin.recordOwedErasure!(actor, t, flip, subject, { outcome: 'owed', reason: 'waits for its people door', actors: null });
-    // The next run's door answers, and the run stops before the own data.
-    const settle = await rowsBy(() => host().admin.recordDependentErasures!(actor, t, subject, [
+    await dueIn(subject, { own: -1_000, door: 3_000 });
+    await fire(t);
+    // Both due; the door answers, and the run stops before the own data.
+    await dueIn(subject, { door: -1_000, own: -1_000 });
+    await host().admin.recordDependentErasures!(actor, t, subject, [
       { vertical: 'notes', scopeId: flip, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
-    ]));
+    ]);
     const own = await ownOf(subject);
-    expect(own).toMatchObject({ attempts: 1 });
+    expect(own).toMatchObject({ attempts: 0 });
     expect(Date.parse(own!.nextAt)).toBeLessThanOrEqual(Date.now());
-    // What the rule costs a settle with own data waiting: one read of the row by its key, and the row with its `next_at`
-    // index entry written. The door's own row and admin row are as before.
-    expect(settle, JSON.stringify(settle)).toEqual({
-      read: { _substrat_dependent_erasures: 1, _substrat_owed_erasures: 1, route_read_model_outbox: 1 },
-      written: { _substrat_dependent_erasures: 1, _substrat_owed_erasures: 2, _substrat_admin_log: 7 },
-    });
     asked.length = 0;
     await fire(t);
     expect(asked).toEqual([]);
     const after = await ownOf(subject);
-    expect(after === undefined || after.attempts === 2, JSON.stringify(after)).toBe(true);
-
-    // A request's own settle, with its own data held and not tried yet: that row keeps its time, for the request.
-    const fresh = ulid();
-    await host().admin.holdDependentErasures!(actor, t, fresh, [{ vertical: 'notes', scopeId: flip }]);
-    const held = await host().admin.holdOwedErasure!(actor, t, flip, fresh, null);
-    const request = await rowsBy(() => host().admin.recordDependentErasures!(actor, t, fresh, [
-      { vertical: 'notes', scopeId: flip, outcome: 'erased', logins: 1, seats: 1, attempts: 1 },
-    ]));
-    // A normal erasure's settle: the one read, and nothing written for it.
-    expect(request, JSON.stringify(request)).toEqual({
-      read: { _substrat_dependent_erasures: 1, _substrat_owed_erasures: 1, route_read_model_outbox: 1 },
-      written: { _substrat_dependent_erasures: 1, _substrat_admin_log: 7 },
-    });
-    expect((await ownOf(fresh))?.nextAt).toBe(held.nextAt);
+    expect(after === undefined || (after.attempts === 1 && !after.reason.includes('people door')), JSON.stringify(after)).toBe(true);
   });
 
   it('backs off when a due row cannot be claimed, for either ledger, rather than waking again within a second', async () => {
