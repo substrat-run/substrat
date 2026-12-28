@@ -195,4 +195,47 @@ describe('a version with no kernel scope, served over an install that runs a ker
     expect(((await res.json()) as { detail: string }).detail).toMatch(/Nothing was uploaded and nothing moved/);
     expect(await host.admin.getScopeRecord(staff, t, sid)).toEqual(before);
   });
+
+  it('serves an environment kernel-free versions in a row, and an environment on its own script stops no push (H3)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+      if (init?.method === 'PUT' && init.body instanceof FormData) puts.push(decodeURIComponent(String(url).split('/scripts/')[1] ?? ''));
+      return new Response('{}', { status: 200 });
+    }));
+    const v1 = await push('1.0.0', 'free', 'envfree');
+    const v2 = await push('1.1.0', 'free', 'envfree');
+    const v3 = await push('1.2.0', 'free', 'envfree');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const stage: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: stage, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'qa') });
+    await host.admin.activateScope(staff, t, stage);
+    await host.admin.bindScopeVersion(staff, t, stage, v1);
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers, body: JSON.stringify({ name: 'qa' }) })).status).toBe(201);
+    const serve = (versionId: string) => app.request(`${base}/environments/qa/serve`, { method: 'POST', headers: asBuilder, body: JSON.stringify({ versionId }) });
+    expect((await serve(v2)).status).toBe(200);
+    // The environment runs kernel-free v2 on a script of its own: another kernel-free version is no new risk.
+    const second = await serve(v3);
+    expect(second.status, await second.clone().text()).toBe(200);
+    // And the environment, standing on its own script, stops no push of another kernel-free version of the app.
+    const fourth = await push('1.3.0', 'free', 'envfree').catch((e) => e);
+    expect(typeof fourth).toBe('string');
+  });
+
+  it('judges a re-push onto an existing preview before any stage or carry (H1)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const kernel = await push('1.0.0', 'kernel', 'prev');
+    const base = `/verticals/${encodeURIComponent(slug)}`;
+    const free = await (async () => {
+      // Pushed while the preview is not yet made, so nothing installed runs the kernel version.
+      return push('1.1.0', 'free', 'prev');
+    })();
+    const pv: ScopeId = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: pv, vertical: slug, kind: 'preview', slug: previewScopeSlug(slug, 'pv') });
+    await host.admin.activateScope(staff, t, pv);
+    await host.admin.bindScopeVersion(staff, t, pv, kernel);
+    const before = await host.admin.getScopeRecord(staff, t, pv);
+    const res = await app.request(`${base}/previews`, { method: 'POST', headers: asBuilder, body: JSON.stringify({ tag: 'pv', versionId: free, empty: true }) });
+    expect(res.status, await res.clone().text()).toBe(422);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
+    expect(await host.admin.getScopeRecord(staff, t, pv)).toEqual(before);
+  });
 });

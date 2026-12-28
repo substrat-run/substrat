@@ -8949,12 +8949,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-74: the version the scope will run on this script, judged before the data is restored or the route flips. The bind names it
     // where there is one; otherwise it is what the script serves, or an earlier major's. A move onto another app's script is judged
     // by that app's version against the scope's own (the scope's running version is read under its own app).
-    {
+    if (options.brokerHandOffRequired === true) {
       const bound = routeOpts.bind?.versionId;
       const serving = bound ? undefined : scope.vertical ? await c.var.admin.verticalServing(actor, scope.vertical) : undefined;
       const targetVersionId = bound ?? (serving?.ref === servingRef ? serving.versionId : serving?.earlier?.find((m) => m.ref === servingRef)?.versionId);
       const targetSlug = targetVersionId ? (await c.var.admin.getVersion(actor, targetVersionId))?.verticalSlug : undefined;
-      if (targetVersionId && targetSlug) await kernelFreeGate(c.var.admin, actor, { slug: targetSlug, versionId: targetVersionId }, [scope]);
+      // In doubt, refuse: a script no version can be found for is not judged, and a move onto it is not made.
+      if (!targetVersionId || !targetSlug) {
+        throw new ControlPlaneError(422, `the platform could not tell which version script '${servingRef}' serves, so it cannot tell whether the move puts a version with no kernel scope under scope ${scopeId}. Nothing was uploaded and nothing moved`);
+      }
+      await kernelFreeGate(c.var.admin, actor, { slug: targetSlug, versionId: targetVersionId }, [scope]);
     }
     const sourceRef = await routeOf(c, scope);
     const moveId = sourceRef !== servingRef ? ulid() : null;
@@ -16501,7 +16505,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // the bind below refuses it as it always has.
     if (scope) await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
     // K-74: a version with no kernel scope only under a scope known to run none, before any carry, snapshot or bind.
-    if (scope) {
+    if (scope && options.brokerHandOffRequired === true) {
       const pinned = await c.var.admin.getVersion(actor, versionId, scope.vertical ?? undefined);
       if (pinned) await kernelFreeGate(c.var.admin, actor, { slug: pinned.verticalSlug, versionId }, [scope]);
     }
@@ -18407,7 +18411,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     admin: HostAdmin,
     actor: PlatformActorId,
     target: { slug: string; versionId: string },
-    scopes?: readonly Pick<Scope, 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+    scopes?: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
   ): Promise<void> => {
     if (options.brokerHandOffRequired !== true) return;
     const list = scopes ?? (await admin.listScopes(actor, { vertical: target.slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ }));
@@ -18516,7 +18520,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // K-74: before the upload, over every scope of the app (a promote has judged it earlier still, before the channel moved). Skipped
     // when the script already serves this version, whatever the flags: a re-serve of it (rewrap, its own repair) puts no new code under anyone.
-    if (!opts.ownLegacyValues && (target ? target.versionId : serving?.versionId) !== versionId) await kernelFreeGate(admin, actor, { slug, versionId });
+    if (options.brokerHandOffRequired === true && !opts.ownLegacyValues && (target ? target.versionId : serving?.versionId) !== versionId) await kernelFreeGate(admin, actor, { slug, versionId });
     const earlierBase = target
       ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
       : null;
@@ -18946,7 +18950,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
     // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
     if (prior?.versionId !== versionId) {
-      const running = (sc: Scope) => ({ vertical: sc.vertical, verticalVersionId: prior && sc.servingRef === prior.ref ? prior.versionId : sc.verticalVersionId, servingRef: null });
+      const running = (sc: Scope) => ({ tenantId: sc.tenantId, vertical: sc.vertical, verticalVersionId: prior && sc.servingRef === prior.ref ? prior.versionId : sc.verticalVersionId, servingRef: null });
       await kernelFreeGate(admin, actor, { slug, versionId }, [scope, ...following].map(running));
     }
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
@@ -19730,7 +19734,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
     if (pruned) throw pruned;
     // K-74: a version with no kernel scope over installs that run one, refused before the channel moves or anything is uploaded.
-    if (incoming && (await c.var.admin.verticalServing(c.get('actor'), slug))?.versionId !== versionId) await kernelFreeGate(c.var.admin, c.get('actor'), { slug, versionId });
+    if (incoming && options.brokerHandOffRequired === true && (await c.var.admin.verticalServing(c.get('actor'), slug))?.versionId !== versionId) await kernelFreeGate(c.var.admin, c.get('actor'), { slug, versionId });
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
     // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback. A version
     // of another app is the host's to refuse, below.

@@ -1076,5 +1076,17 @@ describe('the delivery-broker gate and a version with no kernel scope (K-74)', (
     expect(await run(world({ ref: 'serving', versionId: 'v2', earlier: [{ ref: 'major1', versionId: 'v3' }] }), [{ verticalVersionId: 'v2', servingRef: 'major1' }])).toMatch(/carries a kernel scope/);
     // A scope already running the target is no move, and an unreadable pointer is in doubt (it refuses, as the read does).
     expect(await run(world({ ref: 'serving', versionId: 'v4' }), [{ verticalVersionId: 'v3', servingRef: 'serving' }])).toBeUndefined();
+    // H3: a scope on a named environment's own script runs what that environment serves; a script none names stays in doubt.
+    const onEnv = (env: { serving: { ref: string; versionId: string } | null; earlierMajors?: { ref: string; versionId: string }[] }[]) => ({
+      ...world(undefined),
+      listEnvironments: async () => env,
+    });
+    const envScope = (ref: string) => [{ tenantId: 'tn' as never, verticalVersionId: 'v2', servingRef: ref }];
+    const runEnv = (w: ReturnType<typeof onEnv>, ref: string) =>
+      kernelFreeMoveRefusal(w as never, actor, { slug: 'app', versionId: 'v4' }, envScope(ref).map((s) => ({ vertical: 'app', ...s })), async (r) => (bundles[r] ?? []) as never);
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-a', versionId: 'v2' } }]), 'env-a')).toBeUndefined();
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-a', versionId: 'v3' } }]), 'env-a')).toMatch(/carries a kernel scope/);
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-b', versionId: 'v2' }, earlierMajors: [{ ref: 'env-a', versionId: 'v2' }] }]), 'env-a')).toBeUndefined();
+    expect(await runEnv(onEnv([{ serving: { ref: 'env-b', versionId: 'v2' } }]), 'env-a')).toMatch(/no recorded version/);
   });
 });

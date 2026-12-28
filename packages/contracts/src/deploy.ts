@@ -1272,13 +1272,6 @@ export function devOutboundOf(raw: string | undefined): string[] | null {
   }
 }
 
-/**
- * Lift the declared `outbound` surface out of a STORED manifest's JSON (#303) without
- * re-parsing the whole manifest through the schema — a version list should not pay a full
- * manifest validation per row, and a legacy manifest predating the field must read as
- * null (unenforced) rather than fail. Null in ⇒ null out; malformed JSON reads as null,
- * because a manifest that never parsed also never served.
- */
 /** K-74: `false` when a stored manifest records `platformKernelScope: false` (the platform's own mark), null otherwise or when it does not parse. */
 export function kernelScopeOfManifestJson(manifestJson: string | null | undefined): false | null {
   if (!manifestJson) return null;
@@ -1289,6 +1282,13 @@ export function kernelScopeOfManifestJson(manifestJson: string | null | undefine
   }
 }
 
+/**
+ * Lift the declared `outbound` surface out of a STORED manifest's JSON (#303) without
+ * re-parsing the whole manifest through the schema — a version list should not pay a full
+ * manifest validation per row, and a legacy manifest predating the field must read as
+ * null (unenforced) rather than fail. Null in ⇒ null out; malformed JSON reads as null,
+ * because a manifest that never parsed also never served.
+ */
 export function outboundOfManifestJson(manifestJson: string | null | undefined): string[] | null {
   if (!manifestJson) return null;
   try {

@@ -321,7 +321,7 @@ export function platformKernelScopeDecision(bundle: Pick<VerticalBundle, 'module
 
 /** What {@link kernelScopeRunning} reads of the host. */
 export interface InstallsReader {
-  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly Pick<Scope, 'vertical' | 'verticalVersionId' | 'servingRef'>[]>;
+  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[]>;
   versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
   getVersion(actor: PlatformActorId, versionId: string, verticalSlug?: string): Promise<{ deploymentRef: string | null; verticalSlug?: string } | undefined>;
 }
@@ -379,12 +379,7 @@ export async function kernelScopeRunning(
 ): Promise<string | undefined> {
   const installs = await admin.listScopes(actor, { vertical: slug, status: SCOPE_STATUSES_WITH_ROWS, limit: INSTALLS_READ });
   if (installs.length >= INSTALLS_READ) return `it has ${INSTALLS_READ} or more installs, more than the platform lists at once`;
-  // What a scope RUNS, not what it is bound to: one on a serving script runs the serving pointer's version (an earlier major's), and
-  // for a listed app the bound one lags. The pointer is read once.
-  let pointer: ReturnType<HostAdmin['verticalServing']> | undefined;
-  const once = { verticalServing: (a: PlatformActorId, v: string) => (pointer ??= admin.verticalServing(a, v)) } as Pick<HostAdmin, 'verticalServing'>;
-  const running: (string | null)[] = [];
-  for (const sc of installs) running.push((await runningVersionOf(once, actor, { ...sc, vertical: slug })).versionId);
+  const running = await runningVersionsOf(admin, actor, installs.map((sc) => ({ ...sc, vertical: slug })));
   return versionsNotKnownKernelFree(admin, actor, slug, running, fetchModules);
 }
 
@@ -413,7 +408,36 @@ export async function versionsNotKnownKernelFree(
 }
 
 /** What {@link kernelFreeMoveRefusal} reads of the host. */
-export type MoveGateAdmin = InstallsReader & Pick<HostAdmin, 'verticalServing'>;
+export type MoveGateAdmin = InstallsReader & Pick<HostAdmin, 'verticalServing' | 'listEnvironments'>;
+
+/**
+ * The version each scope RUNS, in order: the serving pointer's (or an earlier major's) for a scope on a serving script, the bound one
+ * for a scope on none, and for a scope on a named environment's own script the environment's (or its earlier major's), read once
+ * per tenant and app. A script none of those names is `null`, which a reader treats as in doubt. The pointer is read once.
+ */
+export async function runningVersionsOf(
+  admin: Pick<MoveGateAdmin, 'verticalServing' | 'listEnvironments'>,
+  actor: PlatformActorId,
+  scopes: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+): Promise<(string | null)[]> {
+  const pointers = new Map<string, ReturnType<HostAdmin['verticalServing']>>();
+  const once = { verticalServing: (a: PlatformActorId, v: string) => pointers.get(v) ?? (pointers.set(v, admin.verticalServing(a, v)), pointers.get(v)!) } as Pick<HostAdmin, 'verticalServing'>;
+  const envs = new Map<string, ReturnType<HostAdmin['listEnvironments']>>();
+  const out: (string | null)[] = [];
+  for (const sc of scopes) {
+    let id = (await runningVersionOf(once, actor, sc)).versionId;
+    if (id === null && sc.servingRef && sc.vertical && sc.tenantId) {
+      const key = `${sc.tenantId}/${sc.vertical}`;
+      if (!envs.has(key)) envs.set(key, admin.listEnvironments(actor, sc.tenantId, sc.vertical));
+      for (const e of await envs.get(key)!) {
+        id = e.serving?.ref === sc.servingRef ? e.serving.versionId : (e.earlierMajors?.find((m) => m.ref === sc.servingRef)?.versionId ?? id);
+        if (id !== null) break;
+      }
+    }
+    out.push(id);
+  }
+  return out;
+}
 
 /**
  * K-74, the one check, asked BEFORE anything moves wherever code comes to run under scopes: a promote, a serve in place, an
@@ -431,17 +455,17 @@ export async function kernelFreeMoveRefusal(
   admin: MoveGateAdmin,
   actor: PlatformActorId,
   target: { slug: string; versionId: string },
-  scopes: readonly Pick<Scope, 'vertical' | 'verticalVersionId' | 'servingRef'>[],
+  scopes: readonly Pick<Scope, 'tenantId' | 'vertical' | 'verticalVersionId' | 'servingRef'>[],
   fetchModules: ((deploymentRef: string) => Promise<VerticalBundle['modules']>) | undefined,
 ): Promise<string | undefined> {
   if (!(await recordedKernelFree(admin, actor, target.slug, target.versionId))) return undefined;
   const byApp = new Map<string, (string | null)[]>();
-  for (const sc of scopes) {
-    if (!sc.vertical) continue;
-    const running = (await runningVersionOf(admin, actor, sc)).versionId;
-    if (running === target.versionId) continue;
-    byApp.set(sc.vertical, [...(byApp.get(sc.vertical) ?? []), running]);
-  }
+  const named = scopes.filter((sc) => sc.vertical);
+  const runs = await runningVersionsOf(admin, actor, named);
+  named.forEach((sc, i) => {
+    if (runs[i] === target.versionId) return;
+    byApp.set(sc.vertical!, [...(byApp.get(sc.vertical!) ?? []), runs[i]!]);
+  });
   for (const [app, ids] of byApp) {
     const why = await versionsNotKnownKernelFree(admin, actor, app, ids, fetchModules);
     if (why) {
