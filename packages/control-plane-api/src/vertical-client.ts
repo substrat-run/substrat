@@ -2605,8 +2605,9 @@ export class VerticalClient {
     /** #2016: the tenant snapshotted for — the source must be its, and the copy records it.
      *  Required (#2035): a load that names no tenant could leave a copy with no tenant record. */
     tenantId: TenantId;
-  }): Promise<{ tables: number }> {
-    return this.postInternal<{ tables: number }>('/internal/snapshot', input, 'snapshot');
+  }): Promise<{ tables: number; skippedObjects?: string[] }> {
+    // `skippedObjects`: a copy goes ahead past a trigger that writes, and the app names each it left out.
+    return this.postInternal<{ tables: number; skippedObjects?: string[] }>('/internal/snapshot', input, 'snapshot');
   }
 
   /**

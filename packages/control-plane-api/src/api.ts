@@ -12200,7 +12200,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
      * answers `{ snapId, job }` with nothing activated, bound or confirmed (`finishSnapshotJob`).
      */
     handOff?: StoreMoveJobs,
-  ): Promise<{ snapId: ScopeId; replay?: StoreErasureReplay; job?: StoreMoveJobRecord }> => {
+  ): Promise<{ snapId: ScopeId; replay?: StoreErasureReplay; job?: StoreMoveJobRecord; skippedObjects?: string[] }> => {
     const actor = c.get('actor');
     const deployment = resolvedDeployment ?? await deploymentForScope(c, scope);
     const vertical = deployment?.client;
@@ -12255,13 +12255,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     });
     const moveId = ref ? ulid() : null;
     let replay: StoreErasureReplay | undefined;
+    let skippedObjects: string[] | undefined;
     try {
       if (moveId && ref) {
         // No load stamp: the vertical's in-script copy leaves none, so a crash-recovery sweep keeps
         // this copy (`retained`) rather than wiping it, and reap and erasure still reach it.
         await c.var.admin.recordScopeScriptCopy(actor, tenantId, snapId, ref, moveId, { role: 'destination', leaseMs: copyLeaseMs });
       }
-      await retryTransient(() => copier.snapshotScope({ sourceScopeId: scope.id, newScopeId: snapId, tenantId }));
+      // A copy goes ahead past a trigger that writes; the app names each it left out.
+      const copied = await retryTransient(() => copier.snapshotScope({ sourceScopeId: scope.id, newScopeId: snapId, tenantId }));
+      if (copied.skippedObjects?.length) skippedObjects = copied.skippedObjects;
       // The scope file was copied inside the script. The store objects are per scope, so the
       // fork gets its own copy, page by page from the source's store into a stage at the fork's,
       // signed by the control plane (D-69); every store is staged before any is committed. A
@@ -12295,7 +12298,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
               await discardMoves(ends, movesOf(step.plan));
               throw e;
             });
-            return { snapId, job };
+            return { snapId, job, ...(skippedObjects ? { skippedObjects } : {}) };
           }
           moved = step.moved;
         } else {
@@ -12331,8 +12334,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       await expireHalfMade(c, tenantId, snapId);
       throw e;
     }
-    return { snapId, replay };
+    return { snapId, replay, ...(skippedObjects ? { skippedObjects } : {}) };
   };
+
+  /** What a copy says of the objects it left out: a copy for trying runs without them, the source keeps them. */
+  const skippedObjectsNote = (names: readonly string[]): string =>
+    `the copy runs without ${names.join(', ')}: a trigger that writes is not put back in a copy; the source keeps it`;
 
   /** The 202 a snapshot handed to a job answers (#2854): the fork it is making, and how far it got. */
   const snapshotJobAnswer = (job: StoreMoveJobRecord) => ({
@@ -12514,11 +12521,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         const { snapshotId } = snapshotContinuationBody.parse(raw);
         if (snapshotId !== undefined) return await continueSnapshot(c, jobs, tenantId, scope, snapshotId);
       }
-      const { snapId, replay, job } = await orchestratedSnapshot(c, tenantId, scope, body, undefined, startsJobs);
-      if (job) return c.json(snapshotJobAnswer(job), 202);
+      const { snapId, replay, job, skippedObjects } = await orchestratedSnapshot(c, tenantId, scope, body, undefined, startsJobs);
+      // A copy that left out a trigger that writes says so, in the answer and with the copy's other news.
+      const skipped = skippedObjects ? { skippedObjects, skippedNote: skippedObjectsNote(skippedObjects) } : {};
+      if (job) return c.json({ ...snapshotJobAnswer(job), ...skipped }, 202);
       const record = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, snapId);
       // #2207: the fork's erasure replay, under the restore's rule: present only with something to report.
-      return c.json({ ...record, ...storeReplayFields(replay ? [replay] : []) }, 201);
+      return c.json({ ...record, ...storeReplayFields(replay ? [replay] : []), ...skipped }, 201);
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);

@@ -7235,6 +7235,13 @@ export interface AuditLogFilter {
   order?: 'asc' | 'desc';
 }
 
+/**
+ * What an import answers. `skippedObjects`: a copy (a fork, a preview, a snapshot) is never the only
+ * data, so it goes ahead past an object of the source's it cannot put back, a trigger that writes,
+ * and names each here and in its admin row.
+ */
+export type ImportAnswer = (StoreErasureReplay & { readonly skippedObjects?: readonly string[] }) | { readonly skippedObjects: readonly string[] };
+
 export interface ScopeHost {
   /**
    * The same host, with every admin-log row written through it — by `admin` or by a
@@ -7557,7 +7564,7 @@ export interface ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void>;
+  ): Promise<ImportAnswer | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of

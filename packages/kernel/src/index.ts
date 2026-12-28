@@ -63,6 +63,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  ImportAnswer,
   TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
