@@ -21,6 +21,23 @@ const switches = (over: Partial<CensusSwitches> = {}): CensusSwitches => ({
 });
 
 describe('the retirement census, per tenant and app (#3473)', () => {
+  it('counts a suspended install by its version, leaves a copy out and says how many, and skips a scope naming no app', async () => {
+    const census = await brokerRetirementCensus(
+      [
+        install(A, 'acme/crm', 'leaves-1'),
+        install(A, 'acme/crm', 'withoutBroker-2', { status: 'suspended' } as Partial<Scope>), // not a copy: runs its version's path on resume
+        install(A, 'acme/crm', 'withoutBroker-3', { kind: 'preview', slug: 'crm--pr-1' } as Partial<Scope>), // a copy
+        install(A, 'acme/crm', 'leaves-4', { status: 'reaped' } as Partial<Scope>), // outside
+        install(A, 'acme/crm', 'withoutBroker-5', { vertical: null } as unknown as Partial<Scope>), // no app
+      ],
+      verdictOf,
+      switches(),
+    );
+    expect(census).toMatchObject({ copies: 1, scopes: { leaves: 1, withoutBroker: 1 }, ready: false });
+    expect(census.pairs).toHaveLength(1);
+    expect(census.pairs[0]).toMatchObject({ status: 'held', blockers: expect.arrayContaining(['push-owed']) });
+  });
+
   it('says per pair where it stands, what holds it and who takes the next step', async () => {
     const census = await brokerRetirementCensus(
       [

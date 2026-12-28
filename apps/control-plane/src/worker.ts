@@ -115,7 +115,7 @@ import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
-import { brokerRetirementCensus } from './delivery-broker-census.js';
+import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
   deliveryEnvironmentOf,
@@ -10395,7 +10395,7 @@ export default {
       // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
       const switches = deliveryBrokerSwitchesOf(c.env);
       const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
-      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope), {
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: [...CENSUS_STATUSES] }), (scope) => host.brokerRetirementVerdict(scope), {
         drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
         lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
         capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),

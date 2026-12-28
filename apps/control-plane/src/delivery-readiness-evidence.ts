@@ -28,7 +28,7 @@
  * Types only are imported, so a CLI can run this file directly (`tools/broker-retirement-evidence.mts`).
  */
 import type { DeliveryReadiness, KindEvidence, ScopeReadiness } from './delivery-readiness-read.js';
-import { intentsExempt, type ConfiguredPath } from './delivery-retirement-readiness.js';
+import type { ConfiguredPath } from './delivery-retirement-readiness.js';
 
 export const RETIREMENT_INVENTORY_FORMAT = 'broker-retirement-inventory/1';
 
@@ -223,10 +223,11 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   }
 
   // -- intents: configuration, then the receipts ----------------------------------------------------
-  // A copy's intents are exempt, not blocked: the drain settles what a preview, fork or snapshot queues (#2005).
-  const exempt = intentPaths.filter(intentsExempt);
-  if (exempt.length > 0) limits.push(`${exempt.length} scope${exempt.length === 1 ? '' : 's'} hands off nothing (a copy: the drain refuses what it queues, #2005) and is not counted for the intents; its model-usage and sweep-runs records are still handled by the drain, which this does not retire`);
-  const nonBroker = intentPaths.filter((p) => (p.path === 'drain' || p.path === 'unsupported') && !intentsExempt(p));
+  // A copy's queued work has no outward effect (the drain refuses it, #2005), but its `model-usage` and `sweep-runs` records
+  // are handled only by the drain, so a copy is counted: it still needs the old path or its replacement.
+  const copyPaths = intentPaths.filter((p) => p.path === 'drain' && p.why === 'copy-record-kinds');
+  if (copyPaths.length > 0) limits.push(`${copyPaths.length} cop${copyPaths.length === 1 ? 'y' : 'ies'}: no outward effect (the drain refuses what it queues), but its model-usage and sweep-runs records still need the old path or its replacement`);
+  const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');
   if (nonBroker.length > 0 && !r.issuer) blocked.push(`${nonBroker.length} scope${nonBroker.length === 1 ? '' : 's'} configured off the broker (${[...new Set(nonBroker.map(pathKey))].join(', ')})`);
   const unknown = intentPaths.filter((p) => p.path === 'unknown');
   if (unknown.length > 0) unproven.push(`${unknown.length} scope${unknown.length === 1 ? '' : 's'} with an unknown configured path (${[...new Set(unknown.map(pathKey))].join(', ')})`);

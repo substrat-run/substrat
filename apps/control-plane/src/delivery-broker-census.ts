@@ -19,7 +19,7 @@
  */
 import type { BrokerRetirementVerdict } from '@substrat-run/adapter-cloudflare';
 import { isPrimaryScope } from '@substrat-run/kernel';
-import type { Scope } from '@substrat-run/contracts';
+import type { Scope, ScopeStatus } from '@substrat-run/contracts';
 
 type Owed = 'withoutBroker' | 'withoutSweepHandOff' | 'unreadable';
 
@@ -69,7 +69,9 @@ export interface PairReadiness {
 export interface BrokerRetirementCensus {
   /** True when nothing is owed a push: H's precondition, as far as the stored manifests can say. */
   ready: boolean;
-  /** Active production scopes, by verdict. */
+  /** Copies (previews, forks, snapshots) left out of the counts: `retired` says nothing of the model-usage and sweep-runs records the drain alone handles for them. */
+  copies: number;
+  /** Production installs, active or not, by verdict. */
   scopes: Record<BrokerRetirementVerdict, number>;
   /** Distinct apps behind each verdict. An app whose scopes run different versions counts under each. */
   apps: Record<BrokerRetirementVerdict, number>;
@@ -95,6 +97,9 @@ export interface CensusSwitches {
 /** Nothing named: the row an older caller, or a test of the counts alone, gets. */
 const UNSWITCHED: CensusSwitches = { drainRetiredFor: () => false, lakeFor: () => false, capsSelected: () => false, shipsLakeFromDrainObject: false };
 
+/** The statuses an install is counted in: an inactive one runs its version's path again on resume. A reaped or provisioning scope is outside. */
+export const CENSUS_STATUSES: readonly ScopeStatus[] = ['active', 'suspended', 'archiving', 'archived'];
+
 const VERDICTS: readonly BrokerRetirementVerdict[] = ['exempt', 'unreadable', 'withoutBroker', 'withoutSweepHandOff', 'leaves'];
 const OWED: readonly Owed[] = ['withoutBroker', 'withoutSweepHandOff', 'unreadable'];
 const STATUSES: readonly PairStatus[] = ['exempt', 'owed', 'held', 'ready', 'retired'];
@@ -110,9 +115,18 @@ export async function brokerRetirementCensus(
   // The verdict reads only the app, the serving reference and the bound version, so scopes sharing
   // those share it.
   const memo = new Map<string, BrokerRetirementVerdict>();
+  let copies = 0;
   const byPair = new Map<string, { tenantId: string; app: string; versions: Map<string, PairReadiness['versions'][number]> }>();
   for (const scope of scopes) {
-    if (scope.status !== 'active' || scope.vertical === null || !isPrimaryScope(scope)) continue;
+    // The drain's own test of a copy (`isPrimaryScope`) leaves a preview, a fork or a snapshot out: nothing it queues has an
+    // outward effect, but its model-usage and sweep-runs records are handled only by the drain, so `retired` here says
+    // nothing of them (`copies` counts them beside it). An inactive install (suspended, archived) is NOT a copy: it is
+    // counted by its version, since on resume it runs the path that version has. A scope naming no app is in no pair.
+    if (scope.vertical === null || !CENSUS_STATUSES.includes(scope.status)) continue;
+    if (!isPrimaryScope(scope)) {
+      copies++;
+      continue;
+    }
     const key = [scope.vertical, scope.servingRef ?? '', scope.verticalVersionId ?? ''].join('\u0000');
     let verdict = memo.get(key);
     if (verdict === undefined) {
@@ -134,7 +148,7 @@ export async function brokerRetirementCensus(
     .map((p) => pairReadiness(p.tenantId, p.app, [...p.versions.values()], switches))
     .sort((a, b) => (a.tenantId === b.tenantId ? (a.app < b.app ? -1 : a.app > b.app ? 1 : 0) : a.tenantId < b.tenantId ? -1 : 1));
   const pairsByStatus = Object.fromEntries(STATUSES.map((s) => [s, pairs.filter((p) => p.status === s).length])) as Record<PairStatus, number>;
-  return { ready: OWED.every((v) => counted[v] === 0), scopes: counted, apps, owedApps, reads: memo.size, pairsByStatus, pairs };
+  return { ready: OWED.every((v) => counted[v] === 0), copies, scopes: counted, apps, owedApps, reads: memo.size, pairsByStatus, pairs };
 }
 
 /** One pair's row, from the versions its scopes run and the switches. */

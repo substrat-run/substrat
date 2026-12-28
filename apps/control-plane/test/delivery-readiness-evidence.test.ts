@@ -78,25 +78,22 @@ describe('one report, judged on its own (#3473)', () => {
     expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), none], omitted: [] } }))).intents.verdict).toBe('unproven');
   });
 
-  it("does not count a copy beside an install as an intent configured off the broker: the drain refuses a copy's queued work (#2005), so it is exempt, not a block", () => {
+  it("counts a copy's record kinds as a requirement of its own: no outward effect, but only the drain handles model-usage and sweep-runs (#2005)", () => {
     const copy = scope({
       scopeId: 'scope-copy',
       kind: 'preview',
       primary: false,
       mode: 'off',
-      configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      configured: { environment: null, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
       evidence: null,
       evidenceNotApplicable: 'a copy',
       evidenceByKind: null,
     });
     const p = pairEvidenceOf(file(report(CRM, {}, [scope(), copy])));
-    expect(p.intents.verdict).toBe('consistent');
-    expect(p.intents.reasons).toEqual([]);
-    expect(p.intents.configured).toEqual({ broker: 1, 'drain:hands-off-nothing': 1 });
+    expect(p.intents.verdict).toBe('blocked');
+    expect(p.intents.reasons.join()).toMatch(/drain:copy-record-kinds/);
+    expect(p.limits.join()).toMatch(/model-usage and sweep-runs records still need the old path or its replacement/);
     expect(p.coverage.copies).toBe(1);
-    // An install configured off the broker still blocks, beside the same copy.
-    const off = scope({ scopeId: 'scope-off', configured: { environment: 'production', intents: { path: 'drain', why: 'not-switched' }, lake: broker } });
-    expect(pairEvidenceOf(file(report(CRM, {}, [off, copy]))).intents.verdict).toBe('blocked');
   });
 
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {

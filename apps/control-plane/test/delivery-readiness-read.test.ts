@@ -17,6 +17,7 @@ import {
   READINESS_EVIDENCE_ROWS,
   READINESS_KIND_ROWS,
   READINESS_PAGES,
+  READINESS_MAX_SUBREQUESTS,
   ReadinessNotFound,
   readDeliveryReadiness,
   readinessQueryOf,
@@ -70,7 +71,7 @@ function depsOf(w: World) {
     admin: {
       listVerticals: async () => [{ slug: CRM }, { slug: ISSUER, provides: ['oidc-issuer'] }] as never,
       listScopes: async (_actor, f) =>
-        w.scopes.filter((s) => s.tenantId === f?.tenantId && s.vertical === f?.vertical && s.status === f?.status),
+        w.scopes.filter((s) => s.tenantId === f?.tenantId && s.vertical === f?.vertical && [f?.status].flat().includes(s.status)),
       getScopeRecord: async (_actor, t, s) => w.scopes.find((x) => x.tenantId === t && x.id === s),
       connectionReach: async (_actor, _t, s) => {
         const r = w.reach?.[s] ?? 'none';
@@ -209,6 +210,37 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(r.coverage.evidence).toEqual([expect.stringMatching(/does not serve the journal read \(answered 501\)/)]);
   });
 
+  it('is bounded in calls and in time: the worst read stays under its stated subrequest count, and a deadline ends a window as limited with its reason', async () => {
+    const rows = Array.from({ length: READINESS_EVIDENCE_ROWS * READINESS_PAGES + 10 }, () => settled({ outcome: 'up-to-date', versionId: 'v-new', deliveryPath: 'drain' }));
+    const scopes = Array.from({ length: 25 }, () => scope({ tenantId: a }));
+    const worst = depsOf({ scopes, journals: Object.fromEntries(scopes.map((s) => [s.id, rows])) });
+    await readDeliveryReadiness(worst.deps, { tenantId: a, app: CRM, limit: 25 });
+    // Journal pages only: 2 windows x READINESS_PAGES x 25 scopes; the other reads are 3 per scope and 2 listings.
+    expect(worst.reads.journal).toHaveLength(2 * READINESS_PAGES * 25);
+    expect(worst.reads.journal.length + 25 * 3 + 2).toBeLessThanOrEqual(READINESS_MAX_SUBREQUESTS);
+    // A deadline already passed: the first page of each window is read, no older one, and each is limited with the reason.
+    const one = scope({ tenantId: a });
+    const slow = depsOf({ scopes: [one], journals: { [one.id]: rows } });
+    const r = await readDeliveryReadiness({ ...slow.deps, deadlineMs: 0 }, { tenantId: a, app: CRM });
+    expect(slow.reads.journal).toHaveLength(2);
+    expect(r.scopes[0]!.evidence).toMatchObject({ read: READINESS_EVIDENCE_ROWS, limited: true });
+    expect(r.coverage.evidence.join(' ')).toMatch(/read deadline passed after 50 rows/);
+    expect(r.coverage.evidence.join(' ')).toMatch(/read the newest 50 settled/);
+  });
+
+  it('names an inactive install: listed and judged by its version, its journal not read, never a copy', async () => {
+    const live = scope({ tenantId: a });
+    const paused = scope({ tenantId: a, status: 'suspended' });
+    const { deps, reads } = depsOf({ scopes: [live, paused] });
+    const r = await readDeliveryReadiness(deps, { tenantId: a, app: CRM });
+    expect(r.coverage.scopesListed).toBe(2);
+    const row = r.scopes.find((x) => x.scopeId === paused.id)!;
+    expect(row).toMatchObject({ primary: true, evidence: null, evidenceNotApplicable: null });
+    expect(row.configured?.intents).not.toMatchObject({ why: 'copy-record-kinds' });
+    expect(reads.journal).not.toContain(paused.id);
+    expect(r.coverage.evidence.join(' ')).toMatch(/journal not read/);
+  });
+
   it('says what it could not read: a failed reach or version makes the verdict incomplete, a failed journal only the evidence', async () => {
     const env = scope({ tenantId: a, kind: 'preview', slug: 'crm--staging' });
     const install = scope({ tenantId: a });
@@ -250,7 +282,7 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
       primary: false,
       mode: 'off',
       platformBroker: true,
-      configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      configured: { environment: null, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
       evidence: null,
       evidenceNotApplicable: NOT_AN_INSTALL_EVIDENCE,
       evidenceByKind: null,

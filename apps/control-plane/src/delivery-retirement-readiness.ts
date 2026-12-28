@@ -74,8 +74,16 @@ export interface FleetIssuer {
 export type FleetEntry = FleetScope | FleetIssuer;
 
 export type DrainReason =
-  /** A copy (a preview, a fork, a snapshot): it hands off nothing, and the drain refuses what it queues (#2005), record kinds aside. */
+  /** A scope that hands off nothing, for the lake: the drain ships every active scope's events, a copy's included (#2005). */
   | 'hands-off-nothing'
+  /**
+   * A copy (a preview, a fork, a snapshot): the drain refuses what it queues, with NO OUTWARD EFFECT (mail, connector
+   * and peer calls, schedules), except `RECORD_KINDS` (`model-usage`, `sweep-runs`), which only the drain handles for
+   * a copy. Counted as a requirement of its own: it still needs the old path, or whatever replaces it.
+   */
+  | 'copy-record-kinds'
+  /** An inactive install (suspended, archived), not a copy: its version predates the hand-off, so it needs the old path when it resumes. */
+  | 'inactive-needs-old-path'
   /** Not live: its running version is not recorded as leaving the drain (K-74). Before `DELIVERY_BROKER_LIVE` was deleted: in no switch. */
   | 'not-switched'
   /** Before `DELIVERY_BROKER_SHADOW` was deleted only: the broker recorded beside the drain. No control plane says it any more. */
@@ -90,11 +98,7 @@ export type DrainReason =
 export type UnknownReason =
   /** A scope that is not an install, whose reach was not read: whether it hands off cannot be told. */
   | 'reach-not-read'
-  /**
-   * An install that is not active (suspended, archived) or names no app: the drain still treats it as a primary, and on
-   * resume its version decides its path, so it is counted and not exempted. Told only once it runs.
-   */
-  | 'inactive-install'
+
   /** `platformBroker: false`: an older kernel or a broker of its own; the record does not say which. */
   | 'no-platform-broker'
   /** A live named environment: told `live` only by an adapter from #3639 on, which no record carries. */
@@ -129,21 +133,9 @@ export interface RetirementReadiness {
   entries: EntryReadiness[];
   /** Every part of every entry that is not the broker's: what still needs the drain or the pass, or cannot be told. */
   blockers: { tenantId: string; app: string | null; environment: string | null; part: 'intents' | 'lake'; path: Exclude<ConfiguredPath, { path: 'broker' }> }[];
+  /** Scopes left out of the judgement, each with the reason (a scope naming no app). */
+  excluded: string[];
 }
-
-/**
- * Whether an INTENT path is a copy's (a preview, a fork, a snapshot): a scope the drain does not treat as primary
- * (#2005). It means "no outward effect", not "nothing to retire". The drain settles what a copy queues `failed`
- * before any handler (`runIntentStep`), a mail is refused it (`reach: none`), a connector dispatch is refused, a peer
- * call is refused by the router's resolver (a not-primary caller), and its schedules and cross-app events are swept for
- * primaries only. Two kinds are the exception: `RECORD_KINDS` (`model-usage`, `sweep-runs`) are handled in the drain for
- * a copy, and nothing else runs them, so retiring the drain's pass over copies leaves a preview's model use unmetered
- * unless something else records it. An inactive install is NOT a copy and is not covered: it is a primary the drain
- * still runs, and its version decides its path on resume (`inactive-install`). The one rule the fleet census (which
- * counts primaries only), the readiness blockers and the offline evidence all apply. The lake is not covered: the
- * drain ships every active scope's events, a copy's own included, so a copy's lake path still counts.
- */
-export const intentsExempt = (path: ConfiguredPath): boolean => path.path === 'drain' && path.why === 'hands-off-nothing';
 
 const BROKER: ConfiguredPath = { path: 'broker' };
 const both = (p: ConfiguredPath) => ({ intents: p, lake: p });
@@ -165,20 +157,22 @@ export function configuredPathsOf(
   }
   const { scope, reach, platformBroker } = entry;
   const at = { tenantId: scope.tenantId, app: scope.vertical ?? null };
-  const environment = deliveryEnvironmentOf(scope, reach);
+  // The drain's own test of a copy: `isPrimaryScope`, not the absence of a delivery environment, so the two cannot drift.
+  const primary = isPrimaryScope(scope);
+  const inactive = primary && !!scope.vertical && scope.status !== 'active';
+  // An inactive install has no delivery environment now, and is judged as the production install it is when it resumes.
+  const environment = inactive ? PRODUCTION_ENVIRONMENT : deliveryEnvironmentOf(scope, reach);
   if (environment === null) {
-    // Only a preview whose slug has an environment's shape (`<app>--<tag>`) can have reach `own`, and
-    // only the directory knows whether its tag is one of the app's environments. Any other scope that
-    // is not an install hands off nothing whatever its reach.
+    // Only a preview whose slug has an environment's shape (`<app>--<tag>`) can have reach `own`, and only the
+    // directory knows whether its tag is one of the app's environments.
     const unread =
-      reach === undefined && !!scope.vertical && scope.status === 'active' && !isPrimaryScope(scope) && environmentOfPreviewSlug(scope.vertical, scope.slug) !== null;
-    // A primary with no environment is an install that is not active, or one naming no app: not a copy, and the
-    // drain runs its handlers, so it is counted (told by its version once it resumes), never exempted.
-    if (isPrimaryScope(scope)) return { ...at, environment, ...both({ path: 'unknown', why: 'inactive-install' }) };
-    return { ...at, environment, ...both(unread ? { path: 'unknown', why: 'reach-not-read' } : { path: 'drain', why: 'hands-off-nothing' }) };
+      reach === undefined && !!scope.vertical && scope.status === 'active' && !primary && environmentOfPreviewSlug(scope.vertical, scope.slug) !== null;
+    if (unread) return { ...at, environment, ...both({ path: 'unknown', why: 'reach-not-read' }) };
+    // A copy: nothing it queues has an outward effect, but its record kinds only the drain handles, so they count.
+    return { ...at, environment, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } };
   }
   // What the version record says comes first: it is why an unproven install is not live (K-74).
-  if (platformBroker === undefined) return { ...at, environment, ...both({ path: 'drain', why: 'pushed-before-broker' }) };
+  if (platformBroker === undefined) return { ...at, environment, ...both({ path: 'drain', why: inactive ? 'inactive-needs-old-path' : 'pushed-before-broker' }) };
   if (platformBroker === false) return { ...at, environment, ...both({ path: 'unknown', why: 'no-platform-broker' }) };
   if (switches.modeFor(scope.tenantId, scope.vertical) !== 'live') return { ...at, environment, ...both({ path: 'drain', why: 'not-switched' }) };
   if (environment !== PRODUCTION_ENVIRONMENT) return { ...at, environment, ...both({ path: 'unknown', why: 'environment-adapter-unrecorded' }) };
@@ -203,14 +197,17 @@ export function retirementReadiness(
   // The readiness reader's rule: a production install is live only once its version is proven to leave
   // the drain; without that proof it is read with the switches an unproven install gets.
   const unproven = deliveryBrokerSwitchesOf(env, false);
-  const entries = fleet.map((e) =>
+  // A scope with no app belongs to no pair: excluded, and said so, never read as a copy or an install.
+  const noApp = fleet.filter((e) => !('issuer' in e) && !e.scope.vertical);
+  const entries = fleet.filter((e) => !noApp.includes(e)).map((e) =>
     configuredPathsOf(!('issuer' in e) && isPrimaryScope(e.scope) && e.handsOffReports !== true ? unproven : switches, e, opts.shipsLakeFromDrainObject),
   );
   const blockers = entries.flatMap(({ tenantId, app, environment, intents, lake }) =>
     (['intents', 'lake'] as const).flatMap((part) => {
       const path = part === 'intents' ? intents : lake;
-      return path.path === 'broker' || (part === 'intents' && intentsExempt(path)) ? [] : [{ tenantId, app, environment, part, path }];
+      return path.path === 'broker' ? [] : [{ tenantId, app, environment, part, path }];
     }),
   );
-  return { ready: entries.length > 0 && blockers.length === 0, entries, blockers };
+  const excluded = noApp.map((e) => `a scope of tenant ${(e as FleetScope).scope.tenantId} (${(e as FleetScope).scope.slug}): names no app, so it is in no pair and is not judged`);
+  return { ready: entries.length > 0 && blockers.length === 0, entries, blockers, excluded };
 }

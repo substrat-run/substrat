@@ -81,6 +81,8 @@ import { configuredPathsOf, type ConfiguredPath, type FleetEntry, type Retiremen
 export const READINESS_SCOPES_DEFAULT = 10;
 /** The most scopes one read reaches, named or listed. */
 export const READINESS_SCOPES_MAX = 25;
+/** The overall time a read may spend asking for older journal pages, in milliseconds; the first page of each window is always asked. */
+export const READINESS_DEADLINE_MS = 20_000;
 /** The most journal rows read per scope: the newest settled `provision-reconcile` intents. */
 export const READINESS_EVIDENCE_ROWS = 50;
 /**
@@ -91,6 +93,13 @@ export const READINESS_EVIDENCE_ROWS = 50;
  * page costs the one read it cost before. A window that is still full at the last page is `limited`, as before.
  */
 export const READINESS_PAGES = 4;
+/**
+ * The most Worker subrequests (journal and directory reads) one readiness read makes, for the scopes it reads: per scope
+ * at most `2 * READINESS_PAGES` journal pages, a reach read, a serving read and a version-manifest read (3), plus the
+ * two listings (scopes, verticals). 25 scopes: 25 x (8 + 3) + 2 = 277, under a paid Worker's 1000 subrequests per
+ * request (the figure to confirm against Cloudflare's current limits; the free plan's 50 would not hold it).
+ */
+export const READINESS_MAX_SUBREQUESTS = READINESS_SCOPES_MAX * (2 * READINESS_PAGES + 3) + 2;
 /** The most journal rows read per scope for `evidenceByKind`: the newest settled intents of any kind. */
 export const READINESS_KIND_ROWS = 50;
 
@@ -103,10 +112,14 @@ async function readPaged(
   read: (f: PlatformRequestFilter) => Promise<PlatformRequestEntry[]>,
   filter: PlatformRequestFilter,
   pageRows: number,
+  expired: () => boolean,
 ): Promise<{ rows: PlatformRequestEntry[]; limited: boolean; note: string | null }> {
   const rows: PlatformRequestEntry[] = [];
   let before: string | undefined;
   for (let page = 0; page < READINESS_PAGES; page++) {
+    // One overall deadline: past it no older page is asked for, and the window is limited with its reason, so a slow
+    // journal ends a read as a gap in the evidence rather than as a request that times out.
+    if (page > 0 && expired()) return { rows, limited: true, note: `the read deadline passed after ${rows.length} rows` };
     const got = await read({ ...filter, limit: pageRows, ...(before ? { before } : {}) });
     if (before && got.some((r) => r.id === null || r.id >= before!)) {
       return { rows, limited: true, note: 'the journal read does not page (this deployment ignores `before`)' };
@@ -224,11 +237,18 @@ const pathReceipt = z.object({ deliveryPath: z.enum(['broker-kick', 'broker', 'd
 const OIDC_ISSUER = 'oidc-issuer';
 const LEGACY_ISSUER_SLUG = 'auth-server';
 
+/** An inactive install is judged as an install by its version, so it is listed beside the active ones; a reaped or provisioning scope is not. */
+const LISTED_STATUSES = ['active', 'suspended', 'archiving', 'archived'] as const;
+
 export class ReadinessNotFound extends Error {}
 
 export interface ReadinessReadDeps {
   admin: Pick<HostAdmin, 'listVerticals' | 'listScopes' | 'getScopeRecord' | 'connectionReach' | 'verticalServing' | 'versionManifest'>;
   actor: PlatformActorId;
+  /** The clock the deadline reads; the real one when absent. */
+  now?: () => number;
+  /** Overrides `READINESS_DEADLINE_MS`. */
+  deadlineMs?: number;
   switches: RetirementSwitches;
   shipsLakeFromDrainObject: boolean;
   /** The scope's journal, through the deployment that serves it; undefined when none resolves. */
@@ -458,6 +478,7 @@ async function platformBrokerOf(
  */
 const journalReason = (e: unknown) => {
   const status = (e as { status?: unknown } | null)?.status;
+  if (/too many subrequests/i.test(e instanceof Error ? e.message : String(e))) return 'the Worker subrequest limit was reached; read fewer scopes at once';
   return status === 501 || status === 404 ? `this deployment does not serve the journal read (answered ${status}): its vertical-host is from before the route, or its entry does not mount the platform surface at all` : reason(e);
 };
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
@@ -468,6 +489,9 @@ export const NOT_AN_INSTALL_EVIDENCE =
 
 /** The read. Throws `ReadinessNotFound` for an app not in the registry or a named scope not the tenant's app's. */
 export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: ReadinessQuery): Promise<DeliveryReadiness> {
+  const clock = deps.now ?? Date.now;
+  const until = clock() + (deps.deadlineMs ?? READINESS_DEADLINE_MS);
+  const expired = () => clock() >= until;
   const { admin, actor } = deps;
   const registered = (await admin.listVerticals(actor)).find((v) => v.slug === q.app);
   if (!registered) throw new ReadinessNotFound(`no app ${q.app}`);
@@ -481,7 +505,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
   // The app's active scopes in the tenant, listed whichever way the scopes are chosen: a verdict
   // over fewer than all of them does not cover the app, whether the rest are past the limit or
   // simply not named.
-  const listed = (await admin.listScopes(actor, { tenantId: q.tenantId, vertical: q.app, status: 'active' }))
+  const listed = (await admin.listScopes(actor, { tenantId: q.tenantId, vertical: q.app, status: [...LISTED_STATUSES] }))
     .filter((s) => s.tenantId === q.tenantId && s.vertical === q.app)
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const scopesListed = listed.length;
@@ -590,13 +614,16 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     const evidenceNotApplicable = !issuer && !primary ? NOT_AN_INSTALL_EVIDENCE : null;
     let evidence: ScopeEvidence | null = null;
     let evidenceByKind: ScopeKindEvidence | null = null;
-    if (primary) {
+    if (primary && scope.status !== 'active') {
+      kindOmissions.push(`scope ${scope.id}: journal not read: an inactive install, judged by its version`);
+      evidenceGaps.push(`scope ${scope.id}: journal not read: an inactive install, judged by its version`);
+    } else if (primary) {
       let journal: Awaited<ReturnType<ReadinessReadDeps['journalFor']>> = undefined;
       try {
         journal = await deps.journalFor(scope);
         if (!journal) throw new Error('no deployment resolves for this scope');
         if (!issuer) {
-          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { kind: PROVISION_RECONCILE_KIND, status: 'done' }, READINESS_EVIDENCE_ROWS);
+          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { kind: PROVISION_RECONCILE_KIND, status: 'done' }, READINESS_EVIDENCE_ROWS, expired);
           const settled = paged.rows;
           if (paged.note) journalErrors.push(paged.note);
           evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: paged.limited };
@@ -615,7 +642,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
       // A separate window with its own failure accounting. The issuer only journals mail here.
       if (journal) {
         try {
-          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { ...(issuer ? { kind: SEND_EMAIL_KIND } : {}), status: 'done' }, READINESS_KIND_ROWS);
+          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { ...(issuer ? { kind: SEND_EMAIL_KIND } : {}), status: 'done' }, READINESS_KIND_ROWS, expired);
           const recent = paged.rows;
           evidenceByKind = { read: recent.length, limited: paged.limited, kinds: kindEvidenceOf(recent) };
           if (paged.note) kindOmissions.push(`scope ${scope.id}: ${paged.note}`);
@@ -629,7 +656,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     }
     if (errors.length > 0) configuredGaps.push(`scope ${scope.id}: ${errors.join('; ')}`);
     if (journalErrors.length > 0) evidenceGaps.push(`scope ${scope.id}: ${journalErrors.join('; ')}`);
-    if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS * READINESS_PAGES} settled ${PROVISION_RECONCILE_KIND} intents`);
+    if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${evidence.read} settled ${PROVISION_RECONCILE_KIND} intents`);
     rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary, mode, platformBroker, configured, evidence, evidenceNotApplicable, evidenceByKind, errors: [...errors, ...journalErrors] });
   }
 

@@ -1117,7 +1117,9 @@ describe('router kick — /internal/drain-scope', () => {
     const { pairs: _pairs, pairsByStatus: _byStatus, ...counts } = census;
     expect(counts).toEqual({
       ready: false,
-      scopes: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 2 },
+      copies: 1,
+      // the archived install is counted by its version (it runs that path on resume); the preview is a copy, counted apart
+      scopes: { exempt: 1, unreadable: 1, withoutBroker: 2, withoutSweepHandOff: 1, leaves: 2 },
       apps: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
       owedApps: { withoutBroker: [vertical], withoutSweepHandOff: [vertical], unreadable: [vertical] },
       reads: 5,
