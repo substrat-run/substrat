@@ -11299,7 +11299,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is in dead letter');
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74), so nothing of it is in dead letter');
     const page = deadLetterView(answer, content, environment ?? PRODUCTION_ENVIRONMENT);
     await c.var.admin.recordDelegatedRead(c.get('actor'), {
       method: 'brokerDeadLetters',
@@ -11335,7 +11335,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;
     }
-    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74), so nothing of it is queued there');
+    if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74), so nothing of it is queued there');
     const page = queueView(answer, content, environment ?? PRODUCTION_ENVIRONMENT);
     await c.var.admin.recordDelegatedRead(c.get('actor'), {
       method: 'brokerQueue',
@@ -11424,7 +11424,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (e instanceof ControlPlaneError) return relayRefusal(c, e);
         throw e;
       }
-      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74); nothing was moved');
       await c.var.admin.recordBrokerQueueMove(c.get('actor'), {
         action: verb,
         tenantId,
@@ -11458,7 +11458,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (e instanceof ControlPlaneError) return relayRefusal(c, e);
         throw e;
       }
-      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet (K-74); nothing was moved');
+      if (answer === null) return refuse(c, 'not_found', 'this app runs no delivery broker yet, or carries no kernel scope (K-74); nothing was moved');
       await c.var.admin.recordBrokerDeadLetter(c.get('actor'), {
         action: verb,
         tenantId,
