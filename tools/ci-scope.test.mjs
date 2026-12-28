@@ -450,6 +450,14 @@ test('a CLI shard builds the demos its push suite reads and their engine depende
   }
 });
 
+test('a control-plane-api shard builds the adapter and the platform host its bundle suite reads off disk', () => {
+  const all = [{ name: '@substrat-run/control-plane-api', dir: 'packages/control-plane-api' },
+    { name: '@substrat-run/adapter-cloudflare', dir: 'packages/adapter-cloudflare' },
+    { name: '@substrat-run/platform-host', dir: 'packages/platform-host' }];
+  assert.deepEqual(buildNames(['@substrat-run/control-plane-api'], all), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane-api', '@substrat-run/platform-host']);
+  assert.deepEqual(buildNames(['@substrat-run/platform-host'], all), ['@substrat-run/platform-host']);
+});
+
 test('each split package\'s parts exist and together run its whole `test`', () => {
   for (const [dir, scripts] of Object.entries(PARTS)) {
     const pkg = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8'));
