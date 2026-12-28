@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { SCOPE_QUERY_ROW_MAX, platformActorId, principalId, scopeId, tenantId, type PlatformActorId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
-import { schemaCarryMod } from './schema-carry.js';
+import { schemaCarryLaterMod, schemaCarryMod } from './schema-carry.js';
 
 /** A load's working tables come and go with it; SQLite's and a runtime's own are not the scope's. */
 const SCHEMA_QUERY = `SELECT type, name, tbl_name, sql FROM sqlite_master
@@ -26,6 +26,8 @@ export function schemaCarryContractSuite(
   adapterName: string,
   makeFixture: () => Promise<ScopeHostFixture>,
   extraPaths: SchemaCarryPaths = [],
+  /** The host migrates a module registered after its scopes exist (the pure host), so the app's next migration can run after a restore. */
+  { lateModules = false }: { lateModules?: boolean } = {},
 ): void {
   describe(`a copied scope keeps its tables, indexes, triggers and views: ${adapterName}`, () => {
     let fixture: ScopeHostFixture;
@@ -100,6 +102,22 @@ export function schemaCarryContractSuite(
       const { s, before } = await source();
       const dest = await copy(s);
       expect(await schemaOf(t, dest)).toEqual(before);
+    });
+
+    // Provisioned, migrated, its own dump taken and restored into it moments later, then the app's next migration.
+    it.runIf(lateModules)("keeps a restored scope's objects when the app's next migration runs after the restore", async () => {
+      const { s, before } = await source();
+      await host.restoreScope(staff, t, s, await host.admin.exportScope(staff, t, s));
+      host.registerModule(schemaCarryLaterMod);
+      await (await host.getScope(anyone, t, s)).invoke('sc-later/insert', { id: 'x', item: 'a' });
+      const after = await schemaOf(t, s);
+      expect(after.filter((r) => !/ sc_later/.test(r.split(' on ')[0]!) && !/_substrat_migrations|_substrat_meta/.test(r))).toEqual(
+        before.filter((r) => !/_substrat_migrations|_substrat_meta/.test(r)),
+      );
+      expect(after.filter((r) => / sc_later/.test(r.split(' on ')[0]!)).map((r) => r.split(' ').slice(0, 2).join(' '))).toEqual([
+        'index sc_later_item',
+        'table sc_later',
+      ]);
     });
   });
 }

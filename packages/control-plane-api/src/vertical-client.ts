@@ -38,6 +38,7 @@ import {
   type SourceReadRedeemed,
   type SourceReadSettleBody,
 } from '@substrat-run/contracts';
+import { DUMP_OBJECTS_QUERY, SCOPE_QUERY_ROW_MAX, dumpObjectsOf, namesSpineTable, type DumpObjectRow } from '@substrat-run/contracts';
 import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
@@ -2707,9 +2708,41 @@ export class VerticalClient {
    * checked. Everything else on this surface stays byte-free by design.
    */
   async exportScope(scopeId: ScopeId): Promise<ScopeDumpTable[]> {
-    return this.getInternal<ScopeDumpTable[]>(
-      `/internal/export?scopeId=${encodeURIComponent(scopeId)}`,
+    return this.withDumpObjects(
+      scopeId,
+      await this.getInternal<ScopeDumpTable[]>(`/internal/export?scopeId=${encodeURIComponent(scopeId)}`),
     );
+  }
+
+  /**
+   * A dump from an app whose own export predates carried objects (#2820) names no module table's
+   * indexes or triggers, and a load of it puts none back. Such an app still answers the read-only
+   * query (#517), so the platform reads them from the scope itself, the read the export would have
+   * run, and files them under their tables. A refused or failed read leaves the dump as it was: a
+   * load then judges what it is missing.
+   */
+  private async withDumpObjects<T extends ScopeDumpTable>(scopeId: ScopeId, tables: T[]): Promise<T[]> {
+    if (!tables.some((t) => t.objects === undefined && !namesSpineTable(t.name))) return tables;
+    const rows: DumpObjectRow[] = [];
+    try {
+      for (let offset = 0; ; offset += SCOPE_QUERY_ROW_MAX) {
+        const page = await this.queryScope(scopeId, {
+          sql: `${DUMP_OBJECTS_QUERY} LIMIT ${SCOPE_QUERY_ROW_MAX} OFFSET ${offset}`,
+        });
+        const at = (c: string) => page.columns.indexOf(c);
+        for (const r of page.rows) {
+          const [type, name, tbl, sql] = [r[at('type')], r[at('name')], r[at('tbl_name')], r[at('sql')]];
+          if ([type, name, tbl, sql].every((v) => typeof v === 'string')) {
+            rows.push({ type: type as string, name: name as string, tbl_name: tbl as string, sql: sql as string });
+          }
+        }
+        if (page.rows.length < SCOPE_QUERY_ROW_MAX) break;
+      }
+    } catch {
+      return tables;
+    }
+    const objectsOf = dumpObjectsOf(rows);
+    return tables.map((t) => (t.objects === undefined ? { ...t, ...objectsOf(t.name) } : t));
   }
 
   /**
@@ -2725,7 +2758,8 @@ export class VerticalClient {
     const res = await this.getInternalResponse(path);
     const loadStamp = res.headers.get(LOAD_STAMP_HEADER) || null;
     const revision = res.headers.get(WRITE_REVISION_HEADER) || null;
-    return { tables: await this.parseInternal<ScopeDumpTable[]>('introspection', path, res), loadStamp, revision };
+    const tables = await this.parseInternal<ScopeDumpTable[]>('introspection', path, res);
+    return { tables: await this.withDumpObjects(scopeId, tables), loadStamp, revision };
   }
 
   /**
@@ -2896,7 +2930,9 @@ export class VerticalClient {
     if (answer === PREDATES) return 'predates';
     const page = scopeDumpPage.safeParse(answer);
     if (!page.success) throw new ControlPlaneError(502, 'export-page: the app answered something that is not a dump page');
-    return page.data;
+    // A page from an app between the paged export (#2450) and carried objects (#2820): every
+    // fragment gets them, and a stage keeps those of a table's first.
+    return { ...page.data, tables: await this.withDumpObjects(scopeId, page.data.tables) };
   }
 
   /**

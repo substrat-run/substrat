@@ -120,10 +120,37 @@ export async function maskDump(
   const values = new Set<string>();
   sweepTables(tables, collector(values));
   await mask.prepare(values);
-  // #2820: a masked dump carries no module indexes or triggers. Masked values collide (a constant
-  // for free text, a short list of names), so a unique index over them would refuse the load.
-  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _, ...t }) => t);
+  // A masked dump carries the module's own indexes and triggers like any other (#2820): a copy without them
+  // keeps its rows and loses its indexes for good, since the migrations that made them are journaled. Masked
+  // values can collide (a constant for free text, a short list of names), so a unique index the masked rows
+  // break, or one this cannot judge, goes as a plain index over the same columns: it keeps the speed, and the
+  // load does not refuse over a rule the masking broke.
+  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map((t) =>
+    t.objects === undefined ? t : { ...t, objects: t.objects.map((o) => (uniqueHeldBy(o, t) ? o : plainIndexOf(o))) },
+  );
 }
+
+const UNIQUE_INDEX = /^\s*create\s+unique\s+index\s+(?:if\s+not\s+exists\s+)?[\w"`\[\].]+\s+on\s+[\w"`\[\]]+\s*\(([^()]*)\)\s*;?\s*$/i;
+
+/** A unique index the masked rows still hold: plain columns, no WHERE, and no two rows alike on them (NULL never equals). */
+function uniqueHeldBy(o: { type: string; ddl: string }, t: ScopeDumpTable): boolean {
+  if (o.type !== 'index' || !/^\s*create\s+unique\b/i.test(o.ddl)) return true;
+  const columns = UNIQUE_INDEX.exec(o.ddl)?.[1]?.split(',').map((c) => c.trim().replace(/^["`\[]|["`\]]$/g, '').toLowerCase());
+  const at = columns?.map((c) => t.columns.findIndex((name) => name.toLowerCase() === c));
+  if (!at || at.some((i) => i < 0)) return false;
+  const seen = new Set<string>();
+  for (const row of t.rows) {
+    const key = at.map((i) => row[i]);
+    if (key.some((v) => v === null)) continue;
+    const k = JSON.stringify(key);
+    if (seen.has(k)) return false;
+    seen.add(k);
+  }
+  return true;
+}
+
+/** The same index without UNIQUE. */
+const plainIndexOf = <T extends { ddl: string }>(o: T): T => ({ ...o, ddl: o.ddl.replace(/^(\s*create\s+)unique\s+/i, '$1') });
 
 /**
  * The same heuristic applied to plain JSON records — the directory half of a tenant

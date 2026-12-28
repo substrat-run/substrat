@@ -1543,7 +1543,7 @@ schemaCarryContractSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
-});
+}, [], { lateModules: true });
 
 // #2820: a module's own index and triggers across a restore.
 moduleObjectsContractSuite(

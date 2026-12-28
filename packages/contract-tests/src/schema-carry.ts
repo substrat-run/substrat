@@ -39,3 +39,33 @@ export const schemaCarryMod: ModuleRegistration = {
     }) as OperationHandler<never, unknown>,
   }),
 };
+
+/**
+ * A later module of the same app, made known to a host only after a scope was restored: its migration runs on the
+ * restored scope, as the app's next migrations do after a restore, and must leave the restored objects where they are.
+ */
+export const schemaCarryLaterMod: ModuleRegistration = {
+  manifest: moduleManifest.parse({
+    id: '@test/schema-carry-later',
+    version: '1.0.0',
+    kernelContract: '^0.0.1',
+    permissions: [],
+    events: { emits: [], consumes: [] },
+    migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
+    attachmentTargets: [],
+    entitlementKey: 'schema-carry',
+  }),
+  migrations: [
+    {
+      version: '0001-create',
+      sql: `
+        CREATE TABLE sc_later (id TEXT PRIMARY KEY, item TEXT NOT NULL);
+        CREATE INDEX sc_later_item ON sc_later (item);`,
+    },
+  ],
+  ...testOperations({
+    'sc-later/insert': ((ctx, input: { id: string; item: string }) => {
+      ctx.sql.exec('INSERT INTO sc_later (id, item) VALUES (?, ?)', [input.id, input.item]);
+    }) as OperationHandler<never, unknown>,
+  }),
+};

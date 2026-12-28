@@ -266,11 +266,16 @@ describe('a masked dump', () => {
     expect((await masked('salt-a', [row]))[9]).toBe('not json at all');
   });
 
-  it("carries no module index or trigger, which masked values would break (#2820)", async () => {
-    const [table] = dumpOf([ROW]);
-    const objects = [{ type: 'index', name: 'one_email', ddl: 'CREATE UNIQUE INDEX one_email ON customers (email)' }];
-    const out = await maskDump([{ ...table!, objects }], await createPseudonymizer('salt-a'));
-    expect(out[0]).not.toHaveProperty('objects');
+  it.each([
+    ['keeps a unique index the masked rows still hold', 'CREATE UNIQUE INDEX one_id ON customers (id)', 'CREATE UNIQUE INDEX one_id ON customers (id)'],
+    ['carries a unique index the masked rows would break as a plain one', 'CREATE UNIQUE INDEX one_note ON customers (note)', 'CREATE INDEX one_note ON customers (note)'],
+    ['carries a partial unique index, which it cannot judge, as a plain one', 'CREATE UNIQUE INDEX one_id ON customers (id) WHERE id > 0', 'CREATE INDEX one_id ON customers (id) WHERE id > 0'],
+    ['keeps a plain index', 'CREATE INDEX by_email ON customers (email)', 'CREATE INDEX by_email ON customers (email)'],
+  ])("%s: a masked dump carries the module's indexes and triggers (#2820)", async (_name, ddl, carried) => {
+    const [table] = dumpOf([ROW, ['c2', ...ROW.slice(1)]]);
+    const guard = { type: 'trigger', name: 'no_delete', ddl: "CREATE TRIGGER no_delete BEFORE DELETE ON customers BEGIN SELECT RAISE(ABORT, 'kept'); END" };
+    const out = await maskDump([{ ...table!, objects: [{ type: 'index', name: 'ix', ddl }, guard] }], await createPseudonymizer('salt-a'));
+    expect(out[0]!.objects).toEqual([{ type: 'index', name: 'ix', ddl: carried }, guard]);
   });
 
   it('never mutates the input', async () => {
