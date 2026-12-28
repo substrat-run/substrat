@@ -3546,7 +3546,8 @@ describe('control-plane API', () => {
     await host.admin.activateScope(staff, t1, sB);
     const rowsNow = async () => (await host.admin.exportScope(staff, t1, sB)).tables.find((t) => t.name === 'files')?.rows.map(([id, body]) => [id, new Uint8Array(body as ArrayBuffer)]);
     const dump = await host.admin.exportScope(staff, t1, sB);
-    const files = { name: 'files', ddl: 'CREATE TABLE files (id TEXT, body)', columns: ['id', 'body'], rows: [['a', new Uint8Array([0, 255])]] };
+    // With its objects, as a current build exports it, so the restore has nothing to refuse it for.
+    const files = { name: 'files', ddl: 'CREATE TABLE files (id TEXT, body)', columns: ['id', 'body'], objects: [], objectKinds: ['index', 'trigger', 'view'], rows: [['a', new Uint8Array([0, 255])]] };
     await host.restoreScope(staff, t1, sB, { ...dump, tables: [...dump.tables, files] });
     const exported = async (query: string) => (await (await req(`/tenants/${t1}/scopes/${sB}/export${query}`)).json()) as { tables: { name: string; rows: unknown }[] };
     const rowsOf = (d: { tables: { name: string; rows: unknown }[] }) => d.tables.find((t) => t.name === 'files')!.rows;
