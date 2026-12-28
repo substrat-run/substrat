@@ -74,7 +74,7 @@ export interface FleetIssuer {
 export type FleetEntry = FleetScope | FleetIssuer;
 
 export type DrainReason =
-  /** A preview, a fork, a snapshot, an inactive scope: it hands off nothing, and the drain settles what it queues (#2005). */
+  /** A copy (a preview, a fork, a snapshot): it hands off nothing, and the drain refuses what it queues (#2005), record kinds aside. */
   | 'hands-off-nothing'
   /** Not live: its running version is not recorded as leaving the drain (K-74). Before `DELIVERY_BROKER_LIVE` was deleted: in no switch. */
   | 'not-switched'
@@ -90,6 +90,11 @@ export type DrainReason =
 export type UnknownReason =
   /** A scope that is not an install, whose reach was not read: whether it hands off cannot be told. */
   | 'reach-not-read'
+  /**
+   * An install that is not active (suspended, archived) or names no app: the drain still treats it as a primary, and on
+   * resume its version decides its path, so it is counted and not exempted. Told only once it runs.
+   */
+  | 'inactive-install'
   /** `platformBroker: false`: an older kernel or a broker of its own; the record does not say which. */
   | 'no-platform-broker'
   /** A live named environment: told `live` only by an adapter from #3639 on, which no record carries. */
@@ -127,13 +132,16 @@ export interface RetirementReadiness {
 }
 
 /**
- * Whether an INTENT path is one the drain never runs for the scope, so that nothing is left to retire for it: a
- * preview, a fork, a snapshot or an inactive scope (#2005). The drain settles what such a scope queues without a
- * handler (`runIntentStep`), a mail is refused it (`reach: none`), a peer call or connector dispatch is refused, and its
- * schedules and cross-app events are swept for primaries only. It is a copy's rule, not a gap, and it is the one rule
- * the fleet census (which counts primaries only), the readiness blockers and the offline evidence all apply.
- * The lake is not covered: the drain ships every active scope's events, a copy's own included, so a copy's lake path
- * still counts as it did.
+ * Whether an INTENT path is a copy's (a preview, a fork, a snapshot): a scope the drain does not treat as primary
+ * (#2005). It means "no outward effect", not "nothing to retire". The drain settles what a copy queues `failed`
+ * before any handler (`runIntentStep`), a mail is refused it (`reach: none`), a connector dispatch is refused, a peer
+ * call is refused by the router's resolver (a not-primary caller), and its schedules and cross-app events are swept for
+ * primaries only. Two kinds are the exception: `RECORD_KINDS` (`model-usage`, `sweep-runs`) are handled in the drain for
+ * a copy, and nothing else runs them, so retiring the drain's pass over copies leaves a preview's model use unmetered
+ * unless something else records it. An inactive install is NOT a copy and is not covered: it is a primary the drain
+ * still runs, and its version decides its path on resume (`inactive-install`). The one rule the fleet census (which
+ * counts primaries only), the readiness blockers and the offline evidence all apply. The lake is not covered: the
+ * drain ships every active scope's events, a copy's own included, so a copy's lake path still counts.
  */
 export const intentsExempt = (path: ConfiguredPath): boolean => path.path === 'drain' && path.why === 'hands-off-nothing';
 
@@ -164,6 +172,9 @@ export function configuredPathsOf(
     // is not an install hands off nothing whatever its reach.
     const unread =
       reach === undefined && !!scope.vertical && scope.status === 'active' && !isPrimaryScope(scope) && environmentOfPreviewSlug(scope.vertical, scope.slug) !== null;
+    // A primary with no environment is an install that is not active, or one naming no app: not a copy, and the
+    // drain runs its handlers, so it is counted (told by its version once it resumes), never exempted.
+    if (isPrimaryScope(scope)) return { ...at, environment, ...both({ path: 'unknown', why: 'inactive-install' }) };
     return { ...at, environment, ...both(unread ? { path: 'unknown', why: 'reach-not-read' } : { path: 'drain', why: 'hands-off-nothing' }) };
   }
   // What the version record says comes first: it is why an unproven install is not live (K-74).

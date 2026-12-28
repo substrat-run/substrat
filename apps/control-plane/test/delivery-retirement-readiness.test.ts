@@ -27,6 +27,14 @@ const staging = (tenantId: string, vertical: string, reach?: FleetScope['reach']
 });
 
 describe('drain retirement readiness (#3473)', () => {
+  it('does not exempt a suspended install as a copy: it is a primary the drain still runs, counted until its version says', () => {
+    const suspended: FleetScope = { scope: scope(a, CRM, { status: 'suspended' }), platformBroker: true };
+    const r = retirementReadiness({}, [suspended], { shipsLakeFromDrainObject: true });
+    expect(r.entries[0]).toMatchObject({ intents: { path: 'unknown', why: 'inactive-install' } });
+    expect(r.blockers.filter((x) => x.part === 'intents')).toHaveLength(1);
+    expect(r.ready).toBe(false);
+  });
+
   it('names, per app and reach, what still needs the drain or cannot be told, including issuer mail and the older fleet', () => {
     const fleet: FleetEntry[] = [
       install(a, CRM, true), // live, lake: the broker's on both

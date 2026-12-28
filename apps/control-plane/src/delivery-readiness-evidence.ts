@@ -225,7 +225,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   // -- intents: configuration, then the receipts ----------------------------------------------------
   // A copy's intents are exempt, not blocked: the drain settles what a preview, fork or snapshot queues (#2005).
   const exempt = intentPaths.filter(intentsExempt);
-  if (exempt.length > 0) limits.push(`${exempt.length} scope${exempt.length === 1 ? '' : 's'} hands off nothing (a copy: the drain refuses what it queues, #2005) and is not counted for the intents`);
+  if (exempt.length > 0) limits.push(`${exempt.length} scope${exempt.length === 1 ? '' : 's'} hands off nothing (a copy: the drain refuses what it queues, #2005) and is not counted for the intents; its model-usage and sweep-runs records are still handled by the drain, which this does not retire`);
   const nonBroker = intentPaths.filter((p) => (p.path === 'drain' || p.path === 'unsupported') && !intentsExempt(p));
   if (nonBroker.length > 0 && !r.issuer) blocked.push(`${nonBroker.length} scope${nonBroker.length === 1 ? '' : 's'} configured off the broker (${[...new Set(nonBroker.map(pathKey))].join(', ')})`);
   const unknown = intentPaths.filter((p) => p.path === 'unknown');
