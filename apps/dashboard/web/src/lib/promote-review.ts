@@ -485,21 +485,30 @@ export interface SkippedSafetyCopy {
   reason: string;
 }
 
-/** The suspended and archived installs a promote left unmigrated (K-79), as its answer counts them. */
+/** The suspended and archived installs a promote did not copy (K-79), as its answer counts them. */
 export interface HeldInstalls {
   suspended: number;
   archived: number;
   otherTeams: number;
 }
 
-/** The sentence about them, in the words `substrat promote` prints, or null when there are none. */
+/**
+ * The first adapter whose suspended or archived scope waits for its migration. A version does not record
+ * the one it was built with, so the sentence names it and claims nothing of this app.
+ */
+const HELD_WAITS_SINCE = '0.308.0';
+
+/** What is said of them, in the words `substrat promote` prints, or null when there are none. */
 function heldSentence({ suspended, archived, otherTeams }: HeldInstalls): string | null {
   const all = suspended + archived + otherTeams;
   if (all === 0) return null;
   const own = [...(suspended > 0 ? [`${suspended} suspended`] : []), ...(archived > 0 ? [`${archived} archived`] : [])].join(', ');
   const split = otherTeams === 0 ? own : `${own ? `${own}, ` : ''}${otherTeams} in other teams`;
   const subject = all === 1 ? '1 install is suspended or archived and was' : `${all} installs are suspended or archived and were`;
-  return `${subject} not migrated by this release (${split}).`;
+  return (
+    `${subject} not copied by this release (${split}). ${all === 1 ? 'It is' : 'Each is'} copied before it is made active again. ` +
+    `If the app is built with @substrat-run/adapter-cloudflare older than ${HELD_WAITS_SINCE}, it may be migrated before that, without a copy.`
+  );
 }
 
 /**

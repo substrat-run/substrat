@@ -921,11 +921,14 @@ describe('the toast after a promote (K-79)', () => {
   });
 });
 
-describe('installs a promote left suspended or archived (K-79)', () => {
+describe('installs a promote did not copy because they are suspended or archived (K-79)', () => {
   it('are counted in the toast, other teams\' as one number', () => {
     const toast = promotedToast('acme/helpdesk', 'prod', [], [], { suspended: 1, archived: 0, otherTeams: 2 });
     expect(toast.status).toBe('success');
-    expect(toast.detail).toContain('3 installs are suspended or archived and were not migrated by this release (1 suspended, 2 in other teams).');
+    expect(toast.detail).toContain(
+      '3 installs are suspended or archived and were not copied by this release (1 suspended, 2 in other teams). Each is copied before it is made active again. ' +
+        'If the app is built with @substrat-run/adapter-cloudflare older than 0.308.0, it may be migrated before that, without a copy.',
+    );
   });
 });
 

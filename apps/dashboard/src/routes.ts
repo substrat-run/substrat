@@ -2567,7 +2567,7 @@ export const dashboardRoutes = defineRoutes({
     }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200. K-79: the
     // installs it took no safety copy of, each with why; the migration runs on them without one.
-    // `heldInstalls`: the suspended and archived ones it did not migrate, in counts.
+    // `heldInstalls`: the suspended and archived ones it did not copy, in counts.
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
