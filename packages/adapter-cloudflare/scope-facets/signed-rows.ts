@@ -2,9 +2,9 @@
  * The rows `signed-arguments.test.ts` holds the supervisor to: for each held method, the signed door call,
  * the arguments that call asks for, and one change per compared field (see that file).
  */
-import { entityObjectRef } from '@substrat-run/contracts';
+import { entityObjectRef, jsonTables } from '@substrat-run/contracts';
 import { recordedOffFromWire, type SwitchCarryWire } from '@substrat-run/kernel';
-import { post, type Call } from './signed-support.js';
+import { CELLS, post, type Call } from './signed-support.js';
 
 export type Args = unknown[];
 
@@ -136,15 +136,19 @@ const loadFree = (judged: boolean): Record<string, string> => ({
   ...(judged ? { '3+': "the role repair is the app's own roles, which the scope judges" } : {}),
 });
 
-const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: [TABLE] });
+const withCell = (row: number, v: unknown) => ({ ...CELLS, rows: CELLS.rows.map((r, i) => (i === row ? [r[0], v] : r)) });
+const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: jsonTables([TABLE, CELLS]) });
 const stageRow = (method: string, route: string): Row => ({
   method,
   call: posted(route, stageBody),
-  args: () => ['stage-1', 0, [TABLE]],
+  args: () => ['stage-1', 0, [TABLE, CELLS]],
   vary: {
     stageId: (a) => at(a, 0, 'stage-2'),
     seq: (a) => at(a, 1, 1),
-    tables: (a) => at(a, 2, [OTHER_TABLE]),
+    tables: (a) => at(a, 2, [OTHER_TABLE, CELLS]),
+    // What a comparison of the cells as plain JSON would take for the signed ones.
+    'other bytes, as a buffer': (a) => at(a, 2, [TABLE, withCell(0, new Uint8Array([9]).buffer)]),
+    'null for an infinite number': (a) => at(a, 2, [TABLE, withCell(1, null)]),
   },
 });
 const stagedRestore = (method: string, judged: boolean): Row => ({
@@ -156,7 +160,7 @@ const stagedRestore = (method: string, judged: boolean): Row => ({
 });
 const wholeRestore = (method: string, judged: boolean): Row => ({
   method,
-  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: [], ...load(t, OWED_LIST) })),
+  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: jsonTables([CELLS]), ...load(t, OWED_LIST) })),
   args: (t, s) => [null, s, loadOptions(t, load(t, OWED_LIST)), ...(judged ? [{ tenantId: t }] : [])],
   vary: {
     // The dump travels once, in the body: a call carrying one of its own is refused.
