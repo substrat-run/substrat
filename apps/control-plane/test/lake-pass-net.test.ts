@@ -269,6 +269,19 @@ it("under `on`, a scope's own ask for its lake kicks its drain object, and under
   }
 });
 
+it("under `on`, a scope whose drain is retired, or whose last lake run found only rows the lake refuses, is answered `pass`, so it does not ask for ever", async () => {
+  const kicks: unknown[] = [];
+  const drainObject = (refusedOnly: boolean) => ({
+    idFromName: (name: string) => name,
+    get: () => ({ kick: async (...a: unknown[]) => void kicks.push(a), lakeRefusedOnly: async () => refusedOnly }),
+  });
+  const ask = async (extra: Record<string, unknown>) =>
+    ((await (await drainScopeAnswer(baseEnv({ ...onSettings(), ...extra }) as never, ownAsk(scopes.handOut))).json()) as { wake: { events: string } }).wake.events;
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false) })).toBe('scope');
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(true) })).toBe('pass');
+  expect(await ask({ PLATFORM_DRAIN_KICK: drainObject(false), DELIVERY_DRAIN_RETIRED: `${tenant}:${apps.handOut}` })).toBe('pass');
+});
+
 it("under `on`, a scope's ask whose kick cannot land puts it in today's behind set, so the pass kicks it as before", async () => {
   const applied: unknown[] = [];
   const fake = {

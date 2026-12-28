@@ -605,6 +605,7 @@ import {
 } from './connection-sweep.js';
 import {
   LAKE_BACKLOG_AT_KEY,
+  LAKE_REFUSED_ONLY_KEY,
   LAKE_BACKLOG_KICK,
   LAKE_BACKLOG_LEASE_MS,
   SCOPE_WAKE_CHECK_GRACE_MS,
@@ -762,7 +763,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // The scope's lake shipment, where the scopes own it. Its own failure is its own: the scope
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
-      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }).catch((err) => {
+      const full = await drainScopeLake(env, t, s, { byBroker: brokerAskedFor(wants, 'events'), backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
         return false;
       });
@@ -862,6 +863,11 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
       return super.kick(tenantId, scopeId, wants.filter((w) => w !== SCOPE_WAKE_KICK));
     }
     return super.kick(tenantId, scopeId, wants);
+  }
+
+  /** #3540 (c): whether the last lake run found only rows the lake refuses (`LAKE_REFUSED_ONLY_KEY`). */
+  async lakeRefusedOnly(): Promise<boolean> {
+    return (await this.ctx.storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined;
   }
 
   /** #4364: each run of a handed-over backlog renews the hold the pass asks about, as it starts and as it ends. */
@@ -1216,13 +1222,13 @@ export async function lakeDrainOf(
   return { retired, hold: lakeHoldOf(retired, byBroker, now) };
 }
 
-async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<boolean> {
+async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }, storage?: DurableObjectStorage): Promise<boolean> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
   if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1230,6 +1236,16 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   });
   // Counts only: the evidence that the lake's backstop is no longer needed (`overdueEvents` 0).
   if (retired && !opts.byBroker && (held ?? 0) > 0) console.log('delivery-drain-retired-lake', { heldEvents: held, overdueEvents: overdue ?? 0, shipped });
+  // #3540 (c): a run that found only rows the lake refuses (nothing shipped, nothing held) says so, once, and the
+  // scope's own ask is answered `pass` until a run ships or holds something: asking again would read them again.
+  if (storage) {
+    const only = shipped === 0 && (held ?? 0) === 0 && (skipped?.count ?? 0) > 0;
+    const was = (await storage.get(LAKE_REFUSED_ONLY_KEY)) !== undefined;
+    if (only && !was) {
+      await storage.put(LAKE_REFUSED_ONLY_KEY, true);
+      console.warn('lake drain: only rows the lake refuses are left; the scope is not asked again until something new', { scopeId: s, refused: skipped!.count, eventIds: skipped!.eventIds });
+    } else if (!only && was) await storage.delete(LAKE_REFUSED_ONLY_KEY);
+  }
   // A batch the scope stamped nothing of would come back full for ever, two seconds apart.
   return left !== undefined && stamped !== 0;
 }
@@ -1265,10 +1281,22 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { d
   return true;
 }
 
+/** #3540 (c): whether the scope's drain object holds that its last lake run found only refused rows; false where it cannot be asked. */
+async function lakeRefusedOnlyOf(env: Env, t: TenantId, s: ScopeId): Promise<boolean> {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  if (!ns) return false;
+  try {
+    return await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'lakeRefusedOnly'>).lakeRefusedOnly();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. The
  * version's mark is not read: an unmarked scope's ask then adds a kick the pass's own coalesces with, at
- * most hourly, which costs about what the directory read to tell them apart would.
+ * most once a back-off step (1, 2, 4, 8, then every 15 minutes) while the scope has undrained events, which costs
+ * about what the directory read to tell them apart would.
  */
 function lakeBackstopSelects(env: Env, vertical: string): boolean {
   const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
@@ -6927,16 +6955,20 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
-  // #3540 (c): whether this ask is the backstop of a lake the pass no longer visits outside its hour.
-  const lakeBackstopAsk =
-    kick.events && body.source === 'scope' && delivery.lake === true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+  // #3540 (c): whether this ask is the backstop of a lake the pass leaves outside its own hour. Never where the
+  // scope's drain is retired (such a kick holds every event, so asking again ships nothing), and answered `pass`
+  // again once the last run found only rows the lake refuses.
+  const lakeBackstopBase =
+    kick.events && body.source === 'scope' && delivery.lake === true && delivery.drainRetired !== true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
+  const lakeBackstopAsk = lakeBackstopBase;
+  const refusedOnly = lakeBackstopBase && (await lakeRefusedOnlyOf(env, ids.data, sids.data));
   const wake = {
     ...owners,
     ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
     // Its events stay the scope's own to ask for, on its back-off, while any are left: the kick leaves a young
     // event to the broker, so the ask that finds it older than the hold is the one that ships it. Answered `pass`
-    // the scope would not ask again for an hour, and the pass no longer comes.
-    ...(lakeBackstopAsk ? { events: 'scope' as const } : {}),
+    // the scope would not ask again for an hour, and the pass visits it only in its own hour.
+    ...(lakeBackstopAsk && !refusedOnly ? { events: 'scope' as const } : {}),
     broker,
     ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
     // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
