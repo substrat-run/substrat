@@ -5225,7 +5225,16 @@ function scopeClass(
           cannot !== null
             ? { cannot: cannot.slice(0, 300) }
             : { versionId: version!, ...(report && report.count > 0 ? { report: { count: report.count, through: report.through, at: report.at, upTo: report.upTo } } : {}) };
-        const answer = await kickControlPlane(ask, { tenantId: tenant, scopeId: ids.data, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true, prune } as WakeKick, AbortSignal.timeout(15_000));
+        // The limit is a timer that is cleared on every way out: a pending timer keeps this object from hibernating (and from
+        // being evicted) until it fires, which `AbortSignal.timeout` would do for the whole 15 seconds after the answer.
+        const limit = new AbortController();
+        const timer = setTimeout(() => limit.abort(), 15_000);
+        let answer: Awaited<ReturnType<typeof kickControlPlane>>;
+        try {
+          answer = await kickControlPlane(ask, { tenantId: tenant, scopeId: ids.data, platformRequests: false, events: false, source: 'scope', brokerEnvironments: true, prune } as WakeKick, limit.signal);
+        } finally {
+          clearTimeout(timer);
+        }
         const granted = answer?.pruneHandOff && 'granted' in answer.pruneHandOff ? answer.pruneHandOff.granted : undefined;
         if (cannot !== null || !granted || 'unavailable' in alarmIn || granted.versionId !== version) {
           if (answer?.pruneHandOff && 'refused' in answer.pruneHandOff) console.warn('substrat: the control plane refused the scope its own prune', { scopeId: ids.data, reason: answer.pruneHandOff.refused });

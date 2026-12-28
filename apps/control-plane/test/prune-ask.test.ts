@@ -57,7 +57,7 @@ describe('the door', () => {
   const ask = (body: object) => {
     const drain = vi.fn(async () => Response.json({}));
     return answerScopePrompt(
-      { props: { app: 'team/todo' }, record: async () => rec, drain },
+      { props: { app: 'team/todo' }, pruneRefusal: () => null, record: async () => rec, drain },
       new Request('https://control-plane/internal/drain-scope', { method: 'POST', body: JSON.stringify({ tenantId: rec.tenantId, scopeId: rec.id, ...body }) }),
     ).then(() => drain);
   };

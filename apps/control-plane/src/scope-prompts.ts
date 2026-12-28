@@ -18,7 +18,7 @@ export interface ScopePromptDeps {
    * K-74: why NO scope's ask for its outbox prune can be granted now, from the control plane's own setting alone, or null.
    * Asked before the record is read, so a refusal that is the same for every scope costs no directory call.
    */
-  pruneRefusal?(): string | null;
+  pruneRefusal(): string | null;
 }
 
 /**
@@ -57,8 +57,10 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   if (!t.success || !s.success) return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
   // K-74: an ask for the outbox prune that the setting refuses for every scope is answered before the directory is read: no
   // record, no audited read, and nothing that says whether the scope exists. The scope hears only its own refusal.
-  if (prune !== undefined) {
-    const refused = deps.pruneRefusal?.() ?? null;
+  // Only where the ask carries no drain work (both phases literally false, as the scope's own ask does): one that also asks for
+  // work is answered as before, so the work is not lost with the refusal.
+  if (prune !== undefined && ask.events === false && ask.platformRequests === false) {
+    const refused = deps.pruneRefusal();
     if (refused !== null) return Response.json({ pruneHandOff: { refused } });
   }
   let rec: Scope | undefined;

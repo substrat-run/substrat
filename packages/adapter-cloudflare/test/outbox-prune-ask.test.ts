@@ -3,7 +3,7 @@
  * deletes under a grant that lasts one run. The door is the test's own function (`PRUNE_ASK_DOOR`).
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_LAKE_PRUNE_ASK_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { OUTBOX_RETENTION_DAYS, outboxPruneHour, ulid, type OutboxSubscriber } from '@substrat-run/kernel';
 import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_REPORT_KEY, SCOPE_SERVED_DIGEST_KEY, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
@@ -115,6 +115,41 @@ describe("a scope asks for its outbox prune (K-74)", () => {
       await runAlarm(s);
       expect(asked.map((a) => a.prune), label).toEqual([{ cannot: expect.stringMatching(why) }]);
       expect(await outbox(s), label).toEqual(['A2', 'B1', 'B2']);
+    }
+  });
+
+  // A pending timer keeps the object from hibernating (and is billed as idle time), so the ask's limit is cleared on every way out.
+  it('leaves no timer running after a refused ask', async () => {
+    answer = () => ({ refused: 'not selected' });
+    const s = await freshScope();
+    await noteServed(s);
+    const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+    const live = new Set<unknown>();
+    let started = 0;
+    const set = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      const id = real.set(fn, ms, ...rest);
+      if (ms === 15_000) {
+        started += 1;
+        live.add(id);
+      }
+      return id;
+    }) as unknown as typeof setTimeout);
+    const clear = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id: unknown) => {
+      live.delete(id);
+      return real.clear(id as number);
+    }) as typeof clearTimeout);
+    const signalTimeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      asked.length = 0;
+      await runAlarm(s);
+      expect(asked).toHaveLength(1);
+      expect(started).toBe(1);
+      expect([...live]).toEqual([]);
+      expect(signalTimeout).not.toHaveBeenCalled();
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+      signalTimeout.mockRestore();
     }
   });
 
