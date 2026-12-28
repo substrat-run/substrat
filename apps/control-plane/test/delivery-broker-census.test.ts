@@ -20,6 +20,40 @@ const switches = (over: Partial<CensusSwitches> = {}): CensusSwitches => ({
 });
 
 describe('the retirement census, per tenant and app (#3473)', () => {
+  it('gives a version with no kernel scope its own line: neither owed a push nor counted as delivered', async () => {
+    const census = await brokerRetirementCensus(
+      [
+        install(A, 'acme/trial', 'noKernelScope-1'), // the whole pair has nothing to deliver
+        install(A, 'acme/crm', 'leaves-2'),
+        install(A, 'acme/crm', 'noKernelScope-3'), // beside a kernel version: it neither blocks nor counts as one that leaves
+      ],
+      verdictOf,
+      switches(),
+    );
+    expect(census).toMatchObject({ ready: true, scopes: { noKernelScope: 2, leaves: 1, withoutBroker: 0 }, apps: { noKernelScope: 2 }, owedApps: { withoutBroker: [], withoutSweepHandOff: [], unreadable: [] } });
+    const rows = Object.fromEntries(census.pairs.map((p) => [p.app, p]));
+    expect(rows['acme/trial']).toMatchObject({ status: 'noKernelScope', blockers: [], next: { step: expect.stringMatching(/still reads it as without a broker and holds the pair/) } });
+    expect(rows['acme/crm']).toMatchObject({ status: 'retired', scopes: { leaves: 1, noKernelScope: 1 }, next: { step: expect.stringMatching(/holds the pair/) } });
+    expect(census.pairsByStatus.noKernelScope).toBe(1);
+  });
+
+  it('counts a suspended install by its version, leaves a copy out and says how many, and skips a scope naming no app', async () => {
+    const census = await brokerRetirementCensus(
+      [
+        install(A, 'acme/crm', 'leaves-1'),
+        install(A, 'acme/crm', 'withoutBroker-2', { status: 'suspended' } as Partial<Scope>), // not a copy: runs its version's path on resume
+        install(A, 'acme/crm', 'withoutBroker-3', { kind: 'preview', slug: 'crm--pr-1' } as Partial<Scope>), // a copy
+        install(A, 'acme/crm', 'leaves-4', { status: 'reaped' } as Partial<Scope>), // outside
+        install(A, 'acme/crm', 'withoutBroker-5', { vertical: null } as unknown as Partial<Scope>), // no app
+      ],
+      verdictOf,
+      switches(),
+    );
+    expect(census).toMatchObject({ copies: 1, scopes: { leaves: 1, withoutBroker: 1 }, ready: false });
+    expect(census.pairs).toHaveLength(1);
+    expect(census.pairs[0]).toMatchObject({ status: 'held', blockers: expect.arrayContaining(['push-owed']) });
+  });
+
   it('says per pair where it stands, what holds it and who takes the next step', async () => {
     const census = await brokerRetirementCensus(
       [
@@ -39,7 +73,7 @@ describe('the retirement census, per tenant and app (#3473)', () => {
     );
     const rows = Object.fromEntries(census.pairs.map((p) => [`${p.tenantId === A ? 'A' : 'B'} ${p.app}`, p]));
     expect(Object.keys(rows)).toEqual(['A acme/books', 'A acme/crm', 'A acme/notes', 'B acme/auth-server', 'B acme/crm', 'B acme/odd', 'B acme/shop']);
-    expect(census.pairsByStatus).toEqual({ exempt: 1, owed: 2, held: 1, ready: 1, retired: 2 });
+    expect(census.pairsByStatus).toEqual({ exempt: 1, noKernelScope: 0, owed: 2, held: 1, ready: 1, retired: 2 });
 
     expect(rows['A acme/crm']).toMatchObject({
       status: 'retired', scopes: { leaves: 2 }, blockers: [], next: null,

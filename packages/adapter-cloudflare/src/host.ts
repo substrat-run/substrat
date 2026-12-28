@@ -331,6 +331,7 @@ import {
   type TenantStatus,
   type TenantStoreHandle,
   callsOfManifestJson,
+  kernelScopeOfManifestJson,
   outboundOfManifestJson,
   SCOPE_GATE_REASONS,
   substratError,
@@ -10419,13 +10420,14 @@ export class CloudflareScopeHost implements ScopeHost {
       }
     };
     const mapVersion = (r: VersionRow): VerticalVersion =>
-      versionRecord(r, outboundOfManifestJson(r.manifest_json), callsOfManifestJson(r.manifest_json));
+      versionRecord(r, outboundOfManifestJson(r.manifest_json), callsOfManifestJson(r.manifest_json), kernelScopeOfManifestJson(r.manifest_json));
     const mapListedVersion = (r: VersionListRow): VerticalVersion =>
-      versionRecord(r, stringListOfJson(r.outbound_json), stringListOfJson(r.calls_json));
+      versionRecord(r, stringListOfJson(r.outbound_json), stringListOfJson(r.calls_json), r.kernel_scope_json === 'false' ? false : null);
     const versionRecord = (
       r: Omit<VersionRow, 'manifest_json'>,
       outbound: string[] | null,
       calls: string[] | null,
+      kernelScope: false | null,
     ): VerticalVersion =>
       verticalVersion.parse({
         id: r.id,
@@ -10440,6 +10442,7 @@ export class CloudflareScopeHost implements ScopeHost {
         origin: r.origin_json ? JSON.parse(r.origin_json) : null,
         outbound,
         calls,
+        kernelScope,
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
         bundlePrunedAt: r.bundle_pruned_at ?? null,
@@ -18727,6 +18730,24 @@ export class CloudflareScopeHost implements ScopeHost {
     const manifest: unknown = JSON.parse(version.manifest_json);
     if (manifest === null || typeof manifest !== 'object') return 'unreadable';
     return { versionId, manifest };
+  }
+
+  /**
+   * The census's own view of {@link brokerRetirementVerdict}: the same verdict, except that a version the platform recorded as
+   * carrying no kernel scope (`platformKernelScope: false`, read off its upload at push) is `noKernelScope`: it has nothing to
+   * deliver, so it is neither owed a push nor delivered. The pass keeps reading `brokerRetirementVerdict`, which still calls
+   * such a version `withoutBroker`: this changes what the census SHOWS, not what the pass does.
+   * It reads the app and the version again on every call: the census asks once per (app, serving reference, version) and keeps the
+   * answer (`reads` in its result), so the cost is a few reads per distinct version, never one per scope.
+   */
+  async censusRetirementVerdict(scope: Scope): Promise<BrokerRetirementVerdict | 'noKernelScope'> {
+    const verdict = await this.brokerRetirementVerdict(scope);
+    if (verdict !== 'withoutBroker') return verdict;
+    const vertical = scope.vertical ? await this.cp.readVertical(scope.vertical) : undefined;
+    if (!vertical) return verdict;
+    const versionId = runningVersionOf(scope, this.servingPointerFromVertical(vertical));
+    const manifest: unknown = versionId ? JSON.parse((await this.cp.readVersion(versionId))?.manifest_json ?? 'null') : null;
+    return manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false ? 'noKernelScope' : verdict;
   }
 
   /**

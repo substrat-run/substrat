@@ -30,6 +30,16 @@
 import type { DeliveryReadiness, KindEvidence, ScopeReadiness } from './delivery-readiness-read.js';
 import type { ConfiguredPath } from './delivery-retirement-readiness.js';
 
+/** The statuses of an install that runs nothing: its journal is not read, and its version decides (`delivery-readiness-read.ts` lists the same). */
+const INACTIVE_STATUSES: readonly string[] = ['suspended', 'archiving', 'archived'];
+
+/**
+ * The two kinds a person settles on a page (the consent page, the credential form): no drain or broker kick ever records a path for
+ * them, so their settled rows are a limits line, not an unproven pair. A listed constant, never a pattern: a saved report naming
+ * another kind `consent-page` is not believed. Settled rows only (the window reads settled rows); a pending one still counts.
+ */
+const CONSENT_PAGE_KINDS: readonly string[] = ['connect-provider', 'connect-credential'];
+
 export const RETIREMENT_INVENTORY_FORMAT = 'broker-retirement-inventory/1';
 
 /** The pairs a person expects, from a source independent of the reports. */
@@ -113,7 +123,7 @@ const keyOf = (tenantId: string, app: string) => `${tenantId}\u0000${app}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isCount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isStrings = (v: unknown) => Array.isArray(v) && v.every((item) => typeof item === 'string');
-const isPath = (v: unknown) => isObj(v) && (v.path === 'broker'
+const isPath = (v: unknown) => isObj(v) && (v.path === 'broker' || (v.path === 'none' && v.why === 'no-kernel-scope')
   || ((v.path === 'drain' || v.path === 'unknown' || v.path === 'unsupported') && typeof v.why === 'string'));
 
 const hasReceiptCounts = (v: unknown): v is Record<string, unknown> =>
@@ -134,7 +144,9 @@ function isReadiness(body: unknown): body is DeliveryReadiness {
     if (!isObj(s) || typeof s.scopeId !== 'string' || typeof s.primary !== 'boolean' || !isStrings(s.errors)) return false;
     if (s.platformBroker !== null && s.platformBroker !== 'unread' && typeof s.platformBroker !== 'boolean') return false;
     if (s.configured !== null && !(isObj(s.configured) && isPath(s.configured.intents) && isPath(s.configured.lake))) return false;
-    if (s.evidenceNotApplicable !== null && (s.primary || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
+    if (typeof s.status !== 'string') return false;
+    // An install's journal is not applicable only while it is inactive: a positive list, so a missing or misspelled status hides nothing.
+    if (s.evidenceNotApplicable !== null && ((s.primary && !INACTIVE_STATUSES.includes(s.status) && !(isObj(s.configured) && isObj(s.configured.intents) && s.configured.intents.path === 'none')) || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
     if (s.evidence !== null && !(hasReceiptCounts(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
     return s.evidenceByKind === null || (hasKindRows(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean');
   });
@@ -198,7 +210,7 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
     if (s.evidence?.limited) gaps.push(`scope ${s.scopeId}: receipts cut at the read's limit`);
     if (s.evidenceByKind?.limited) gaps.push(`scope ${s.scopeId}: settled-intent window full, older rows not read`);
   }
-  const copies = scopes.filter((s) => s.evidenceNotApplicable !== null).length;
+  const copies = scopes.filter((s) => s.evidenceNotApplicable !== null && !s.primary).length;
   const coverageComplete = r.coverage.complete && gaps.length === 0;
   if (gaps.length > 0) unproven.push(`coverage: ${gaps.length} gap${gaps.length === 1 ? '' : 's'}`);
 
@@ -223,6 +235,14 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   }
 
   // -- intents: configuration, then the receipts ----------------------------------------------------
+  // A copy's queued work has no outward effect (the drain refuses it, #2005), but its `model-usage` and `sweep-runs` records
+  // are handled only by the drain, so a copy is counted: it still needs the old path or its replacement.
+  const copyPaths = intentPaths.filter((p) => p.path === 'drain' && p.why === 'copy-record-kinds');
+  if (copyPaths.length > 0) limits.push(`${copyPaths.length} cop${copyPaths.length === 1 ? 'y' : 'ies'}: no outward effect (the drain refuses what it queues), but its model-usage and sweep-runs records still need the old path or its replacement`);
+  const noScope = intentPaths.filter((p) => p.path === 'none');
+  if (noScope.length > 0) limits.push(`${noScope.length} scope${noScope.length === 1 ? '' : 's'} with no kernel scope (recorded by the platform at push): nothing to deliver, so neither owed nor delivered. The fleet census reads records only: whether such an install runs a kernel scope after all is shown by this per-app read, as an error on its journal`);
+  const sleeping = intentPaths.filter((p) => p.path === 'drain' && p.why === 'inactive-needs-old-path');
+  if (sleeping.length > 0) limits.push(`${sleeping.length} inactive install${sleeping.length === 1 ? '' : 's'}: inactive, needs the old path when it resumes (its version predates the hand-off)`);
   const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');
   if (nonBroker.length > 0 && !r.issuer) blocked.push(`${nonBroker.length} scope${nonBroker.length === 1 ? '' : 's'} configured off the broker (${[...new Set(nonBroker.map(pathKey))].join(', ')})`);
   const unknown = intentPaths.filter((p) => p.path === 'unknown');
@@ -257,6 +277,12 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   if (receipts.unattributed > 0) unproven.push(`${receipts.unattributed} provision-reconcile receipts record no path`);
   if (receipts.unreadable > 0) unproven.push(`${receipts.unreadable} provision-reconcile receipts unreadable`);
   for (const k of byKind) {
+    // A kind settled by the consent page a person visits (`connect-provider`, `connect-credential`) is never delivered by a
+    // drain or a broker kick: no path applies to it and none can ever be recorded, so its rows are exempt, with the reason.
+    if (k.attribution === 'consent-page' && CONSENT_PAGE_KINDS.includes(k.kind)) {
+      if (k.settled > 0) limits.push(`${k.kind}: ${k.settled} settled row${k.settled === 1 ? '' : 's'} exempt: ${k.why ?? 'settled by a consent page, never delivered by a drain or a broker kick'}`);
+      continue;
+    }
     if (k.unattributed > 0) unproven.push(`${k.kind}: ${k.unattributed} settled rows unattributed${k.why ? ` (${k.why})` : ''}`);
     if (k.unreadable > 0) unproven.push(`${k.kind}: ${k.unreadable} settled rows unreadable`);
   }
