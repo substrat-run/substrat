@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -7130,10 +7130,18 @@ class CopySkipRefused extends Error {
   }
 }
 
+/** K-79 (amended): the same for a promote refused for the installs that get no copy at all, in counts. */
+class NoCopyRefused extends Error {
+  constructor(message: string, readonly noCopy: PromoteNoCopy) {
+    super(message);
+    this.name = 'NoCopyRefused';
+  }
+}
+
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
+): Promise<z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['output']>> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
@@ -7154,6 +7162,9 @@ async function promoteDeploymentIn(
     // dialog lists and the person acknowledges by name.
     const copySkipped = prePromoteCopySkipsIn(body);
     if (copySkipped) throw new CopySkipRefused(e instanceof Error ? e.message : String(e), copySkipped);
+    // And one that would change installs it takes no copy of at all, with how many, for the person to accept.
+    const noCopy = prePromoteNoCopyIn(body);
+    if (noCopy) throw new NoCopyRefused(e instanceof Error ? e.message : String(e), noCopy);
     // Track B: a version without the supervisor class, refused while installs live in facets (a
     // rollback is where a team meets it). Its reason rides along, so the page says what to do.
     if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
@@ -7173,7 +7184,12 @@ async function promoteDeploymentIn(
   // that the migration runs on it without one.
   const skipped = answer?.safetyCopiesSkipped ?? [];
   const notMoved = answer?.installsNotMoved ?? [];
-  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
+  return {
+    promoted: true,
+    ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}),
+    ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}),
+    ...(answer?.heldInstalls ? { heldInstalls: answer.heldInstalls } : {}),
+  };
 }
 
 /**
@@ -9159,6 +9175,9 @@ app.onError((err, c) => {
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
   if (err instanceof CopySkipRefused) {
     return problem(c, 412, m, { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: err.copySkipped });
+  }
+  if (err instanceof NoCopyRefused) {
+    return problem(c, 412, m, { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: err.noCopy });
   }
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream
