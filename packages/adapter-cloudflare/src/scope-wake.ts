@@ -84,6 +84,8 @@ export interface WakeWork extends CommitWork {
    * been made (a row the lake refuses stays the oldest for good).
    */
   lake?: { oldest: string; youngUntil: number };
+  /** K-74: whether the broker owns this scope's lake, said on its own so that a look with nothing undrained does not read as `not owned`. */
+  lakeOwned?: boolean;
 }
 
 /** Who owns a phase's work, as the control plane answered (`scope`), or the pass still does. */
@@ -247,7 +249,7 @@ export async function runWake(
     }
   }
   // A scope whose lake is not (any longer) its broker's has no use for the record.
-  if (!work.lake && next.lakeAsked !== undefined && due('events')) delete next.lakeAsked;
+  if (work.lakeOwned === false && next.lakeAsked !== undefined && due('events')) delete next.lakeAsked;
   const lakeYoung = waitUntil !== undefined;
   const asks = {
     intents: due('intents') && work.pendingIntents,

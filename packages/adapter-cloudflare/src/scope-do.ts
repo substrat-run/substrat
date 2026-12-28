@@ -8720,7 +8720,7 @@ function scopeClass(
       const pending = this.sql
         .exec(`SELECT 1 AS one FROM _substrat_platform_requests WHERE status = 'pending' LIMIT 1`)
         .toArray();
-      const work: WakeWork = { ...this.commitWork(), pendingIntents: pending.length > 0 };
+      const work: WakeWork = { ...this.commitWork(), pendingIntents: pending.length > 0, lakeOwned };
       if (lakeOwned && work.undrainedEvents) {
         // K-74: where the broker owns the lake, how long its oldest undrained event has waited, by the drain's own index.
         const oldest = this.sql

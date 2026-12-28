@@ -81,6 +81,39 @@ describe('the wake decision (scope-wake.ts)', () => {
     expect(kicks).toHaveLength(3);
   });
 
+  it('K-74: with uneven commits a scope of a lake its broker owns still asks about as often as it did, since an empty look keeps the clock', async () => {
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    const gap = () => -Math.log(1 - rand()) * 2 * 60_000;
+    const DAYS = 3, END = DAYS * 86_400_000;
+    let now = 0, events: { id: string; at: number }[] = [{ id: 'E0', at: 0 }], seq = 0, asks = 0, longest = 0, last = 0;
+    let next = gap();
+    let st: ScopeWakeState | null = wakeAfterCommit(null, ids, { newestIntent: null, undrainedEvents: true }, 0);
+    const work = () => {
+      events = events.filter((e) => now - e.at < 60_000);
+      const o = events[0];
+      return { newestIntent: null, pendingIntents: false, undrainedEvents: !!o, lakeOwned: true, ...(o ? { lake: { oldest: o.id, youngUntil: o.at + SCOPE_WAKE_LAKE_HOLD_MS } } : {}) };
+    };
+    while (true) {
+      const at = Math.min(st ? wakeDueAt(st) ?? Infinity : Infinity, next);
+      if (at >= END) break;
+      now = at;
+      if (at === next) {
+        events.push({ id: `E${++seq}`, at: now });
+        next += gap();
+        st = wakeAfterCommit(st, ids, { newestIntent: null, undrainedEvents: true }, now) ?? st;
+        continue;
+      }
+      const w = work();
+      st = await runWake(st!, now, () => w, async () => { asks++; longest = Math.max(longest, now - last); last = now; return { events: 'scope' }; });
+      st ??= null;
+    }
+    // About one ask in 65 minutes while commits keep coming, as before; never days of silence.
+    expect(asks / DAYS).toBeGreaterThan(15);
+    expect(asks / DAYS).toBeLessThan(23);
+    expect(longest).toBeLessThan(4 * 3_600_000);
+  });
+
   it('arms nothing for a commit that left no work', () => {
     expect(wakeAfterCommit(null, ids, nothing, NOW)).toBeNull();
     expect(wakeDueAt(null)).toBeNull();
