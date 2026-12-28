@@ -72,7 +72,7 @@ describe('a team staff marked not billable (D-88)', () => {
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
-      billingGate: 'on', billingAllowance: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: '10', billingAllowancePause: 'on',
+      billingGate: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: '10', billingAllowancePause: 'on',
     });
   });
 

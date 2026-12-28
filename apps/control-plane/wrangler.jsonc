@@ -80,8 +80,8 @@
 		"PLATFORM_HOSTNAME_DOMAIN": "substrat.run",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
-		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
-		// 2026-12-21; the `test` env below sets it nowhere, and a probe there switches it on for that probe alone.
+		// CONNECTION_TYPED_HOSTS is what sends one: unset is on, `off` is the stop (see src/typed-hosts.ts).
+		// Written out here as `on`, which is what unset means.
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 		"CONNECTION_TYPED_HOSTS": "on",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
@@ -204,11 +204,10 @@
 		// Workers AI figure would be filed twice, and only one directory should own it. The staff read
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
 		"MODEL_RECONCILIATION": "on"
-		// Off until set (D-88, #3186): BILLING_ALLOWANCE=on answers a team's month against its free
-		// allowance (GET /tenants/:tenantId/billing/allowance) and Billing shows it. Unset, that route
-		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
-		// runs no cost rollup (CLOUDFLARE_COST_ROLLUP above), so its platform part reads no day. The
-		// platform part is checked here, where turning the switch on adds a read and changes nothing.
+		// D-88 (#3186): a team's month against its free allowance (GET /tenants/:tenantId/billing/allowance) has
+		// no switch. It answers 501 only where the deployment lacks the allowance read's sources (the cost rollup,
+		// request and storage history, or the markup schedule). A
+		// BILLING_ALLOWANCE a deployment still holds is read by nothing and stays until the release after.
 		// Off until set (D-88, #3186): BILLING_GATE=on refuses a team's own push, deploy, promote,
 		// preview, environment, registration, install and new studio project, and the studio's turns, previews
 		// and releases, while the team is past its free allowance with no `payment-method` entitlement
@@ -675,11 +674,11 @@
 				// proven them. Off again: remove either line (the reads alone fall back to the copy).
 				"DIRECTORY_INSTALL_INDEX": "on", // differs
 				"DIRECTORY_INSTALL_INDEX_READS": "on", // differs
-				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
-				// its free allowance, its card through the billing app installed on TEST, the refusal past the
+				// D-88 (#3186), TEST only: platform billing on Stripe test mode, less the allowance read, which has
+				// no switch and is not turned off here. Its card through the billing app installed on TEST, the refusal past the
 				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
 				// The ceiling is 6 USD here, so a test team reaches it; production keeps the default 50. Production
-				// leaves all of them unset until TEST has proven each. Off again: remove the line. With the ceiling,
+				// leaves all of them unset until TEST has proven each. Off again: remove the line of each of these. With the ceiling,
 				// also clear each held team (POST /tenants/:tenantId/billing/serving-hold/clear).
 				"BILLING_ALLOWANCE": "on", // differs
 				"BILLING_APP": "billing-test/billing", // differs

@@ -15,10 +15,10 @@ export interface TypedHostEnv {
   /** The platform's own domains, as the egress worker names them. Unset: no address is accepted. */
   SUBSTRAT_PLATFORM_DOMAINS?: string;
   /**
-   * `on`: a connector call carries its connection's typed host to the router. Anything else, and unset
-   * in every environment: none does. The router's target is strict, so one older than the field refuses
-   * every call that has it, and a release deploys this worker before the router: turn it on only once the
-   * router and the egress worker that take the field are live.
+   * Unset or `on`: a connector call carries its connection's typed host to the router, and only a connection
+   * whose app declares `reaches` has one. Any other value, `off` the one to write, stops it. The router's
+   * target is strict, so one older than the field refuses every call that has it, and a release deploys this
+   * worker before the router: a deployment that runs a router older than the field sets `off` until it is live.
    */
   CONNECTION_TYPED_HOSTS?: string;
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
@@ -41,5 +41,5 @@ export function typedHostDoorFor(env: TypedHostEnv): TypedHostDoor {
 
 /** The domains a call's typed host is held to, or undefined where no call carries one. */
 export function typedHostsSentBy(env: TypedHostEnv): readonly string[] | undefined {
-  return env.CONNECTION_TYPED_HOSTS === 'on' ? parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS) : undefined;
+  return env.CONNECTION_TYPED_HOSTS === undefined || env.CONNECTION_TYPED_HOSTS === 'on' ? parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS) : undefined;
 }

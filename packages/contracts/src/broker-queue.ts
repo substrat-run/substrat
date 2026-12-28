@@ -25,7 +25,8 @@ const receiver = z.string().min(1).max(200);
 
 /**
  * Why a delivery is not being sent at this moment. `due` goes in the next pass; `scheduled` is not
- * yet due and was never tried; `retry` waits out its backoff after a failure; `ordering` waits on an
+ * yet due and was never tried; `retry` was tried and waits for its next attempt (a failure's backoff, or a
+ * receiver that keeps it and asks again later); `ordering` waits on an
  * earlier message with its ordering key (pending or in dead letter); `paused` waits on its receiver's
  * breaker; `slowed` on a receiver that asked to be sent less; `expired` is past the sender's time to
  * live and goes to dead letter on the next pass.
