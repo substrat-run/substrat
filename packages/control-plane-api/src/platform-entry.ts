@@ -31,6 +31,9 @@
  */
 import {
   PLATFORM_BROKER_BINDING,
+  kernelScopeOf,
+  type PlatformActorId,
+  type ScopeStatus,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
@@ -306,27 +309,77 @@ export function platformBrokerSweepHandOffDecision(
 }
 
 /**
+ * Whether an upload carries a kernel scope, read from EVERY module the app uploads (the platform's own wrapper excluded) and from
+ * nothing the app declares about itself. See `kernelScopeOf` in contracts: `true`, `false`, or `unknown`, which refuses.
+ */
+export function platformKernelScopeDecision(bundle: Pick<VerticalBundle, 'modules'>): ReturnType<typeof kernelScopeOf> {
+  return kernelScopeOf(bundle.modules, PLATFORM_MODULES);
+}
+
+/** What {@link kernelScopeStillRuns} reads of the host. */
+export interface InstallsReader {
+  listScopes(actor: PlatformActorId, filter?: { vertical?: string; status?: ScopeStatus[]; limit?: number }): Promise<readonly { verticalVersionId: string | null; kind: string; forkedFrom: string | null }[]>;
+  versionManifest(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
+}
+
+/**
+ * Whether an install of `slug` runs a version recorded as supplied the platform's broker (`platformBroker: true`): the one record that
+ * proves a kernel scope, since only a bundle carrying a scope object registers a broker. A version with no kernel scope that would
+ * replace it leaves that scope's undelivered rows, and the drain's work for them, with nowhere to go, and the plane cannot see
+ * those rows from here: so the push is refused, in doubt. It reads at most `INSTALLS_READ` installs and one manifest per distinct
+ * version they run. A kernel app whose versions predate the broker records nothing of it, and passes: the plane cannot tell.
+ */
+export const INSTALLS_READ = 25;
+export async function kernelScopeStillRuns(admin: InstallsReader, actor: PlatformActorId, slug: string): Promise<boolean> {
+  const scopes = await admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended', 'archiving', 'archived'], limit: INSTALLS_READ });
+  const versions = new Set(scopes.filter((s) => s.kind === 'install' && s.forkedFrom === null && s.verticalVersionId).map((s) => s.verticalVersionId!));
+  for (const id of versions) {
+    const json = await admin.versionManifest(actor, slug, id);
+    if (json === null) continue;
+    const manifest: unknown = JSON.parse(json);
+    if (manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformBroker') === true) return true;
+  }
+  return false;
+}
+
+/**
  * K-74, H (#3473): where the plane requires it (`brokerHandOffRequired`), the refusal of a version
  * whose scopes would still need the drain, or undefined. The drain can be retired only once no
  * version needs it; a push of one would otherwise put its scopes back on the drain, and the census
  * (`brokerRetirementVerdict`) would never stay ready. Read from the two decisions above, so a version
  * is refused exactly where it would have been recorded without the broker or without the hand-off.
- * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here. A version
- * accepted before the setting is never refused at a later upload: only a push asks.
+ * An issuer (`provides: ['oidc-issuer']`) runs no kernel scope and is never refused here, and neither is
+ * an upload with no kernel scope at all ({@link platformKernelScopeDecision}): it has nothing to deliver.
+ * That exemption covers this gate only. An upload the platform cannot tell is refused, in doubt.
+ * A version accepted before the setting is never refused at a later upload: only a push asks.
  */
 export function brokerHandOffRefusal(
   required: boolean,
-  declared: { provides?: readonly string[] },
+  declared: { provides?: readonly string[]; bindings?: DeployManifest['bindings'] },
   broker: { supply: boolean },
   handOff: { supply: boolean },
+  kernel: ReturnType<typeof kernelScopeOf> = { kernelScope: true },
 ): string | undefined {
   if (!required || declared.provides?.includes('oidc-issuer')) return undefined;
+  if (kernel.kernelScope === false) return undefined;
+  if (kernel.kernelScope === 'unknown') {
+    return (
+      'this platform could not tell whether this version carries a kernel scope, so it cannot tell whether it needs the ' +
+      `platform's delivery broker (${kernel.why}). Push it as plain script modules, and push again`
+    );
+  }
   if (!broker.supply) {
+    const own = declared.bindings?.some((b) => b.name === PLATFORM_BROKER_BINDING || (b.type === 'durable_object_namespace' && b.class_name === PLATFORM_BROKER_CLASS));
+    if (own) {
+      return (
+        "this version cannot take the platform's delivery broker: its worker binds a broker of its own. This platform no " +
+        'longer accepts a version whose messages need the old delivery path. Remove the broker binding of your own, and push again'
+      );
+    }
     return (
       "this version cannot take the platform's delivery broker: its @substrat-run/adapter-cloudflare predates the " +
-      'broker, or its worker binds a broker of its own. This platform no longer accepts a version whose messages need ' +
-      'the old delivery path. Update @substrat-run/adapter-cloudflare to 0.255.0 or later, remove any broker binding ' +
-      'of your own, and push again'
+      'broker. This platform no longer accepts a version whose messages need the old delivery path. ' +
+      'Update @substrat-run/adapter-cloudflare to 0.255.0 or later, and push again'
     );
   }
   if (!handOff.supply) {

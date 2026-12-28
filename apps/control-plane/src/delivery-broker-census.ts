@@ -17,22 +17,29 @@
  * and whether a running script was uploaded after `VERTICAL_INTENT_CAPS_BROKER` named its app, since
  * the uploader binds `SUBSTRAT_INTENT_CAPS` at upload and records nothing.
  */
-import type { BrokerRetirementVerdict } from '@substrat-run/adapter-cloudflare';
+import type { BrokerRetirementVerdict as PassVerdict } from '@substrat-run/adapter-cloudflare';
 import { isPrimaryScope } from '@substrat-run/kernel';
 import type { Scope, ScopeStatus } from '@substrat-run/contracts';
+
+/**
+ * The pass's verdict, and one the census adds (K-74): `noKernelScope`, a version the platform recorded as carrying no kernel scope
+ * at push. It has nothing to deliver, so it is not owed a push and not counted as delivered either: its own line.
+ */
+export type BrokerRetirementVerdict = PassVerdict | 'noKernelScope';
 
 type Owed = 'withoutBroker' | 'withoutSweepHandOff' | 'unreadable';
 
 /**
  * Where one tenant's app stands for leaving the drain.
  * - `exempt`: an issuer, whose mail takes its own path; the switch does not retire it.
+ * - `noKernelScope`: every scope runs a version recorded as carrying no kernel scope (an issuer's, beside): nothing to deliver, so neither owed nor delivered.
  * - `owed`: a scope runs a version the pass would not retire, and the switch does not name the pair.
  * - `held`: the switch names the pair, but a scope runs such a version, so its retirement is withheld
  *   and the drain runs that scope's intents unheld (the pass's `heldUnproven`).
  * - `ready`: every scope's version leaves the drain; the switch does not name the pair yet.
  * - `retired`: every scope's version leaves the drain and the switch names the pair.
  */
-export type PairStatus = 'exempt' | 'owed' | 'held' | 'ready' | 'retired';
+export type PairStatus = 'exempt' | 'noKernelScope' | 'owed' | 'held' | 'ready' | 'retired';
 
 /**
  * What still holds a pair.
@@ -100,9 +107,9 @@ const UNSWITCHED: CensusSwitches = { drainRetiredFor: () => false, lakeFor: () =
 /** The statuses an install is counted in: an inactive one runs its version's path again on resume. A reaped or provisioning scope is outside. */
 export const CENSUS_STATUSES: readonly ScopeStatus[] = ['active', 'suspended', 'archiving', 'archived'];
 
-const VERDICTS: readonly BrokerRetirementVerdict[] = ['exempt', 'unreadable', 'withoutBroker', 'withoutSweepHandOff', 'leaves'];
+const VERDICTS: readonly BrokerRetirementVerdict[] = ['exempt', 'noKernelScope', 'unreadable', 'withoutBroker', 'withoutSweepHandOff', 'leaves'];
 const OWED: readonly Owed[] = ['withoutBroker', 'withoutSweepHandOff', 'unreadable'];
-const STATUSES: readonly PairStatus[] = ['exempt', 'owed', 'held', 'ready', 'retired'];
+const STATUSES: readonly PairStatus[] = ['exempt', 'noKernelScope', 'owed', 'held', 'ready', 'retired'];
 
 /** The census over `scopes`, each judged by `verdictOf`; a verdict that throws is `unreadable`. */
 export async function brokerRetirementCensus(
@@ -166,6 +173,8 @@ export function pairReadiness(
   const row = { tenantId, app, scopes, versions, drainRetiredNamed, lakeNamed, capsSelected };
   // An issuer's verdict is its app's, so every scope of the pair is exempt or none is.
   if (versions.every((v) => v.verdict === 'exempt')) return { ...row, status: 'exempt', blockers: [], next: null };
+  // Versions with no kernel scope (and an issuer's) have nothing to deliver: not owed, not delivered, a line of their own.
+  if (versions.every((v) => v.verdict === 'exempt' || v.verdict === 'noKernelScope')) return { ...row, status: 'noKernelScope', blockers: [], next: null };
 
   const blockers: PairBlocker[] = [];
   const pushOwed = versions.some((v) => v.verdict === 'withoutBroker' || v.verdict === 'withoutSweepHandOff');

@@ -627,6 +627,8 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformKernelScopeDecision,
+  kernelScopeStillRuns,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,

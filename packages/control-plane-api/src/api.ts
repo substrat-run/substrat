@@ -702,6 +702,8 @@ import {
   platformBrokerDecision,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
+  platformKernelScopeDecision,
+  kernelScopeStillRuns,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -17274,6 +17276,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         );
       const checked = storedDeployManifest.safeParse(raw);
       if (!checked.success) return refuseManifest(checked.error.issues[0]!);
+      // The platform's own record of a push, read off the bundle: no bundle passes here, so a manifest claiming it is refused.
+      if (raw !== null && typeof raw === 'object' && 'platformKernelScope' in raw) {
+        return refuseManifest({ path: ['platformKernelScope'], message: 'recorded by the platform from an upload, never published' });
+      }
       publishedManifest = checked.data;
       if (checked.data.modules !== undefined && !checked.data.registry) {
         return refuseManifest({ path: ['registry'], message: 'required when modules are present' });
@@ -20601,8 +20607,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
     const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
-    const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
+    // Read off every uploaded module, re-decided at each push and never inherited from the version before it.
+    const kernelScope = platformKernelScopeDecision({ modules });
+    const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff, kernelScope);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
+    // The other way round: a version with no kernel scope over installs that run one. Their undelivered rows would have nowhere to go,
+    // and the plane cannot see them from here, so it is refused, in doubt. Only a plane that requires the hand-off asks.
+    if (options.brokerHandOffRequired === true && kernelScope.kernelScope === false && (await kernelScopeStillRuns(c.var.admin, c.get('actor'), slug))) {
+      return refuseStatus(c, 422, 'this version carries no kernel scope, but installs of this app run one: their undelivered messages would have nowhere to go. Keep the kernel scope in this version, or wait until those installs are retired, and push again');
+    }
     // D-85 (#3752): container-placed jobs the platform cannot run are refused while this is a push.
     const passesSupply = platformPassesDecision({ entry: manifest.entry, modules });
     if ('refuse' in passesSupply) return refuseStatus(c, 422, passesSupply.refuse);
@@ -20852,7 +20865,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply }),
+            platformBrokerSweepHandOff: sweepHandOff.supply,
+            // Only an exempt version carries the key, and only the platform writes it: a pushed manifest's own is dropped by the parse.
+            ...(kernelScope.kernelScope === false ? { platformKernelScope: false } : {}) }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);

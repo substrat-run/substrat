@@ -10,6 +10,7 @@ import { wireUploadFor, wireUploadGiven } from '../src/wire-upload.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
+  KERNEL_SCOPE_MARK,
   PLATFORM_BROKER_CLASS,
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
@@ -70,6 +71,9 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformKernelScopeDecision,
+  kernelScopeStillRuns,
+  brokerHandOffRefusal,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
@@ -987,5 +991,44 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
     expect(uploaded.entry).toBe(PLATFORM_ENTRY_MODULE);
     expect(textOf(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_MODULE)!)).toContain(`"./${PLATFORM_HOST_MODULE}"`);
     expect(uploaded.modules.find((m) => m.name === PLATFORM_HOST_DATA_MODULE)?.contentType).toBe(TEXT_MODULE);
+  });
+});
+
+describe('the delivery-broker gate and a version with no kernel scope (K-74)', () => {
+  const yes = { supply: true };
+  const no = { supply: false };
+  const kernel = { kernelScope: true } as const;
+  it('says the right thing in each case: an old kernel, a broker of its own, a version it could not read; and nothing for one with no scope or an issuer', () => {
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, kernel)).toMatch(/predates the broker/);
+    const own = [{ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: 'MyBroker' }] as never;
+    expect(brokerHandOffRefusal(true, { bindings: own }, no, no, kernel)).toMatch(/binds a broker of its own/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, yes, no, kernel)).toMatch(/do not hand a sweeper's report/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, { kernelScope: 'unknown', why: 'm.wasm is not text the platform can read' })).toMatch(/could not tell.*m\.wasm/);
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no, { kernelScope: false })).toBeUndefined();
+    expect(brokerHandOffRefusal(true, { provides: ['oidc-issuer'] }, no, no, { kernelScope: 'unknown', why: 'x' })).toBeUndefined();
+    expect(brokerHandOffRefusal(false, { bindings: [] }, no, no, kernel)).toBeUndefined();
+    // An absent decision is a kernel scope: a caller that does not know is careful.
+    expect(brokerHandOffRefusal(true, { bindings: [] }, no, no)).toMatch(/predates the broker/);
+  });
+
+  it('reads the mark off an upload the platform wraps, leaving its own modules out', () => {
+    const app = js('worker.js', 'export default {}');
+    expect(platformKernelScopeDecision(bundle([app]))).toEqual({ kernelScope: false });
+    expect(platformKernelScopeDecision(bundle([app, js(PLATFORM_BROKER_MODULE, KERNEL_SCOPE_MARK)]))).toEqual({ kernelScope: false });
+    expect(platformKernelScopeDecision(bundle([app, js('chunk.js', KERNEL_SCOPE_MARK)]))).toEqual({ kernelScope: true });
+  });
+
+  it('sees a kernel scope still running in an install, and not in a copy, an exempt version or one that records nothing', async () => {
+    const actor = 'a' as never;
+    const admin = (rows: { v: string | null; kind?: string; forkedFrom?: string | null }[], manifests: Record<string, string | null>) => ({
+      listScopes: async () => rows.map((r) => ({ verticalVersionId: r.v, kind: r.kind ?? 'install', forkedFrom: r.forkedFrom ?? null })),
+      versionManifest: async (_a: never, _s: string, id: string) => manifests[id] ?? null,
+    });
+    const kernel = JSON.stringify({ platformBroker: true });
+    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: kernel }), actor, 'app')).toBe(true);
+    expect(await kernelScopeStillRuns(admin([{ v: 'v1', kind: 'preview' }, { v: 'v1', forkedFrom: 'x' }], { v1: kernel }), actor, 'app')).toBe(false);
+    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: JSON.stringify({ platformBroker: false, platformKernelScope: false }) }), actor, 'app')).toBe(false);
+    expect(await kernelScopeStillRuns(admin([{ v: 'v1' }], { v1: JSON.stringify({ platformBroker: false }) }), actor, 'app')).toBe(false);
+    expect(await kernelScopeStillRuns(admin([], {}), actor, 'app')).toBe(false);
   });
 });

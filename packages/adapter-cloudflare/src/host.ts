@@ -18628,6 +18628,22 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * The census's own view of {@link brokerRetirementVerdict}: the same verdict, except that a version the platform recorded as
+   * carrying no kernel scope (`platformKernelScope: false`, read off its upload at push) is `noKernelScope`: it has nothing to
+   * deliver, so it is neither owed a push nor delivered. The pass keeps reading `brokerRetirementVerdict`, which still calls
+   * such a version `withoutBroker`: this changes what the census SHOWS, not what the pass does.
+   */
+  async censusRetirementVerdict(scope: Scope): Promise<BrokerRetirementVerdict | 'noKernelScope'> {
+    const verdict = await this.brokerRetirementVerdict(scope);
+    if (verdict !== 'withoutBroker') return verdict;
+    const vertical = scope.vertical ? await this.cp.readVertical(scope.vertical) : undefined;
+    if (!vertical) return verdict;
+    const versionId = runningVersionOf(scope, this.servingPointerFromVertical(vertical));
+    const manifest: unknown = versionId ? JSON.parse((await this.cp.readVersion(versionId))?.manifest_json ?? 'null') : null;
+    return manifest !== null && typeof manifest === 'object' && Reflect.get(manifest, 'platformKernelScope') === false ? 'noKernelScope' : verdict;
+  }
+
+  /**
    * #3539 (K-65): the refusal promoting `incoming` over any of `bases` earns if the vertical is
    * listed, each distinct version judged once, or null. The first that refuses is the one named.
    */

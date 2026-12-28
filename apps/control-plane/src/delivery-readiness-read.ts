@@ -456,15 +456,15 @@ async function platformBrokerOf(
   actor: PlatformActorId,
   app: string,
   versionId: string,
-): Promise<{ platformBroker: boolean | null; handsOffReports: boolean } | { error: string }> {
+): Promise<{ platformBroker: boolean | null; handsOffReports: boolean; noKernelScope: boolean } | { error: string }> {
   try {
     const json = await admin.versionManifest(actor, app, versionId);
-    if (json === null) return { platformBroker: null, handsOffReports: false };
+    if (json === null) return { platformBroker: null, handsOffReports: false, noKernelScope: false };
     const raw: unknown = JSON.parse(json);
     const field = (name: string) => (raw !== null && typeof raw === 'object' ? Reflect.get(raw, name) : undefined);
     const parsed = storedDeployManifest.shape.platformBroker.safeParse(field('platformBroker'));
     if (!parsed.success) return { error: `version ${versionId}: platformBroker is not a boolean` };
-    return { platformBroker: parsed.data ?? null, handsOffReports: field('platformBrokerSweepHandOff') === true };
+    return { platformBroker: parsed.data ?? null, handsOffReports: field('platformBrokerSweepHandOff') === true, noKernelScope: field('platformKernelScope') === false };
   } catch (e) {
     return { error: `version ${versionId}: ${reason(e)}` };
   }
@@ -490,6 +490,9 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slic
  * about its path. Its version decides, as on resume, and a version with the hand-off does not hold the pair.
  */
 export const INACTIVE_INSTALL_EVIDENCE = 'an inactive install: its journal is not read, and its running version decides its path when it resumes';
+
+/** `ScopeReadiness.evidenceNotApplicable` for an install whose version is recorded as carrying no kernel scope: it has no journal to read. */
+export const NO_KERNEL_SCOPE_EVIDENCE = 'no kernel scope (recorded by the platform from the upload): it has nothing to deliver, so no journal is read';
 
 /** `ScopeReadiness.evidenceNotApplicable` for a scope that is not an install. */
 export const NOT_AN_INSTALL_EVIDENCE =
@@ -564,6 +567,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     }
     let platformBroker: boolean | null | 'unread' = 'unread';
     let handsOffReports = false;
+    let noKernelScope = false;
     if (servingError) errors.push(servingError);
     else {
       const versionId = runningVersionOf(scope, serving);
@@ -576,7 +580,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
           brokerOf.set(versionId, read);
         }
         if ('error' in read) errors.push(read.error);
-        else ({ platformBroker, handsOffReports } = read);
+        else ({ platformBroker, handsOffReports, noKernelScope } = read);
       }
     }
 
@@ -603,7 +607,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     if (errors.length === 0) {
       const entry: FleetEntry = issuer
         ? { issuer: { tenantId: q.tenantId, app: q.app, ...(mail ? { mail } : {}) } }
-        : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}) };
+        : { scope, ...(reach !== undefined ? { reach } : {}), ...(platformBroker !== null && platformBroker !== 'unread' ? { platformBroker } : {}), ...(noKernelScope ? { noKernelScope: true } : {}) };
       const knownServing = !scope.servingRef || serving?.ref === scope.servingRef || serving?.earlier?.some((major) => major.ref === scope.servingRef);
       // The rule `effectiveDeliveryOfScope` applies: live's `all` judges a production install alone, and asks more of it.
       const install = !issuer && isPrimaryScope(scope);
@@ -619,10 +623,24 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     // Eligibility is the directory's rule, the one the reconcile handler and the drain apply, read
     // off the record the scope was verified by. A record that does not say it is a copy is read.
     const primary = isPrimaryScope(scope);
-    const evidenceNotApplicable = issuer ? null : !primary ? NOT_AN_INSTALL_EVIDENCE : scope.status !== 'active' ? INACTIVE_INSTALL_EVIDENCE : null;
+    const exemptInstall = !issuer && primary && scope.status === 'active' && noKernelScope;
+    const evidenceNotApplicable = issuer ? null : !primary ? NOT_AN_INSTALL_EVIDENCE : scope.status !== 'active' ? INACTIVE_INSTALL_EVIDENCE : exemptInstall ? NO_KERNEL_SCOPE_EVIDENCE : null;
     let evidence: ScopeEvidence | null = null;
     let evidenceByKind: ScopeKindEvidence | null = null;
-    if (primary && scope.status !== 'active') {
+    if (exemptInstall) {
+      // The platform recorded this version as carrying no kernel scope, read off its upload. A second, independent signal at run
+      // time: a scope host that ANSWERS the journal read is a kernel scope the upload read missed. Seen as an error here, never silent.
+      // An app with no kernel scope answers it with a refusal (501 or 404), or not at all.
+      try {
+        const probe = await deps.journalFor(scope);
+        if (probe) {
+          await probe.listPlatformRequestHistory(q.tenantId, scope.id, { limit: 1 });
+          journalErrors.push('recorded as carrying no kernel scope, but its scope host answers the journal read: the upload may have carried one the platform could not see');
+        }
+      } catch {
+        // The expected answer of an app with no kernel scope: nothing to deliver, nothing read.
+      }
+    } else if (primary && scope.status !== 'active') {
       kindOmissions.push(`scope ${scope.id}: journal not read: an inactive install, judged by its version`);
     } else if (primary) {
       let journal: Awaited<ReturnType<ReadinessReadDeps['journalFor']>> = undefined;

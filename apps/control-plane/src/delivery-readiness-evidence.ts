@@ -123,7 +123,7 @@ const keyOf = (tenantId: string, app: string) => `${tenantId}\u0000${app}`;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isCount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isStrings = (v: unknown) => Array.isArray(v) && v.every((item) => typeof item === 'string');
-const isPath = (v: unknown) => isObj(v) && (v.path === 'broker'
+const isPath = (v: unknown) => isObj(v) && (v.path === 'broker' || (v.path === 'none' && v.why === 'no-kernel-scope')
   || ((v.path === 'drain' || v.path === 'unknown' || v.path === 'unsupported') && typeof v.why === 'string'));
 
 const hasReceiptCounts = (v: unknown): v is Record<string, unknown> =>
@@ -146,7 +146,7 @@ function isReadiness(body: unknown): body is DeliveryReadiness {
     if (s.configured !== null && !(isObj(s.configured) && isPath(s.configured.intents) && isPath(s.configured.lake))) return false;
     if (typeof s.status !== 'string') return false;
     // An install's journal is not applicable only while it is inactive: a positive list, so a missing or misspelled status hides nothing.
-    if (s.evidenceNotApplicable !== null && ((s.primary && !INACTIVE_STATUSES.includes(s.status)) || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
+    if (s.evidenceNotApplicable !== null && ((s.primary && !INACTIVE_STATUSES.includes(s.status) && !(isObj(s.configured) && isObj(s.configured.intents) && s.configured.intents.path === 'none')) || typeof s.evidenceNotApplicable !== 'string' || s.evidenceNotApplicable === '')) return false;
     if (s.evidence !== null && !(hasReceiptCounts(s.evidence) && typeof s.evidence.limited === 'boolean')) return false;
     return s.evidenceByKind === null || (hasKindRows(s.evidenceByKind) && typeof s.evidenceByKind.limited === 'boolean');
   });
@@ -239,6 +239,8 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   // are handled only by the drain, so a copy is counted: it still needs the old path or its replacement.
   const copyPaths = intentPaths.filter((p) => p.path === 'drain' && p.why === 'copy-record-kinds');
   if (copyPaths.length > 0) limits.push(`${copyPaths.length} cop${copyPaths.length === 1 ? 'y' : 'ies'}: no outward effect (the drain refuses what it queues), but its model-usage and sweep-runs records still need the old path or its replacement`);
+  const noScope = intentPaths.filter((p) => p.path === 'none');
+  if (noScope.length > 0) limits.push(`${noScope.length} scope${noScope.length === 1 ? '' : 's'} with no kernel scope (recorded by the platform at push): nothing to deliver, so neither owed nor delivered`);
   const sleeping = intentPaths.filter((p) => p.path === 'drain' && p.why === 'inactive-needs-old-path');
   if (sleeping.length > 0) limits.push(`${sleeping.length} inactive install${sleeping.length === 1 ? '' : 's'}: inactive, needs the old path when it resumes (its version predates the hand-off)`);
   const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');

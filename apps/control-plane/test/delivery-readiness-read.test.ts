@@ -235,6 +235,21 @@ describe('delivery retirement readiness, read for one tenant and app (#3473)', (
     expect(m.scopes[0]!.evidence?.limited).toBe(true);
   });
 
+  it('reads no evidence of an install recorded with no kernel scope, and sees an error where its scope host answers anyway', async () => {
+    const trial = scope({ tenantId: a });
+    const manifests = { 'v-new': JSON.stringify({ platformBroker: false, platformKernelScope: false }) };
+    // The expected answer of an app with no scope: the journal read is refused.
+    const quiet = depsOf({ scopes: [trial], manifests, journals: { [trial.id]: Object.assign(new Error('not implemented'), { status: 501 }) } });
+    const r = await readDeliveryReadiness(quiet.deps, { tenantId: a, app: CRM });
+    expect(r.scopes[0]).toMatchObject({ configured: { intents: { path: 'none', why: 'no-kernel-scope' } }, evidence: null, evidenceByKind: null, evidenceNotApplicable: expect.stringMatching(/no kernel scope/), errors: [] });
+    expect(r.coverage.evidence).toEqual([]);
+    // A second, independent signal: a scope host that answers the journal read is a kernel scope the upload read missed. An error, never silent.
+    const loud = depsOf({ scopes: [trial], manifests, journals: { [trial.id]: [] } });
+    const wrong = await readDeliveryReadiness(loud.deps, { tenantId: a, app: CRM });
+    expect(wrong.scopes[0]!.errors.join()).toMatch(/recorded as carrying no kernel scope, but its scope host answers/);
+    expect(wrong.coverage.evidence.join()).toMatch(/answers the journal read/);
+  });
+
   it('names an inactive install: listed and judged by its version, its journal not read, never a copy', async () => {
     const live = scope({ tenantId: a });
     const paused = scope({ tenantId: a, status: 'suspended' });

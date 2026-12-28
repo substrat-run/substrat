@@ -431,6 +431,57 @@ export const PLATFORM_DELIVERY_BROKER_KEY = 'substrat.delivery-broker';
  * suite holds its scope object to this name.
  */
 export const PLATFORM_BROKER_SWEEP_HANDOFF_MARK = 'handOffPlatformIntent';
+
+/**
+ * The text a kernel scope object carries in every build: the DDL that creates the spine's outbox, a string a bundler keeps whole.
+ * adapter-cloudflare carries it from its first release (0.2.0) to the current one, so a bundle with a kernel scope always has it.
+ * It is the CREATE statement and not the table's name: the host libraries an app without a scope still links (`vertical-host`)
+ * read `_substrat_outbox` in a query, and only a scope object creates it. Read off what is uploaded, never from what a manifest
+ * says of itself. Where it errs, it errs towards "a kernel scope": any bundle that creates the table counts.
+ */
+export const KERNEL_SCOPE_MARK = 'CREATE TABLE IF NOT EXISTS _substrat_outbox';
+
+/** One module of an upload, as {@link kernelScopeOf} reads it. */
+export interface UploadedModule {
+  name: string;
+  contentType: string;
+  content: Uint8Array;
+}
+
+/**
+ * Whether an upload carries a kernel scope: `true` (the mark is in some module), `false` (every module was read and none has it) or
+ * `unknown` (a module is not plain text it can read, or none was readable: in doubt, refuse). Every module is read, not only the
+ * entry: split chunks, dynamic imports and a supervised scope's facet text too. `skip` names the platform's own modules, which are
+ * not the app's. A mark written as `\x5f`/`\u005f` escapes, or split as `"_substrat_"+"outbox"`, is found; one built at run time
+ * from pieces a variable joins is not (a bundler constant-folds the literal forms, so it does not meet them in practice).
+ */
+export function kernelScopeOf(
+  modules: readonly UploadedModule[],
+  skip: ReadonlySet<string> = new Set(),
+): { kernelScope: true } | { kernelScope: false } | { kernelScope: 'unknown'; why: string } {
+  const decoder = new TextDecoder();
+  const unreadable: string[] = [];
+  let read = 0;
+  for (const m of modules) {
+    if (skip.has(m.name)) continue;
+    const textual =
+      m.contentType.includes('javascript') || m.contentType.startsWith('text/') || m.contentType === 'application/json' || /\.(m?js|cjs|json|txt)$/.test(m.name);
+    if (!textual) {
+      unreadable.push(m.name);
+      continue;
+    }
+    read++;
+    const text = decoder
+      .decode(m.content)
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/["'`]\s*\+\s*["'`]/g, '');
+    if (text.includes(KERNEL_SCOPE_MARK)) return { kernelScope: true };
+  }
+  if (unreadable.length > 0) return { kernelScope: 'unknown', why: `${unreadable.slice(0, 3).join(', ')} is not text the platform can read` };
+  if (read === 0) return { kernelScope: 'unknown', why: 'the upload holds no module the platform can read' };
+  return { kernelScope: false };
+}
 /**
  * D-85 (#3752): the names the platform's pass box takes in an upload. The class is a Durable Object
  * that starts a container for one detached job pass; the entrypoint is the door that container

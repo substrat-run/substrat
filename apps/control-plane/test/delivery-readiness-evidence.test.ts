@@ -117,6 +117,17 @@ describe('one report, judged on its own (#3473)', () => {
     expect(pairEvidenceOf(file(report(CRM, {}, [scope({ ...hidden, status: 'archived' })]))).report).toBe('read');
   });
 
+  it('does not hold a pair for a version with no kernel scope, and holds it when the scope host answered anyway', () => {
+    const none = { path: 'none', why: 'no-kernel-scope' } as unknown as ConfiguredPath;
+    const exempt = (over = {}) => scope({ scopeId: 'scope-trial', evidence: null, evidenceNotApplicable: 'no kernel scope (recorded by the platform from the upload)', evidenceByKind: null, configured: { environment: 'production', intents: none, lake: none }, ...over });
+    const p = pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [], omitted: [] } }, [exempt()])));
+    expect(p.intents.verdict).not.toBe('blocked');
+    expect(p.intents.reasons.join()).not.toMatch(/off the broker|unknown configured path/);
+    expect(p.limits.join()).toMatch(/1 scope with no kernel scope .*nothing to deliver/);
+    const wrong = pairEvidenceOf(file(report(CRM, {}, [exempt({ errors: ['recorded as carrying no kernel scope, but its scope host answers the journal read'] })])));
+    expect(wrong.intents.verdict).toBe('unproven');
+  });
+
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {
     const p = pairEvidenceOf(file(report(CRM)));
     expect(p.intents).toMatchObject({ verdict: 'consistent', reasons: [], configured: { broker: 1 }, receipts: { brokerKick: 3, drain: 0 } });

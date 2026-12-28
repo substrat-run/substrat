@@ -10395,7 +10395,7 @@ export default {
       // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
       const switches = deliveryBrokerSwitchesOf(c.env);
       const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
-      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: [...CENSUS_STATUSES] }), (scope) => host.brokerRetirementVerdict(scope), {
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: [...CENSUS_STATUSES] }), (scope) => host.censusRetirementVerdict(scope), {
         drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
         lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
         capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),

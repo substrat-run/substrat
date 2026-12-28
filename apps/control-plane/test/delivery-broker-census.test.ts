@@ -21,6 +21,23 @@ const switches = (over: Partial<CensusSwitches> = {}): CensusSwitches => ({
 });
 
 describe('the retirement census, per tenant and app (#3473)', () => {
+  it('gives a version with no kernel scope its own line: neither owed a push nor counted as delivered', async () => {
+    const census = await brokerRetirementCensus(
+      [
+        install(A, 'acme/trial', 'noKernelScope-1'), // the whole pair has nothing to deliver
+        install(A, 'acme/crm', 'leaves-2'),
+        install(A, 'acme/crm', 'noKernelScope-3'), // beside a kernel version: it neither blocks nor counts as one that leaves
+      ],
+      verdictOf,
+      switches(),
+    );
+    expect(census).toMatchObject({ ready: true, scopes: { noKernelScope: 2, leaves: 1, withoutBroker: 0 }, apps: { noKernelScope: 2 }, owedApps: { withoutBroker: [], withoutSweepHandOff: [], unreadable: [] } });
+    const rows = Object.fromEntries(census.pairs.map((p) => [p.app, p]));
+    expect(rows['acme/trial']).toMatchObject({ status: 'noKernelScope', blockers: [], next: null });
+    expect(rows['acme/crm']).toMatchObject({ status: 'retired', scopes: { leaves: 1, noKernelScope: 1 } });
+    expect(census.pairsByStatus.noKernelScope).toBe(1);
+  });
+
   it('counts a suspended install by its version, leaves a copy out and says how many, and skips a scope naming no app', async () => {
     const census = await brokerRetirementCensus(
       [
@@ -57,7 +74,7 @@ describe('the retirement census, per tenant and app (#3473)', () => {
     );
     const rows = Object.fromEntries(census.pairs.map((p) => [`${p.tenantId === A ? 'A' : 'B'} ${p.app}`, p]));
     expect(Object.keys(rows)).toEqual(['A acme/books', 'A acme/crm', 'A acme/notes', 'B acme/auth-server', 'B acme/crm', 'B acme/odd', 'B acme/shop']);
-    expect(census.pairsByStatus).toEqual({ exempt: 1, owed: 2, held: 1, ready: 1, retired: 2 });
+    expect(census.pairsByStatus).toEqual({ exempt: 1, noKernelScope: 0, owed: 2, held: 1, ready: 1, retired: 2 });
 
     expect(rows['A acme/crm']).toMatchObject({
       status: 'retired', scopes: { leaves: 2 }, blockers: [], next: null,

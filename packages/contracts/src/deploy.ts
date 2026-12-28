@@ -3893,6 +3893,13 @@ export const storedDeployManifest = deployManifest.extend({
    * drain would leave them undelivered. ABSENT: a version pushed before it, which keeps the drain.
    */
   platformBrokerSweepHandOff: z.boolean().optional(),
+  /**
+   * Recorded at push, only ever as `false`, by the platform: this version's upload carries no kernel scope ({@link KERNEL_SCOPE_MARK}), so it
+   * has nothing to deliver and is exempt from the delivery-broker gate. Never read from a push, and refused on a manifest published
+   * through the staff route. ABSENT is every other version, read exactly as before: a kernel app, or one pushed before the field.
+   * A reader that does not know it reads `platformBroker: false` and counts the version as owed, which is the careful direction.
+   */
+  platformKernelScope: z.literal(false).optional(),
   // The caps are the push boundary's, not history's: lowering one must never make a
   // stored version unreadable.
   migrations: z.array(declaredMigration).optional(),

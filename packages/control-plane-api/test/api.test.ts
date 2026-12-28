@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -5751,17 +5751,59 @@ describe('control-plane API — deploy', () => {
     const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
     const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
     const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    // A kernel scope: the spine's DDL, which every scope object carries from its first release.
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } }`;
     // No broker (an older kernel), and a broker whose scopes predate the hand-off (#4281): both still need the drain.
-    for (const body of ['export default {}', `${broker} export default {}`]) {
+    for (const body of [`${scopeObject} export default {}`, `${broker} ${scopeObject} export default {}`]) {
       const res = await pushRequired('fsm-handoff', form(manifest(), 'worker.js', body));
       expect(res.status).toBe(422);
       expect(((await res.json()) as { detail: string }).detail).toContain('adapter-cloudflare to 0.255.0 or later');
     }
-    const handsOff = `${broker} class S { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    const handsOff = `${broker} ${scopeObject} class H { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
     expect((await pushRequired('fsm-handoff', form(manifest(), 'worker.js', handsOff))).status).toBe(201);
     // An issuer runs no kernel scope, and the switch off (the default) accepts the old version, as before.
     expect((await pushRequired('fsm-issuer', form(manifest({ provides: ['oidc-issuer'] })))).status).toBe(201);
     expect((await push('fsm-handoff', form(manifest({ version: '0.1.1' })))).status).toBe(201);
+  });
+
+  it('a version with no kernel scope passes the gate, decided from the upload, re-decided at every push, and refused in doubt (K-74)', async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const stored = async (res: Response, slug: string) => JSON.parse((await host.admin.versionManifest(staff, slug, (await res.json()).id))!) as Record<string, unknown>;
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } } export default {}`;
+    // No kernel scope: nothing to deliver. The platform records it, from the upload alone.
+    const first = await pushRequired('fsm-noscope', form(manifest(), 'worker.js', 'export default { fetch() {} }'));
+    expect(first.status).toBe(201);
+    expect(await stored(first, 'fsm-noscope')).toMatchObject({ platformBroker: false, platformKernelScope: false });
+    // The next version has a kernel scope and no broker: the gate applies again, with the old-kernel words.
+    const back = await pushRequired('fsm-noscope', form(manifest({ version: '0.1.1' }), 'worker.js', scopeObject));
+    expect(back.status).toBe(422);
+    expect(((await back.json()) as { detail: string }).detail).toContain('predates the broker');
+    // Every module is read, not the entry alone: a chunk with the scope makes it a kernel app.
+    const chunked = form(manifest({ version: '0.1.3' }));
+    chunked.set('chunk.js', new Blob([scopeObject], { type: 'application/javascript+module' }), 'chunk.js');
+    expect((await pushRequired('fsm-noscope', chunked)).status).toBe(422);
+    // A module the platform cannot read is in doubt: refused, with its own words.
+    const wasm = form(manifest({ version: '0.1.4' }));
+    wasm.set('m.wasm', new Blob([new Uint8Array([0, 97, 115, 109])], { type: 'application/wasm' }), 'm.wasm');
+    const doubt = await pushRequired('fsm-noscope', wasm);
+    expect(doubt.status).toBe(422);
+    expect(((await doubt.json()) as { detail: string }).detail).toContain('could not tell');
+    // The record is the platform's: a manifest that carries it is dropped on a push, so a kernel app cannot claim it...
+    const claim = await pushRequired('fsm-claim', form(manifest({ platformKernelScope: false }), 'worker.js', scopeObject));
+    expect(claim.status).toBe(422);
+    expect(await stored(await push('fsm-claim', form(manifest({ version: '0.1.1', platformKernelScope: false }), 'worker.js', scopeObject)), 'fsm-claim')).not.toHaveProperty('platformKernelScope');
+    // ...and a version a push does not read (the staff publish route) is refused one that carries it.
+    const raw = await app.request('/verticals/fsm-claim/versions', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ id: ulid(), verticalSlug: 'fsm-claim', version: '9.9.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null, manifestJson: JSON.stringify({ ...manifest(), platformKernelScope: false }) }),
+    });
+    expect(raw.status).toBe(400);
+    expect(await raw.text()).toMatch(/platformKernelScope/);
+    // Without the switch the old behaviour holds and a kernel app records nothing of it.
+    const loose = await push('fsm-loose', form(manifest(), 'worker.js', scopeObject));
+    expect(await stored(loose, 'fsm-loose')).not.toHaveProperty('platformKernelScope');
   });
 
   /**

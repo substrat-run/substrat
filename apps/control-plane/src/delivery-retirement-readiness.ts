@@ -55,6 +55,8 @@ export interface FleetScope {
    * proven, so such an install is not live, as the control plane tells it (`effectiveDeliveryOfScope`).
    */
   handsOffReports?: boolean;
+  /** The serving version is recorded, by the platform at push, as carrying no kernel scope (`platformKernelScope: false`): nothing to deliver. */
+  noKernelScope?: boolean;
 }
 
 /** The Auth Server's issuer of one tenant: its mail journal, which no kernel scope holds. */
@@ -114,6 +116,8 @@ export type UnsupportedReason =
 
 export type ConfiguredPath =
   | { path: 'broker' }
+  /** A version with no kernel scope: it has nothing to deliver, so it is neither a path to retire nor one on the broker. */
+  | { path: 'none'; why: 'no-kernel-scope' }
   | { path: 'drain'; why: DrainReason }
   | { path: 'unknown'; why: UnknownReason }
   | { path: 'unsupported'; why: UnsupportedReason };
@@ -171,6 +175,8 @@ export function configuredPathsOf(
     // A copy: nothing it queues has an outward effect, but its record kinds only the drain handles, so they count.
     return { ...at, environment, intents: { path: 'drain', why: 'copy-record-kinds' }, lake: { path: 'drain', why: 'hands-off-nothing' } };
   }
+  // A version the platform recorded as carrying no kernel scope has nothing to deliver, on either part.
+  if (entry.noKernelScope === true) return { ...at, environment, ...both({ path: 'none', why: 'no-kernel-scope' }) };
   // What the version record says comes first: it is why an unproven install is not live (K-74).
   if (platformBroker === undefined) return { ...at, environment, ...both({ path: 'drain', why: inactive ? 'inactive-needs-old-path' : 'pushed-before-broker' }) };
   if (platformBroker === false) return { ...at, environment, ...both({ path: 'unknown', why: 'no-platform-broker' }) };
@@ -205,7 +211,7 @@ export function retirementReadiness(
   const blockers = entries.flatMap(({ tenantId, app, environment, intents, lake }) =>
     (['intents', 'lake'] as const).flatMap((part) => {
       const path = part === 'intents' ? intents : lake;
-      return path.path === 'broker' ? [] : [{ tenantId, app, environment, part, path }];
+      return path.path === 'broker' || path.path === 'none' ? [] : [{ tenantId, app, environment, part, path }];
     }),
   );
   const excluded = noApp.map((e) => `a scope of tenant ${(e as FleetScope).scope.tenantId} (${(e as FleetScope).scope.slug}): names no app, so it is in no pair and is not judged`);
