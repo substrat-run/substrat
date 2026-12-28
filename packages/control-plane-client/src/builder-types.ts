@@ -270,6 +270,8 @@ export interface RestoreBody {
   tables: DumpTable[];
   /** Absent means the restore does not touch scope stores. */
   stores?: StoreDump[];
+  /** A person's word to load a dump that does not say which indexes, triggers and views it had; the admin row records the reason. */
+  acceptSchemaLoss?: { reason: string };
 }
 
 export interface ScopeRecord {

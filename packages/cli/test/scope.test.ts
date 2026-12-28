@@ -41,7 +41,7 @@ describe('scope restore backup provenance (#1880)', () => {
     return posts;
   };
 
-  it('sends a JSON dump’s source IDs and capture time, not the destination’s', async () => {
+  it('sends a JSON dump’s source IDs and capture time, not the destination’s, and a person’s reason when given', async () => {
     const file = join(dir, 'source.dump.json');
     writeFileSync(file, JSON.stringify({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables }));
     const posts = capturePost();
@@ -53,6 +53,10 @@ describe('scope restore backup provenance (#1880)', () => {
     expect(posts[0]!.url).toBe(`http://cp/tenants/${targetTenant}/scopes/${targetScope}/restore`);
     expect(posts[0]!.body).toMatchObject({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables });
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('backup origin is unknown'));
+    expect(posts[0]!.body).not.toHaveProperty('acceptSchemaLoss');
+    // --accept-schema-loss: a person's reason rides the body, for the admin row.
+    await restoreScope({ ...opts(file), acceptSchemaLoss: { reason: 'the only copy' } });
+    expect(posts[1]!.body).toMatchObject({ acceptSchemaLoss: { reason: 'the only copy' } });
   });
 
   it("says a refused restore once when error and detail agree", async () => {

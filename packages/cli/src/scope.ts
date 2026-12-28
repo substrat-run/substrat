@@ -293,6 +293,8 @@ export async function restoreScope(opts: {
   tenantId: string;
   scopeId: string;
   file: string;
+  /** A person's word to load a dump the platform refuses for its schema; the admin log records the reason. */
+  acceptSchemaLoss?: { reason: string };
 }): Promise<void> {
   const { tables, origin, capturedAt, stores } = await readDump(opts.file);
   const source = origin ?? { tenantId: opts.tenantId, scopeId: opts.scopeId };
@@ -307,6 +309,7 @@ export async function restoreScope(opts: {
         capturedAt: capturedAt ?? new Date().toISOString(),
         tables,
         ...(stores === undefined ? {} : { stores }),
+        ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
       }),
     (e) => {
       // The control plane's 422 for a dump it could not load is `{ detail: <the loader's complaint>,
