@@ -323,10 +323,20 @@ export function erasureRemainderFields(answers: readonly { readonly remaining?: 
 }
 
 /**
+ * The status's words on the receipt's counts: they are the try that landed. A try that failed partway records only its
+ * reason, so what it erased before it failed is in no count, and a retried erasure's receipt can say less than was erased.
+ */
+export const SHRED_RECEIPT_LAST_TRY_NOTE =
+  "The receipt's counts are those of the try that landed here: if an earlier try failed partway, what that try erased is in no count.";
+
+/**
  * What an erasure's status says beside `done` and `done-here`, always: what done covers, that some records
  * are kept and an address or text can be among them, and, when the receipt could not count the file events
  * the erasure keeps, why. True of a receipt of any age: one minted before `remainingNotes` existed is not
  * pointed at them.
+ *
+ * `open` is the opening of a `done-here` status (`shredStillOwedNoteOf`): this scope is done and what is still owed or not
+ * known. Given, it comes first and "Done means" reads "Done here means", so the note is never taken for finished.
  *
  * `of: 'dependent'` is the same words on a dependent app's line of another scope's status: the receipt its reader
  * holds is the master's, whose `remainingNotes` are about the master's scope, so the line points at the app's own
@@ -335,9 +345,12 @@ export function erasureRemainderFields(answers: readonly { readonly remaining?: 
 export function shredStatusNoteOf(
   receipt: { readonly remaining?: ErasureRemainder; readonly remainingNotes?: readonly string[] },
   of: 'scope' | 'dependent' = 'scope',
+  open?: string,
+  /** Say that the receipt's counts are its landing try's only (the status of a scope: a try that failed partway kept none). */
+  lastTry = false,
 ): string {
   const notes = [
-    'Done means that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
+    (open === undefined ? 'Done means' : `${open} Done here means`) + ' that what the app declares for erasure and the platform\'s classified events are erased in this scope. ' +
       'Some records are kept, and an address or text about the person can be among them' +
       (receipt.remainingNotes && receipt.remainingNotes.length > 0
         ? of === 'dependent'
@@ -345,6 +358,7 @@ export function shredStatusNoteOf(
           : ": see the receipt's remainingNotes."
         : '.'),
   ];
+  if (lastTry) notes.push(SHRED_RECEIPT_LAST_TRY_NOTE);
   const events = receipt.remaining?.attachmentEvents;
   if (receipt.remaining === undefined) {
     // No remainder at all: an app version that counts nothing, or a read the count needs that failed. The

@@ -34,11 +34,12 @@ describe('the address a connection\'s customer types in', () => {
     for (const broken of [undefined, down]) await expect(typedHostDoorFor({ MAIL_QUOTA: broken }).attempt(tenantId.parse(ulid()))).rejects.toMatchObject({ status: 503 });
   });
 
-  it('is sent only where the switch is on, held to the domains the deployment names', () => {
+  it('is sent unless the stop is set, held to the domains the deployment names', () => {
     const SUBSTRAT_PLATFORM_DOMAINS = 'substrat.run,substrat.net';
-    for (const CONNECTION_TYPED_HOSTS of [undefined, '', 'off', '1', 'true']) expect(typedHostsSentBy({ CONNECTION_TYPED_HOSTS, SUBSTRAT_PLATFORM_DOMAINS })).toBeUndefined();
-    expect(typedHostsSentBy({ CONNECTION_TYPED_HOSTS: 'on', SUBSTRAT_PLATFORM_DOMAINS })).toEqual(['substrat.run', 'substrat.net']);
+    // Unset is on; `off` is the stop, and a value nobody meant (a typo) stops too rather than starts.
+    for (const CONNECTION_TYPED_HOSTS of ['', 'off', '1', 'true']) expect(typedHostsSentBy({ CONNECTION_TYPED_HOSTS, SUBSTRAT_PLATFORM_DOMAINS })).toBeUndefined();
+    for (const CONNECTION_TYPED_HOSTS of [undefined, 'on']) expect(typedHostsSentBy({ CONNECTION_TYPED_HOSTS, SUBSTRAT_PLATFORM_DOMAINS })).toEqual(['substrat.run', 'substrat.net']);
     // No domains named: an empty list, which the rule refuses every address by.
-    expect(typedHostsSentBy({ CONNECTION_TYPED_HOSTS: 'on' })).toEqual([]);
+    expect(typedHostsSentBy({})).toEqual([]);
   });
 });
