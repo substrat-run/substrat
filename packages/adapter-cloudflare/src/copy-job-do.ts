@@ -228,7 +228,7 @@ export function defineCopyJobDO<Env, R extends CopyJobDoRecord>(
       if (!(await this.stillRunning(run))) return;
       await this.ctx.storage.put(KEY, next);
       await this.ctx.storage.setAlarm(
-        next.status === 'copying' ? Date.now() + Math.max(0, next.nextDelayMs) : Date.now() + retainMs,
+        next.status === 'copying' ? Date.now() + Math.max(1, next.nextDelayMs) : Date.now() + retainMs,
       );
     }
   };
