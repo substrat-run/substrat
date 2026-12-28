@@ -13,6 +13,7 @@
  * - the authority is re-checked at delivery: a grant revoked after the call was queued refuses it;
  * - one effect through a crash between the target's write and the settle, and through the drain and the
  *   broker both delivering the same call: the target's write runs once and one outcome is written;
+ * - a call held by the team's pause waits at the broker until the pause ends, never at the drain;
  * - a call that starts a process is settled accepted and followed by the broker to the run's end, without
  *   the drain, a run still going asked again after the wait;
  * - who delivered each call is on its receipt: `broker` when the broker did, the drain's own path when
@@ -107,6 +108,8 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
   let driveRunsDrain = false;
   /** The target's deployment answers this many more calls with a 503, as a transient failure. */
   let failCalls = 0;
+  /** The team's background work is paused until this instant (D-88), when set. */
+  let pausedUntil: string | null = null;
 
   const contextOf = async (t: TenantId, s: ScopeId) => {
     const record = await host.admin.getScopeRecord(staff, t, s);
@@ -141,6 +144,7 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
         actor: staff,
         resolveVerticalForScope: async () => client,
         contextOf: brokerContextOf,
+        options: () => ({ backgroundPause: { pausedUntil: async () => pausedUntil } }),
       });
       b = new InProcessDeliveryBroker({
         file: join(dir, `broker-${tenant}.sqlite`),
@@ -453,6 +457,51 @@ describe('the broker delivers a queued write in another app (D-90 §5, switch on
       driveRunsDrain = false;
       failCalls = 0;
     }
+  });
+
+  it('a call held by the team’s pause waits at the broker, nothing spent, and is delivered once the pause ends', async () => {
+    const w = await world();
+    asks.length = 0;
+    const id = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'B' });
+    pausedUntil = new Date(clock + 2 * 60 * 60_000).toISOString();
+    try {
+      // The platform's answer says when the pause ends, so the broker asks again then and not before.
+      const platform = brokerPeerDelivery({
+        host: host as unknown as ScopeHost,
+        actor: staff,
+        resolveVerticalForScope: async () => client,
+        contextOf: brokerContextOf,
+        options: () => ({ backgroundPause: { pausedUntil: async () => pausedUntil } }),
+      });
+      const row = await host.getPendingPlatformRequest(w.t, w.caller, platformRequestId.parse(id));
+      expect(await platform({ tenantId: w.t, scopeId: w.caller }, row!)).toEqual({
+        deferred: true, reason: expect.stringContaining('paused'), until: pausedUntil,
+      });
+      await deliverDue(w.t);
+      expect(await answer(w, id)).toEqual({ outcome: 'accepted', handle: id });
+      expect(await title(w)).toBe('A');
+    } finally {
+      pausedUntil = null;
+    }
+    await deliverDue(w.t);
+    expect(await answer(w, id)).toEqual({ outcome: 'done', result: { docId: 'd1', previous: 'A' } });
+    expect((await paths(w))[id]).toBe('broker');
+    expect(asks).toEqual([]);
+  });
+
+  it('a row that did not decode is refused by the platform’s step, as the drain refuses it, never handed back', async () => {
+    const w = await world();
+    const id = await send(w, 'proc/rename-doc', { docId: 'd1', title: 'B' });
+    const row = await host.getPendingPlatformRequest(w.t, w.caller, platformRequestId.parse(id));
+    const platform = brokerPeerDelivery({
+      host: host as unknown as ScopeHost,
+      actor: staff,
+      resolveVerticalForScope: async () => client,
+      contextOf: brokerContextOf,
+    });
+    const answered = await platform({ tenantId: w.t, scopeId: w.caller }, { ...row!, decodeError: 'payload: expected object' });
+    expect(answered).toMatchObject({ settle: { status: 'failed', failure: { code: 'validation_failed' } } });
+    expect(await title(w)).toBe('A');
   });
 
   it('a call that starts a process is settled accepted and followed by the broker to the run’s end, never by the drain', async () => {

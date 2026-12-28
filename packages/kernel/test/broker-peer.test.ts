@@ -9,7 +9,7 @@ import { PEER_INVOKE_KIND, type PlatformRequest, type PlatformRequestEntry } fro
 import { LIVE_RECEIVER, receiversFor, storedHandoffMode } from '../src/broker-modes.js';
 import { LAKE_RECEIVER } from '../src/broker-lake-receiver.js';
 import { RELAY_SUBSCRIPTION } from '../src/broker-relay.js';
-import { PEER_FOLLOW_WAIT_MS, PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
+import { PEER_FOLLOW_WAIT_MS, PEER_HELD_WAIT_MS, PEER_RECEIVER, peerIntentReceiver, type PeerIntentAnswer } from '../src/broker-peer.js';
 import { BrokerStore, messagesOf, runDeliveryPass, type BrokerMessage, type BrokerSql } from '../src/delivery-broker.js';
 import type { HandOffOptions } from '../src/broker-modes.js';
 import type { PlatformRequestSettle } from '../src/email-intent.js';
@@ -87,18 +87,19 @@ describe('the handoff mode with peer (D-90)', () => {
 describe('the peer receiver (D-90)', () => {
   const request = (m: BrokerMessage): PlatformRequest =>
     ({ id: m.id, kind: PEER_INVOKE_KIND, payload: {}, status: 'pending', attempts: 0 }) as unknown as PlatformRequest;
-  const harness = (answer: PeerIntentAnswer | (() => Promise<PeerIntentAnswer>), pending = true) => {
+  const harness = (answer: PeerIntentAnswer | (() => Promise<PeerIntentAnswer>), pending: boolean | PlatformRequestEntry = true) => {
     const settled: PlatformRequestSettle[] = [];
     const fellBack: string[] = [];
     const delivered: string[] = [];
     const receiver = peerIntentReceiver({
-      read: async (m) => (pending ? (request(m) as PlatformRequestEntry) : null),
+      read: async (m) => (pending === true ? (request(m) as PlatformRequestEntry) : pending === false ? null : pending),
       deliver: async (m) => {
         delivered.push(m.id);
         return typeof answer === 'function' ? answer() : answer;
       },
       settle: async (_m, s) => void settled.push(s),
       fallback: { deliver: async (m) => void fellBack.push(m.id) },
+      now: () => Date.parse(AT),
     });
     return { receiver, settled, fellBack, delivered };
   };
@@ -117,12 +118,28 @@ describe('the peer receiver (D-90)', () => {
     expect(h.settled).toEqual([{ status: 'pending', lastError: 'target down' }]);
   });
 
-  it('hands a held call to the live receiver, settling nothing and spending no attempt of its own', async () => {
-    const h = harness({ deferred: true, reason: 'the team is paused' });
+  it('keeps a held call: a pause waited out to its end, a hold for the held wait, settling nothing', async () => {
+    const until = new Date(Date.parse(AT) + 5 * 60_000).toISOString();
+    const paused = harness({ deferred: true, reason: 'the team is paused', until });
+    await expect(paused.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: 5 * 60_000 });
+    const over = harness({ deferred: true, reason: 'the team is paused', until: '2026-12-24T09:00:00.000Z' });
+    await expect(over.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: 0 });
+    const held = harness({ deferred: true, reason: 'the scope is held' });
+    await expect(held.receiver.deliver(intentOf(PEER_INVOKE_KIND))).rejects.toMatchObject({ waitMs: PEER_HELD_WAIT_MS });
+    for (const h of [paused, over, held]) {
+      expect(h.fellBack).toEqual([]);
+      expect(h.settled).toEqual([]);
+    }
+  });
+
+  it('hands a row that did not decode to the platform, which refuses it as the drain would', async () => {
     const call = intentOf(PEER_INVOKE_KIND);
+    const row = { ...request(call), decodeError: 'payload: expected object' } as unknown as PlatformRequestEntry;
+    const h = harness({ settle: { status: 'failed', lastError: 'did not decode' } }, row);
     await h.receiver.deliver(call);
-    expect(h.fellBack).toEqual([call.id]);
-    expect(h.settled).toEqual([]);
+    expect(h.delivered).toEqual([call.id]);
+    expect(h.settled).toEqual([{ status: 'failed', lastError: 'did not decode' }]);
+    expect(h.fellBack).toEqual([]);
   });
 
   it('calls nothing for an intent another driver settled', async () => {
