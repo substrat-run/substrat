@@ -14,10 +14,13 @@ import { DeleteAppDialog } from '../components/DeleteAppDialog';
  * team, so its own pages stay where its configuration is; here the host's admin finds them.
  */
 
-/** The team's plugins of the app at `scopeId`, from the fleet read's host links the header draws from. */
-export function useHostedPlugins(scopeId: string, active: boolean): AppHealthRow[] {
-  const fleet = settledOf(useLive(active ? reads.fleetHealth() : undefined));
-  return (fleet?.rows ?? []).filter((r) => r.hostScopeId === scopeId).sort(compareNamed);
+/**
+ * The team's plugins of the app at `scopeId`, from the fleet read's host links the header draws from.
+ * `undefined` while it is being read and `null` when it could not be: neither is "none".
+ */
+export function useHostedPlugins(scopeId: string): AppHealthRow[] | null | undefined {
+  const fleet = settledOf(useLive(reads.fleetHealth()));
+  return fleet && fleet.rows.filter((r) => r.hostScopeId === scopeId).sort(compareNamed);
 }
 
 const link = (path: string, children: string) => (
@@ -67,7 +70,7 @@ export function PluginsSettings({
   onDelete,
 }: {
   teamId: string;
-  plugins: readonly AppHealthRow[];
+  plugins: readonly AppHealthRow[] | null | undefined;
   apps: readonly AppRow[];
   onDelete: (plugin: AppRow, opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void;
 }) {
@@ -75,8 +78,10 @@ export function PluginsSettings({
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 720 }}>
       <Eyebrow>Plugins</Eyebrow>
-      {plugins.length === 0 ? (
-        <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>This app has no plugins.</div>
+      {!plugins?.length ? (
+        <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+          {plugins === undefined ? 'Reading…' : plugins === null ? 'The plugins could not be read.' : 'This app has no plugins.'}
+        </div>
       ) : (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
           {plugins.map((p, i) => {

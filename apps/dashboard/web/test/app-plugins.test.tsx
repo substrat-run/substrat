@@ -32,6 +32,12 @@ it('lists a host’s plugins on its Overview with a way to manage them, and draw
   expect(container.textContent).toBe('');
 });
 
+it('does not call a plugin list it could not read empty (#3614)', async () => {
+  await act(async () => root.render(<PluginsSettings teamId="T" plugins={null} apps={[]} onDelete={() => {}} />));
+  expect(container.textContent).toContain('The plugins could not be read.');
+  expect(container.textContent).not.toContain('no plugins');
+});
+
 it('deletes a plugin from its host’s Settings only once its export was offered (#3614)', async () => {
   const onDelete = vi.fn(async () => undefined);
   await act(async () => root.render(<PluginsSettings teamId="T" plugins={[plugin]} apps={[installed]} onDelete={onDelete} />));

@@ -226,7 +226,7 @@ export function AppDetail({
   onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
-  const plugins = useHostedPlugins(app.app_scope_id, app.status === 'active');
+  const plugins = useHostedPlugins(app.app_scope_id);
   const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
   const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
   const deleting = deleteUnfinished(app);
@@ -339,7 +339,7 @@ export function AppDetail({
       />
 
       {shown.kind !== 'production' && <EnvironmentTab shown={shown} main={main ?? 'overview'} sub={sub} teamId={teamId} app={app} onTab={onTab} canRestore={canRestore} onProduction={showProduction} onSetting={onEnvironmentSetting} />}
-      {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} plugins={plugins} apps={apps} />}
+      {shown.kind === 'production' && main === 'overview' && <Overview teamId={teamId} app={app} meta={meta} statusKind={statusKind} statusLabel={statusLabel} surfaceUrls={surfaceUrls} canClaimOwnerSeat={canRestore} plugins={plugins ?? []} apps={apps} />}
       {shown.kind === 'production' && main === 'data' && (
         <Data
           teamId={teamId}
@@ -3975,9 +3975,9 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp, plugins, apps, onDeletePlugin }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean; plugins: readonly AppHealthRow[]; apps: readonly AppRow[]; onDeletePlugin?: (plugin: AppRow, opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp, plugins, apps, onDeletePlugin }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean; plugins: readonly AppHealthRow[] | null | undefined; apps: readonly AppRow[]; onDeletePlugin?: (plugin: AppRow, opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void }) {
   // #3614: a host's plugins get a section of their own; an app with none has no such section.
-  const sections = plugins.length > 0 || section === 'plugins'
+  const sections = plugins?.length || section === 'plugins'
     ? [SETTINGS_SECTIONS[0]!, { value: 'plugins', label: 'Plugins' }, ...SETTINGS_SECTIONS.slice(1)]
     : SETTINGS_SECTIONS;
   return (
