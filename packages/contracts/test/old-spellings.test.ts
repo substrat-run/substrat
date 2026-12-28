@@ -48,11 +48,15 @@ describe('replacementDependenciesOf', () => {
 });
 
 describe('what the reading means and does not', () => {
-  it('names a delegation that names an app, and not one that names a contract', () => {
-    expect(oldSpellingsOf({ registry: { delegations: [{ actor: 'todo' }, { actor: 'todo' }, { contract: '@todo/lists@1' }] } })).toEqual([
-      { spelling: 'delegations', detail: "'todo'" },
-    ]);
+  it('names a delegation that names an app on the peer channel, and not one on mcp alone or one that names a contract', () => {
+    const delegations = [
+      { actor: 'todo', channels: ['peer'] }, { actor: 'todo', channels: ['mcp', 'peer'] }, { actor: 'crm' }, { actor: 'billing', channels: ['mcp'] },
+      { contract: '@todo/lists@1' },
+    ];
+    expect(oldSpellingsOf({ registry: { delegations } })).toEqual([{ spelling: 'delegations', detail: "'todo'" }]);
     expect(oldSpellingsOf({ registry: { delegations: [{ contract: '@todo/lists@1' }] } })).toEqual([]);
+    // The person's own keys on both channels serve the forwarded MCP call's exchange, which no offer can say.
+    expect(oldSpellingsOf({ registry: { delegations: [{ actor: 'helpdesk', permissions: 'own', channels: ['mcp', 'peer'] }] } })).toEqual([]);
   });
 
   it('suggests no dependency for a people master no call names, which would add a call', () => {

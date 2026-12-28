@@ -47,7 +47,7 @@ export function oldSpellingWarning(manifest: OldSpellingInput): string | null {
   const actors = oldSpellingsOf(manifest).find((s) => s.spelling === 'delegations');
   if (actors) {
     parts.push(
-      `this version delegates to the apps ${actors.detail} by name (\`delegations[].actor\`), a spelling the one dependency replaces (D-89). ` +
+      `this version delegates to the apps ${actors.detail} by name on the \`peer\` channel (\`delegations[].actor\`), a spelling the one dependency replaces (D-89). ` +
         `It keeps working; a later release refuses it once no running version writes one.\n` +
         `  Write instead: offer a contract from the module (\`offers: [{ contract, permissions }]\`), which the calling app uses as the person and the tenant binds to this install; ` +
         `then drop the entry, or keep it on \`channels: ['mcp']\` with exactly the keys the offer opens where it also serves the MCP endpoint.`,

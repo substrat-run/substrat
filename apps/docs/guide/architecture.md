@@ -258,8 +258,8 @@ The **caller** declares the apps it calls, in its `package.json` — the same pl
 { "substrat": { "slug": "acme/board-room", "dependencies": [{ "app": "acme/crm" }] } }
 ```
 
-The older spelling, `"calls": ["acme/crm"]`, is still accepted and pushes the same thing until its
-refusal date (March 2027); `substrat push` warns on it and prints the dependency that replaces it.
+The older spelling, `"calls": ["acme/crm"]`, is still accepted and pushes the same thing until no
+running version writes it; `substrat push` warns on it and prints the dependency that replaces it.
 
 An entry may also take the app's people from that app (`"people": { "ttlSeconds": 60 }`, see
 [Identity](/concepts/identity)). Each app is named once, and at most one entry takes the people.

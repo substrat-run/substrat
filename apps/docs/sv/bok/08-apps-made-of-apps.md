@@ -341,7 +341,7 @@ offers: [{ contract: '@notes/notepad@1', permissions: ['note:read', 'note:write'
 Pluginet namnger ingen app: kunden binder den första appens installation till pluginets för
 kontraktet, och bara den installationen får anropa med de nycklarna, och bara för en person. (En
 post i `delegations` som namngav den första appen på kanalen `peer` sa samma sak tidigare; erbjudandet
-ersätter den, D-89.) Erbjudandet följer med i behörighetsregistret, så den syns i `PERMISSIONS.md` och i ett lyfts
+ersätter den, D-89.) Erbjudandet följer med i behörighetsregistret, så det syns i `PERMISSIONS.md` och i ett lyfts
 behörighetsdiff. Att låta en annan app agera för dina personer är en vidgning, och kontrollpunkten
 från kapitel 6 läser den som vilken annan som helst.
 

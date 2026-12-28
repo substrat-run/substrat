@@ -452,7 +452,7 @@ A plugin declares where its people come from in its `package.json`, and may shor
 
 That is one dependency on the other app: it is the master, and it is called. The older spelling,
 `"calls": ["todo"]` with `"people": { "master": "todo", "ttlSeconds": 60 }`, is still accepted until
-its refusal date (March 2027) and pushes the same thing; written in both places, the two must agree.
+no running version writes it, and pushes the same thing; written in both places, the two must agree.
 
 `ttlSeconds` may be shorter than 300 and never longer: `substrat push` refuses a declaration above
 it, and, in the older spelling, refuses a `master` that `calls` does not name. The declaration is what the platform reads;

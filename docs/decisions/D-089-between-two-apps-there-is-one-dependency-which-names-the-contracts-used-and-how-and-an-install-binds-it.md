@@ -19,6 +19,12 @@ tracking: ["#3535", "#3611", "#3977", "#4170"]
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
 >
+> **Amended 2026-12-28, by owner decision.** Q5's answer is replaced: the old spellings are refused as soon
+> as no running version writes one, read at `GET /old-spellings`, not on 15 March 2027. The refusal waits
+> for no major, announcement or warning period: while the CLI is before 1.0 it comes in a minor whose
+> changeset calls it breaking, and it is made at push, where `substrat push` loads the declaration, never
+> by `@substrat-run/vertical-host` in an app already running.
+>
 > **Owner's answers, 2026-12-17.**
 >
 > - **Optional uses.** An app's use of a contract may be optional. The app works without a provider, and the
@@ -60,7 +66,7 @@ offers.
 **The declarations it replaces keep working until a stated end.** A push folds the dependency into the
 declarations that run today, so both spellings push the same thing and may stand together. Once every
 reader takes the dependency, the old spellings are refused at push from a stated release, never sooner
-than 90 days after it is announced.
+than 90 days after it is announced (amended 2026-12-28: as soon as no running version writes one).
 
 **Not decided here.** What an entity contract promises (lifecycle, sequence, merge and erasure) is
 [K-75](./K-075-an-entity-offered-to-other-apps-carries-lifecycle-events-a-start-up-list-that-hands-out-its-position-and-a-per-entity-sequence-the-kernel-stamps.md).
@@ -130,4 +136,4 @@ The owner took each recommendation as the answer, ratifying on 2026-12-10.
 | Q2 | Is the dependency keyed by app or by contract? An entry today names an app (`{ app, people? }`) | Keep the entry per app for now, with uses inside it. A plugin's uses must all bind to one host anyway (D-84), and an entry per app is what is built. An entry naming only contracts, bound to whichever app offers them, can follow when a second offering app exists |
 | Q3 | What is the default for a use that says nothing about how it is used? | As the app, without personal data. Acting as the person and receiving personal data each have to be declared, and both are rendered in the permission diff |
 | Q4 | When does a push that breaks a bound consumer get refused rather than warned? | From the release that builds the comparison, refused at once within a major. A warning period lets the break it exists to stop through; the way out is a new major (K-65) |
-| Q5 | When do the old spellings stop being accepted? | At a major of the CLI and `@substrat-run/vertical-host`, announced at least 90 days ahead, and only once every app in this repository has moved and a push warns on the old spelling for that whole period |
+| Q5 | When do the old spellings stop being accepted? | At a major of the CLI and `@substrat-run/vertical-host`, announced at least 90 days ahead, and only once every app in this repository has moved and a push warns on the old spelling for that whole period (amended 2026-12-28, above) |
