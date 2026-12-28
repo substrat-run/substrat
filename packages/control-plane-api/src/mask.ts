@@ -131,18 +131,45 @@ export async function maskDump(
 }
 
 const UNIQUE_INDEX = /^\s*create\s+unique\s+index\s+(?:if\s+not\s+exists\s+)?[\w"`\[\].]+\s+on\s+[\w"`\[\]]+\s*\(([^()]*)\)\s*;?\s*$/i;
+/** One column of an index: its name, the collation it names, and an order. */
+const INDEX_COLUMN = /^\s*["`\[]?(\w+)["`\]]?\s*(?:collate\s+["`\[]?(\w+)["`\]]?)?\s*(?:asc|desc)?\s*$/i;
 
-/** A unique index the masked rows still hold: plain columns, no WHERE, and no two rows alike on them (NULL never equals). */
+/** The collation `column` is declared with in `ddl`, or BINARY: what an index on it compares by unless it names another. */
+function columnCollation(ddl: string, column: string): string {
+  const declared = new RegExp(`(?:\\(|,)\\s*["\`\\[]?${column}["\`\\]]?\\s[^,]*?\\bcollate\\s+["\`\\[]?(\\w+)`, 'i').exec(ddl);
+  return (declared?.[1] ?? 'binary').toLowerCase();
+}
+
+/**
+ * A value as `collation` compares it, or undefined for a collation this cannot follow. SQLite's NOCASE
+ * folds ASCII letters only, RTRIM ignores trailing spaces, and neither touches a value that is not text.
+ */
+function comparedAs(collation: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (collation === 'binary') return value;
+  if (collation === 'nocase') return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (collation === 'rtrim') return value.replace(/ +$/, '');
+  return undefined;
+}
+
+/**
+ * A unique index the masked rows still hold: plain columns, no WHERE, and no two rows alike on them as
+ * each column compares (NULL never equals). An index this cannot judge is made plain.
+ */
 function uniqueHeldBy(o: { type: string; ddl: string }, t: ScopeDumpTable): boolean {
   if (o.type !== 'index' || !/^\s*create\s+unique\b/i.test(o.ddl)) return true;
-  const columns = UNIQUE_INDEX.exec(o.ddl)?.[1]?.split(',').map((c) => c.trim().replace(/^["`\[]|["`\]]$/g, '').toLowerCase());
-  const at = columns?.map((c) => t.columns.findIndex((name) => name.toLowerCase() === c));
-  if (!at || at.some((i) => i < 0)) return false;
+  const columns = UNIQUE_INDEX.exec(o.ddl)?.[1]?.split(',').map((c) => INDEX_COLUMN.exec(c));
+  if (!columns || columns.some((c) => !c)) return false;
+  const keyed = columns.map((c) => {
+    const name = c![1]!.toLowerCase();
+    return { at: t.columns.findIndex((n) => n.toLowerCase() === name), collation: (c![2] ?? columnCollation(t.ddl, c![1]!)).toLowerCase() };
+  });
+  if (keyed.some((k) => k.at < 0 || comparedAs(k.collation, '') === undefined)) return false;
   const seen = new Set<string>();
   for (const row of t.rows) {
-    const key = at.map((i) => row[i]);
+    const key = keyed.map((k) => row[k.at]);
     if (key.some((v) => v === null)) continue;
-    const k = JSON.stringify(key);
+    const k = JSON.stringify(key.map((v, i) => comparedAs(keyed[i]!.collation, v)));
     if (seen.has(k)) return false;
     seen.add(k);
   }

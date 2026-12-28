@@ -171,6 +171,19 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     expect(await objectOf('principal:bob')).toEqual([`scope:${appScope}`]);
   });
 
+  it('an upload the load would refuse for its schema is refused before the safety copy, saying what to do', async () => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    // An export written before objects were carried: no word about any table's indexes and triggers.
+    const old = dump.tables.map(({ objects: _, ...table }) => table);
+    await expect(restoreAppData(host, { node, appScopeId: appScope, tables: old })).rejects.toThrow(
+      /nothing was loaded\. Export the data again from an app on a current version, or ask support, who can load it with a written reason\.$/,
+    );
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(0);
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    expect((await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope })).some((e) => e.kind === 'data-restored')).toBe(false);
+  });
+
   it('a caller with no role in the team can neither export nor restore, and a refused restore forks nothing', async () => {
     const { node, appScope } = await makeTeamWithApp();
     const stranger: DashboardNode = { ...node, principal: principalId.parse(ulid()) };

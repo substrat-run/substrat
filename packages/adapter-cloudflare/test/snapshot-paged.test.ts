@@ -182,4 +182,17 @@ describe('a pre-promote snapshot is paged, never one whole dump (#2450)', () => 
     expect(step.done).toBe(true);
     expect(await sql(sid, `SELECT id, n, dbl, tag FROM sp_gen WHERE id = 'g3'`)).toEqual([{ id: 'g3', n: 3, dbl: 6, tag: 'tg3' }]);
   });
+
+  it('copies past a trigger that writes, and its answer names it; a guard is put back', async () => {
+    const source = await seed();
+    await sql(source, `CREATE TRIGGER sp_guard BEFORE INSERT ON sp_notes BEGIN SELECT RAISE(ABORT, 'no id') WHERE NEW.id IS NULL; END`);
+    await sql(source, `CREATE TRIGGER sp_log AFTER INSERT ON sp_notes BEGIN SELECT RAISE(ABORT, 'empty') WHERE NEW.id = ''; UPDATE sp_notes SET body = body WHERE 0; END`);
+    const fork = scopeId.parse(ulid());
+    const out = await hostOver([]).snapshotScopeLocal(source, fork, undefined, { maxBytes: 600 });
+
+    expect(out.skippedObjects).toEqual(['sp_log']);
+    const triggers = (await sql(fork, `SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'sp_notes' ORDER BY name`)).map((r) => r.name);
+    expect(triggers).toEqual(['sp_guard']);
+    expect(await rowsOf(fork)).toEqual(await rowsOf(source));
+  });
 });

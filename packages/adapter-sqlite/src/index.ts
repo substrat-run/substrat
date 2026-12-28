@@ -1390,7 +1390,7 @@ import {
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
 import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
-import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
+import { SCHEMA_OBJECTS_QUERY, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy, type AcceptSchemaLoss, type ImportAnswer, type LoadSchemaLoss, type LoadSchemaRecord } from '@substrat-run/kernel';
 
 /** What a load did with the dump's objects, and what its schema guard recorded. */
 type LoadedObjects = DumpObjectsPlan & { readonly schemaLoss?: LoadSchemaLoss & { readonly reason?: string } };
@@ -6017,7 +6017,7 @@ export class SqliteScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
@@ -6033,7 +6033,7 @@ export class SqliteScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -6067,9 +6067,11 @@ export class SqliteScopeHost implements ScopeHost {
       forkedFrom: input.forkedFrom ?? (dump.scopeId as ScopeId),
       forkedAt: input.forkedAt ?? dump.capturedAt,
     });
-    // A fork: its callers (snapshotScope) hand it a dump the platform exported.
+    // A fork: its callers (snapshotScope) hand it a dump the platform exported. A copy is never the
+    // only data, so it goes ahead past a trigger that writes, and its answer and admin row name it.
+    let loaded: LoadedObjects;
     try {
-      await this.loadDump(input.tenantId, input.scopeId, { ...dump, exact: true }, undefined, recheck);
+      loaded = await this.loadDump(input.tenantId, input.scopeId, { ...dump, exact: true, copy: true }, undefined, recheck);
     } catch (e) {
       // The scope was created for this import alone and holds nothing loaded, so it goes with the
       // refusal, and a retry meets no scope. Best effort: the refusal is the answer whatever the
@@ -6105,9 +6107,10 @@ export class SqliteScopeHost implements ScopeHost {
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reapplied ?? {}), ...replay },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...schemaLossAudit(loaded), ...((loaded.schemaLoss?.skipped.length ?? 0) > 0 ? { skippedObjects: [...loaded.schemaLoss!.skipped] } : {}), ...(reapplied ?? {}), ...replay },
     );
-    return replay;
+    const skipped = loaded.schemaLoss?.skipped ?? [];
+    return skipped.length > 0 ? { ...replay, skippedObjects: [...skipped] } : replay;
   }
 
   /** What a load of `replayable` would leave this scope without (`loadSchemaLoss`), judged from the dump alone. */
@@ -6129,7 +6132,7 @@ export class SqliteScopeHost implements ScopeHost {
     scopeId: ScopeId,
     /** `scopeId` is the scope the dump was captured from: its node grants are re-pointed here.
      *  `exact`: the platform exported it, so the re-point never falls back (`RepointSource`). */
-    dump: Pick<ScopeDump, 'scopeId' | 'tables'> & { exact?: boolean; acceptSchemaLoss?: AcceptSchemaLoss },
+    dump: Pick<ScopeDump, 'scopeId' | 'tables'> & { exact?: boolean; acceptSchemaLoss?: AcceptSchemaLoss; copy?: boolean },
     /** Run inside the load's own transaction, after the replay (#1742) — the restore's re-assert
      *  of the switch. It throws to roll the load back. */
     afterLoad?: (rt: ScopeRuntime) => void,
@@ -6182,7 +6185,7 @@ export class SqliteScopeHost implements ScopeHost {
       const objects = assertReplayableDump(replayable);
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before anything is dropped, unless a person said so.
-      const schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss);
+      const schemaLoss = assertNoSchemaLoss(this.schemaLossOf(db, replayable, objects), dump.acceptSchemaLoss, { copy: dump.copy === true });
       // Views first: a view left over a table the load does not bring back would fail every
       // later ALTER TABLE. The dump's own views are made again after the rows (`replayDumpObjects`).
       for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'view'`).all() as { name: string }[]) {

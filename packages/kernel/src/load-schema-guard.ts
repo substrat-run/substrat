@@ -100,9 +100,16 @@ const listed = (names: readonly string[]): string =>
 /**
  * Refuses a load whose dump cannot say what it had, or names what it cannot put back, unless a person
  * accepted that. Answers what the load's admin row records, or null when there is nothing to record.
+ *
+ * `copy`: the load makes a copy for trying (a fork, a preview), never the only data. It goes ahead
+ * past what it cannot put back (a trigger that writes), and the admin row and its answer say so.
  */
-export function assertNoSchemaLoss(loss: LoadSchemaLoss, accept: AcceptSchemaLoss | undefined): (LoadSchemaLoss & { readonly reason?: string }) | null {
-  const refusable = loss.unknown.length > 0 || loss.skipped.length > 0 || loss.unknownViews.length > 0;
+export function assertNoSchemaLoss(
+  loss: LoadSchemaLoss,
+  accept: AcceptSchemaLoss | undefined,
+  opts: { readonly copy?: boolean } = {},
+): (LoadSchemaLoss & { readonly reason?: string }) | null {
+  const refusable = loss.unknown.length > 0 || (loss.skipped.length > 0 && !opts.copy) || loss.unknownViews.length > 0;
   if (refusable && accept === undefined) {
     const parts = [
       ...(loss.unknown.length > 0 ? [`the dump does not say which indexes, triggers and views ${listed(loss.unknown)} had`] : []),
@@ -115,7 +122,7 @@ export function assertNoSchemaLoss(loss: LoadSchemaLoss, accept: AcceptSchemaLos
     );
   }
   if (accept !== undefined && accept.reason.trim() === '') throw substratError('validation_failed', 'acceptSchemaLoss takes a reason');
-  if (!refusable && loss.lacking.length === 0) return null;
+  if (!refusable && loss.lacking.length === 0 && loss.skipped.length === 0) return null;
   return refusable ? { ...loss, reason: accept!.reason } : loss;
 }
 

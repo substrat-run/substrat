@@ -299,6 +299,32 @@ describe('a masked dump', () => {
     expect(isUnique(db)).toBe(0);
   });
 
+  it.each([
+    ['NOCASE on the column: two masked values that differ only in case', 'email TEXT COLLATE NOCASE', 'CREATE UNIQUE INDEX one_email ON people (email)', ['Anna@example.test', 'anna@example.test'], false],
+    ['NOCASE in the index', 'email TEXT', 'CREATE UNIQUE INDEX one_email ON people (email COLLATE NOCASE)', ['Anna@example.test', 'anna@example.test'], false],
+    ['NOCASE, masked values distinct under it', 'email TEXT COLLATE NOCASE', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'bo@example.test'], true],
+    ['RTRIM: values that differ only in trailing spaces', 'email TEXT COLLATE RTRIM', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'anna@example.test  '], false],
+    ['no collation: values that differ only in case are distinct', 'email TEXT', 'CREATE UNIQUE INDEX one_email ON people (email)', ['Anna@example.test', 'anna@example.test'], true],
+    ['a collation it cannot follow', 'email TEXT COLLATE my_order', 'CREATE UNIQUE INDEX one_email ON people (email)', ['anna@example.test', 'bo@example.test'], false],
+  ])('a masked unique index compares as its column compares: %s', async (_name, column, ix, masks, kept) => {
+    const mask = { prepare: async () => {}, valueFor: (_kind: string, v: string) => (v.startsWith('x') ? masks[0]! : masks[1]!) };
+    const table: ScopeDumpTable = {
+      name: 'people',
+      ddl: `CREATE TABLE people (id TEXT PRIMARY KEY, ${column})`,
+      columns: ['id', 'email'],
+      rows: [['1', 'x@a.test'], ['2', 'y@a.test']],
+      objects: [{ type: 'index', name: 'one_email', ddl: ix }],
+    };
+    const [out] = await maskDump([table], mask as unknown as Parameters<typeof maskDump>[1]);
+    expect(out!.objects![0]!.ddl).toBe(kept ? ix : ix.replace('UNIQUE ', ''));
+    if (column.includes('my_order')) return; // better-sqlite3 knows no such collation
+    // Whatever was carried loads over the masked rows.
+    const db = new Database(':memory:');
+    db.exec(out!.ddl);
+    for (const row of out!.rows) db.prepare('INSERT INTO people VALUES (?, ?)').run(...(row as unknown[]));
+    expect(() => db.exec(out!.objects![0]!.ddl)).not.toThrow();
+  });
+
   it('never mutates the input', async () => {
     const tables = dumpOf([[...ROW]]);
     await maskDump(tables, await createPseudonymizer('salt-a'));

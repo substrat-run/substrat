@@ -1992,6 +1992,11 @@ type ImportDumpOptions = {
   onObjects?: (plan: DumpObjectsPlan) => void;
   /** A person's way past the schema guard in an emergency (`loadSchemaLoss`), never a default. */
   acceptSchemaLoss?: AcceptSchemaLoss;
+  /**
+   * The load makes a copy for trying (a fork, a preview), never the only data: it goes ahead past a
+   * trigger that writes, and its answer and admin row name it. A load `markCopy` marks is one too.
+   */
+  copy?: boolean;
   /** Called with what the schema guard records of a load (`assertNoSchemaLoss`), for the admin row. */
   onSchemaLoss?: (loss: LoadSchemaLoss & { reason?: string }) => void;
   /**
@@ -15538,6 +15543,7 @@ function scopeClass(
         onErasures,
         acceptSchemaLoss,
         onSchemaLoss,
+        copy,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -15598,7 +15604,7 @@ function scopeClass(
           // tombstone's load (a carry's or a move's wipe): the store it leaves serves nothing and takes no write, so an
           // owed pass there could only fail, and with it every call the object still answers.
           if (!isCarriedAwayDump(replayable)) this.oweErasures(this.lateErasures(Date.now()), undefined);
-          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss }, stageId, objects);
+          const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }, stageId, objects);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
           this.loadRows(replayable);
@@ -15656,7 +15662,7 @@ function scopeClass(
      */
     private loadOpen(
       replayable: LoadTable[],
-      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss }: ImportDumpOptions,
+      { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap, acceptSchemaLoss, onSchemaLoss, copy, markCopy }: ImportDumpOptions,
       stageId: string | undefined,
       objects: DumpObjectsPlan,
     ): LoadOpened {
@@ -15733,19 +15739,19 @@ function scopeClass(
           throw substratError('precondition_failed', 'scope store changed since it was read; nothing was loaded');
         }
       }
-      // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
       // A dump that cannot say what a module table had, or names what the load cannot put back, is
       // refused here, before the first drop: a staged load drops in this step and closes in a later
       // one, so its close is too late.
       // A carried-away tombstone is the one load meant to leave nothing (#1722).
       let schemaLoss: ReturnType<typeof assertNoSchemaLoss> = null;
       try {
-        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss);
+        schemaLoss = isCarriedAwayDump(replayable) ? null : assertNoSchemaLoss(this.schemaLossOf(replayable, objects), acceptSchemaLoss, { copy: copy === true || markCopy === true });
       } catch (e) {
         if (e instanceof Error) schemaRefusals.add(e);
         throw e;
       }
       if (schemaLoss !== null) onSchemaLoss?.(schemaLoss);
+      // #1722: the drops take `_substrat_meta` with them; the revision is written back below.
       this.revisionSuspended = true;
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // Views first: a view left over a table the load does not bring back would fail every later
@@ -16130,7 +16136,7 @@ function scopeClass(
     importDumpProjected(
       tables: ScopeDumpTable[],
       destScopeId: ScopeId,
-      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss'>,
+      opts: Pick<ImportDumpOptions, 'switchOff' | 'sourceScopeId' | 'exact' | 'owedErasures' | 'owedStage' | 'acceptSchemaLoss' | 'copy'>,
       projection: LoadProjection | null,
     ): Promise<DoReply<({ switchedOff: SwitchedOff[]; moduleObjects?: ModuleObjectsRecord; schemaRecord?: LoadSchemaRecord } & Partial<ErasureReapply>) | { refusedRoles: string }>> {
       return replyOf(async () => {
@@ -16147,6 +16153,7 @@ function scopeClass(
             ...(opts.owedErasures ? { owedErasures: opts.owedErasures } : {}),
             ...(opts.owedStage ? { owedStage: opts.owedStage } : {}),
             ...(opts.acceptSchemaLoss ? { acceptSchemaLoss: opts.acceptSchemaLoss } : {}),
+            ...(opts.copy ? { copy: true } : {}),
             onSchemaLoss: (loss) => (recorded = loadSchemaRecord(loss)),
             onObjects: (judged) => (plan = judged),
             onErasures: (reapply) => (erasures = reapply),
@@ -16637,7 +16644,7 @@ function scopeClass(
         this.closeReadsSockets(READ_SIGNAL_CLOSE.again, 'the scope is being loaded; open another');
         await this.revision.transaction(async () => {
           try {
-            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap }, stageId, objects);
+            const opened = this.loadOpen(replayable, { transitionFence, expect, provisionedFor, movedPeerCap, markCopy }, stageId, objects);
             // Indexes before the rows, so each piece keeps them. The dump's triggers are guards over its
             // rows and the kernel's state triggers refuse a row inserted archived: those wait for the
             // last step, after the rows, as a whole load puts them back.

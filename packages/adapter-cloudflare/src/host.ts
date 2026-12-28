@@ -855,8 +855,8 @@ import {
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow, type ScriptHolds } from '@substrat-run/kernel';
-import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
-import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
+import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, shreddedSubjectsOf, withErasureReapply, OWED_ERASURE_STAGE_MAX, type ErasureReapply, type ShreddedSubjects, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub, type ImportAnswer } from '@substrat-run/kernel';
+import { dumpObjectsPlan, PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { callTraceIdOf } from '@substrat-run/kernel';
 import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
@@ -5948,7 +5948,7 @@ export class CloudflareScopeHost implements ScopeHost {
     destScopeId: ScopeId,
     tenantId?: TenantId,
     opts?: { maxBytes?: number },
-  ): Promise<{ tables: number; pages: number }> {
+  ): Promise<{ tables: number; pages: number; skippedObjects?: string[] }> {
     if (tenantId !== undefined && (await this.scopeStub(sourceScopeId).admission(tenantId)).verdict === 'foreign') {
       throw unknownScopeForTenant(tenantId, sourceScopeId);
     }
@@ -6045,7 +6045,11 @@ export class CloudflareScopeHost implements ScopeHost {
         markCopy: true,
         provisionedFor: tenantId,
       });
-      if (out.refused === false) return { tables: out.tables ?? 0, pages: done.pages };
+      // A copy goes ahead past a trigger that writes (`markCopy`), and says which.
+      if (out.refused === false) {
+        const skipped = out.moduleObjects?.skipped ?? [];
+        return { tables: out.tables ?? 0, pages: done.pages, ...(skipped.length > 0 ? { skippedObjects: [...skipped] } : {}) };
+      }
       // A refused load keeps its stage; nothing commits it, so it goes now.
       await this.abandonSnapshot(source, dest, stageId, false);
       if (out.refused === 'kept') throw substratError('conflict', KEPT_COPY_REFUSAL);
@@ -7928,7 +7932,7 @@ export class CloudflareScopeHost implements ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     return withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
@@ -7942,7 +7946,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
     judge: boolean,
-  ): Promise<StoreErasureReplay | void> {
+  ): Promise<ImportAnswer | void> {
     // #2995: a copy carries no parent link. A link is written by provision-child alone, so a copy of a
     // child is a scope of its type with no parent, and nothing reaches it through the source's parent.
     if (input.parentScopeId !== undefined) {
@@ -7969,7 +7973,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // A fork: its callers (snapshotScope) hand it a dump the platform exported. Its source's erasures
     // are owed: the copy may predate them.
     const shredded = await this.shreddedForLoad(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId);
-    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true, ...(await owedLoadOptions(this.scopeStub(input.scopeId), owedSubjectsOf(shredded))) };
+    // A copy for trying: it goes ahead past a trigger that writes, and says so (`skippedObjects`).
+    const load = { sourceScopeId: dump.scopeId as ScopeId, exact: true, copy: true, ...(await owedLoadOptions(this.scopeStub(input.scopeId), owedSubjectsOf(shredded))) };
     // #2555: an import lands with the directory's current permission state, as a restore does. A
     // snapshot is left as it was: a same-instant copy of a live scope the fan-out keeps current.
     const projection = judge ? await this.loadProjectionFor(input.tenantId, input.vertical, input.scopeId) : undefined;
@@ -8007,16 +8012,18 @@ export class CloudflareScopeHost implements ScopeHost {
     const replay = await this.replayShreddedStoreErasures(actor, input.tenantId, input.scopeId, dump.scopeId as ScopeId, shredded);
     await this.admin.activateScope(actor, input.tenantId, input.scopeId);
     await this.recordImport(actor, input, dump, reprojected, replay);
-    return replay;
+    const skipped = dumpObjectsPlan(dump.tables).skipped;
+    return skipped.length > 0 ? { ...replay, skippedObjects: [...skipped] } : replay;
   }
 
   private async recordImport(actor: PlatformActorId, input: ProvisionScopeInput, dump: ScopeDumpInput, reprojected: Reprojected | undefined, replay?: StoreErasureReplay): Promise<void> {
+    const skipped = dumpObjectsPlan(dump.tables).skipped;
     await this.recordAdmin(
       actor,
       'importScope',
       { tenantId: input.tenantId, scopeId: input.scopeId },
       null,
-      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...replay },
+      { sourceScopeId: dump.scopeId, tables: dump.tables.length, capturedAt: dump.capturedAt, ...(dump.unreadableIndexes?.length ? { unreadableIndexes: dump.unreadableIndexes.map((u) => u.name) } : {}), ...(reprojected ? { reprojected } : {}), ...(skipped.length > 0 ? { skippedObjects: [...skipped] } : {}), ...replay },
     );
   }
 
