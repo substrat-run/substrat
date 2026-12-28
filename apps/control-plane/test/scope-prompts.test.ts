@@ -54,22 +54,24 @@ describe('the drain door (K-58 step 6)', () => {
     warn.mockRestore();
   });
 
-  it('gives scripts the door where the config names a Worker, and warns once where it does not', () => {
+  it('gives scripts the door the config names, the old secret only where it names none, and warns once where neither does', () => {
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: ' substrat-control-plane-test ' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
-    for (const value of [undefined, ' ', 'https://cp']) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: value })).toEqual({});
+    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: ' substrat-control-plane-test ' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
+    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: 'substrat-control-plane-test', SCOPE_PROMPTS_SERVICE: 'other' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
+    expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: 'substrat-control-plane' })).toEqual({ scopePrompts: { service: 'substrat-control-plane' } });
+    for (const value of [undefined, ' ', 'https://cp']) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_WORKER: value })).toEqual({});
     expect(warned).toHaveBeenCalledTimes(1);
     warned.mockRestore();
   });
 
-  it('is not a switch: each environment in wrangler.jsonc names its own Worker', () => {
-    // The pool loads the top-level vars, so production's value is this suite's environment.
-    expect(scopePromptsUploadOptions(env as { SCOPE_PROMPTS_SERVICE?: string })).toEqual({ scopePrompts: { service: 'substrat-control-plane' } });
+  it('is a name in wrangler.jsonc, never a var sharing the old secret\'s name, and TEST states it first', () => {
+    // A var and a secret of one name refuse the deploy, and both environments hold the old secret.
+    expect(config).not.toMatch(/"SCOPE_PROMPTS_SERVICE"\s*:/);
+    // TEST's line alone: production states its own after the door has answered in TEST.
+    expect(config.match(/"SCOPE_PROMPTS_WORKER": "[^"]*"/g)).toEqual(['"SCOPE_PROMPTS_WORKER": "substrat-control-plane-test"']);
+    // The env is named `test`, so wrangler deploys it as `<name>-test`.
     expect(config).toMatch(/^\t"name": "substrat-control-plane",$/m);
-    // The test env is named `test`, so wrangler deploys it as `<name>-test`.
-    expect(config.match(/"SCOPE_PROMPTS_SERVICE": "[^"]*"/g)).toEqual([
-      '"SCOPE_PROMPTS_SERVICE": "substrat-control-plane"',
-      '"SCOPE_PROMPTS_SERVICE": "substrat-control-plane-test"',
-    ]);
+    // The pool loads the top-level vars, which state none yet.
+    expect((env as { SCOPE_PROMPTS_WORKER?: string }).SCOPE_PROMPTS_WORKER).toBeUndefined();
   });
 });

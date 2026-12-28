@@ -78,11 +78,6 @@
 		// Platform hostnames are minted as <label>.global.<this>, the name the router answers. Required,
 		// with no default: every environment states its own (#4245).
 		"PLATFORM_HOSTNAME_DOMAIN": "substrat.run",
-		// K-58 step 6 (#3374): this Worker's own name. Every upload and in-place serve gives its script the drain
-		// door (`SUBSTRAT_SCOPE_PROMPTS`, the `ScopePrompts` entrypoint here, the app in its props). Not a switch:
-		// each environment states its own Worker, and test/scope-prompts.test.ts holds both to it. A script
-		// whose kernel does not read the door still asks with the shared credential, which keeps its answer.
-		"SCOPE_PROMPTS_SERVICE": "substrat-control-plane",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
 		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
@@ -572,8 +567,12 @@
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
 				// prod states substrat.run.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
-				// K-58 step 6: this Worker's own name, as at the top level.
-				"SCOPE_PROMPTS_SERVICE": "substrat-control-plane-test", // differs
+				// K-58 step 6 (#3374): this Worker's own name. Every upload and in-place serve gives its script the drain
+				// door (`SUBSTRAT_SCOPE_PROMPTS`, the `ScopePrompts` entrypoint here, the app in its props). A name, not a
+				// switch; test/scope-prompts.test.ts holds it. A new name, so it never meets a secret of the old one
+				// (a var and a secret sharing a name refuse the deploy). TEST first: production states its line after
+				// the door has answered here, and reads the SCOPE_PROMPTS_SERVICE secret until then.
+				"SCOPE_PROMPTS_WORKER": "substrat-control-plane-test", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs
 				"SCRIVE_BASE_URL": "https://api-testbed.scrive.com",

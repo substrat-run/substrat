@@ -63,17 +63,18 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
 }
 
 /**
- * The uploader's option: the door to this Worker, which each environment's wrangler.jsonc names (it is
- * not a switch). A name that is missing or not a Worker service name binds nothing and says so once,
- * since that is a broken config rather than a choice; every script then asks with the shared
- * credential, as one whose kernel does not read the door always does.
+ * The uploader's option: the door to this Worker. `SCOPE_PROMPTS_WORKER` is its name, which an
+ * environment's wrangler.jsonc states (a name, not a switch); `SCOPE_PROMPTS_SERVICE`, the secret it
+ * replaces, is read only where the var is absent, so an environment that has not stated its line yet
+ * keeps what it had. A name that is missing or not a Worker service name binds nothing and says so once;
+ * every script then asks with the shared credential, as one whose kernel does not read the door always does.
  */
-export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
-  const service = env.SCOPE_PROMPTS_SERVICE?.trim();
+export function scopePromptsUploadOptions(env: { SCOPE_PROMPTS_WORKER?: string; SCOPE_PROMPTS_SERVICE?: string }): { scopePrompts?: { service: string } } {
+  const service = (env.SCOPE_PROMPTS_WORKER ?? env.SCOPE_PROMPTS_SERVICE)?.trim();
   if (service && /^[a-z0-9][a-z0-9-]*$/.test(service)) return { scopePrompts: { service } };
   if (!refusalLogged) {
     refusalLogged = true;
-    console.warn('No pushed script is given the drain door: SCOPE_PROMPTS_SERVICE does not name this Worker (wrangler.jsonc states it).');
+    console.warn('No pushed script is given the drain door: SCOPE_PROMPTS_WORKER does not name this Worker.');
   }
   return {};
 }
