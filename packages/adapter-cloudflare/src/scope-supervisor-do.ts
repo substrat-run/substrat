@@ -593,8 +593,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     this.#pinned('a drain kick', body?.tenantId, body?.scopeId);
     const ask = scopePromptOf(this.#pins.env);
     if (!ask) throw new Error('scope supervisor: a drain kick refused: no control plane is bound');
-    const signal = typeof timeoutMs === 'number' && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
-    const answer = await kickControlPlane(ask, body, signal);
+    const answer = await kickControlPlane(ask, body, typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : undefined);
     // The environment pin (#3466): the scope's broker environment comes from the control plane's own
     // answer to this kick, which the supervisor made, never from the facet. A mode that hands off
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or

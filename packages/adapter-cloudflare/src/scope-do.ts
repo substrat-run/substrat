@@ -8787,7 +8787,7 @@ function scopeClass(
       }
       const ask = scopePromptOf(this.env);
       if (!ask) return null;
-      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
+      return (body, timeoutMs) => kickControlPlane(ask, body, timeoutMs);
     }
 
     /**

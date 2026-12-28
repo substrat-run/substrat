@@ -1,6 +1,6 @@
 import { environmentName, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { deliveryModeOf, type DeliveryMode } from '@substrat-run/kernel';
-import type { ScopePrompt } from './scope-prompt.js';
+import { SCOPE_PROMPT_BOUND_MS, boundedCall, type ScopePrompt } from './scope-prompt.js';
 
 /**
  * A scope that has work for the platform wakes itself (K-69, no scheduled walk over tenants;
@@ -354,9 +354,14 @@ function settled(state: ScopeWakeState, now: number): ScopeWakeState | null {
 export async function kickControlPlane(
   ask: ScopePrompt,
   body: WakeKick,
-  signal?: AbortSignal,
+  timeoutMs: number = SCOPE_PROMPT_BOUND_MS,
 ): Promise<WakeAnswer | null> {
-  const res = await ask(body, signal);
+  // The scope's alarm awaits this before its retries, its purge and its prune, so a control plane that never answers
+  // would hold all of them for the runtime's own limit.
+  return boundedCall(timeoutMs, async (signal) => kickAnswerOf(await ask(body, signal)));
+}
+
+async function kickAnswerOf(res: Response): Promise<WakeAnswer | null> {
   if (!res.ok) {
     await res.body?.cancel();
     return null;
