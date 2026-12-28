@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, substratError, tenantId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, substratError, tenantId, type PrincipalId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
   createR2BackupStore,
@@ -480,15 +480,27 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
   });
 
-  it('a tenant credential that names no person may not acknowledge a skipped copy', async () => {
+  // The dashboard's credential is a tenant token that names the person signed in to it (`onBehalfOf`).
+  it('a tenant credential acknowledges a missing copy only when it names a person', async () => {
     const w = await world();
     const s = await w.install();
+    const theirs = await w.elsewhere();
+    carriedAway.add(theirs.s); // no copy of another team's install, so it is acknowledged in counts
     const v2 = await w.push('0.2.0', 'g2');
-    const token = await mintTenantToken(TENANT_SECRET, { tenantId: w.t });
-    const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
-    expect(refused.status, await refused.clone().text()).toBe(403);
-    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+    const ack = await w.acked(v2.id);
+    const counted = { ...ack, noCopy: { installs: 1, teams: 1 } };
+    const signedAs = async (claims: { principal?: PrincipalId }) => ({
+      [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: w.t, ...claims }),
+      'content-type': 'application/json',
+    });
+    for (const acknowledge of [{ ...ack, copySkipped: [s] }, counted]) {
+      const refused = await w.promote(v2.id, acknowledge, await signedAs({}));
+      expect(refused.status, await refused.clone().text()).toBe(403);
+      expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+    }
     expect((await w.prod()).versionId).toBe(w.v1.id);
+    const res = await w.promote(v2.id, counted, await signedAs({ principal: principalId.parse(ulid()) }));
+    expect(res.status, await res.clone().text()).toBe(200);
   });
 
   // The route gate answers a scope or build credential before this handler is reached; either way it
