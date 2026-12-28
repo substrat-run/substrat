@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
@@ -15,6 +15,7 @@ import {
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
+import { STAGE_IDLE_MS } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -2787,6 +2788,37 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect((await pushBg('bg-8', 'v2')).status).toBe(200);
       expect(await served(made.body.hostname)).toEqual({ ref: refOf.get(version.v2), bodies: rows });
       expect(jobs.jobs.has(`carry:${sid}`)).toBe(false);
+    });
+
+    it('a done carry whose stage a later load replaced (it had taken no part for STAGE_IDLE_MS) ends refused and forgotten, and the next push carries afresh', async () => {
+      const sid = (await pushBg('bg-idle', 'v1')).body.scopeId;
+      await pumpToDone();
+      const made = await pushBg('bg-idle', 'v1');
+      expect(made.status).toBe(201);
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(202);
+      await pumpToDone();
+      // Nobody came back for the carry; another load of the scope in v2's script replaces its quiet stage.
+      const v2 = hostFor('v2');
+      const stub = (v2 as unknown as { scopeStub(id: ScopeId): DurableObjectStub }).scopeStub(sid);
+      await runInDurableObject(stub, (_, state) => {
+        const kv = state.storage.kv;
+        const touched = kv.get<{ stageId: string; at: number }>('substrat:stage-touched')!;
+        kv.put('substrat:stage-touched', { ...touched, at: touched.at - STAGE_IDLE_MS - 1000 });
+      });
+      const other = ulid();
+      await v2.stageScopePageLocal(sid, other, 0, notes('other'));
+      // The carry's finish is refused once, its job forgotten; the other load's stage is untouched by its discard.
+      const refused = await pushBg('bg-idle', 'v2');
+      expect(refused.status).toBe(412);
+      expect(jobs.jobs.has(`carry:${sid}`)).toBe(false);
+      expect(await served(made.body.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: rows });
+      expect(await runInDurableObject(stub, async (instance) =>
+        (instance as unknown as { discardStagedDump(id: string): { discarded: boolean } }).discardStagedDump(other))).toEqual({ discarded: true });
+      // The next push starts the carry over and finishes it.
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(202);
+      await pumpToDone();
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(200);
+      expect(await served(made.body.hostname)).toEqual({ ref: refOf.get(version.v2), bodies: rows });
     });
 
     it('a finish whose load is refused discards the stage it would have loaded; one that lands consumes its own', async () => {
