@@ -1,5 +1,16 @@
 # studio-builder-offer fixture
 
+## Permission keys (read before any PR)
+
+| Key | What it allows | Who holds it |
+|---|---|---|
+| `builders:manage` | Let a login build for this app's scopes, or stop it | the `admin` role (the owner seat) |
+| `builders:read` | See which logins may build | the `admin` role |
+| `studio:answer` | Answer the platform when it asks whether a login may build | **no person**: reserved to a system principal (`holder: 'system'`); the offer seats it for the module's own system principal. `substrat push --check` refuses a role that carries it |
+
+One table, `builders` (issuer, sub), in the fixture's own scope database; one migration, inside the fixture. Its entitlement key is
+`studio-builder-offer`. The table declares no erasure, so use invented people only: a person's erasure would not reach it.
+
 A **test fixture**, not an example to copy. One small app that OFFERS `@substrat/studio.builder@1` (D-94), so that
 the platform has an app to ask whether a person who signs in at it may build in the studio for a scope it holds. It exists
 for the person who runs that flow end to end; nothing in the repository offered the contract before it, only tests.
@@ -17,7 +28,8 @@ CI builds, pushes or deploys it. No real login, credential or account is in it. 
 - `builders/allow`, `builders/remove` (POST `/api/builders`, `/api/builders/remove`) and `builders/read` (GET `/api/builders`):
   who may build, written by the `admin` role. The platform asks again within five minutes of a change, so a removal takes
   effect inside that.
-- The events name a row's id, never the login.
+- A subject that starts with `fail-` makes `studio/may-build` throw, whatever `builders` holds, so a run can show what the platform does when the app does not answer.
+- A repeated `builders/allow` for a login already let in changes nothing and emits nothing. The events name a row's id, never the login.
 
 ## Running it
 

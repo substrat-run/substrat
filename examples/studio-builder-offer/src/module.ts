@@ -15,6 +15,9 @@ export const BUILDER_PERM = {
   answer: permissionKey.parse('studio:answer'),
 };
 
+/** A subject starting with this makes the fixture's answer throw (see `studio/may-build`). */
+export const FAILING_SUB_PREFIX = 'fail-';
+
 /** Append-only and ordered: once a version has shipped, add a new one, never edit it. */
 const migrations: SqlMigration[] = [
   {
@@ -55,15 +58,17 @@ const bound = operationsFor(builderOperations)({
     const found = ctx.sql.query<{ id: string; added_at: string }>('SELECT id, added_at FROM builders WHERE issuer = ? AND sub = ?', [input.issuer, input.sub])[0];
     const id = found?.id ?? ulid();
     const addedAt = found?.added_at ?? ctx.now();
-    // A repeat changes nothing: the same login is the same row.
-    if (!found) ctx.sql.exec('INSERT INTO builders (id, issuer, sub, added_at) VALUES (?, ?, ?, ?)', [id, input.issuer, input.sub, addedAt]);
-    ctx.emit({
-      type: 'builders.allowed',
-      schemaVersion: 1,
-      entity: { entityType: 'builder', entityId: id },
-      piiClass: 'none',
-      payload: { id },
-    });
+    // A repeat changes nothing, and says nothing: the same login is the same row.
+    if (!found) {
+      ctx.sql.exec('INSERT INTO builders (id, issuer, sub, added_at) VALUES (?, ?, ?, ?)', [id, input.issuer, input.sub, addedAt]);
+      ctx.emit({
+        type: 'builders.allowed',
+        schemaVersion: 1,
+        entity: { entityType: 'builder', entityId: id },
+        piiClass: 'none',
+        payload: { id },
+      });
+    }
     return { id, issuer: input.issuer, sub: input.sub, added_at: addedAt };
   },
 
@@ -97,6 +102,9 @@ const bound = operationsFor(builderOperations)({
 
   'studio/may-build': async (ctx, input) => {
     assertAllowed(await ctx.check(BUILDER_PERM.answer));
+    // One deterministic failure, so a run can show what the platform does when the app does not answer: a login whose
+    // subject starts with `fail-` makes this throw, whatever `builders` holds.
+    if (input.sub.startsWith(FAILING_SUB_PREFIX)) throw new Error('this fixture is made to fail for this login');
     // Anything but a row for exactly this login is a no.
     const row = ctx.sql.query<{ id: string }>('SELECT id FROM builders WHERE issuer = ? AND sub = ?', [input.issuer, input.sub])[0];
     return { allowed: row !== undefined };
