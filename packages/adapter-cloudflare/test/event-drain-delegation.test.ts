@@ -220,10 +220,14 @@ describe('a prune visit that answers what the scope alarm deleted (#3540 c)', ()
     await expect(hostFor().admin.pruneDrainedEvents!(staff, t, s, input)).resolves.toBe(0);
     expect((await rows()).slice(before)).toEqual([{ pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 }]);
     expect(acknowledged.slice(acked)).toEqual([15]);
-    // A grown report is a new one: its row counts only what was not acknowledged.
-    answer = { pruned: 0, alarmPruned: { count: 2, through, at: '2026-09-18T03:00:00.000Z', upTo: 17 } };
+    // A grown report (the acknowledgement was lost and the alarm deleted 2 more): its row holds only the rows above
+    // what was recorded, never the 3 again.
+    answer = { pruned: 0, alarmPruned: { count: 5, through, at: '2026-09-18T03:00:00.000Z', upTo: 17 } };
     await hostFor().admin.pruneDrainedEvents!(staff, t, s, input);
-    expect((await rows()).slice(before)).toHaveLength(2);
+    expect((await rows()).slice(before)).toEqual([
+      { pruned: 3, drainedBefore: through, by: 'scope-alarm', at, upTo: 15 },
+      { pruned: 2, drainedBefore: through, by: 'scope-alarm', at: '2026-09-18T03:00:00.000Z', upTo: 17 },
+    ]);
     vi.restoreAllMocks();
   });
 });
