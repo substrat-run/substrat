@@ -283,6 +283,7 @@ function pump(
     const settle = (why: CloseReason) => {
       if (settled) return;
       settled = true;
+      reader.cancel().catch(() => {});
       clearInterval(timer);
       budget?.leave(id);
       counted = false;
@@ -298,8 +299,32 @@ function pump(
     };
     /** An end that cut or may cut what the client was owed: the writer is aborted, so the client sees a cut and never a finished delivery. */
     const cutNow = (why: CloseReason) => {
+      reader.cancel().catch(() => {});
       release(why);
       settle(why);
+    };
+    /**
+     * After the last byte and our own end are out: reads and discards what the client still sends, until it ends, `lingerMs`
+     * passes or `lingerBytes` have come. Closing with received data unread resets the connection, and the client loses what it
+     * had been sent and not yet read (the end of the last reply).
+     */
+    const linger = async () => {
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      let n = 0;
+      const drain = async () => {
+        while (!settled && n < limits.lingerBytes) {
+          const { value, done: eof } = await reader.read();
+          if (eof) return;
+          n += value.byteLength;
+        }
+      };
+      try {
+        await Promise.race([drain(), new Promise<void>((r) => (timerId = setTimeout(r, limits.lingerMs)))]);
+      } catch {
+        // the client's end of the connection is gone: nothing more to keep
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
     };
     /**
      * Ends the connection. An abrupt end releases the writer at once. Any other end first lets what is queued reach the
@@ -319,7 +344,6 @@ function pump(
       }
       // The app answers a close with its own. One that does not, or keeps sending, has its connection ended from here.
       if (!peerClosed) forceEnd = setTimeout(() => upgrade.abort(), limits.appCloseMs);
-      reader.cancel().catch(() => {});
       if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') return cutNow(why);
       let flushLimit: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
@@ -330,7 +354,7 @@ function pump(
         .then((outcome) => {
           if (settled) return;
           if (outcome === 'limit' || stopped()) cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
-          else settle(why);
+          else linger().then(() => settle(why));
         })
         .finally(() => {
           if (flushLimit !== undefined) clearTimeout(flushLimit);

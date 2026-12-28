@@ -66,6 +66,14 @@ export interface Limits {
    * sees the connection lost (1006).
    */
   appCloseMs: number;
+  /**
+   * After a clean end has written its last byte and sent its own end, how long the bridge keeps reading and discarding what the
+   * client still sends, and at most how many bytes of it. A socket closed with received data unread makes the system reset the
+   * connection, and the client then loses what it had been sent but not yet read. A client still sending past either bound
+   * is closed on, as before.
+   */
+  lingerMs: number;
+  lingerBytes: number;
   /** How long a connection's place is kept while its socket is being closed; then the place is freed. */
   closeMs: number;
 }
@@ -103,6 +111,8 @@ export const DEFAULT_LIMITS: Limits = {
   drainMs: 10_000,
   appCloseMs: 3_000,
   closeMs: 3_000,
+  lingerMs: 2_000,
+  lingerBytes: 1024 * 1024,
 };
 
 /**
@@ -134,5 +144,7 @@ export function configProblems(cfg: BridgeConfig): string[] {
   positive('bufferBudget');
   positive('appCloseMs');
   positive('closeMs');
+  positive('lingerMs');
+  positive('lingerBytes');
   return out;
 }

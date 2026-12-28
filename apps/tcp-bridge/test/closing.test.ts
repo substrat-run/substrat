@@ -377,11 +377,32 @@ describe('a clean end still delivers every byte', () => {
       x.app.close();
       const ended = await within(x.ended, 6000, 'the end').then(() => true, () => false);
       const result = [x.got(), x.end()];
-      if (!ended || result[0] !== N * 32768 || result[1] !== 'clean') console.error(`ended: ${ended}, client saw ${JSON.stringify(result)}\nbridge close lines:\n${bridgeClose(logFile)}`);
+      // A short delivery names which side ended it: the bridge's close line has its reason and the bytes it sent.
+      if (!ended || result[0] !== N * 32768 || result[1] !== 'clean') console.error(`ended ${ended}, client saw ${JSON.stringify(result)}; bridge: ${bridgeClose(logFile)}`);
       expect(result).toEqual([N * 32768, 'clean']);
     } finally {
       await w.stop();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a clean end gives up on a client that never stops sending', () => {
+  it('ends at the linger bound, with every byte delivered', { timeout: 20_000 }, async () => {
+    const w = await appWorld({ ...LIMITS, lingerMs: 500 }, 'answer');
+    let writer: ReturnType<typeof setInterval> | undefined;
+    try {
+      const x = await w.connect();
+      writer = setInterval(() => x.c.write(Buffer.alloc(16384)), 10);
+      for (let i = 0; i < 6; i++) x.app.data(32768);
+      x.app.close();
+      const t0 = Date.now();
+      await within(x.ended, 5000, 'the end');
+      expect([x.got(), x.end()]).toEqual([6 * 32768, 'clean']);
+      expect(Date.now() - t0).toBeLessThan(500 + 2500);
+    } finally {
+      clearInterval(writer);
+      await w.stop();
     }
   });
 });
