@@ -118,7 +118,8 @@ without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 5. **Check.** `GET /api/directory-lake/census?dataset=admin_log` (staff). Its `verdict.archivedAt` is set
    and `verdict.refused` is no longer `not-archived`.
 6. **Prove the rows.** Walk the same census from `after=0` until `done`, at the cut you mean to prune
-   to. For the admin log each page opens every row's sealed copy and compares it with the directory's
+   to (`node scripts/directory-lake-census.mjs <env> --dataset admin_log`, with `--before` for another
+   cut than the window's). For the admin log each page opens every row's sealed copy and compares it with the directory's
    row, so a page proves its rows when both `missing` and `unarchived` are empty. Any entry in either
    means stop and find out why: the prune would keep those rows anyway, but the archive is not what it
    should be.
