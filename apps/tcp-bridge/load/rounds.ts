@@ -163,7 +163,7 @@ export function judge(rounds: RoundFigures[], readers: number): string[] {
   const peak = Math.max(...scopes.map((s) => s!.peakMB));
   if (peak > first.highMB) out.push(`memory.peak ${peak} MB is over MemoryHigh ${first.highMB} MB (MemoryMax ${first.maxMB} MB)`);
   // The settled-memory slope is judged over rounds 2 to 8 (the stretch the limit was set for) and, in a longer run, over every settled
-  // round from 2 to the last and over the last stretch: stretches differ, and 9-16 alone passed where the whole run did not. The
+  // round from 2 to the last and over the last stretch: stretches differ, so one of them alone can pass where the whole run does not. The
   // days-left sentence is told of the highest of them, since that is the one the node would follow.
   const perReaderOf = (from: number, to: number) => {
     const used = rounds.filter((r) => r.round >= from && r.round <= to);

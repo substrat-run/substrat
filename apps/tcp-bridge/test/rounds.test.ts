@@ -83,18 +83,21 @@ describe('a long run', () => {
     expect(judge(long((r) => 110 + (r > 8 ? 4 * (r - 8) : 0), 12), READERS)).toEqual([expect.stringMatching(/over rounds 2 to 12/)]);
   });
 
-  it("judges a real 32-round run's series: the problems it prints and the days it names", () => {
-    // 500 readers, one closed-and-settled anon reading a round (MiB), as a node run measured them.
-    const anon = [161.3, 166.6, 168.7, 167.5, 169.7, 170.1, 171.1, 170.0, 179.9, 178.0, 178.2, 178.0, 179.3, 179.4, 181.0, 182.4, 185.8, 186.1, 182.6, 185.9, 189.4, 196.0, 195.1, 196.2, 195.6, 197.6, 197.1, 199.1, 200.4, 200.8, 203.4, 196.2];
-    const run = anon.map((a, i) => ({ round: i + 1, wave: scope({ peakMB: 278.5, maxMB: 768, highMB: 700 }), closed: scope({ peakMB: 278.5, maxMB: 768, highMB: 700, anonMB: a }), open: 20, keptOpen: 20 }));
+  it('judges a 32-round series that rises in every stretch: three problems, the days from the highest, a middle stretch under the limit unnamed', () => {
+    // Synthetic: steps up in rounds 2-8, flat but for small noise in 9-16, a steeper climb from round 17. 500 readers.
+    const anon = Array.from({ length: 32 }, (_, i) => {
+      const r = i + 1;
+      return 100 + (r <= 8 ? 0.6 * r : 4.8) + (r <= 16 ? 0 : 1.6 * (r - 16)) + (r > 8 && r <= 16 ? 0.02 * (r - 8) : 0);
+    });
+    const run = anon.map((a, i) => ({ round: i + 1, wave: scope({ peakMB: 280, maxMB: 768, highMB: 700 }), closed: scope({ peakMB: 280, maxMB: 768, highMB: 700, anonMB: a }), open: 20, keptOpen: 20 }));
     const got = judge(run, 500);
     expect(got).toHaveLength(3);
     expect(got[0]).toMatch(/over rounds 2 to 8 \(allowed 1024\)$/);
-    expect(got[1]).toMatch(/rose 2\d\d\d bytes per reader per round over rounds 2 to 32 .*would last \d\.\d days at this, the highest judged slope/);
-    expect(got[2]).toMatch(/over rounds 17 to 32 \(allowed 1024\)$/);
-    expect(got[0]).toMatch(/rose 1[23]\d\d bytes/);
-    // 9-16 alone would have passed.
+    expect(got[1]).toMatch(/over rounds 2 to 32 \(allowed 1024\)$/);
+    expect(got[2]).toMatch(/over rounds 17 to 32 \(allowed 1024\); at 100000 closes a day.*would last \d+\.\d days at this, the highest judged slope/);
+    // The stretch between is printed and under the limit, so no problem names it.
     expect(stretchSlopes(run, 500).find((x) => x.from === 9)!.bytesPerReaderPerRound).toBeLessThan(1024);
+    expect(got.join('\n')).not.toMatch(/rounds 9 to/);
   });
 
   it('prints the rounds of a stopped run with their slopes, as stopped and never as a pass', () => {
