@@ -431,6 +431,7 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_BINDINGS_DDL',
   // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
   'PEER_DELIVERY_POLICY',
+  'PEER_FOLLOW_WAIT_MS',
   'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -1464,8 +1465,10 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
-  // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
+  // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
+  'outboxAlarmPruned',
   'outboxPruneAlarmAnswer',
+  'outboxPruneHandOffAnswer',
   'outboxPruneHour',
   'outboxPruneHourStart',
   'outboxPruneLapOpen',

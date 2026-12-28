@@ -32,6 +32,14 @@
  * failed one waits for its retry without holding the rest, as on the drain (D-90's Q4: unordered by
  * default).
  *
+ * **A call that starts a process** (K-77, K-81) is the broker's to follow too. The first delivery answers
+ * accepted with the run to follow (`follow`): it is settled pending, and the broker keeps it and asks
+ * again after {@link PEER_FOLLOW_WAIT_MS}. Each later delivery reads the run where it runs, as the drain's
+ * own follow does, and answers what it came to (done, refused) or that it is still running (`running`),
+ * which waits again. A wait spends no attempt and leaves the receiver's pace alone (`DeliveryFailure`'s
+ * `waitMs`), so a process may run as long as it may hold, and the platform's own limit on following it
+ * ends the call refused rather than the broker's attempts.
+ *
  * **The way back** (`owned: false`, `deferred`): where the seam cannot deliver (no transport on this host,
  * the platform no longer has this scope's peer calls on the broker) or the call is held (a paused team, a
  * held scope or tenant), the delivery is handed to `fallback`,
@@ -51,9 +59,11 @@ export type PeerIntentAnswer =
   /**
    * What the drain would settle: `done`, `failed` (refused, or given up), or `pending` (try again).
    * `follow`: the target accepted a process and the call is pending on its run (K-77); settled, the
-   * delivery is handed to `fallback`, so the drain follows the run as it does today.
+   * broker keeps it and asks again after its wait.
    */
   | { settle: PlatformRequestSettle; follow?: true }
+  /** The process the call started is still running: nothing to settle, asked again after the wait. */
+  | { running: true }
   /** Held: the scope or tenant, or the team's background work (D-88). Nothing is settled; the fallback takes it. */
   | { deferred: true; reason: string }
   /** This host cannot deliver it, or the platform has it back on the drain: the fallback takes it. */
@@ -68,7 +78,17 @@ export interface PeerIntentReceiverDeps {
   settle(message: BrokerMessage, settle: PlatformRequestSettle): Promise<void>;
   /** The live receiver: where a delivery this host cannot make goes, so the drain runs it. */
   fallback: DeliveryReceiver;
+  /** How long a call following its process waits before it is asked again; {@link PEER_FOLLOW_WAIT_MS} unless a test says. */
+  followWaitMs?: number;
 }
+
+/**
+ * How long a queued peer call following the process it started waits between reads of the run. A
+ * process steps on its own alarms, so a minute keeps the answer close behind it without a read per step.
+ * A wait holds back nothing else only because peer calls are unordered (`PEER_DELIVERY_POLICY` sets no
+ * `ordered`): were they ordered, a call following a long run would hold its whole lane until it ended.
+ */
+export const PEER_FOLLOW_WAIT_MS = 60_000;
 
 /**
  * The peer subscription's policy. More attempts than the platform's ceiling of settled passes (100,
@@ -94,8 +114,12 @@ export function peerIntentReceiver(deps: PeerIntentReceiverDeps): DeliveryReceiv
       // an attempt and runs it once the hold lifts. Never a failure here: that would spend the broker's
       // attempts on a long hold and count toward the pause of the receiver every scope's calls share.
       if ('deferred' in answer) return deps.fallback.deliver(m);
+      const followWaitMs = deps.followWaitMs ?? PEER_FOLLOW_WAIT_MS;
+      if ('running' in answer) throw new DeliveryFailure(`peer call ${m.id} follows a process still running`, { waitMs: followWaitMs });
       await deps.settle(m, answer.settle);
-      if (answer.follow === true && answer.settle.status === 'pending') return deps.fallback.deliver(m);
+      if (answer.follow === true && answer.settle.status === 'pending') {
+        throw new DeliveryFailure(`peer call ${m.id} started a process, followed from here`, { waitMs: followWaitMs });
+      }
       if (answer.settle.status === 'pending') {
         throw new DeliveryFailure(`peer call ${m.id} is still pending: ${answer.settle.lastError ?? 'no answer yet'}`, { status: 503 });
       }

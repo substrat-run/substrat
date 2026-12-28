@@ -220,9 +220,9 @@ it.each([
   expect([...sent].sort()).toEqual([A, B, DECLARED, DECLARED].sort());
 });
 
-it('reaches no typed address from a sweep where the control plane sends none', async () => {
+it('reaches no typed address from a sweep where the control plane is told to send none', async () => {
   const one = await team(await publish(false), A, [A, DECLARED]);
-  await pass(envWith());
+  await pass(envWith('off'));
   expect(await host.admin.getConnectorState(one.connection, verticalConnectorStateKey(one.s, 'seen'))).toEqual({ [A]: REFUSED, [DECLARED]: '200' });
   expect(sent).toEqual([DECLARED]);
 });

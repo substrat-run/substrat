@@ -15,8 +15,11 @@
  * - a scope the directory does not have, or does not put on the broker (`contextOf` answers null);
  * - a scope or tenant that is held (#1713): `deferred`, as the drain leaves a held scope's intents;
  * - a team paused at its allowance (D-88): `deferred`, nothing spent;
- * - a call the target answered by starting a process (K-77): settled pending with what to follow, and
- *   followed by the drain (`follow`), which already polls a run to its end.
+ *
+ * **A call that starts a process** (K-77) stays the broker's. Its first delivery is settled pending with
+ * the run to follow (`follow`); each later one runs the same step, whose handler reads the run where it
+ * runs and settles what it came to, or, while it is still running, answers `running` (the step's
+ * `deferred` on a call that carries a run to follow), and the broker asks again after its wait.
  *
  * **Who delivered it is on the receipt.** The step runs with `deliveryPath: 'broker'`, which the peer
  * handler writes into a delivered call's result, beside the drain's own `broker-kick` and `drain`; the
@@ -26,7 +29,7 @@
  * pure host's broker takes this only when a host wires it.
  */
 import type { ConnectionReach, PlatformRequest, ScopeId, TenantId } from '@substrat-run/contracts';
-import { PEER_INVOKE_KIND } from '@substrat-run/contracts';
+import { PEER_INVOKE_KIND, peerProcessFollow } from '@substrat-run/contracts';
 import { isPrimaryScope, lifecycleRefusal, type BrokerMessage, type PeerIntentAnswer } from '@substrat-run/kernel';
 import {
   peerInvokeHandler,
@@ -72,7 +75,11 @@ export function brokerPeerDelivery(
       deps.options?.(ctx),
     );
     if (step.step === 'paused') return { deferred: true, reason: `the team's background work is paused until ${step.pausedUntil}` };
-    if (step.step === 'deferred') return { deferred: true, reason: 'the call waits this attempt' };
+    if (step.step === 'deferred') {
+      // A call following the process it started: the run is still going, so the broker asks again later.
+      if (peerProcessFollow.safeParse(request.result).success) return { running: true };
+      return { deferred: true, reason: 'the call waits this attempt' };
+    }
     return { settle: step.settle, ...(step.acceptedProcess ? { follow: true as const } : {}) };
   };
 }

@@ -135,5 +135,35 @@ export function dependentErasureContractSuite(name: string, makeFixture: () => P
       expect((await host.admin.dueDependentErasures!(staff, later(365 * 24 * 60 * 60_000), 100, tenant)).filter((o) => o.subjectId === subject))
         .toMatchObject([{ attempts: 1 }]);
     });
+
+    it('counts no try for an erasure only put off to a later time, claimed or not, and keeps it due then', async () => {
+      const subject = ulid();
+      const scope = scopeId.parse(ulid());
+      const held = await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
+      const doorAt = later(3_000);
+      // Claimed first, as a starter does: the claim counted the try, and the record takes it back.
+      expect(await host.admin.claimOwedErasure!(staff, tenant, scope, subject, held.nextAt, later(DEPENDENT_ERASURE_RETRY_MS))).toBe(true);
+      const claimed = await host.admin.recordOwedErasure!(staff, tenant, scope, subject,
+        { outcome: 'owed', reason: 'waits for its people door', actors: null, claimed: true, deferredTo: doorAt });
+      expect(claimed).toMatchObject({ attempts: 0, nextAt: doorAt });
+      // Unclaimed, after one real try: that try stays counted, and this one adds none.
+      await host.admin.recordOwedErasure!(staff, tenant, scope, subject, { outcome: 'owed', reason: 'a store failed', actors: null });
+      const later2 = later(DEPENDENT_ERASURE_RETRY_MS * 3);
+      expect(await host.admin.recordOwedErasure!(staff, tenant, scope, subject,
+        { outcome: 'owed', reason: 'waits for its people door', actors: null, deferredTo: later2 })).toMatchObject({ attempts: 1, nextAt: later2 });
+    });
+
+    it('writes nothing back for a claimed try whose row another settled meanwhile', async () => {
+      const subject = ulid();
+      const scope = scopeId.parse(ulid());
+      const held = await host.admin.holdOwedErasure!(staff, tenant, scope, subject, null);
+      expect(await host.admin.claimOwedErasure!(staff, tenant, scope, subject, held.nextAt, later(DEPENDENT_ERASURE_RETRY_MS))).toBe(true);
+      // The request's own try lands while the starter holding the claim is still at work, and settles the row.
+      await host.admin.recordOwedErasure!(staff, tenant, scope, subject, { outcome: 'done' });
+      // The starter's try then finds the door owed, or fails: the row is not written back.
+      expect(await host.admin.recordOwedErasure!(staff, tenant, scope, subject,
+        { outcome: 'owed', reason: 'waits for its people door', actors: null, claimed: true })).toBeNull();
+      expect((await host.admin.owedErasures!(staff, tenant)).erasures.filter((e) => e.subjectId === subject)).toEqual([]);
+    });
   });
 }
