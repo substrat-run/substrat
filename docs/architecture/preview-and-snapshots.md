@@ -775,10 +775,11 @@ delivery and takes the value off the running app: for a key both versions let it
 (`previewCarryKeys`, the serve's rule), production's value is delivered in its place
 (`fromProduction`); any other key is removed through `/internal/configure` (`remove`). A repeated
 call asks the app again. The answer says `removedFromApp` only when the app confirms it; an app built
-before removals confirms nothing. A serve and a save each read the settings again after delivering
-them and take off one removed meanwhile, and a removal reads them again after its own delivery and
-hands back a value set meanwhile. A change landing between such a read and the delivery after it can
-still leave the app behind until the next save, removal or serve.
+before removals confirms nothing. A save, a removal and a serve follow one rule
+(`correctEnvironmentDelivery`): deliver, read the settings again, and correct once where they no longer
+match what was delivered, taking off a value removed meanwhile or delivering one set meanwhile; a
+correction that fails is answered as not confirmed. Two further changes in the same moment can still
+leave the app behind until the next save, removal or serve.
 
 A key the served version declares **secret** goes through the same door and is held apart, in
 `environment_secrets` (one row per environment and key, kernel `ENVIRONMENT_SECRETS_DDL`): the host
