@@ -1077,8 +1077,8 @@ export interface ScopeDoEnv {
   /**
    * #4361 row 6 (RFC live-client §4): `on` opens the signal socket of `GET /api/reads` on this scope,
    * and the passes behind it. Unset (the default), the socket answers `501` and pages poll. Bound by
-   * the uploader for the apps the control plane's `VERTICAL_READ_SIGNALS` names (`READ_SIGNALS_BINDING`),
-   * which only TEST's control plane sets.
+   * the uploader on every app's script unless the control plane's `VERTICAL_READ_SIGNALS` leaves it out
+   * (`READ_SIGNALS_BINDING`, K-78); a platform worker's own scopes are not bound.
    */
   SUBSTRAT_READ_SIGNALS?: string;
   /**
@@ -6382,7 +6382,7 @@ function scopeClass(
     // -- #4361 row 6: signals on the scope (RFC live-client §4, §5, §8) --------------------------------
 
     /**
-     * Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound in TEST only. A facet,
+     * Whether signals for reads are on here: `SUBSTRAT_READ_SIGNALS=on`, bound on an app's script by default. A facet,
      * whose env is empty, reads it off the supervised call it is inside (#4361 row 9).
      */
     private signalsOn(): boolean {
