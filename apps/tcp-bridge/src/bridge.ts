@@ -21,7 +21,7 @@ interface Env {
   SIGNING_KEY: string;
 }
 
-type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol' | 'budget' | 'evicted';
+type CloseReason = 'client' | 'app' | 'app lost' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol' | 'budget' | 'evicted';
 
 // One isolate serves every connection on the node, so module state is the node's state.
 /** Open connections by id → listener name, for /health. Counted from admission, as `admission` counts them. */
@@ -48,9 +48,10 @@ function nodeKey(env: Env): Promise<CryptoKey> {
 }
 /**
  * No stack traces are captured, so that nothing of a connection is left open after it ends: an error the runtime
- * makes itself when a socket ends under a write would otherwise carry the pump's frames. The limit is the
- * isolate's, and the error is made after the pump's code has returned, so nothing narrower reaches it. Nothing
- * here logs a stack: `log` is given `String(e)`.
+ * makes itself when a socket ends under a write would otherwise carry the pump's frames. Clearing the stack in every
+ * `catch` of the pump would do the same, but only for as long as no catch is missed. The limit is the isolate's,
+ * and its cost is that an uncaught error is reported without file and line. Nothing here logs a stack: `log` is given
+ * `String(e)`.
  */
 (Error as unknown as { stackTraceLimit: number }).stackTraceLimit = 0;
 let seq = 0;
@@ -278,7 +279,11 @@ function pump(
         queue.length = 0; // what it held is freed now; its own timer closes it within a second
       },
     });
+    let settled = false;
     const settle = (why: CloseReason) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
       budget?.leave(id);
       counted = false;
       resolve(why);
@@ -291,10 +296,20 @@ function pump(
       queue.length = 0;
       writer.abort(why).catch(() => {});
     };
-    const finish = (why: CloseReason, code = 1000) => {
+    /** An end that cut or may cut what the client was owed: the writer is aborted, so the client sees a cut and never a finished delivery. */
+    const cutNow = (why: CloseReason) => {
+      release(why);
+      settle(why);
+    };
+    /**
+     * Ends the connection. An abrupt end releases the writer at once. Any other end first lets what is queued reach the
+     * client, within the flush limit, and then closes the writer cleanly (FIN); `cut` ends it with an abort instead
+     * (the app was lost, or the drain ran out with the app not closed), and so does the flush limit running out and an
+     * eviction while it flushes: whatever stops a delivery short must look like it.
+     */
+    const finish = (why: CloseReason, code = 1000, cut = false) => {
       if (done) return;
       done = true;
-      clearInterval(timer);
       clearInterval(pinger);
       wake?.();
       try {
@@ -305,22 +320,20 @@ function pump(
       // The app answers a close with its own. One that does not, or keeps sending, has its connection ended from here.
       if (!peerClosed) forceEnd = setTimeout(() => upgrade.abort(), limits.appCloseMs);
       reader.cancel().catch(() => {});
-      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') {
-        release(why);
-        return settle(why);
-      }
-      // A clean end: let queued writes reach the client, then send FIN, within the stall limit; a write still hanging then is ended.
+      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') return cutNow(why);
       let flushLimit: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<'limit'>((r) => (flushLimit = setTimeout(() => r('limit'), limits.stallMs)));
-      const flushed = writes.then(() => writer.close()).then(() => 'flushed' as const);
+      const stopped = () => cut || evicted || ticket.evicted;
+      const flushed = writes.then(() => (stopped() ? undefined : writer.close())).then(() => 'flushed' as const);
       Promise.race([flushed, limit])
         .catch(() => 'flushed' as const)
         .then((outcome) => {
-          if (outcome === 'limit') release(why);
+          if (settled) return;
+          if (outcome === 'limit' || stopped()) cutNow(evicted ? 'budget' : ticket.evicted ? 'evicted' : why);
+          else settle(why);
         })
         .finally(() => {
           if (flushLimit !== undefined) clearTimeout(flushLimit);
-          settle(why);
         });
     };
 
@@ -328,6 +341,8 @@ function pump(
     // another request's, so /drain only sets a flag that this timer acts on.
     const timer = setInterval(() => {
       const now = Date.now();
+      // A connection that is flushing its last bytes can still be evicted: it is cut at once, not at the flush limit.
+      if (done) return !settled && (evicted || ticket.evicted) ? cutNow(evicted ? 'budget' : 'evicted') : undefined;
       if (evicted) return finish('budget', 1013);
       if (ticket.evicted) return finish('evicted', 1013);
       if (draining && !drainSent) {
@@ -338,7 +353,8 @@ function pump(
           return finish('drain');
         }
       }
-      if (drainSent && now - drainSent > limits.drainMs) return finish('drain');
+      // The app has not closed in time: whatever it still owed is not coming, so the end is a cut, always (an idle client sees one too).
+      if (drainSent && now - drainSent > limits.drainMs) return finish('drain', 1000, true);
       // A write waiting on the client is a stall, never idleness.
       if (writeStarted) {
         if (now - writeStarted > limits.stallMs) finish('stall', 1011);
@@ -397,11 +413,15 @@ function pump(
         writes = sending;
       }
     });
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (e: CloseEvent) => {
       peerClosed = true;
       if (forceEnd !== undefined) clearTimeout(forceEnd);
       clearInterval(pinger);
-      finish(draining ? 'drain' : 'app');
+      // Only an app that closed on purpose (1000, or no code) ended its delivery; any other close, and a connection
+      // lost without a close frame, is an app that failed halfway: what is queued is delivered, and the end is a cut.
+      const deliberate = e.code === 1000 || e.code === 1005;
+      if (deliberate) finish(draining ? 'drain' : 'app');
+      else finish('app lost', 1000, true);
     });
     ws.addEventListener('error', () => {
       peerClosed = true;

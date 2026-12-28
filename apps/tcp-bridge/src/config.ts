@@ -51,12 +51,20 @@ export interface Limits {
    */
   firewallSources: number;
   idleMs: number;
+  /**
+   * How long a write to the client may make no progress, and the flush limit of a clean end: a client too slow to take what is
+   * queued within it is ended, and the end is an abort, so it looks like the cut it is.
+   */
   stallMs: number;
   upgradeMs: number;
   pingMs: number;
-  /** After a drain, how long the app has to say goodbye before the bridge closes anyway. */
+  /** After a drain, how long the app has to say goodbye. When it runs out with the app not closed, the end is a cut, whatever is queued; an idle client sees one too. */
   drainMs: number;
-  /** After the bridge closes its WebSocket, how long the app has to close its end before the bridge ends the connection to it. */
+  /**
+   * After the bridge closes its WebSocket, how long the app has to close its end before the bridge ends the connection to it.
+   * If the client drops and the app has not read for longer than this, the app can lose the end of the client's upload and
+   * sees the connection lost (1006).
+   */
   appCloseMs: number;
   /** How long a connection's place is kept while its socket is being closed; then the place is freed. */
   closeMs: number;

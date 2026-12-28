@@ -32,7 +32,7 @@ the client is, and knows no mail protocol. It holds no state, so it runs as a pl
 pnpm --filter @substrat-run/tcp-bridge test        # builds dist/, then runs vitest
 ```
 
-The tests need `openssl` on the path, for a throwaway certificate.
+The tests need `openssl` on the path, for a throwaway certificate, and `lsof` to see the bridge's descriptors. macOS's own `openssl` is LibreSSL, which makes a private key workerd refuses (the suite then fails with "port never opened"): put OpenSSL 3 first on the path.
 
 ## A node
 

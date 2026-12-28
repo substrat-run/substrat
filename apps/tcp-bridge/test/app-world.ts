@@ -9,6 +9,7 @@ import { mkdtempSync, openSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import net from 'node:net';
+import { Duplex } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import tls from 'node:tls';
@@ -48,7 +49,10 @@ export class AppConn {
     const h = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.from([0x80 | op, 126, n >> 8, n & 255]) : Buffer.concat([Buffer.from([0x80 | op, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
     this.s.write(Buffer.concat([h, p]));
   }
+  /** Bytes the app has sent as data. */
+  sent = 0;
   data(n: number) {
+    this.sent += n;
     this.credit -= n;
     this.frame(2, Buffer.alloc(n, 0x61));
   }
@@ -57,6 +61,10 @@ export class AppConn {
   }
   pump() {
     while (this.streaming && this.credit >= 32768) this.data(32768);
+  }
+  /** A close frame with no status code (read as 1005). */
+  closeNoCode() {
+    this.frame(8, Buffer.alloc(0));
   }
   close(code = 1000) {
     const b = Buffer.alloc(2);
@@ -114,10 +122,15 @@ export class AppConn {
 
 export interface ClientConn {
   c: tls.TLSSocket;
+  raw: net.Socket;
   app: AppConn;
   port: number;
   /** Resolves when the client sees the connection end, by FIN, close or reset. */
   ended: Promise<void>;
+  /** Bytes the client has read so far. */
+  got: () => number;
+  /** How the client saw the end: `clean` is a TLS close (a finished delivery), `cut` an end without one, `none` not yet. */
+  end: () => 'clean' | 'cut' | 'none';
 }
 
 export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { signIn?: 'required' | 'none'; ipv6?: boolean; inspectorPort?: number; logFile?: string } = {}) {
@@ -166,14 +179,56 @@ export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { 
   }
   const connect = async (which: boolean | 'six' = false): Promise<ClientConn> => {
     const start = performance.now();
-    const c = tls.connect(which === 'six' ? { port: pc, host: '::1', rejectUnauthorized: false } : { port: which ? pb : pa, host: '127.0.0.1', rejectUnauthorized: false });
+    const raw = net.connect(which === 'six' ? { port: pc, host: '::1' } : { port: which ? pb : pa, host: '127.0.0.1' });
+    raw.on('error', () => {});
+    await new Promise<void>((r, j) => {
+      raw.once('connect', () => r());
+      raw.once('error', j);
+    });
+    // The client reads the wire through a tap, so it can tell a TLS close (an alert as the last record) from a cut.
+    const records: number[] = [];
+    let pending = Buffer.alloc(0);
+    let rawEnded = false;
+    const wire = new Duplex({
+      highWaterMark: 16384,
+      allowHalfOpen: false,
+      read() {
+        raw.resume();
+      },
+      write(chunk, _e, cb) {
+        raw.write(chunk, cb);
+      },
+      final(cb) {
+        raw.end(cb);
+      },
+    });
+    wire.on('close', () => raw.destroy());
+    raw.pause();
+    raw.on('data', (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 5 && pending.length >= 5 + pending.readUInt16BE(3)) {
+        records.push(pending[0]!);
+        pending = pending.subarray(5 + pending.readUInt16BE(3));
+      }
+      if (!wire.push(chunk)) raw.pause();
+    });
+    raw.on('end', () => {
+      rawEnded = true;
+      wire.push(null);
+    });
+    raw.on('close', () => (rawEnded = true));
+    // TLS 1.2: its records are visible, and the last one of a clean end is the close alert. In 1.3 they are all encrypted data.
+    const c = tls.connect({ socket: wire, rejectUnauthorized: false, maxVersion: 'TLSv1.2' });
     c.on('error', () => {});
-    const ended = new Promise<void>((r) => c.once('close', () => r()));
+    // The end is seen when both the TLS socket and the connection under it have closed.
+    const ended = Promise.all([new Promise<void>((r) => c.once('close', () => r())), new Promise<void>((r) => raw.once('close', () => r()))]).then(() => {});
+    let got = 0;
+    c.on('data', (d) => (got += d.length));
     await new Promise<void>((r, j) => {
       c.once('secureConnect', () => r());
       c.once('close', () => j(new Error('refused')));
     });
-    const port = c.localPort!;
+    const port = raw.localPort!;
     // A client port is reused after a while: only a connection made since this one began is this one's.
     const known = conns.get(port);
     const a =
@@ -183,7 +238,7 @@ export async function appWorld(limits: Partial<Limits>, answer: Answer, opts: { 
         c.once('close', () => j(new Error('refused')));
         setTimeout(() => j(new Error('no upgrade in 5 s')), 5000).unref();
       }));
-    return { c, app: a, port, ended };
+    return { c, raw, app: a, port, ended, got: () => got, end: () => (records.at(-1) === 21 ? 'clean' : rawEnded ? 'cut' : 'none') };
   };
   /** The client ports whose connection the bridge process still holds a descriptor for (lsof: macOS and Linux alike). */
   const held = () =>

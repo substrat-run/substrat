@@ -13,11 +13,13 @@ let inspector: number;
 beforeAll(async () => {
   inspector = await freePort();
   w = await boot({ drainMs: 500 }, { inspectorPort: inspector });
-});
+  await through((s) => s.destroy()); // the first connections allocate what every later one reuses
+}, 30_000);
 afterAll(() => w?.stop());
 
-/** The Sockets in the bridge's heap, from one snapshot. */
-async function sockets(): Promise<number> {
+/** The objects a connection uses, counted by kind in one heap snapshot. */
+const KINDS = ['workerd / Socket', 'workerd / WebSocket', 'workerd / WritableStreamDefaultWriter', 'Error', 'Promise', 'workerd / CppgcShim'] as const;
+async function sockets(): Promise<Record<string, number>> {
   const targets = (await (await fetch(`http://127.0.0.1:${inspector}/json`)).json()) as { webSocketDebuggerUrl: string }[];
   const ws = new WebSocket(targets[0]!.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
@@ -36,12 +38,22 @@ async function sockets(): Promise<number> {
   const snap = JSON.parse(chunks.join('')) as { snapshot: { meta: { node_fields: string[] } }; nodes: number[]; strings: string[] };
   const fields = snap.snapshot.meta.node_fields;
   const name = fields.indexOf('name');
-  let n = 0;
-  for (let i = 0; i < snap.nodes.length; i += fields.length) if (snap.strings[snap.nodes[i + name]!] === 'workerd / Socket') n++;
+  const n = Object.fromEntries(KINDS.map((k) => [k, 0]));
+  for (let i = 0; i < snap.nodes.length; i += fields.length) {
+    const k = snap.strings[snap.nodes[i + name]!]!;
+    if (k in n) n[k]!++;
+  }
   return n;
 }
 
 const COUNT = 12;
+
+/** Nothing of a connection is left: whole objects not at all, and the many small ones (promises, shims) fewer than one a connection. */
+function expectNone(before: Record<string, number>, after: Record<string, number>): void {
+  const grew = Object.fromEntries(KINDS.map((k) => [k, after[k]! - before[k]!]));
+  for (const k of ['workerd / Socket', 'workerd / WebSocket', 'workerd / WritableStreamDefaultWriter', 'Error'] as const) expect(grew[k], k).toBeLessThanOrEqual(0);
+  for (const k of ['Promise', 'workerd / CppgcShim'] as const) expect(grew[k], k).toBeLessThan(COUNT);
+}
 
 /** Opens connections, waits for each greeting (the connection went through the upgrade), ends each as `end` says. */
 async function through(end: (s: tls.TLSSocket) => void): Promise<void> {
@@ -72,13 +84,13 @@ describe('connections that have closed', () => {
   ])('leave no Socket behind when %s', { timeout: 30_000 }, async (_name, end) => {
     const before = await sockets();
     await through(end);
-    expect(await sockets()).toBeLessThanOrEqual(before);
+    expectNone(before, await sockets());
   });
 
   // Last: a drain refuses every connection after it.
   it('leave no Socket behind when the node drains', { timeout: 30_000 }, async () => {
     const before = await sockets();
     await through(() => void fetch(`http://127.0.0.1:${w.adminPort}/drain`, { method: 'POST' }));
-    expect(await sockets()).toBeLessThanOrEqual(before);
+    expectNone(before, await sockets());
   });
 });

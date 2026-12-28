@@ -75,7 +75,7 @@ export interface BootOptions {
   literalMs?: number;
   /** The listener's setting; the default is the bridge's (`required`). */
   signInSignal?: 'required' | 'none';
-  /** Serves the bridge's V8 inspector on this port, for a test that counts what the isolate keeps. */
+  /** Serves the bridge's V8 inspector on this port, for a test that counts objects in the isolate. */
   inspectorPort?: number;
 }
 
