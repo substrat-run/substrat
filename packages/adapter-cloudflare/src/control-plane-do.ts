@@ -803,7 +803,7 @@ import { platformAccessPairs, type AccessPairs } from './platform-access-pairs.j
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
-import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
+import { DIRECTORY_OBJECT_REWIND_REFUSED, DIRECTORY_OBJECT_REWIND_TIME_HELD, type DirectoryObjectBookmarkForTime, type DirectoryObjectBookmarks, type DirectoryObjectRewindInput, type DirectoryObjectRewound } from './directory-object-rewind.js';
 import { defineRoleRow, listRoleRows, readRole, type RoleRow } from './directory-tenant-roles.js';
 import type {
   AdminLogEntry,
@@ -3190,7 +3190,7 @@ export class ControlPlaneDO extends DurableObject {
   private directoryObjectOf(target: string):
     | {
         stub: {
-          bookmarks(): Promise<DirectoryObjectBookmarks>;
+          bookmarks(at?: string): Promise<DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }>;
           rewind(input: DirectoryObjectRewindInput, session?: string, appliedSeq?: number): Promise<DirectoryObjectRewound>;
           rewindState(): Promise<{ session: string; rewinding?: boolean; rewound?: boolean }>;
           exports: TenantDirectoryDO['exports'];
@@ -3211,11 +3211,21 @@ export class ControlPlaneDO extends DurableObject {
     return { stub: tenantDirectoryStub(tenants, target, 'global') as never, tenantId: target };
   }
 
-  /** Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. Reads only. */
-  async directoryObjectBookmarks(target: string): Promise<DirectoryObjectBookmarks | { refused: string }> {
+  /**
+   * Staff: the bookmarks a directory object recorded before its schema changes, and its storage's now. With
+   * `at`, also the bookmark Cloudflare gives for that time and the recorded ones it sorts before, so a time
+   * can be looked at before a rewind names it. Reads only.
+   */
+  async directoryObjectBookmarks(target: string, at?: string): Promise<(DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
-    return object.stub.bookmarks();
+    try {
+      return await object.stub.bookmarks(at);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
+      throw err;
+    }
   }
 
   /**
@@ -3233,6 +3243,8 @@ export class ControlPlaneDO extends DurableObject {
   ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection; owedLost?: number; refill: DirectoryRefill }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
+    // Known before anything runs: no audit row and no forgotten comparison for a rewind that cannot happen.
+    if (input.at !== undefined) return { refused: DIRECTORY_OBJECT_REWIND_TIME_HELD };
     if (object.tenantId !== null && !input.force) {
       const flag = cutoverFlagIn(this.sql, object.tenantId);
       if (flag && flag.state !== 'off') {
@@ -4275,6 +4287,9 @@ export class ControlPlaneDO extends DurableObject {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it, which the people-binding backfill records (nothing here rewrites one).
     this.addColumn('peer_bindings', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in (the scope binding's `class_name` in the
+    // version's stored manifest), written only with a `stranded` entry; NULL on every other row and where unknown.
+    this.addColumn('scope_script_copies', 'stranded_class TEXT');
     for (const stmt of LEGACY_SCOPE_ROWS_BACKFILL) this.sql.exec(stmt);
     // #2501: an ownership period for every vertical registered before the history existed.
     this.sql.exec(VERTICAL_OWNERS_BACKFILL);
@@ -9365,10 +9380,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));

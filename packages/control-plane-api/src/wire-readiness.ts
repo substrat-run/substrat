@@ -106,6 +106,12 @@ export interface WireReadinessScript {
    */
   readonly upCalls?: readonly WireUpCall[];
   /**
+   * K-58 step 7: whether its record says the uploader gave its script values of its own (Q10) in place of
+   * the shared credentials, so it neither presents nor accepts the shared ones. A flag only, never the
+   * digest. Absent when that is unknown: no record, or one the walk holds or has not verified.
+   */
+  readonly perDeployment?: boolean;
+  /**
    * #3373: over the cutover window, the requests the router dispatched to it and the `wire` lines its
    * entry wrote. Present only for a script compared: one whose record says it verifies in `dual` or
    * `signed-only`, on a page whose per-deployment counts were read whole.
@@ -341,6 +347,12 @@ export interface WireReadinessReport {
   /** The relay caller requirement and the unproven relay calls (`relayCallerReport`), on the first page only. */
   readonly relayCaller?: RelayCallerReport;
   readonly scripts: readonly WireReadinessScript[];
+  /**
+   * K-58 step 7: of this page's scripts, how many hold values of their own (`perDeployment` true), how many
+   * the shared credentials (false), and how many are unknown (absent). Per page, like everything here: the
+   * fleet's is the sum over every page from the start.
+   */
+  readonly perDeployment: { readonly holding: number; readonly shared: number; readonly unknown: number };
   readonly blockers: {
     readonly signedOnly: readonly WireBlocker[];
     readonly keyDrop?: readonly WireBlocker[];
@@ -658,7 +670,14 @@ export async function wireReadinessReport(
       const listed = kids?.[keyDrop.issuer];
       if (trusted.length > 0 && listed && listed.some((k) => k !== keyDrop.kid && !trusted.includes(k))) drop.push(named(R.lacksKeyInUse));
     }
-    return { ...base, status: verifies ? 'verifies' : 'not-verifying', state: record.state, confirmed, ...(record.upCalls ? { upCalls: record.upCalls } : {}) };
+    return {
+      ...base,
+      status: verifies ? 'verifies' : 'not-verifying',
+      state: record.state,
+      confirmed,
+      ...(record.upCalls ? { upCalls: record.upCalls } : {}),
+      perDeployment: record.perDeployment !== undefined,
+    };
   };
 
   const scripts: WireReadinessScript[] = [];
@@ -771,6 +790,11 @@ export async function wireReadinessReport(
     ...(upCallCounts ? { upCallCounts } : {}),
     ...(keyDrop ? { keyDrop: { issuer: keyDrop.issuer, since: keyDrop.since } } : {}),
     scripts,
+    perDeployment: {
+      holding: scripts.filter((s) => s.perDeployment === true).length,
+      shared: scripts.filter((s) => s.perDeployment === false).length,
+      unknown: scripts.filter((s) => s.perDeployment === undefined).length,
+    },
     blockers: { signedOnly, ...(drop ? { keyDrop: drop } : {}), credentialWithdrawal: withdrawal, version2, mcpLineCaller: [...version2, ...mcpLineOnly] },
   };
 }

@@ -603,6 +603,16 @@ export const forkErasure = z.object({
 });
 export type ForkErasure = z.infer<typeof forkErasure>;
 
+/**
+ * #5537: a copy of an erased scope that was removed while the script holding its storage could not delete it, so
+ * some of it is left. `reason` says so in words, for the receipt and the status.
+ */
+export const strandedCopy = z.object({
+  scopeId,
+  reason: z.string().min(1),
+});
+export type StrandedCopy = z.infer<typeof strandedCopy>;
+
 export const subjectShredReceipt = z.object({
   subjectId: z.string().min(1),
   /** Outbox rows whose payload this call redacted. Zero on a re-run — the first one did it. */
@@ -692,6 +702,15 @@ export const subjectShredReceipt = z.object({
   forks: z.array(forkErasure).optional(),
   /** `forks` in words: what was not searched, and each fork still owed. Absent on a receipt minted before it. */
   forkNotes: z.array(z.string()).optional(),
+  /**
+   * #5537: copies of the scope (a `forkedFrom` any of their rows names leads to it) that were removed with some of
+   * their storage left, because the script holding it could not delete it (`strandedCopy`), whenever they were made
+   * and whatever was erased in them. The person may still be in them, and no erasure can reach them. Absent when
+   * there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
+  /** #5537: such copies could not all be read or followed back, so whether one holds the person is not known. */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredReceipt = z.infer<typeof subjectShredReceipt>;
 
@@ -776,6 +795,53 @@ export const shredStatusUnreadNoteOf = (rows: number): string =>
  * route is staff's, and they are not for a tenant or builder door.
  */
 /**
+ * K-63: why a dependent app is named under `stillOwed.unconfirmed`, as a code. The two cases the status read tells apart:
+ * - `not-found`: an app further down the chain found nothing under the person's id, at its door or in its own data. The
+ *   app it takes its people from may know the person by an id of its own, which an erasure under this id cannot reach.
+ * - `own-data-unknown`: the app's own data is not known to be erased: no receipt of an erasure there since its newest door
+ *   row that erased the person, and no owed row, while its scope is still installed (as on an erasure from before
+ *   dependents' own data was erased).
+ * - `earlier-record-not-read`: as `not-found` now, but the records that would show an earlier erasure finding the person
+ *   there were not read in full (only their newest rows are read), so an earlier find may lie beyond them. The status's
+ *   `recordUnread` names that read.
+ */
+export const SHRED_UNCONFIRMED_REASONS = ['not-found', 'own-data-unknown', 'earlier-record-not-read'] as const;
+export const shredUnconfirmedReason = z.enum(SHRED_UNCONFIRMED_REASONS);
+export type ShredUnconfirmedReason = z.infer<typeof shredUnconfirmedReason>;
+
+/** What to do next about an app named under `unconfirmed`, by reason, in fixed words. */
+export const SHRED_UNCONFIRMED_NEXT: Readonly<Record<ShredUnconfirmedReason, string>> = {
+  'not-found':
+    'Do not wait for done: nothing retries this app, and the status names it until a newer erasure confirms the person there. ' +
+    'Check the id first: the app it takes its people from (via) may know the person by an id of its own, and an erasure under ' +
+    'this id does not reach that one.',
+  'own-data-unknown':
+    "Ask the erasure again at the scope this status is about: it erases the app's own data and records the receipt that " +
+    'confirms it. An app uninstalled since is no longer named.',
+  'earlier-record-not-read':
+    'Nothing was found there now, and an earlier find may lie beyond the records read (recordUnread). Check the person\'s ' +
+    "earlier erasure receipts at the app's scope, or the admin log for this person, for an erasure that found them there; " +
+    'this status names the app until a newer erasure confirms the person there.',
+};
+
+/** K-63: one app named under `unconfirmed`, with its slug, why, and what to do next. No personal data and no other app's error text. */
+export const shredUnconfirmedApp = z.object({
+  vertical: verticalSlug,
+  scopeId,
+  /** The app it takes its people from, when that is not the app the person was erased at (as on the dependent line). */
+  via: verticalSlug.optional(),
+  reason: shredUnconfirmedReason,
+  /** `SHRED_UNCONFIRMED_NEXT` for the reason. */
+  next: z.string().min(1),
+});
+export type ShredUnconfirmedApp = z.infer<typeof shredUnconfirmedApp>;
+
+/** The `unconfirmedApps` line of a dependent line, for `reason`. */
+export function shredUnconfirmedAppOf(line: { readonly vertical: string; readonly scopeId: string; readonly via?: string }, reason: ShredUnconfirmedReason): ShredUnconfirmedApp {
+  return shredUnconfirmedApp.parse({ vertical: line.vertical, scopeId: line.scopeId, ...(line.via === undefined ? {} : { via: line.via }), reason, next: SHRED_UNCONFIRMED_NEXT[reason] });
+}
+
+/**
  * What an erasure still owes beyond its own scope, for one person: each fork of the scope still owed it,
  * and each dependent app still owed it (the dependents' ledger is keyed by tenant and person, so a
  * dependent owed for this person by an erasure at another of the tenant's masters is named too).
@@ -799,6 +865,12 @@ export const subjectShredStillOwed = z.object({
    */
   unconfirmed: z.array(scopeId).optional(),
   /**
+   * K-63: the same apps as `unconfirmed`, in the same order, each with its slug, the reason code and what to do next
+   * (`SHRED_UNCONFIRMED_NEXT`). Additive: `unconfirmed` stays as it was for a reader that knows only it. Absent when
+   * `unconfirmed` is, and on an answer from before it.
+   */
+  unconfirmedApps: z.array(shredUnconfirmedApp).optional(),
+  /**
    * K-63: the apps only a contradicted past link leads to (`dependentNotReached`), which the erasure did not reach and
    * nothing retries. Judged by the tenant's installs as they stand when the status is read, not when the erasure ran; one
    * where the person has been erased since (its key a tombstone) is not named. The status is never `done` while one is
@@ -814,8 +886,67 @@ export const subjectShredStillOwed = z.object({
    * `done` while present. Absent when every read reached its time.
    */
   recordUnread: z.string().min(1).optional(),
+  /**
+   * #5537: the removed copies of the scope whose storage was left (`strandedCopy`), as on the receipt, which the
+   * erasure did not reach and nothing retries. Judged when the status is read. The status is never `done` while one
+   * is named, so an erasure that read `done` before reads not done once such a copy is found. Absent when there is none.
+   */
+  stranded: z.array(strandedCopy).optional(),
+  /**
+   * #5537: such copies could not all be read or followed back (a read failed, too many, an origin nothing records,
+   * a chain past the limit or the read budget), so the status cannot tell whether one holds the person; never `done`
+   * while present.
+   */
+  strandedUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
+
+/** An `erased` status's note when something is still open: the opening (`shredStillOwedNoteOf`), then `SHRED_STATUS_ERASED_NOTE`. */
+export function shredErasedNoteOf(open: string): string {
+  return `${open} Here, ${SHRED_STATUS_ERASED_NOTE}.`;
+}
+
+/**
+ * The opening of a `done-here` status's `note`: that this scope is done, that the erasure is not finished, and what is
+ * still owed, not confirmed or not known, by app slug or count, each naming the `stillOwed` field that has the detail.
+ * Read before "Done here means …", so a reader of the note alone does not take `done-here` for finished.
+ */
+export function shredStillOwedNoteOf(s: SubjectShredStillOwed): string {
+  const slugs = (lines: readonly { vertical: string }[]) => [...new Set(lines.map((l) => l.vertical))].join(', ');
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (s.forks.length > 0) parts.push(`it is still owed at ${count(s.forks.length, 'fork', 'forks')} of this scope (forks)`);
+  const takes = new Set(s.dependents.map((d) => d.vertical)).size === 1 ? 'takes its' : 'take their';
+  if (s.dependents.length > 0) parts.push(`it is still owed at ${slugs(s.dependents)}, which ${takes} people from here (dependents)`);
+  if ((s.ownData ?? []).length > 0) parts.push(`it is still owed at ${count(s.ownData!.length, 'other scope', 'other scopes')} of the tenant (ownData)`);
+  const apps = s.unconfirmedApps ?? [];
+  const notFound = apps.filter((a) => a.reason === 'not-found');
+  const unknownOwn = apps.filter((a) => a.reason === 'own-data-unknown');
+  if (notFound.length > 0) parts.push(`it is not confirmed at ${slugs(notFound)}: nothing was found there under the person's id (unconfirmedApps)`);
+  if (unknownOwn.length > 0) parts.push(`it is not confirmed at ${slugs(unknownOwn)}: the app's own data is not known to be erased (unconfirmedApps)`);
+  const shallow = apps.filter((a) => a.reason === 'earlier-record-not-read');
+  if (shallow.length > 0) parts.push(`it is not confirmed at ${slugs(shallow)}: nothing was found there now, and an earlier find may lie beyond the records read (unconfirmedApps, recordUnread)`);
+  if (apps.length === 0 && (s.unconfirmed ?? []).length > 0) parts.push(`it is not confirmed at ${count(s.unconfirmed!.length, 'app', 'apps')} (unconfirmed)`);
+  if ((s.notReached ?? []).length > 0) parts.push(`it did not reach ${slugs(s.notReached!)}, and nothing retries them (notReached)`);
+  if (s.notReachedUnread !== undefined) parts.push("what it leaves out is not known: the tenant's installs could not be read (notReachedUnread)");
+  if (s.recordUnread !== undefined) parts.push('what is left open is not known in full: the record was not read back far enough (recordUnread)');
+  if ((s.stranded ?? []).length > 0) parts.push(`it may still be held by ${count(s.stranded!.length, 'removed copy', 'removed copies')} of this scope whose storage was left, which nothing retries (stranded)`);
+  if (s.strandedUnread !== undefined) parts.push('whether a removed copy of this scope still holds the person is not known (strandedUnread)');
+  return `This scope is done, but the erasure is not finished: ${parts.length > 0 ? parts.join('; ') : 'see stillOwed'}.`;
+}
+
+/**
+ * Whether an erasure's `stillOwed` leaves nothing open for the person, so its status may say `done`: the one place that
+ * decides it. Every field is judged, the schema's and any other the value carries, and a field is clear only when absent
+ * or an empty list, so a field added to `subjectShredStillOwed` keeps an erasure open with no change here.
+ */
+export function stillOwedIsClear(stillOwed: SubjectShredStillOwed): boolean {
+  const keys = new Set([...Object.keys(subjectShredStillOwed.shape), ...Object.keys(stillOwed)]);
+  return [...keys].every((key) => {
+    const value = (stillOwed as Record<string, unknown>)[key];
+    return value === undefined || (Array.isArray(value) && value.length === 0);
+  });
+}
 
 /** What the status says when the record has no receipt but the scope's key for the person is a tombstone. */
 export const SHRED_STATUS_ERASED_NOTE =
@@ -829,7 +960,21 @@ export const subjectShredStatus = z.discriminatedUnion('state', [
    * reached. `note` (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events
    * were not counted when they were not. Optional only so a status read before it parses.
    */
-  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
+  z.object({
+    state: z.literal('done'),
+    at: instant,
+    receipt: subjectShredReceipt,
+    note: z.string().optional(),
+    /**
+     * When the last part of the erasure finished: the newest of this scope's receipt (`at`), each fork's receipt, each
+     * dependent's door row that erased the person and each dependent's own-data receipt. `at` is when the erasure landed
+     * at this scope only; the forks and the dependents can finish much later. Read from rows already stored. Absent on an
+     * answer from before it, and when a fork's receipt was not within the rows read back, so it is never named too early.
+     * A door row names the tenant, not the master, so an erasure of the same person from another of the tenant's scopes
+     * can make it later than this erasure's own finish, never earlier.
+     */
+    finishedEverywhereAt: instant.optional(),
+  }),
   /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. `note` as on `done`. */
   z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed, note: z.string().optional() }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */

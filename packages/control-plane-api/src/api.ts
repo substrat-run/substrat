@@ -1,5 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
+import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { AdminLogEntry, VerticalVersion } from '@substrat-run/contracts';
@@ -287,7 +288,7 @@ import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, 
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
-import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forksReaching } from '@substrat-run/kernel';
+import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { endedTurn } from '@substrat-run/contracts/assistant-turn';
@@ -387,7 +388,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
-import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
+import { dependentsOf, erasePersonAtScope, heldNeverTried, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
@@ -419,7 +420,7 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
-import { dependentErasure, owedErasure, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
+import { dependentErasure, owedErasure, shredErasedNoteOf, shredStillOwedNoteOf, shredUnconfirmedAppOf, type ShredUnconfirmedApp, SHRED_STATUS_ERASED_NOTE, SHRED_STATUS_UNKNOWN_NOTE, shredStatusNoteOf, shredStatusUnreadNoteOf, subjectShredReceipt, type DependentErasure, type DependentNotReached, type DependentOwnData, type SubjectShredStillOwed, type ForkErasure, type SubjectShredOwed, type SubjectShredReceipt, type SubjectShredStatus, type StrandedCopy } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, NameNotConfirmed, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
@@ -430,7 +431,7 @@ import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from '.
 import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
-import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
+import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -702,6 +703,7 @@ import {
   platformBrokerDecision,
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -722,7 +724,7 @@ import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -730,13 +732,14 @@ import {
   liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
+  wireFleetScriptNames,
   WIRE_WALK_LIMIT_DEFAULT,
   WIRE_WALK_LIMIT_MAX,
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
+import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
@@ -1086,6 +1089,11 @@ export interface ControlPlaneApiOptions {
    * one: the hosted worker passes none, so the reviewed registry is the one it runs.
    */
   storeDrivers?: readonly StoreDriverRegistration[];
+  /**
+   * #5537: how many directory reads one erasure or status read spends following removed copies back before it says
+   * the rest is not known (`strandedUnread`). `STRANDED_READS_MAX` unless a test sets a smaller one.
+   */
+  strandedReadsMax?: number;
   /**
    * K-67: the store actor keys this control plane holds, newest first (`storeActorKeysFrom`), so a
    * subject erasure that names the person's sign-ins (`signIns`) finds the actor each key made of them
@@ -1941,6 +1949,17 @@ type ReqCtx = { get: (k: 'actor') => PlatformActorId; var: { host: ScopeHost; ad
 const SHRED_STATUS_ROWS = 200;
 /** How many pages an erasure's status reads back before it says the record was not read far enough (`erasureStatusLog.pages`). */
 const SHRED_STATUS_PAGES = 25;
+/**
+ * #5537: what an erasure says of each removed copy that may still hold the person, in words a person reads; the copy's
+ * scope is in its own field, never in the words.
+ */
+const STRANDED_COPY_REASON = 'a copy of this scope was removed and part of what it held could not be deleted; the person may still be in it';
+/** #5537: the same, for the erased scope itself, removed after the erasure with part of what it held left. */
+const STRANDED_SELF_REASON = 'this scope was removed and part of what it held could not be deleted; the person may still be in it';
+/** #5537: how many links up from a removed copy the erasure follows before it says the copy's origin is not known. */
+const STRANDED_CHAIN_MAX = 64;
+/** #5537: how many directory reads one erasure or status read spends following removed copies back, before it says the rest is not known. */
+const STRANDED_READS_MAX = 400;
 /** #37: the page an erasure reads its tenant's scopes in, looking for the copies forked from the erased one. */
 const FORK_SCAN_PAGE = 500;
 /** How many of the newest directory restores the status names as gaps in the record it reads. */
@@ -12663,10 +12682,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await fenceStores();
     // The deployment the scope's vertical resolves to, deleted through; a 501 there is recorded
     // as stranded storage, as `reapScopeScriptCopies` records its own.
+    // #5537: and, where the client names its script, a stranded entry for it in the copy ledger. A script already
+    // recorded stranded for the scope (the drain above, or a reap tried again) is not asked or recorded again.
     const viaDeployment = async (): Promise<boolean> => {
-      const stranded = await deleteScopeStorageOrStrand(c, await verticalForScope(c, scope), scope);
+      const client = await verticalForScope(c, scope);
+      const ref = client?.scriptRef;
+      const copies = ref ? await listAllScopeScriptCopies(c.var.admin, actor, scope.tenantId, scope.id) : [];
+      if (ref && strandedOnly(copies, ref)) return true;
+      const stranded = await deleteScopeStorageOrStrand(c, client, scope);
       if (stranded) {
-        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, `the deployment its app '${scope.vertical}' resolves to`);
+        await recordStrandedStorage(c.var.admin, actor, scope.tenantId, scope.id, ref ? `'${ref}'` : `the deployment its app '${scope.vertical}' resolves to`);
+        if (ref) await strandScopeScriptCopies({ admin: c.var.admin, actor }, scope.tenantId, scope.id, ref, copies);
       }
       return stranded;
     };
@@ -13218,6 +13244,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const withDependents = async (receipt: SubjectShredReceipt): Promise<SubjectShredReceipt> => ({
       ...receipt,
       ...(notReached.length > 0 ? { notReached } : {}),
+      // #5537: the removed copies whose storage was left, which the erasure did not reach, and what could not be read.
+      ...(await strandedCopiesOf(c, tenantId, scopeId)),
       dependents: await reachOwnData(c, tenantId, ownDataHeld, await reachDependents({
         admin: c.var.admin,
         actor: c.get('actor'),
@@ -13505,20 +13533,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * K-63: a line's own data as `ownDataSeenAt` reads it, except that a line an earlier erasure of the person at that scope
    * confirmed stays confirmed: a repeat finds the person gone from the door and the app alike, and its zero counts are
    * not a sign that they were never there. Read only for a line that would otherwise say `not-found`.
+   *
+   * `shallow`, when given, collects the scope of a `not-found` line whose earlier records were not read in full (either
+   * read of `foundBefore` came back at its limit without a find): an earlier find may lie beyond them, so the status
+   * names that read in `recordUnread` and the line's reason is `earlier-record-not-read`, never `not-found`.
    */
-  const seenAt = async (c: ReqCtx, tenantId: TenantId, subjectId: string, door: DependentErasure, ownData: DependentOwnData): Promise<DependentOwnData> => {
+  const seenAt = async (c: ReqCtx, tenantId: TenantId, subjectId: string, door: DependentErasure, ownData: DependentOwnData, shallow?: Set<string>): Promise<DependentOwnData> => {
     const seen = ownDataSeenAt(door, ownData);
     if (seen.outcome !== 'not-found') return seen;
-    return (await foundBefore(c, tenantId, door.scopeId, subjectId)) ? ownData : seen;
+    const before = await foundBefore(c, tenantId, door.scopeId, subjectId);
+    if (before.found) return ownData;
+    if (!before.complete) shallow?.add(door.scopeId);
+    return seen;
   };
 
   /**
    * K-63: whether any erasure of the person at a dependent scope found them there: its door removed a login, a seat or a
    * profile (the tenant's `eraseAtDependents` rows), or its own erasure removed anything (the scope's `shredSubject`
    * receipts). Either record can be out of reach (a directory restore, or more rows than are read): the line then says
-   * `not-found`, which keeps the status from done, never the other way.
+   * `not-found`, which keeps the status from done, never the other way. `complete` is false when either read came back
+   * at its limit without a find, so a find older than what was read cannot be told from none.
    */
-  const foundBefore = async (c: ReqCtx, tenantId: TenantId, scopeId: string, subjectId: string): Promise<boolean> => {
+  const foundBefore = async (c: ReqCtx, tenantId: TenantId, scopeId: string, subjectId: string): Promise<{ found: boolean; complete: boolean }> => {
     const doors = await c.var.admin.auditLog(c.get('actor'), { tenantId, action: 'eraseAtDependents', order: 'desc', limit: SHRED_STATUS_ROWS });
     for (const row of doors) {
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
@@ -13526,17 +13562,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       for (const d of after.dependents) {
         const line = dependentErasure.safeParse(d);
         if (line.success && line.data.scopeId === scopeId && line.data.outcome === 'erased'
-          && (line.data.logins > 0 || line.data.seats > 0 || (line.data.profiles ?? 0) > 0)) return true;
+          && (line.data.logins > 0 || line.data.seats > 0 || (line.data.profiles ?? 0) > 0)) return { found: true, complete: true };
       }
     }
     const shreds = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId: scopeId as ScopeId, action: 'shredSubject', order: 'desc', limit: SHRED_STATUS_ROWS });
-    return shreds.some((row) => {
+    const found = shreds.some((row) => {
       const receipt = subjectShredReceipt.safeParse(row.after);
       if (!receipt.success || receipt.data.subjectId !== subjectId) return false;
       const r = receipt.data;
       return r.eventsRedacted + r.intentsRedacted + r.jobRunsRedacted > 0
         || [...r.verticalRows, ...r.hookRows, ...r.storeErasures.map((e) => ({ rows: e.erased }))].some((x) => x.rows > 0);
     });
+    return { found, complete: found || (doors.length < SHRED_STATUS_ROWS && shreds.length < SHRED_STATUS_ROWS) };
+  };
+
+  /** The `recordUnread` words: the paged reads that reached the cap, and the earlier finds not read in full (`seenAt`'s `shallow`). */
+  const recordUnreadFor = (unread: readonly string[], shallow: ReadonlySet<string>): string | undefined => {
+    const parts = [
+      ...(unread.length > 0 ? [recordUnreadOf(unread)] : []),
+      ...(shallow.size > 0
+        ? [`whether an earlier erasure found the person at scope ${[...shallow].join(', ')} is not known: only the newest ${SHRED_STATUS_ROWS} rows of the tenant's door rows and of that scope's erasures were read, and they hold no find`]
+        : []),
+    ];
+    return parts.length > 0 ? parts.join('; ') : undefined;
   };
 
   const ownDataAt = async (
@@ -13609,11 +13657,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }).catch((e) => console.error('owed erasure: alert failed', e));
   };
 
-  /** One ops failure when an owed erasure crosses `OWED_ERASURE_ALERT_MS` with this try, never again. */
-  const alertLongOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure): Promise<void> => {
+  /**
+   * One ops failure when an owed erasure crosses `OWED_ERASURE_ALERT_MS` with this try, never again. A try put off for a
+   * door that is down (`deferred`) counts no attempt, so the last try cannot be read back from `next_at`: it is judged
+   * by the time it was due and the time it is due next, which follow on from one another, so the week falls in one of
+   * them and staff are told once, at most one wait before the week.
+   */
+  const alertLongOwed = async (c: ReqCtx, before: DueOwedErasure, after: DueOwedErasure, deferred = false): Promise<void> => {
     const mark = Date.parse(after.firstAt) + OWED_ERASURE_ALERT_MS;
-    const previous = owedTriedAt(before);
-    const now = owedTriedAt(after);
+    const previous = deferred ? Date.parse(before.nextAt) : owedTriedAt(before);
+    const now = deferred ? Date.parse(after.nextAt) : owedTriedAt(after);
     if (!(previous < mark && mark <= now)) return;
     await c.var.admin.recordOpsFailure({
       actor: c.get('actor'),
@@ -13771,20 +13824,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const due = input.due ?? await admin.dueOwedErasures(input.actor, now, input.limit ?? DEPENDENT_ERASURE_PASS_MAX);
     const c: ReqCtx = { get: () => input.actor, var: { host, admin } };
     /** K-63: each tenant's owed people doors, read once per pass, for `doorFirst`. */
-    const doorsOwed = new Map<string, Promise<readonly { subjectId: string; scopeId: string; reason: string }[]>>();
+    const doorsOwed = new Map<string, Promise<readonly { subjectId: string; scopeId: string; reason: string; nextAt: string }[]>>();
     /**
      * K-63: door first. An erasure owed at a scope whose people door is still owed for the same person (a dependent's
      * own data, held by its master's erasure) waits until the door has answered: otherwise an admission could write
      * rows as the person after their own data was redacted. The door is the dependents' retry's to ask, which both
      * starters make just before this one (the scheduled pass, and the tenant alarm's `erasures` item, K-69), so this
      * only reads its ledger: no second ask and no admin row here.
-     * Answers why it waits, or null to go on.
+     * Answers the door's row it waits for (why, and when the door is next asked), or null to go on.
      */
-    const doorFirst = async (row: DueOwedErasure): Promise<string | null> => {
+    const doorFirst = async (row: DueOwedErasure): Promise<{ reason: string; nextAt: string } | null> => {
       if (!admin.owedErasures) return null;
       if (!doorsOwed.has(row.tenantId)) doorsOwed.set(row.tenantId, admin.owedErasures(input.actor, row.tenantId as TenantId).then((l) => l.dependents));
-      const door = (await doorsOwed.get(row.tenantId)!).find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId);
-      return door ? door.reason : null;
+      return (await doorsOwed.get(row.tenantId)!).find((d) => d.subjectId === row.subjectId && d.scopeId === row.scopeId) ?? null;
     };
     /** K-63: the scopes whose people door is still owed for the row's person: erased on rows of their own, after their door, never as a fork. */
     const doorsWaiting = async (row: DueOwedErasure): Promise<string[]> =>
@@ -13808,7 +13860,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           tally.settled += 1;
           continue;
         }
-        const doorReason = await doorFirst(row);
+        const door = await doorFirst(row);
+        const doorReason = door?.reason ?? null;
         const waiting = doorReason === null ? null : ownDataWaitReason(doorReason);
         const rounds = ownDataRoundsOf(row.reason);
         if (doorReason !== null && waiting !== null && ownDataWaitOf(waiting) === 'door-missing' && rounds < 2) {
@@ -13833,10 +13886,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // and has had both rounds waits for the round after it first answers. Staff are told once it has been owed a
           // week, and of a missing door after a few tries.
           const reason = rounds === 2 ? ownDataRoundReason(2, null, doorReason) : waiting;
+          // A door that is down: the own data was not tried, only put off, so the try is not counted and the row is due
+          // with the door's next ask rather than a rung on. Both starters ask the doors before the subject erasures, so
+          // the run that door answers in goes on to the own data. A missing door keeps counting: its tries are what
+          // tells staff of it (`DOOR_MISSING_ALERT_ATTEMPTS`), and its rounds run on the own data's ladder.
+          const deferredTo = ownDataWaitOf(waiting) === 'door-down' ? door!.nextAt : undefined;
           const owed = await admin.recordOwedErasure(input.actor, row.tenantId as TenantId, row.scopeId as ScopeId, row.subjectId,
-            { outcome: 'owed', reason, actors: row.actors ?? null, ...(claimed ? { claimed } : {}) });
+            { outcome: 'owed', reason, actors: row.actors ?? null, ...(claimed ? { claimed } : {}), ...(deferredTo === undefined ? {} : { deferredTo }) });
           if (owed) {
-            await alertLongOwed(c, row, owed);
+            await alertLongOwed(c, row, owed, deferredTo !== undefined);
             if (ownDataWaitOf(waiting) === 'door-missing' && owed.attempts === DOOR_MISSING_ALERT_ATTEMPTS) await alertDoorMissing(c, owed);
           }
           tally.owed += 1;
@@ -13952,6 +14010,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * K-63: when the erasure whose receipt is `done` began at its scope, the bound of a dependent's totals. The dependents
+   * and their own data are held before the master's first try and the pass may run them while the master is still owed,
+   * so their rounds can land before its receipt. A master that landed at its first try wrote no `subjectShredOwed` row
+   * for it (`recordOwedErasureIn`), so its start is its receipt; one that failed first wrote an `owed` row at each failed
+   * try and a `done` row at its settle (at or after the receipt), and its start is its first failed try (`attempts` 1).
+   * Read newest first, back to the person's previous receipt there, stopping at that first try, or at the receipt when
+   * no settle row lies above it. `known` false when the read reached its cap first: the totals are then left out.
+   */
+  const erasureStartOf = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId, subjectId: string, done: AdminLogEntry, previousAt: string | undefined): Promise<{ at: string; known: boolean }> => {
+    let settled = false;
+    let first: string | undefined;
+    const read = await readBack(c, { tenantId, scopeId, action: 'subjectShredOwed' }, {
+      ...(previousAt !== undefined ? { since: previousAt } : {}),
+      found: (e) => {
+        if (!settled && e.at < done.at) return true;
+        if (subjectOf(e) !== subjectId) return false;
+        const after = e.after as { outcome?: unknown; attempts?: unknown } | null;
+        if (after?.outcome === 'done' && e.at >= done.at) settled = true;
+        if (settled && after?.outcome === 'owed' && after.attempts === 1 && e.at <= done.at) { first = e.at; return true; }
+        return false;
+      },
+    });
+    if (!settled) return { at: done.at, known: read.complete };
+    // A settle with no first try within reach: the oldest failed try read stands in when the read reached its bound.
+    const oldest = first ?? read.rows.filter((e) => subjectOf(e) === subjectId && (e.after as { outcome?: unknown } | null)?.outcome === 'owed' && e.at <= done.at).at(-1)?.at;
+    return { at: oldest ?? done.at, known: read.complete && oldest !== undefined };
+  };
+
+  /**
    * K-63: a dependent's own data as it is now, from the ledgers and its own scope's record, never from a receipt:
    * owed while the owed-erasure ledger holds the person there, else what the newest erasure of the person at that
    * scope shows, else nothing. That erasure is evidence only when it is no older than `doorAt`, the scope's newest
@@ -13964,16 +14051,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     scopeId: ScopeId,
     subjectId: string,
     doorAt: string | undefined,
-    owedNow: readonly { subjectId: string; scopeId: string; reason: string }[],
-  ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean }> => {
+    owedNow: readonly { subjectId: string; scopeId: string; reason: string; attempts?: number; firstAt?: string }[],
+    /** When the erasure the line belongs to began at the master (`erasureStartOf`), the bound of the totals; else the door row. */
+    since?: string,
+    /** The newest door line's own data and when its row was written: a newer answer than an own-data row never tried. */
+    line?: { ownData?: DependentOwnData; at?: string },
+    /** False when the erasure's start could not be read back: no totals are given then, since none would be known whole. */
+    startKnown = true,
+  ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean; at?: string }> => {
     const owed = owedNow.find((o) => o.subjectId === subjectId && o.scopeId === scopeId);
-    if (owed) return { ownData: { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) }, complete: true };
-    // The scope's erasures back to the person's newest, page by page: a scope with many erasures of other people since
-    // then still finds the person's, or says it could not read back that far.
-    const read = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
-    const row = read.rows.find((e) => subjectOf(e) === subjectId);
+    const bound = since ?? doorAt;
+    /** The person's receipts at the scope since the erasure began, newest first, and whether the read reached that far. */
+    const roundsRead = bound !== undefined ? await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => e.at < bound }) : undefined;
+    const ofRounds = (roundsRead?.rows ?? []).filter((e) => subjectOf(e) === subjectId && e.at >= bound!);
+    const landed = ofRounds.map((e) => subjectShredReceipt.safeParse(e.after)).filter((x) => x.success).map((x) => x.data);
+    const sumOf = (all: readonly SubjectShredReceipt[]) => {
+      const sum = (f: (r: SubjectShredReceipt) => number) => all.reduce((n, r) => n + f(r), 0);
+      return {
+        rounds: all.length,
+        eventsRedacted: sum((r) => r.eventsRedacted),
+        rowsErased: sum((r) => [...r.verticalRows, ...r.hookRows].reduce((n, x) => n + x.rows, 0)),
+        alsoErased: sum((r) => (r.intentsRedacted ?? 0) + (r.jobRunsRedacted ?? 0) + (r.storeErasures ?? []).reduce((n, e) => n + e.erased, 0)),
+      };
+    };
+    if (owed) {
+      // The newest answer wins, kind and reason together (read side only): a row held and never tried ("not asked yet")
+      // gives way to the own data the door line written since then carries.
+      const fresh = heldNeverTried(owed) && line?.ownData?.outcome === 'owed' && line.at !== undefined && (owed.firstAt === undefined || line.at >= owed.firstAt);
+      const base: DependentOwnData = fresh ? { ...line!.ownData! } : { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) };
+      // The rounds that landed so far, as numbers, where the read reached the erasure's start.
+      if (base.outcome === 'owed' && startKnown && roundsRead?.complete && landed.length > 0) base.erasedSoFar = sumOf(landed);
+      return { ownData: base, complete: true };
+    }
+    // The scope's erasures back to the erasure's start (every round of it, for `allRounds`), read above. Where the person
+    // has no receipt since then, or no bound is known, back to the person's newest, as before: a scope with many erasures
+    // of other people since then still finds the person's, or says it could not read back that far.
+    const read = ofRounds.length > 0 ? roundsRead! : await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+    const row = ofRounds[0] ?? read.rows.find((e) => subjectOf(e) === subjectId);
     const receipt = row && !(doorAt !== undefined && row.at < doorAt) ? subjectShredReceipt.safeParse(row.after) : undefined;
-    return { ownData: receipt?.success ? ownDataOfReceipt(receipt.data) : undefined, complete: read.complete };
+    if (!receipt?.success) return { ownData: undefined, complete: read.complete };
+    const ownData = ownDataOfReceipt(receipt.data);
+    // Every round, summed, where there was more than one and the read reached the erasure's start.
+    if (startKnown && roundsRead?.complete && landed.length > 1 && ownData.outcome !== 'owed' && ownData.outcome !== 'not-found') ownData.allRounds = sumOf(landed);
+    return { ownData, complete: read.complete, at: row!.at };
   };
 
   /**
@@ -14002,8 +14122,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     tenantId: TenantId,
     subjectId: string,
-    owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string }[],
-  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; complete: boolean }> => {
+    owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string; firstAt?: string }[],
+    /** The person's previous receipt at the master, if any: `firstLineAt` counts only lines written after it. */
+    since?: string,
+  ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; lineAt: Map<string, string>; firstLineAt: Map<string, string>; complete: boolean }> => {
     // Every row of the tenant's, page by page: other people's erasures and retries do not push the person's lines out
     // of reach. A read that reaches the cap first says so.
     const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
@@ -14013,26 +14135,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-63: the app a line further down the chain takes its people from, from whichever row named it: the dependents'
     // own pass asks a door without knowing the chain, so its row does not.
     const viaOf = new Map<string, string>();
+    /** When each scope's newest line was written: against the ledger's row, the newer answer is the one shown. */
+    const newestAt = new Map<string, string>();
+    /**
+     * The oldest line at each scope since `since`: an app's own data is erased only after its door's line is written, so
+     * no round of this erasure there is older than it, whatever the master's own record shows (a first try that stopped
+     * before it wrote its `owed` row leaves none).
+     */
+    const firstLineAt = new Map<string, string>();
     for (const row of rows) {
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
       if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
       for (const d of after.dependents) {
         const parsed = dependentErasure.safeParse(d);
         if (!parsed.success) continue;
-        if (!newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+        if (!newest.has(parsed.data.scopeId)) {
+          newest.set(parsed.data.scopeId, parsed.data);
+          newestAt.set(parsed.data.scopeId, row.at);
+        }
         if (parsed.data.outcome === 'erased' && !doorAt.has(parsed.data.scopeId)) doorAt.set(parsed.data.scopeId, row.at);
         if (parsed.data.via !== undefined && !viaOf.has(parsed.data.scopeId)) viaOf.set(parsed.data.scopeId, parsed.data.via);
+        if (since === undefined || row.at > since) firstLineAt.set(parsed.data.scopeId, row.at);
       }
     }
     const lines = [...newest.values()].map((line): DependentErasure => {
       const via = viaOf.get(line.scopeId);
       const d = via === undefined ? line : { ...line, via };
       const open = owedDependents.find((o) => o.subjectId === subjectId && o.scopeId === d.scopeId);
+      // The newest answer wins (read side only): the ledger's row is rewritten at each try, so it is the latest, except
+      // for one held and never tried (`attempts` 0, "not asked yet"), which a line written since it was held outdates.
+      const at = newestAt.get(d.scopeId);
+      if (open && heldNeverTried(open) && at !== undefined && (open.firstAt === undefined || at >= open.firstAt)) return d;
       return open
         ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
         : d;
     });
-    return { lines, doorAt, complete: read.complete };
+    return { lines, doorAt, lineAt: newestAt, firstLineAt, complete: read.complete };
   };
 
   /** #37: whether the scope's key for the person is a tombstone, read through the subject-ordered pages of `listShreddedSubjects`. */
@@ -14066,12 +14204,95 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
   };
 
+  /**
+   * #5537: the copies of this scope that were removed with some of their storage left (`stranded` ledger entries of
+   * the tenant), and so may still hold the person where no erasure reaches. A copy is named when its origin can reach
+   * this scope: any `forkedFrom` its admin rows or its directory row name (`forkedFromsOfRows`, the step `forksOfScope`
+   * takes), followed up the same way. Named whenever it was made and whatever was erased in it: a copy's id or rows do
+   * not say when its data was taken (a load from an older copy, a restore), so no rule leaves one out. The price is
+   * a false alarm for a person who was never in it, chosen over a hidden one. The scope's own stranded entries (it was
+   * removed after the erasure) are named too.
+   *
+   * Never silence for what is not known (`strandedUnread`): a read that fails, more entries than one page, a link whose
+   * origin nothing records (no directory row and no provision row: a gap left by a directory restore), a chain longer
+   * than `STRANDED_CHAIN_MAX`, or more than `STRANDED_READS_MAX` reads. Each scope's links are read once per call.
+   * Reads nothing past the ledger when the tenant has no stranded entry.
+   */
+  const strandedCopiesOf = async (
+    c: ReqCtx, tenantId: TenantId, scopeId: ScopeId,
+  ): Promise<Pick<SubjectShredStillOwed, 'stranded' | 'strandedUnread'>> => {
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const unknown = 'where some removed copies of this tenant came from could not be read, so whether one of them still holds the person is not known';
+    try {
+      const entries = await admin.listScopeScriptCopies(actor, { tenantId, state: STRANDED_COPY_STATE, limit: STRANDED_COPIES_PAGE + 1 });
+      if (entries.length === 0) return {};
+      if (entries.length > STRANDED_COPIES_PAGE) {
+        return { strandedUnread: `the tenant has more removed copies with storage left than one read takes (${STRANDED_COPIES_PAGE}), so whether one still holds the person is not known` };
+      }
+      let reads = 0;
+      /** A scope's parents, every one its rows or directory row name; `known` false when nothing records its origin. */
+      const links = new Map<string, Promise<{ parents: string[]; known: boolean } | null>>();
+      const linkOf = (id: string) => {
+        let link = links.get(id);
+        if (!link) {
+          links.set(id, (link = (async () => {
+            if (reads + 2 > (options.strandedReadsMax ?? STRANDED_READS_MAX)) return null;
+            reads += 2;
+            const rows = await admin.auditLog(actor, { tenantId, scopeId: id as ScopeId, action: [...FORKED_FROM_ACTIONS], order: 'desc' });
+            const record = await admin.getScopeRecord(actor, tenantId, id as ScopeId);
+            const parents = new Set(forkedFromsOfRows(rows));
+            if (record?.forkedFrom) parents.add(record.forkedFrom);
+            return { parents: [...parents], known: Boolean(record) || rows.some((r) => r.action === 'provisionScope') };
+          })()));
+        }
+        return link;
+      };
+      const stranded: StrandedCopy[] = [];
+      let unread = false;
+      for (const copy of new Set(entries.map((e) => e.scopeId as string))) {
+        // The scope itself, removed after the erasure with a script that could not delete it (one a move left holds it
+        // as at the move, which the erasure did not touch): named, with no chain to read.
+        if (copy === scopeId) {
+          stranded.push({ scopeId: copy as ScopeId, reason: STRANDED_SELF_REASON });
+          continue;
+        }
+        // Every way up from the copy, breadth first, each scope once: named on the first that reaches this scope.
+        let reaches = false;
+        let open = false;
+        const seen = new Set<string>([copy]);
+        let level = [copy];
+        for (let depth = 0; level.length > 0 && !reaches; depth += 1) {
+          if (depth >= STRANDED_CHAIN_MAX) { open = true; break; }
+          const next: string[] = [];
+          for (const id of level) {
+            const link = await linkOf(id);
+            if (!link) { open = true; continue; }
+            if (!link.known) open = true;
+            for (const parent of link.parents) {
+              if (parent === scopeId) reaches = true;
+              else if (!seen.has(parent)) { seen.add(parent); next.push(parent); }
+            }
+          }
+          level = next;
+        }
+        if (reaches) stranded.push({ scopeId: copy as ScopeId, reason: STRANDED_COPY_REASON });
+        else if (open) unread = true;
+      }
+      stranded.sort((a, b) => (a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0));
+      return { ...(stranded.length > 0 ? { stranded } : {}), ...(unread ? { strandedUnread: unknown } : {}) };
+    } catch (err) {
+      return { strandedUnread: `the removed copies of this tenant could not be read (${mapError(err).status}), so whether one of them still holds the person is not known` };
+    }
+  };
+
   app.get('/tenants/:tenantId/scopes/:scopeId/subjects/:subjectId/shred', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    const ledgers = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    // The own-data rows' reasons as the newest answer gives them (`owedReasonNow`): read side only.
+    const ledgers = owedLedgersNow(await c.var.admin.owedErasures(c.get('actor'), tenantId));
     const owedNow = ledgers.erasures;
     const owed = owedNow.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
     if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
@@ -14107,16 +14328,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }));
       // The dependents, from their own rows (the host's receipt row is written before they are asked), newest
       // outcome per dependent, and outstanding where the ledger still holds it.
-      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
+      const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents, previous?.at);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
       const dependents: DependentErasure[] = [];
+      /** `not-found` lines whose earlier records were not read in full (`seenAt`). */
+      const shallow = new Set<string>();
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
-      const unknownOwn: ScopeId[] = [];
+      const unknownOwn: DependentErasure[] = [];
+      /** When each part finished: this scope's receipt, each door row that erased the person, each own-data receipt (and, on done, each fork's receipt). */
+      const finished: string[] = [done.at, ...doors.doorAt.values()];
+      const start = doors.lines.length > 0 ? await erasureStartOf(c, tenantId, scopeId, subjectId, done, previous?.at) : undefined;
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
+        // The erasure's start at the master, or the dependent's first line since the previous receipt where that is older.
+        const lineAt = doors.firstLineAt.get(d.scopeId);
+        const bound = lineAt !== undefined && lineAt < start!.at ? lineAt : start!.at;
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, bound, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) }, start!.known && doors.complete);
+        if (own.at !== undefined) finished.push(own.at);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
-        if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d.scopeId);
-        dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData) } : d);
+        if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
+        dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
       }
       const receipt = subjectShredReceipt.parse({
         ...(done.after as object),
@@ -14126,22 +14356,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // 'done' only when nothing is left open for the person: no fork of this scope and no dependent app owed it, none
       // where nothing was found under the person's id (`not-found`), and none whose own data is not known to be erased:
       // both are unconfirmed.
-      const unconfirmed = [...dependents.filter((d) => d.ownData?.outcome === 'not-found').map((d) => d.scopeId), ...unknownOwn];
+      // Each named with its app, the reason code and what to do next (`unconfirmedApps`), beside the bare ids.
+      const unconfirmedApps = [
+        ...dependents.filter((d) => d.ownData?.outcome === 'not-found')
+          .map((d) => shredUnconfirmedAppOf(d, shallow.has(d.scopeId) ? 'earlier-record-not-read' : 'not-found')),
+        ...unknownOwn.map((d) => shredUnconfirmedAppOf(d, 'own-data-unknown')),
+      ];
+      const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
       // Nor while an app is left out today (`notReached`), or the installs could not be read to tell, or the record
       // was not read back far enough to tell (`recordUnread`).
       const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
-        ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+        ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
-        ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        ...(() => { const recordUnread = recordUnreadFor(unread, shallow); return recordUnread ? { recordUnread } : {}; })(),
+        // #5537: nor while a removed copy may still hold the person, or the copies could not be read to tell.
+        ...(await strandedCopiesOf(c, tenantId, scopeId)),
       };
       // Beside the state, never in it: what done covers, that records are kept, and a count the receipt could not make.
-      const note = shredStatusNoteOf(receipt);
-      if (stillOwed.forks.length > 0 || stillOwed.dependents.length > 0 || (stillOwed.ownData ?? []).length > 0 || unconfirmed.length > 0
-        || stillOwed.notReached !== undefined || stillOwed.notReachedUnread !== undefined || stillOwed.recordUnread !== undefined) {
-        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note } as SubjectShredStatus);
+      // On done-here it opens with what is still open, so the note alone is never read as finished.
+      // `at` is when the erasure landed here; the forks and the dependents can finish much later, so done also says when
+      // the last did. A fork held as owed lands by the pass, after this scope's receipt: its own newest receipt for the
+      // person is when it finished (read on done only, one bounded read a fork, stopping at the first find). A fork whose
+      // receipt the read did not reach leaves the time unknown, so the field is left out rather than named too early.
+      const finishedEverywhere = async (): Promise<{ finishedEverywhereAt?: string }> => {
+        for (const f of forks ?? []) {
+          const read = await readBack(c, { tenantId, scopeId: f.scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+          const landed = read.rows.find((e) => subjectOf(e) === subjectId);
+          if (!landed) return {};
+          finished.push(landed.at);
+        }
+        return { finishedEverywhereAt: finished.reduce((a, b) => (b > a ? b : a)) };
+      };
+      // Decided by the one function that judges every field of `stillOwed`, so a field added there is never left out here.
+      if (!stillOwedIsClear(stillOwed)) {
+        return c.json({ state: 'done-here', at: done.at, receipt, stillOwed, note: shredStatusNoteOf(receipt, 'scope', shredStillOwedNoteOf(stillOwed), true) } as SubjectShredStatus);
       }
-      return c.json({ state: 'done', at: done.at, receipt, note } as SubjectShredStatus);
+      return c.json({ state: 'done', at: done.at, receipt, note: shredStatusNoteOf(receipt, 'scope', undefined, true), ...(await finishedEverywhere()) } as SubjectShredStatus);
     }
     // No receipt in the record, but the scope's key for the person may still be a tombstone (a directory restore
     // keeps those): an erasure ran here, and its receipt is what was lost, or is further back than was read.
@@ -14151,21 +14402,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       if (!receipts.complete) unread.push("this scope's erasure rows, for the person's receipt");
       const doors = await dependentLinesOf(c, tenantId, subjectId, ledgers.dependents);
       if (!doors.complete) unread.push("the tenant's rows of the apps that take their people from here");
-      const unconfirmed: ScopeId[] = [];
+      const unconfirmedApps: ShredUnconfirmedApp[] = [];
+      const shallow = new Set<string>();
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, undefined, { ownData: d.ownData, at: doors.lineAt.get(d.scopeId) });
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
-        if (own.ownData ? (await seenAt(c, tenantId, subjectId, d, own.ownData)).outcome === 'not-found' : !(await scopeLeftNothing(c, tenantId, d.scopeId))) {
-          unconfirmed.push(d.scopeId);
-        }
+        if (own.ownData) {
+          if ((await seenAt(c, tenantId, subjectId, d, own.ownData, shallow)).outcome === 'not-found') {
+            unconfirmedApps.push(shredUnconfirmedAppOf(d, shallow.has(d.scopeId) ? 'earlier-record-not-read' : 'not-found'));
+          }
+        } else if (!(await scopeLeftNothing(c, tenantId, d.scopeId))) unconfirmedApps.push(shredUnconfirmedAppOf(d, 'own-data-unknown'));
       }
-      const stillOwed = {
+      const unconfirmed = unconfirmedApps.map((a) => a.scopeId);
+      const recordUnread = recordUnreadFor(unread, shallow);
+      const stillOwed: SubjectShredStillOwed = {
         ...(await stillOwedOf(c, tenantId, scopeId, subjectId, owedNow, ledgers.dependents)),
-        ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+        ...(unconfirmed.length > 0 ? { unconfirmed, unconfirmedApps } : {}),
         ...(await notReachedNow(c, tenantId, scopeId, subjectId)),
-        ...(unread.length > 0 ? { recordUnread: recordUnreadOf(unread) } : {}),
+        ...(recordUnread ? { recordUnread } : {}),
+        ...(await strandedCopiesOf(c, tenantId, scopeId)),
       };
-      return c.json({ state: 'erased', receipt: null, note: SHRED_STATUS_ERASED_NOTE, stillOwed } satisfies SubjectShredStatus);
+      // As on done-here: what is still open comes first, so the note alone does not read as nothing left.
+      const note = !stillOwedIsClear(stillOwed) ? shredErasedNoteOf(shredStillOwedNoteOf(stillOwed)) : SHRED_STATUS_ERASED_NOTE;
+      return c.json({ state: 'erased', receipt: null, note, stillOwed } satisfies SubjectShredStatus);
     }
     // The record read above is the directory's admin log, which a directory restore replaces with the copy's:
     // an erasure asked between the copy and the restore is not in it. Each restore says so, on the
@@ -14210,7 +14469,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.get('/tenants/:tenantId/erasures/owed', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    return c.json(await c.var.admin.owedErasures(c.get('actor'), tenantId));
+    // The newest answer wins, read side only, as on the status: an own-data row's reason by its door's ledger row, and a
+    // door row held and never tried by the door line written since it was held (read only when there is such a row).
+    const raw = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    let dependents = raw.dependents;
+    let erasures = raw.erasures;
+    if (dependents.some(heldNeverTried) || erasures.some(heldNeverTried)) {
+      const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
+      /** The newest door line for a person and scope written at or after `since`, and its row's time. */
+      const newestLine = (subjectId: string, scopeId: string, since: string | undefined) => {
+        for (const row of read.rows) {
+          if (since !== undefined && row.at < since) return undefined;
+          const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
+          if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
+          const line = after.dependents.map((x) => dependentErasure.safeParse(x)).find((x) => x.success && x.data.scopeId === scopeId);
+          if (line?.success) return { line: line.data, at: row.at };
+        }
+        return undefined;
+      };
+      dependents = dependents.map((d) => {
+        if (!heldNeverTried(d)) return d;
+        for (const row of read.rows) {
+          if (d.firstAt !== undefined && row.at < d.firstAt) break;
+          const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
+          if (after?.subjectId !== d.subjectId || !Array.isArray(after.dependents)) continue;
+          const line = after.dependents.map((x) => dependentErasure.safeParse(x)).find((x) => x.success && x.data.scopeId === d.scopeId);
+          if (!line?.success) continue;
+          return line.data.outcome === 'outstanding'
+            ? { ...d, attempts: line.data.attempts, reason: line.data.error }
+            : { ...d, reason: `the people door answered at ${row.at}; this row settles at its next pass` };
+        }
+        return d;
+      });
+      // An own-data row held and never tried gives way to the own data a door line written since carries: that line is
+      // an answer, where a door row's absence says no more than that the door answered at some time. Applied after the
+      // door rows' reading, so the line wins here as it does on the status.
+      erasures = owedLedgersNow({ erasures, dependents }).erasures.map((e) => {
+        if (!heldNeverTried(e)) return e;
+        const own = newestLine(e.subjectId, e.scopeId, e.firstAt)?.line.ownData;
+        return own?.outcome === 'owed' ? { ...e, reason: own.reason } : e;
+      });
+      return c.json({ erasures, dependents });
+    }
+    return c.json(owedLedgersNow({ erasures, dependents }));
   });
 
   // -- subject access (D-74, GDPR Art. 15) ------------------------------------
@@ -20599,6 +20900,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
     // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
     const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
+    // K-69 (#3540): whether its scopes can take the outbox prune over from the pass, so the pass may leave them.
+    const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
@@ -20851,7 +21154,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply }),
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);
@@ -26678,7 +26981,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
     const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
     const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
@@ -26818,12 +27121,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
     const faultReader = options.observability?.wireFaults?.bind(options.observability);
+    // This environment's own scripts, to tell its fault lines from other scripts' in the account's log (kept with the counts).
+    const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
       if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
-      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours) });
+      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
@@ -26835,7 +27140,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours);
+    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -26858,7 +27163,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
-    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
     // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
     const relayCaller =
       cursor !== null
@@ -26903,10 +27208,45 @@ function cachedWireCounts<T extends object>(
   return options.wireCountsCache ? options.wireCountsCache.read(key, load) : load();
 }
 
-/** The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike. */
-function fleetWireCounts(options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache }, hours: number) {
-  return cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+/** The names of this environment's own scripts, kept with the counts; rejects when the fleet cannot be listed. */
+async function fleetScriptNames(
+  options: { readonly wireCountsCache?: WireCountsCache },
+  admin: HostAdmin,
+  actor: PlatformActorId,
+): Promise<ReadonlySet<string>> {
+  // A fleet too large to list is kept as an answer too, so a request does not spend the whole bound again.
+  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => {
+    try {
+      return { names: await wireFleetScriptNames(admin, actor) };
+    } catch (error) {
+      if (error instanceof WireFleetTooLarge) return { tooLarge: error.bound };
+      throw error;
+    }
+  })) as { names?: ReadonlySet<string>; tooLarge?: string };
+  if (read.tooLarge !== undefined) throw new WireFleetTooLarge(read.tooLarge);
+  return read.names ?? Promise.reject(new Error('the fleet could not be listed'));
 }
+
+/**
+ * The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike: the lines of this
+ * environment's own scripts only. Another service's lines in the account's log, and lines naming no script, are left out;
+ * a fleet that cannot be listed leaves the counts unread, which hold the flip.
+ */
+async function fleetWireCounts(
+  options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache },
+  hours: number,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) {
+  const read = await cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+  if ('unread' in read) return read;
+  try {
+    return wireCountsOfScripts(read, await fleetScriptNames(options, admin, actor));
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_DOWN_CHANNEL_HOLDS.fleetTooLarge : WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
+  }
+}
+
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room

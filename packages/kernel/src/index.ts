@@ -264,6 +264,9 @@ export {
   scopeScriptCopyOf,
   isLiveCopyState,
   STRANDED_COPY_STATE,
+  STRANDED_MOVE_ID,
+  COPY_SETTLE_GUARD_SQL,
+  COPY_STRAND_INSERT_SQL,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
 export {
@@ -981,7 +984,9 @@ export {
   OUTBOX_PRUNED_DDL,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  outboxAlarmPruned,
   outboxPruneAlarmAnswer,
+  outboxPruneHandOffAnswer,
   outboxPruneSummary,
   outboxPruneSummaryOf,
   outboxSubscriberDigest,
@@ -993,7 +998,9 @@ export {
   outboxPruneLapOpen,
   pruneInputOf,
   WatermarkPruned,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type OutboxPruneSummary,
   type OutboxPruneInput,
   type OutboxSubscriber,
@@ -1634,7 +1641,7 @@ export {
 // #37: a rewind across a subject erasure is refused, at the control plane and at the scope.
 export { REWIND_ERASURE_MARGIN_MS, rewindCrossesErasure, rewindErasureRefusal, rewindErasureRefusalText } from './rewind-erasure.js';
 // #37: an erasure reaches the copies forked from its scope.
-export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
+export { FORKED_FROM_ACTIONS, FORK_NOT_SEARCHED_NOTE, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching, type ForkCandidate } from './fork-erasure.js';
 // K-63: the read of the platform's profile copy behind `ctx.personProfile`, one function both hosts call.
 export { readPersonProfile, type PersonProfileAt, type PersonProfileReader } from './person-profile.js';
 export { readTimeline, readHistory, readScopeTimeline, readScopeHistory, streamPosition, facetEvents, walkEventCause, walkEventEffects, readInvocation, readDeadLetters, readExecutorDelivery, type ExecutorDelivery, type ExecutorDeliveryState } from './timeline.js';

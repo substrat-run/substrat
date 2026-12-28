@@ -204,6 +204,8 @@ describe('the readiness report', () => {
     await host.admin.bindScopeVersion(person, tenant, id, versionId);
     return id;
   };
+  /** The script whose signed lines the fixtures' counts carry: one of the fleet's own, set once a vertical is pushed. */
+  const signedBy = { ref: 'any' };
   const vertical = async (app: ReturnType<typeof createControlPlaneApi>, slug: string, worker = `export default {};${NONCE}`, everyMinutes?: number) => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
@@ -244,6 +246,7 @@ describe('the readiness report', () => {
     const served = await release();
     const preview = await push();
     const s = served.verticalSlug;
+    signedBy.ref = stableDeploymentRefFor(s);
     return { slug: s, release, scripts: [stableDeploymentRefFor(s), deploymentRefFor(s, served.id), deploymentRefFor(s, preview.id)] };
   };
   const post = (app: ReturnType<typeof createControlPlaneApi>, path: string, body: unknown, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) =>
@@ -373,7 +376,8 @@ describe('the readiness report', () => {
     db.prepare('DELETE FROM vertical_wire_auth WHERE deployment_ref = ?').run(preview);
     db.close();
     const r = await report(app, { keyDrop: { issuer: 'router', kid: kids.router[2], since: new Date(Date.now() - 60_000).toISOString() } });
-    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed])).toEqual([[serving, 'unknown', null], [served, 'unknown', null], [preview, 'unknown', null]]);
+    expect(r.scripts.map((s) => [s.deploymentRef, s.status, s.confirmed, s.perDeployment])).toEqual([[serving, 'unknown', null, undefined], [served, 'unknown', null, undefined], [preview, 'unknown', null, undefined]]);
+    expect(r.pages.reduce((n, p) => n + p.perDeployment.unknown, 0)).toBe(3);
     for (const blockers of [r.signedOnly, r.keyDrop, r.withdrawal, r.version2]) {
       expect(reasonsFor(blockers, serving)).toEqual([R.held]);
       // A held record that says unverified reads as held: either way, unknown.
@@ -404,7 +408,13 @@ describe('the readiness report', () => {
     expectNothingSecret(r.pages);
     // #3374 (c), Q10: a script whose record holds per-deployment values makes its up-calls with them.
     await rewrite(await recordOf(v.slug, served), { perDeployment: { routerDigest: 'a'.repeat(64), platformDigest: 'b'.repeat(64) } });
-    expect(reasonsFor((await report(app)).withdrawal, served)).toEqual([]);
+    const own = await report(app);
+    expect(reasonsFor(own.withdrawal, served)).toEqual([]);
+    // K-58 step 7: each script says whether it holds values of its own, as a flag and a count per page, never the digest.
+    expect(own.scripts.map((s) => [s.deploymentRef, s.perDeployment])).toEqual([[serving, false], [served, true], [preview, false]]);
+    const sum = (k: 'holding' | 'shared' | 'unknown') => own.pages.reduce((n, p) => n + p.perDeployment[k], 0);
+    expect([sum('holding'), sum('shared'), sum('unknown')]).toEqual([1, 2, 0]);
+    expect(JSON.stringify(own.pages)).not.toContain('b'.repeat(64));
   });
 
   it('a record written before the last confirming walk began is unconfirmed, and blocks signed-only, a key drop and version 2', async () => {
@@ -716,7 +726,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -764,7 +774,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (read.fleet++, {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -798,7 +808,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => ({
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
@@ -830,7 +840,7 @@ describe('the readiness report', () => {
       wireCounts: async ({ since, until }: { since: string; until: string }) => (windows.push(Date.parse(until) - Date.parse(since)), {
         since,
         until,
-        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        rows: [{ deploymentRef: signedBy.ref, versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
         sampled: false,
         complete: true,
       }),
