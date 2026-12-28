@@ -191,6 +191,8 @@ export default defineConfig(async () => ({
     // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
     fsModuleCache: false,
     include: ['test/**/*.test.ts'],
+    // The idle day counts everything every object does, so it runs alone (vitest.idle-day.config.ts).
+    exclude: ['test/idle-day/**'],
     // When the pool reloads the shared worker between test files, the first in-flight
     // Durable Object fetch can fail with "…invalidating this Durable Object. Please
     // retry" — a transient the runtime explicitly tells you to retry. One retry absorbs
