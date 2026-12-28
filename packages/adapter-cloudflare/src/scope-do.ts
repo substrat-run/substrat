@@ -15721,6 +15721,8 @@ function scopeClass(
     /** After a load commits: what this object holds in memory about its store, read again. */
     private async afterLoad(): Promise<void> {
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
+      // The loaded outbox has not been looked through for what the module consumers are owed.
+      this.consumersSettledAt = null;
       // #2450: the drops took any capture with them; its clock is read again at the next write.
       this.captureIdleAt = undefined;
       // #1335 / #1686: the outbox arrived with the dump, so this DO's event ids resume above it,

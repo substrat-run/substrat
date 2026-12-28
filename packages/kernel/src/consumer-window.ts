@@ -14,8 +14,9 @@
  *
  * Their key names every consumer they were computed from. A version that adds one, or a scope of a type
  * that runs others, has a key of its own and walks everything first, so a new consumer is handed the kept
- * events emitted here as it always was. The key sits under the executor stamps' prefix, so what clears
- * those (a load, a re-drive) clears it, no dump carries it, and its write is bookkeeping.
+ * events emitted here as it always was; the replaced set's two keys stay, unread, until a load. The key
+ * sits under the executor stamps' prefix, so a load clears it, no dump carries it, and its write is
+ * bookkeeping. Nothing else has to clear it: a module consumer's dead letter is never handed on again.
  */
 import {
   type ExecutorWalkStamps,

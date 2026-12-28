@@ -264,8 +264,10 @@ it('a load drops the stamp, one the dump brought included, and the next call wal
     if (t.name !== '_substrat_meta') return t;
     return { ...t, rows: [...t.rows, t.columns.map((c) => (c === 'key' ? KEY : c === 'value' ? new Date().toISOString() : null))] };
   });
+  expect(await inside(s, (_sql, scope) => scope.consumersSettledAt)).not.toBeNull();
   await rpc.importDump(tables, s, { sourceScopeId: s });
   expect(await stampOf(s)).toBeNull();
+  expect(await inside(s, (_sql, scope) => scope.consumersSettledAt)).toBeNull();
   await read(s);
   expect(await journaled(s, `01H${String(1).padStart(23, '0')}`)).toBe(true);
 });
