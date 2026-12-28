@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { isPlatformRequest, platformActorId, platformRequestId, principalId, scopeId, SEND_EMAIL_KIND, tenantId, type PlatformRequestId } from '@substrat-run/contracts';
 import { manualClock, ulid, webCryptoSecretBox, type ManualClock, type StoredMailMode } from '@substrat-run/kernel';
 import { contractTestBareOps, testMod } from '@substrat-run/contract-tests';
@@ -112,4 +112,23 @@ it('a copy carries each mail\'s own days with it, and one from before the mark a
   };
   expect(mark(copy)).toBe(mark(s));
   expect(Date.parse(mark(s)!) - Date.parse((await rows()).get(id)!.settledAt!)).toBe(14 * DAY);
+});
+
+it('a visit whose mail step fails still answers its prune and records it, and changes no mail', async () => {
+  const id = await ask();
+  // Two of a kind: a prune keeps the newest.
+  for (let i = 0; i < 2; i += 1) await (await host.getScope(anna, t, s)).invoke('test/emit-event');
+  await host.settlePlatformRequest(t, s, id, { status: 'done' });
+  await between(`UPDATE _substrat_outbox SET drained_at = '2026-01-01T00:00:00.000Z';
+    CREATE TRIGGER mail_fault BEFORE UPDATE ON _substrat_platform_requests BEGIN SELECT RAISE(ABORT, 'a test fault'); END`);
+  clock.advance(15 * DAY);
+  const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    expect(await visit('clear')).toBe(1);
+    expect(said).toHaveBeenCalledTimes(1);
+  } finally {
+    said.mockRestore();
+  }
+  expect((await host.admin.auditLog(staff, { tenantId: t, scopeId: s })).map((r) => r.action)).toContain('pruneEvents');
+  expect((await rows()).get(id)?.payload).toMatchObject({ to: MAIL.to });
 });

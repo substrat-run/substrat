@@ -382,17 +382,20 @@ cleared payload fails `sendEmailRequest`, so it can never be sent as mail. Modul
 asks about a mail: was it sent to me, and why not. After `MAIL_PERSON_DAYS` the row keeps what the code lists
 to stay (`MAIL_FIELDS`, `MAIL_RESULT_KEPT`): the sending address, `about`, the requester, the times, the status,
 the outcome's code and the provider's message id. `last_error` then says that the reason was cleared. The
-recipient's address is taken out of an error before it is stored at all (`withoutRecipient`).
+recipient's address is taken out of an error before it is stored at all (`withoutRecipient`). An error it cannot
+be taken out of is withheld whole, and the request settles like any other.
 
 - **How a row says where it is.** `mail_due` on the row: NULL is no step taken, an instant is when the second
   step is due, `done` is nothing left, `unreadable` is a payload that does not parse, which is left whole. The
   mark is on the row, so a load, a copy or a rollback takes it along. A partial index holds the mail that still
-  has a step to come. A row settled by a version older than the column has no mark, and counts as stored mail.
+  has a step to come, and mail that still waits, which each read leaves out: a condition on `status` would have the
+  index's build load every stored mail in full, at a scope's first wake. A row settled by a version older than the column has no mark, and counts as stored mail.
 - **When.** At least 14 days, until the scope is next visited: `clearSettledMail` runs on the retention prune's
   visit, in the scope's own hour. A scope the platform does not visit, a suspended one, keeps them until it does.
   A visit takes at most `DUE_MAIL_PER_VISIT` rows, and each mail settled takes two due ones with it, so a scope
-  that sends more than its visits clear does not fall behind.
-- **Stored mail** is mail settled before the scope ran a version with this. A visit counts it, and the pass
+  that sends more than its visits clear does not fall behind. The visit's prune is committed first, so a failure
+  here is logged by the scope and costs the prune nothing.
+- **Stored mail** is mail settled before the scope ran a version with this. The first visit of a scope's hour counts it, and the pass
   logs one `settled-mail` line with the figures. It is cleared only while the control plane's `CLEAR_STORED_MAIL`
   is `on`, at most `STORED_MAIL_PER_VISIT` rows a visit, after what is due and under its own limit. A scope with a
   lot of it takes days. Switched off again, stored mail stays as it is and newer mail goes on being cleared.

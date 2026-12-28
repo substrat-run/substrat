@@ -42,7 +42,7 @@ describe('the pass\'s settled-mail line', () => {
       dueMore: ['S2'],
       stored: { mails: 3, erased: 1, unreadable: 1 },
       scopes: [{ scopeId: 'S1', app: 'todo', mails: 3, erased: 1, unreadable: 1, oldest: stored.oldest, more: false }],
-      olderVersion: { tock: 2 },
+      unanswered: { tock: 2 },
       failureRecords: { mode: 'count', records: 4, oldest: null, more: false },
     });
   });

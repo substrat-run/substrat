@@ -19,8 +19,8 @@ const NAMED_SCOPES = 100;
 
 /**
  * What one pass's visits answered about settled mail, as one log line. A scope answers in its own prune hour
- * alone, on each of that hour's passes, so a day of lines holds every scope that was visited; a reader takes
- * a scope's last. Ids and figures only.
+ * alone, so a day of lines holds every scope that was visited: while mail is counted, on that hour's first pass;
+ * while it is cleared, on each. Ids and figures only.
  */
 export class SettledMailTally {
   private answered = 0;
@@ -28,7 +28,7 @@ export class SettledMailTally {
   private readonly dueMore: string[] = [];
   private readonly stored = { mails: 0, erased: 0, unreadable: 0 };
   private readonly scopes: Record<string, unknown>[] = [];
-  /** Apps whose running version answers nothing about mail: it is older than the clearing, so it clears none. */
+  /** Apps with a scope that was asked and answered nothing: its version is older than the clearing, or the step failed, which its own log says. */
   private readonly silent = new Map<string, number>();
 
   /** What the pass did with old failure records about a mail, in the one hour it looks at them. */
@@ -67,7 +67,7 @@ export class SettledMailTally {
       stored: this.stored,
       ...(this.scopes.length ? { scopes: this.scopes.slice(0, NAMED_SCOPES) } : {}),
       ...(this.scopes.length > NAMED_SCOPES ? { scopesNotNamed: this.scopes.length - NAMED_SCOPES } : {}),
-      ...(this.silent.size ? { olderVersion: Object.fromEntries([...this.silent].slice(0, NAMED_SCOPES)) } : {}),
+      ...(this.silent.size ? { unanswered: Object.fromEntries([...this.silent].slice(0, NAMED_SCOPES)) } : {}),
       ...(failures ? { failureRecords: failures } : {}),
     };
   }

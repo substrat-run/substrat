@@ -188,6 +188,7 @@ import {
   type OutboxAlarmPruned,
   type ServingPointer,
   type SettledMailAnswer,
+  type StoredMailMode,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -4829,9 +4830,9 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   };
   const clientFor = async (tenantId: TenantId, scopeId: ScopeId, vertical: string): Promise<VerticalClient> =>
     (await resolved(tenantId, scopeId, vertical)).client;
-  /** What a visit in the scope's hour answered about its settled mail, for the pass's line. */
-  const sawMail = (a: { scopeId: ScopeId; vertical: string; due?: boolean }, answer: SettledMailAnswer | undefined): void => {
-    if (a.due) env[PASS_SETTLED_MAIL]?.add(a.scopeId, a.vertical, answer);
+  /** What a visit that asked about the scope's settled mail was answered, for the pass's line. */
+  const sawMail = (a: { scopeId: ScopeId; vertical: string; storedMail?: StoredMailMode }, answer: SettledMailAnswer | undefined): void => {
+    if (a.storedMail) env[PASS_SETTLED_MAIL]?.add(a.scopeId, a.vertical, answer);
   };
   // The pass reads a scope's events and then prunes it, on every pass: the prune uses the deployment
   // that read resolved. The stamp does not: it has to land where the rows are now, or they ship again.

@@ -4884,17 +4884,27 @@ function scopeClass(
     }
 
     /**
-     * This scope's settled mail (`clearSettledMail`), in a turn of its own: the one entry, whoever calls it. Today
-     * that is the control plane's visit in the scope's prune hour, each of the three verbs below; the target moves
-     * that work to the scope's own alarm, which would call this and nothing else.
+     * This scope's settled mail (`clearSettledMail`), in a turn of its own: the one entry, whoever calls it.
+     *
+     * K-69: it DEPENDS on the pass. The one caller is the control plane's visit in the scope's prune hour, through each
+     * of the three verbs below, and every active scope still gets that visit, one that asks for its own prune (K-74)
+     * included. The change that ends those visits has to call this from the scope's own alarm, or a settled mail keeps
+     * who it was to until the scope settles more mail.
+     *
+     * The caller's prune is committed when this runs, so a failure is said and never costs the prune its answer.
      */
     private async settledMail(due: boolean, storedMail: StoredMailMode | undefined): Promise<{ settledMail?: SettledMailAnswer }> {
       if (!due) return {};
-      const settledMail = await this.queue.enqueue(() =>
-        this.revision.transactionSync(() => clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail })),
-      );
-      // Answered to a pass that asked; an older one gets the answer it knows.
-      return storedMail === undefined ? {} : { settledMail };
+      try {
+        const settledMail = await this.queue.enqueue(() =>
+          this.revision.transactionSync(() => clearSettledMail(this.switchSql(), { now: new Date().toISOString(), stored: storedMail })),
+        );
+        // Answered to a pass that asked; an older one gets the answer it knows.
+        return storedMail === undefined ? {} : { settledMail };
+      } catch (err) {
+        console.error('substrat: a scope could not clear its settled mail; the next visit tries again', { scopeId: this.ctx.id.name, err });
+        return {};
+      }
     }
 
     /**

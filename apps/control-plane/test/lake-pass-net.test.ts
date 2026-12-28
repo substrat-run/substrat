@@ -357,7 +357,9 @@ it("the drain object keeps the refused-only key while a lake run finds only refu
   expect(await has()).toBe(false);
 });
 
-it('asks a scope about stored mail in its own hour alone, counting unless CLEAR_STORED_MAIL is `on`, and says what they answered', async () => {
+it('asks a scope about stored mail in its own hour alone, counting once in it unless CLEAR_STORED_MAIL is `on`, and says what they answered', async () => {
+  const half = Date.now();
+  vi.setSystemTime(half - 25 * 60_000);
   mailAnswer = { due: 1, dueMore: false, stored: { mode: 'count', mails: 2, erased: 0, unreadable: 0, oldest: null, more: false } };
   try {
     for (const [settings, asked] of [[{}, 'count'], [{ CLEAR_STORED_MAIL: 'on' }, 'clear'], [{ CLEAR_STORED_MAIL: 'yes' }, 'count']] as const) {
@@ -369,10 +371,18 @@ it('asks a scope about stored mail in its own hour alone, counting unless CLEAR_
       for (const body of sent) expect(body.storedMail).toBe(body.due === true ? asked : undefined);
       expect(mail).toEqual([expect.objectContaining({ mode: asked, answered: due.length, due: due.length, stored: { mails: 2 * due.length, erased: 0, unreadable: 0 } })]);
     }
+    // Later in the hour a count would read the same mails again; clearing goes on with the next ones.
+    vi.setSystemTime(half);
+    const later = await pass({});
+    expect([...later.prunes.values()].flat().filter((body) => body.storedMail !== undefined)).toEqual([]);
+    expect(later.mail).toEqual([]);
+    expect((await pass({ CLEAR_STORED_MAIL: 'on' })).mail).toEqual([expect.objectContaining({ mode: 'clear' })]);
+    vi.setSystemTime(half - 25 * 60_000);
     mailAnswer = undefined;
     const { mail } = await pass({});
-    expect(mail).toEqual([expect.objectContaining({ answered: 0, olderVersion: expect.any(Object) })]);
+    expect(mail).toEqual([expect.objectContaining({ answered: 0, unanswered: expect.any(Object) })]);
   } finally {
     mailAnswer = undefined;
+    vi.setSystemTime(half);
   }
 });

@@ -1645,8 +1645,11 @@ export interface EventDrainReport {
   pruneUnsupported?: number;
 }
 
-/** The day's one pass that looks at the text of old mail failures (`clearMailFailureText`): the first quarter past 03 UTC. */
-const isMailFailurePass = (now: Date): boolean => now.getUTCHours() === 3 && now.getUTCMinutes() < 15;
+/** The hour's first pass, of the four that run in it. */
+const isFirstPassOfHour = (nowMs: number): boolean => new Date(nowMs).getUTCMinutes() < 15;
+
+/** The day's one pass that looks at the text of old mail failures (`clearMailFailureText`, which says when this goes). */
+const isMailFailurePass = (nowMs: number): boolean => new Date(nowMs).getUTCHours() === 3 && isFirstPassOfHour(nowMs);
 
 /** One scope's share of `EventDrainReport.skipped`. */
 export interface EventDrainSkipped {
@@ -2845,7 +2848,8 @@ async function runPlatformSweepPass(
             due,
             // What `drainedBefore` was cut with, for a scope handed its prune: its alarm deletes by the same retention.
             retentionDays,
-            ...(due && options.storedMail ? { storedMail: options.storedMail } : {}),
+            // Counting reads the same mails each time, so the hour's first pass asks and the others do not. Clearing moves on.
+            ...(due && options.storedMail && (options.storedMail === 'clear' || isFirstPassOfHour(sweptAt)) ? { storedMail: options.storedMail } : {}),
           });
           if (pruned === null) report.eventDrain!.pruneUnsupported = (report.eventDrain!.pruneUnsupported ?? 0) + 1;
           else if (pruned > 0) report.eventDrain!.pruned = (report.eventDrain!.pruned ?? 0) + pruned;
@@ -2874,7 +2878,7 @@ async function runPlatformSweepPass(
         options.actor,
         options.telemetryBatch ?? TELEMETRY_PRUNE_BATCH,
         // On one pass a day: it reads the failure records by age, which no other pass has to.
-        isMailFailurePass(new Date()) ? options.storedMail : undefined,
+        isMailFailurePass(Date.now()) ? options.storedMail : undefined,
       );
     } catch (err) {
       report.errors.push({ kind: 'telemetry', id: 'telemetry', error: message(err) });

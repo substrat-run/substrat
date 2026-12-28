@@ -319,12 +319,31 @@ const ADDRESS = /[\p{L}\p{N}._+%~!#$'*^{|}-]{1,64}(?:@|%40)(?:[\p{L}\p{N}-]{1,63
  * it stands for the address: in quotes or brackets, or after the word that says so. The row keeps the address
  * for a while beside the error; nothing else that reads the error has a use for it. Every other kind's error
  * is left as it is.
+ *
+ * It never throws: a payload written past `requestEmail` can hold any string as its address, and the drain runs
+ * this on a request whose handler already answered, so a throw would leave that request, and every one behind
+ * it, pending. Where the address cannot be looked for, the error is withheld whole (`MAIL_ERROR_WITHHELD`).
  */
 export function withoutRecipient(kind: string, payload: unknown, error: string): string {
   if (kind !== SEND_EMAIL_KIND && kind !== CONNECT_LINK_SEND_KIND) return error;
+  try {
+    return withoutAddresses(payload, error);
+  } catch {
+    return MAIL_ERROR_WITHHELD;
+  }
+}
+
+/** A mail's error where the recipient could not be taken out of it. */
+export const MAIL_ERROR_WITHHELD = 'the reason is withheld: it may name the recipient, whose address is not one that can be looked for';
+
+/** Longer than any address that can be sent to. A pattern is never built from a longer one. */
+const MAX_ADDRESS_LENGTH = 320;
+
+function withoutAddresses(payload: unknown, error: string): string {
   const { to, from } = typeof payload === 'object' && payload !== null ? (payload as { to?: unknown; from?: unknown }) : {};
   const formsOf = (s: string) => [...new Set([s, encodeURIComponent(s)])].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   let said = error;
+  if (typeof to === 'string' && to.length > MAX_ADDRESS_LENGTH) return MAIL_ERROR_WITHHELD;
   if (typeof to === 'string' && to.includes('@')) {
     const local = formsOf(to.slice(0, to.lastIndexOf('@')));
     said = said

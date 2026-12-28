@@ -51,7 +51,7 @@ import {
   VerticalClient,
   type SendEmailDeps,
 } from '../src/index.js';
-import { withoutRecipient } from '../src/email-intent.js';
+import { MAIL_ERROR_WITHHELD, withoutRecipient } from '../src/email-intent.js';
 
 /**
  * #2102 end to end: an operation requests mail, the drain sends it, and the outcome comes back
@@ -93,6 +93,11 @@ const mailerMod = {
       assertAllowed(await ctx.check(SEND));
       requestEmail(ctx, input);
       throw new Error('the operation failed after asking for the mail');
+    }) as OperationHandler<never, unknown>,
+    // Past `requestEmail`, which would refuse a malformed mail.
+    'mailer/send-raw': (async (ctx, input: { payload: unknown }) => {
+      assertAllowed(await ctx.check(SEND));
+      return ctx.requestPlatform({ kind: SEND_EMAIL_KIND, payload: input.payload });
     }) as OperationHandler<never, unknown>,
     'mailer/deliveries': ((ctx) =>
       ctx.sql.query<{ request: string; type: string; payload: string }>(
@@ -648,6 +653,24 @@ describe('send-email as a transactional platform intent (#2102)', () => {
   it('reads a sender\'s answer of any length without slowing down on it', () => {
     const said = 'a'.repeat(200_000);
     expect(withoutRecipient(SEND_EMAIL_KIND, { to: 'ada@example.com' }, said)).toBe(said);
+  });
+
+  it.each([
+    ['an unpaired surrogate', '\ud800@example.com'],
+    ['longer than any address', `${'a'.repeat(400)}@example.com`],
+  ])('an address that cannot be looked for withholds the reason, and never holds up the mail behind it: %s', async (_what, to) => {
+    expect(withoutRecipient(SEND_EMAIL_KIND, { to }, `no mailbox for ${to}`)).toBe(MAIL_ERROR_WITHHELD);
+    const w = await world();
+    w.senders.platform = async (mail) => {
+      if (mail.to !== MAIL.to) throw Object.assign(new Error(`no mailbox for ${mail.to}`), { status: 400 });
+      return { messageId: 'm' };
+    };
+    const bad = await w.stub.invoke<string>('mailer/send-raw', { payload: { ...MAIL, to } });
+    const good = await w.stub.invoke<string>('mailer/send', MAIL);
+    await w.drain();
+    expect(await w.intent(bad)).toMatchObject({ status: 'failed', lastError: MAIL_ERROR_WITHHELD });
+    expect((await w.intent(good)).status).toBe('done');
+    expect(w.sent).toEqual([{ as: 'platform', to: MAIL.to }]);
   });
 
   it('a failure record says the code and the stage, and that the answer is on the request', async () => {

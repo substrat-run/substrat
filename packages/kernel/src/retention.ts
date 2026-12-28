@@ -92,10 +92,14 @@ export const MAIL_FAILURE_WITHHELD = `the sender's answer is on the request in i
 
 /**
  * The sender's text in the platform's own failure records about a mail, once `MAIL_PERSON_DAYS` old: count it
- * or replace it. Only for records filed before the drain stopped writing it (`MAIL_FAILURE_WITHHELD`), so the
- * last of them expires `OPS_FAILURE_RETENTION_DAYS` after that, and this can go then. The id of the request
- * stays in the record, which is how an erasure finds it. It reads each older failure record by time, so a
- * caller asks once a day, not every pass.
+ * or replace it. Only the mode `clear` replaces. The id of the request stays in the record, which is how an
+ * erasure finds it. It reads each older failure record by time, so a caller asks once a day, not every pass,
+ * and one call replaces at most `limit` records in each of the two tables.
+ *
+ * TO BE REMOVED from 1 August 2027. It is only for records filed before the drain stopped writing the sender's
+ * text (`MAIL_FAILURE_WITHHELD`), and the last of those goes with `ISSUE_RETENTION_DAYS`. Remove with it: its
+ * report (`MailFailureTextReport`, `TelemetryPruneReport.mailFailures`), the third argument of `pruneTelemetry`,
+ * `isMailFailurePass` in the sweep, and `failureRecords` in the control plane's line. `MAIL_FAILURE_WITHHELD` stays.
  */
 export function clearMailFailureText(
   db: SwitchSql,
@@ -122,7 +126,7 @@ export function clearMailFailureText(
     report.more ||= t.found.length === input.limit;
     const first = t.found[0]?.at;
     if (typeof first === 'string' && (report.oldest === null || first < report.oldest)) report.oldest = first;
-    if (input.mode === 'count') continue;
+    if (input.mode !== 'clear') continue;
     for (const { row, message } of t.found) {
       const intent = intentIdOfFailureMessage(String(message));
       const text = intent === null ? MAIL_FAILURE_WITHHELD : platformIntentFailureMessage(intent, `failed: ${MAIL_FAILURE_WITHHELD}`);

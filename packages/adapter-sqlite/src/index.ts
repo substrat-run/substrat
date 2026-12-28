@@ -15481,10 +15481,15 @@ export class SqliteScopeHost implements ScopeHost {
           )(),
         );
         // The scope's settled mail, on the same visit and by this host's clock, in a turn of its own.
+        // The prune above is committed: a failure here is said, and never costs that prune its record.
         if (input.due ?? true) {
-          await this.runtime(tenantId, scopeId).actor.turn(() =>
-            db.transaction(() => clearSettledMail(switchSqlOf(db), { now: this.clock(), stored: input.storedMail }))(),
-          );
+          try {
+            await this.runtime(tenantId, scopeId).actor.turn(() =>
+              db.transaction(() => clearSettledMail(switchSqlOf(db), { now: this.clock(), stored: input.storedMail }))(),
+            );
+          } catch (err) {
+            console.error('substrat: a scope could not clear its settled mail; the next visit tries again', { scopeId, err });
+          }
         }
         // Deleting a tenant's events is a mutation, so it is audited, and only when something went.
         // Written after the delete, with no intent row: a lost answer or a failed write leaves a

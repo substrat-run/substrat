@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { platformActorId, platformRequestId, principalId, scopeId, SEND_EMAIL_KIND, tenantId } from '@substrat-run/contracts';
 import { listMod } from '@substrat-run/contract-tests';
 import { createUlid, ulid, UNSAFE_allowAllChecker, type SettledMailAnswer, type StoredMailMode } from '@substrat-run/kernel';
@@ -66,8 +66,25 @@ describe('settled mail on a Durable Object', () => {
 
     const plan = await sql<{ detail: string }>(
       `EXPLAIN QUERY PLAN SELECT id FROM _substrat_platform_requests INDEXED BY ${INDEX}
-        WHERE kind IN ('send-email', 'connect-link-send') AND status != 'pending' AND COALESCE(mail_due, '') < 'a' AND mail_due <= ? ORDER BY mail_due LIMIT 1`, OLD);
+        WHERE kind IN ('send-email', 'connect-link-send') AND COALESCE(mail_due, '') < 'a' AND status != 'pending' AND mail_due <= ? ORDER BY mail_due LIMIT 1`, OLD);
     expect(plan.map((r) => r.detail).join()).toContain(`SEARCH _substrat_platform_requests USING INDEX ${INDEX}`);
+  });
+
+  it('a visit whose mail step fails still answers its prune', async () => {
+    await sql(`CREATE TRIGGER mail_fault BEFORE UPDATE ON _substrat_platform_requests BEGIN SELECT RAISE(ABORT, 'a test fault'); END`);
+    await sql(`INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, attempts, requested_at, settled_at)
+       VALUES ('01AAAAAAAAAAAAAAAAAAAAAAAB', ?, ?, '{}', 'done', 1, ?, ?)`, SEND_EMAIL_KIND, JSON.stringify(MAIL), OLD, OLD);
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const answer = await runInDurableObject(stub(), (instance) =>
+        (instance as unknown as { pruneDrainedEventsReporting(...a: unknown[]): Promise<unknown> }).pruneDrainedEventsReporting(OLD, 10, [], true, 'clear'));
+      expect(answer).toEqual({ pruned: 0 });
+      expect(said).toHaveBeenCalledTimes(1);
+    } finally {
+      said.mockRestore();
+      await sql('DROP TRIGGER mail_fault');
+    }
+    expect((await sql<{ payload: string }>(`SELECT payload FROM _substrat_platform_requests WHERE id = '01AAAAAAAAAAAAAAAAAAAAAAAB'`))[0]?.payload).toBe(JSON.stringify(MAIL));
   });
 
   it('an intent asked after a restart sorts after every one before it, also when the clock has gone back', async () => {

@@ -333,12 +333,18 @@ export const MAIL_ERROR_CLEARED_NOTE = `the reason was cleared ${MAIL_PERSON_DAY
  * - `done`: nothing left to clear. `unreadable`: its payload does not parse, so it is left whole.
  *
  * The mark is on the row, so it travels with it: a load, a copy or a rollback leaves nothing stale. An
- * instant sorts below both words, so a finished row is not in the index. The WHERE is repeated in each
+ * instant sorts below both words, so a finished row is not in the index. Its WHERE is repeated in each
  * read, which is how SQLite proves the index holds every row the read may answer.
+ *
+ * The index's WHERE names no `status`: that column is stored after the payload, so building the index over
+ * a scope's stored mail would load every mail in full, at the first wake. `kind` is before it and `mail_due`
+ * is not on an old row at all, so the build reads the head of each row whatever the mails weigh. A mail that
+ * still waits is therefore in the index too, and each read leaves it out itself.
  */
-const OPEN_MAIL = `kind IN ('${SEND_EMAIL_KIND}', '${CONNECT_LINK_SEND_KIND}') AND status != 'pending' AND COALESCE(mail_due, '') < 'a'`;
+const MAIL_WITH_A_STEP = `kind IN ('${SEND_EMAIL_KIND}', '${CONNECT_LINK_SEND_KIND}') AND COALESCE(mail_due, '') < 'a'`;
 export const SETTLED_MAIL_INDEX_DDL =
-  `CREATE INDEX IF NOT EXISTS _substrat_platform_requests_mail ON _substrat_platform_requests (mail_due) WHERE ${OPEN_MAIL}`;
+  `CREATE INDEX IF NOT EXISTS _substrat_platform_requests_mail ON _substrat_platform_requests (mail_due) WHERE ${MAIL_WITH_A_STEP}`;
+const OPEN_MAIL = `${MAIL_WITH_A_STEP} AND status != 'pending'`;
 
 /** Due rows one settle clears beside its own. More than one, so a backlog shrinks with every mail. */
 const DUE_MAIL_PER_SETTLE = 2;

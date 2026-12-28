@@ -164,7 +164,9 @@ describe('mail settled by code that took no step', () => {
   });
 });
 
-it('both reads go by the index, which holds no pending, finished or other row', () => {
+it('both reads go by the index, and the index is built without a column stored after the payload', () => {
+  // What a build evaluates per row it has to load, so a `status` here would load every stored mail in full.
+  expect(SETTLED_MAIL_INDEX_DDL.split(' WHERE ')[1]).toBe(`kind IN ('send-email', 'connect-link-send') AND COALESCE(mail_due, '') < 'a'`);
   const plans: string[] = [];
   const spy: SwitchSql = {
     ...db,
@@ -200,6 +202,8 @@ describe('the platform\'s own failure records about a mail', () => {
     const now = at(MAIL_PERSON_DAYS, 1);
 
     expect(clearMailFailureText(db, { now, mode: 'count', limit: 10 })).toEqual({ mode: 'count', records: 2, oldest: at(0), more: false });
+    // Only the one word clears: anything else, from any caller, changes nothing.
+    clearMailFailureText(db, { now, mode: 'on' as never, limit: 10 });
     expect(said('old')).toBe(message);
     expect(clearMailFailureText(db, { now, mode: 'clear', limit: 10 }).records).toBe(2);
     expect(said('old')).toContain(MAIL_FAILURE_WITHHELD);
