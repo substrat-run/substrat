@@ -35,8 +35,8 @@ const DAY = 86_400_000;
 const scopes = {} as Record<keyof typeof apps, ScopeId>;
 
 beforeAll(async () => {
-  // `handIn` and `handOut` are told apart by the hour now running: frozen at its half hour, no run crosses the turn of one.
-  { const n = new Date(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate(), n.getUTCHours(), 30, 0, 0)); }
+  // `handIn` and `handOut` are told apart by the hour now running: frozen a day ahead at its half hour, no run crosses the turn of one.
+  { const n = new Date(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate(), n.getUTCHours(), 30, 0, 0) + 86_400_000); }
   await warmControlPlane(env.CONTROL_PLANE);
   const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
   await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'T' });
