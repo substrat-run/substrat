@@ -766,6 +766,13 @@ import {
   PEER_CALL_READ_HOURS_MAX,
   type PeerCallCounts,
 } from './peer-call-read.js';
+import {
+  readLogCountsInParts,
+  LOG_COUNTS_HOURS_MAX,
+  LOG_COUNTS_PART_HOURS,
+  LOG_COUNTS_PARTS_PER_REQUEST,
+  LOG_COUNTS_READ_BUDGET_MS,
+} from './log-counts-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldCostAnomalies } from './cost-anomalies.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
@@ -22006,6 +22013,41 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // and leaves the answer unclear, with `next` the window to ask for to go on from it.
     const inParts = await readPeerCallsInParts(read, window, { partMs, maxParts: PEER_CALL_PARTS_PER_REQUEST, budgetMs: PEER_CALL_READ_BUDGET_MS });
     return c.json({ ...peerCallReport(cut(inParts.counts)), parts: inParts.parts, next: inParts.next, ...(clamped ? { clamped } : {}) });
+  });
+
+  // One staff read of counts from the log store, so nobody runs a raw query against it. The list of
+  // counts is fixed in code (`LOG_COUNT_NAMES`); the caller names a window and nothing else. Counts
+  // only: no line, message, tenant or address is fetched. A fleet read: staff only, as the peer-call
+  // read is, by both allowlists' default-deny and again here.
+  app.get('/observability/log-counts', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) throw new ControlPlaneError(403, 'the log-counts read is the fleet’s, for staff');
+    if (!options.observability?.logCounts) {
+      return refuseStatus(c, 501, 'the log-counts read is not configured on this control plane');
+    }
+    const q = z
+      .object({ since: z.string().datetime().optional(), until: z.string().datetime().optional() })
+      .refine((v) => (v.since === undefined) === (v.until === undefined), 'name both since and until, or neither')
+      .parse({ since: c.req.query('since'), until: c.req.query('until') });
+    const now = Date.now();
+    const asked =
+      q.since !== undefined && q.until !== undefined
+        ? { since: new Date(q.since).toISOString(), until: new Date(q.until).toISOString() }
+        : { since: new Date(now - LOG_COUNTS_PART_HOURS * 3_600_000).toISOString(), until: new Date(now).toISOString() };
+    const kept = now - LOG_COUNTS_HOURS_MAX * 3_600_000;
+    const to = Date.parse(asked.until);
+    if (!(Date.parse(asked.since) < to) || to > now || to <= kept) {
+      throw new ControlPlaneError(400, `the window must end by now, after its start, and after the oldest the log store keeps (${LOG_COUNTS_HOURS_MAX} hours)`);
+    }
+    // A start older than the log store keeps is read from the edge on, and says so: what is gone cannot
+    // be read, so nothing in the answer is whole.
+    const clamped = Date.parse(asked.since) < kept ? { asked: asked.since, readFrom: new Date(kept).toISOString() } : null;
+    const window = clamped ? { since: clamped.readFrom, until: asked.until } : asked;
+    const read = await readLogCountsInParts(options.observability.logCounts.bind(options.observability), window, {
+      partMs: LOG_COUNTS_PART_HOURS * 3_600_000,
+      maxParts: LOG_COUNTS_PARTS_PER_REQUEST,
+      budgetMs: LOG_COUNTS_READ_BUDGET_MS,
+    });
+    return c.json(clamped ? { ...read, clamped, counts: Object.fromEntries(Object.entries(read.counts).map(([k, v]) => [k, { ...v, complete: false }])) } : read);
   });
 
   app.get('/observability/logs', async (c) => {
