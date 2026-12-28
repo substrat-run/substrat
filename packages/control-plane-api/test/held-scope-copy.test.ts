@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
-import { dataSubjectId, isHeldScopeCopyRefusal, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { dataSubjectId, heldScopeAsks, platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { ControlPlaneError, createR2BackupStore, DEV_ACTOR_HEADER, stableDeploymentRefFor, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
@@ -71,25 +71,30 @@ describe('a held install is copied before its data is migrated', () => {
     runs = { ledger: LEDGER, tables: ['_substrat_migrations', 'notes'], dump: NOTES };
   });
 
-  let made: Promise<{ t: ReturnType<typeof tenantId.parse>; slug: string; version: string }> | undefined;
-  const served = () => (made ??= (async () => {
+  let team: Promise<ReturnType<typeof tenantId.parse>> | undefined;
+  const acme = () => (team ??= (async () => {
     const t = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    return t;
+  })());
+  const made = new Map<string, Promise<{ t: ReturnType<typeof tenantId.parse>; slug: string; version: string }>>();
+  const served = (slug: string, migrations?: []) => made.get(slug) ?? made.set(slug, (async () => {
+    const t = await acme();
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest({
       version: '0.1.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
       bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
-      digests: { manifest: 'm', permission: 'p', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] },
+      digests: { manifest: 'm', permission: 'p', migration: 'g1' }, registry: { permissions: [], roles: [], entityGrants: [] }, ...(migrations ? { migrations } : {}),
     })));
     fd.set('tenant', 'acme');
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    const v = (await (await app.request('/verticals/notes-acme/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd })).json()) as { id: string; verticalSlug: string };
+    const v = (await (await app.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd })).json()) as { id: string; verticalSlug: string };
     const promoted = await app.request(`/verticals/${encodeURIComponent(v.verticalSlug)}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: v.id }) });
     expect(promoted.status, await promoted.text()).toBe(200);
     return { t, slug: v.verticalSlug, version: v.id };
-  })());
-  const held = async (status: 'suspended' | 'archived', jurisdiction?: 'eu') => {
-    const { t, slug, version } = await served();
+  })()).get(slug)!;
+  const held = async (status: 'suspended' | 'archived', { jurisdiction, migrations }: { jurisdiction?: 'eu'; migrations?: [] } = {}) => {
+    const { t, slug, version } = await served(migrations ? 'plain-acme' : 'notes-acme', migrations);
     const s = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(jurisdiction ? { jurisdiction } : {}) });
     await host.admin.activateScope(staff, t, s);
@@ -102,7 +107,7 @@ describe('a held install is copied before its data is migrated', () => {
   const post = (w: Held, action: string, body?: unknown) =>
     app.request(`/tenants/${w.t}/scopes/${w.s}/${action}`, { method: 'POST', headers: auth, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) });
   const statusOf = async (w: Held) => (await host.admin.getScopeRecord(staff, w.t, w.s))?.status;
-  const audited = async (w: Held, action: 'unsuspendScope' | 'unarchiveScope' | 'shredSubject') => (await host.admin.auditLog(staff, { tenantId: w.t, scopeId: w.s, action })).at(-1);
+  const audited = async (w: Held, action: 'unsuspendScope' | 'unarchiveScope' | 'shredSubject' | 'subjectAccess') => (await host.admin.auditLog(staff, { tenantId: w.t, scopeId: w.s, action })).at(-1);
   const copies = (w: Held) => backups.list({ tenantId: w.t, scopeId: w.s as ScopeId });
 
   const RETURNS = [['suspended', 'unsuspend', 'unsuspendScope'], ['archived', 'unarchive', 'unarchiveScope']] as const;
@@ -144,7 +149,7 @@ describe('a held install is copied before its data is migrated', () => {
     breaks();
     const refused = await post(w, action);
     const text = await refused.text();
-    expect([refused.status, isHeldScopeCopyRefusal(text), text.includes('/srv/7')]).toEqual([412, true, false]);
+    expect([refused.status, heldScopeAsks(text), text.includes('/srv/7')]).toEqual([412, ['withoutCopy'], false]);
     expect(text).toContain(`The scope is still ${status}`);
     expect([await statusOf(w), await copies(w)]).toEqual([status, []]);
     // Only the acknowledgement goes on, and a garbled body is none.
@@ -155,25 +160,72 @@ describe('a held install is copied before its data is migrated', () => {
     expect((await audited(w, audit))?.after).toMatchObject({ copy: 'without_copy' });
   });
 
+  const refusalOf = async (res: Response) => {
+    const text = await res.text();
+    return { status: res.status, reason: (JSON.parse(text) as { reason?: string }).reason, asks: heldScopeAsks(text), text };
+  };
+  const BOTH = { acknowledge: { unverified: true, withoutCopy: true } };
+
   // A deletion that wiped the data and then failed leaves the scope archived over nothing.
   it.each([
-    ['its storage has no ledger', 409, 'scope_empty', () => { runs!.ledger = []; }],
-    ['its storage has a ledger and only the platform’s tables', 409, 'scope_empty', () => { runs!.tables = ['_substrat_migrations', '_substrat_outbox']; }],
-    ['the app does not hold it', 409, 'scope_not_held', (s: ScopeId) => { runs!.ledger = new ControlPlaneError(409, scopeNotHeldRefusal(s)); }],
-    ['the app refuses otherwise', 503, 'scope_refused', () => { runs!.ledger = new ControlPlaneError(409, 'busy'); }],
-    ['the app does not answer in time', 503, 'scope_no_answer', () => { runs!.ledger = new ControlPlaneError(504, 'no answer'); }],
-    ['no deployment is bound', 503, 'scope_no_deployment', () => { runs = null; }],
-  ] as const)('an archived scope stays archived where %s, with or without the acknowledgement', async (_why, status, reason, breaks) => {
+    ['its storage has no ledger', 'scope_empty', () => { runs!.ledger = []; }],
+    ['its storage has a ledger and only the platform’s tables', 'scope_empty', () => { runs!.tables = ['_substrat_migrations', '_substrat_outbox']; }],
+    ['the app does not hold it', 'scope_not_held', (s: ScopeId) => { runs!.ledger = new ControlPlaneError(409, scopeNotHeldRefusal(s)); }],
+    // The app could not say, and the copy tried then holds nothing: that is the answer. `withoutCopy` tries none.
+    ['the app does not answer and its copy is empty', 'scope_empty', () => { runs!.ledger = new ControlPlaneError(504, 'no answer'); runs!.dump = []; }],
+  ] as const)('an archived scope stays archived where %s, whatever is acknowledged', async (_why, reason, breaks) => {
     const w = await held('archived');
     breaks(w.s);
-    for (const body of [undefined, { acknowledge: { withoutCopy: true } }]) {
-      const res = await post(w, 'unarchive', body);
-      const said = (await res.json()) as { reason?: string; error: string };
-      expect([res.status, said.reason]).toEqual([status, reason]);
-      // Said plainly only where it is so: the others may answer otherwise when asked again.
-      expect(said.error.includes('There is nothing to bring back, and trying again does not change that')).toBe(status === 409);
+    for (const body of [undefined, { acknowledge: { unverified: true } }, ...(runs!.dump === NOTES ? [BOTH] : [])]) {
+      expect(await refusalOf(await post(w, 'unarchive', body))).toMatchObject({
+        status: 409, reason, asks: null, text: expect.stringContaining('There is nothing to bring back, and trying again does not change that'),
+      });
     }
-    expect([await statusOf(w), calls, await copies(w)]).toEqual(['archived', [], []]);
+    expect([await statusOf(w), await copies(w)]).toEqual(['archived', []]);
+  });
+
+  const UNSAID = [
+    ['refused', 'the app refused to say', () => { runs!.ledger = new ControlPlaneError(409, 'busy'); }],
+    ['too-old', 'only a newer version of the app can say', () => { runs!.ledger = new ControlPlaneError(404, 'app refused', undefined, { body: '404 Not Found' }); }],
+    ['no-answer', 'the app did not answer', () => { runs!.ledger = new ControlPlaneError(504, 'no answer'); }],
+    ['no-deployment', 'no deployment is bound', () => { runs = null; }],
+  ] as const;
+
+  it.each(UNSAID.slice(0, 3))('nobody can say whether its data is there (%s): copied, and unarchived only with that acknowledged', async (answered, says, breaks) => {
+    const w = await held('archived');
+    breaks();
+    const refused = await refusalOf(await post(w, 'unarchive'));
+    expect(refused).toMatchObject({ status: 412, reason: `scope_${answered.replace('-', '_')}`, asks: ['unverified'] });
+    expect(refused.text).toContain(says);
+    expect(refused.text).toContain('A copy of what the app holds was taken');
+    // Going on without a copy is not going on unchecked.
+    expect((await refusalOf(await post(w, 'unarchive', { acknowledge: { withoutCopy: true } }))).asks).toEqual(['unverified', 'withoutCopy']);
+    expect(await statusOf(w)).toBe('archived');
+    expect(await (await post(w, 'unarchive', { acknowledge: { unverified: true } })).json()).toMatchObject({ status: 'active', copy: { kind: 'backup' } });
+    expect((await audited(w, 'unarchiveScope'))?.after).toMatchObject({ unverified: answered, copy: { kind: 'backup' } });
+  });
+
+  it.each(UNSAID)('nobody can say (%s) and no copy can be taken: one refusal asks for both, and only both go on', async (answered, says, breaks) => {
+    const w = await held('archived');
+    runs!.dump = new Error('locked at /srv/7');
+    breaks();
+    for (const body of [undefined, { acknowledge: { unverified: true } }]) {
+      const refused = await refusalOf(await post(w, 'unarchive', body));
+      expect(refused).toMatchObject({ status: 412, asks: ['unverified', 'withoutCopy'] });
+      expect(refused.text).toMatch(/we could not check that the app's data is there .*, and no copy could be taken/);
+      expect(refused.text).toContain(says);
+      expect(refused.text).not.toContain('/srv/7');
+    }
+    expect([await statusOf(w), await copies(w)]).toEqual(['archived', []]);
+    expect(await (await post(w, 'unarchive', BOTH)).json()).toMatchObject({ status: 'active', copy: 'without_copy' });
+    expect((await audited(w, 'unarchiveScope'))?.after).toMatchObject({ unverified: answered, copy: 'without_copy' });
+  });
+
+  it('an app that has no migrations has no ledger to lose, and comes back', async () => {
+    const w = await held('archived', { migrations: [] });
+    runs = { ledger: [], tables: ['_substrat_meta'], dump: [] };
+    expect(await (await post(w, 'unarchive')).json()).toMatchObject({ status: 'active', copy: 'not_needed' });
+    expect((await audited(w, 'unarchiveScope'))?.after).not.toHaveProperty('unverified');
   });
 
   it('a scope whose stores were given up is refused by the host first, in its words, and nothing is asked', async () => {
@@ -206,18 +258,23 @@ describe('a held install is copied before its data is migrated', () => {
   });
 
   it.each([
-    ['behind', 'copied first, then read', () => { runs!.ledger = []; }, ['copy', 'read'], 200],
-    ['behind and its copy failing', 'refused with nothing read', () => { runs!.ledger = []; runs!.dump = new Error('locked'); }, ['copy'], 412],
-    ['with nothing owed', 'read and not copied', () => {}, ['read'], 200],
-  ] as const)("a person's access read from a held scope %s: %s", async (_state, _what, set, order, status) => {
-    const w = await held('archived');
-    set();
+    ['behind', 'copied first, then read', () => { runs!.ledger = []; }, ['copy', 'read'], 200, expect.objectContaining({ kind: 'backup' })],
+    ['behind and its copy failing', 'refused with nothing read', () => { runs!.ledger = []; runs!.dump = new Error('locked'); }, ['copy'], 412, null],
+    ['with nothing owed', 'read and not copied', () => {}, ['read'], 200, 'not_needed'],
+    // No copy of it can be whole any more, so waiting for one would refuse the read for good.
+    ['behind, in a region, a deletion begun on its stores', 'read without a copy', async (w: Held) => {
+      runs!.ledger = [];
+      await host.admin.markScopeStoresFenced(staff, w.t, w.s);
+    }, ['read'], 200, 'stores_fenced'],
+  ] as const)("a person's access read from a held scope %s: %s", async (state, _what, set, order, status, copy) => {
+    const w = await held('archived', state.includes('in a region') ? { jurisdiction: 'eu' } : {});
+    await set(w);
     const read = () => post(w, `subjects/${dataSubjectId.parse(ulid())}/access`, { reference: 'request 1', requesterVerified: true });
     const res = await read();
     expect(res.status, await res.clone().text()).toBe(status);
     expect(calls).toEqual(order);
     expect(await statusOf(w)).toBe('archived');
-    if (status === 200) return;
+    if (status === 200) return void expect((await audited(w, 'subjectAccess'))?.before).toEqual({ copy });
     const said = await res.text();
     expect(said).toMatch(/nothing was read: .* Try again/);
     expect(said).not.toContain('withoutCopy');
@@ -227,7 +284,7 @@ describe('a held install is copied before its data is migrated', () => {
   });
 
   it("an erasure from a held scope pinned to a region reaches the copy it has just made of it there", async () => {
-    const w = await held('archived', 'eu');
+    const w = await held('archived', { jurisdiction: 'eu' });
     runs!.ledger = [];
     const res = await post(w, `subjects/${dataSubjectId.parse(ulid())}/shred`);
     expect(res.status, await res.clone().text()).toBe(200);

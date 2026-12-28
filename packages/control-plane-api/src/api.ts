@@ -113,7 +113,10 @@ import {
   PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
   type ScopeStatus,
+  heldScopeAcknowledgement,
+  type HeldScopeAcknowledgement,
   type HeldScopeCopy,
+  type HeldScopeUnverified,
   type PromoteSafetyCopy,
   bindAcknowledgement,
   rebindAcknowledgement,
@@ -460,8 +463,8 @@ import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type Preview
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
-import { askWhetherHeld, NOT_HELD } from './scope-held.js';
-import { scopeMigrationStatus } from './scope-migration-status.js';
+import { askWhetherHeld, NOTHING_HELD, UNVERIFIED } from './scope-held.js';
+import { hasNoMigrations, scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
@@ -2691,8 +2694,8 @@ const snapshotContinuationBody = z.object({ snapshotId: scopeIdSchema.optional()
 // The key is required, so an empty body is a 400 rather than a silent pin.
 const scopeExpiresAtBody = z.object({ expiresAt: z.string().datetime({ offset: true }).nullable() }).strict();
 
-/** An unsuspend's or unarchive's body: empty, or a person going on without the copy that failed. */
-const heldScopeBody = z.object({ acknowledge: z.object({ withoutCopy: z.boolean().optional() }).optional() });
+/** An unsuspend's or unarchive's body: empty, or what a person goes on without (`HeldScopeAcknowledgement`). */
+const heldScopeBody = z.object({ acknowledge: z.partialRecord(heldScopeAcknowledgement, z.boolean()).optional() });
 const jsonOrUndefined = (text: string): unknown => {
   try {
     return JSON.parse(text);
@@ -8736,6 +8739,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * did not take of it is taken now, before what migrates it (an unsuspend, an unarchive, a person's erasure).
    * Nothing owed takes none; a migration list or a journal that cannot be read counts as owed. Undefined where
    * a promote would take no copy either: no app of its own, a copy itself, or nothing served in place here.
+   * Nor is one tried once a deletion has begun on its stores (D-71): it could never be whole, and would be
+   * refused for good.
    */
   const copyHeldIfBehind = async (c: ReqCtx, scope: Scope, withoutCopy = false): Promise<HeldScopeCopy | undefined> => {
     if (!scope.vertical || !isPrimaryScope(scope) || !servesInPlace) return undefined;
@@ -8743,22 +8748,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .then((deployment) => scopeMigrationStatus(c.var.admin, c.get('actor'), scope, deployment, options.migrationStatusDeadlineMs))
       .then((status) => !status.known || status.missing.length > 0, () => true);
     if (!behind) return 'not_needed';
+    if (await storesMarked(c, scope)) return 'stores_fenced';
     return withoutCopy ? 'without_copy' : copyBeforePromote(c, scope);
   };
+
+  /** Whether a copy failed because it held none of the app's data: an answer about the data, not a fault of the copy. */
+  const copyWasEmpty = (cause: unknown): boolean =>
+    cause instanceof ControlPlaneError && cause.cause instanceof ReapBackupRefused && cause.cause.reason === 'backup_empty';
 
   /** Why a copy failed, only where the sentence is this control plane's own (one read off a response carries its `body`). */
   const ownCopyFailure = (cause: unknown): string | null =>
     cause instanceof ControlPlaneError && cause.body === undefined && (cause.status < 500 || cause.status === 501) ? cause.message : null;
 
-  /** A held install's copy failed, and what waited for it is refused: `sentence` is handed why, or the reference staff look it up by. */
-  const refuseHeldCopy = (c: Context<{ Variables: Vars }>, scope: Scope, cause: unknown, operation: string, sentence: (why: string) => string) => {
+  /**
+   * A held install's copy failed, and what waited for it is refused: `sentence` is handed why, or the reference
+   * staff look it up by. `acknowledge`: all a person accepts, in one request, to go on.
+   */
+  const refuseHeldCopy = (
+    c: Context<{ Variables: Vars }>, scope: Scope, cause: unknown, operation: string, sentence: (why: string) => string,
+    acknowledge?: readonly HeldScopeAcknowledgement[],
+  ) => {
     const ours = ownCopyFailure(cause);
     const says = (reference: string): string => sentence(ours ?? `reference ${reference}`);
     const { reference } = withheldFailure(c, {
       operation, stage: 'held-copy', tenantId: scope.tenantId, scopeId: scope.id,
       vertical: scope.vertical, version: scope.verticalVersionId, status: 412, message: messageOfThrow(cause),
     }, cause, says);
-    return refuse(c, 'precondition_failed', says(reference), { reason: HELD_SCOPE_COPY_REASON, reference });
+    return refuse(c, 'precondition_failed', says(reference), { reason: HELD_SCOPE_COPY_REASON, reference, ...(acknowledge ? { acknowledge } : {}) });
   };
 
   /**
@@ -12026,7 +12042,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     suspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.suspendScope(a, t, s),
     unsuspend: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unsuspendScope(a, t, s, { copy }),
     archive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId) => admin.archiveScope(a, t, s),
-    unarchive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy) => admin.unarchiveScope(a, t, s, { copy }),
+    unarchive: (admin: HostAdmin, a: PlatformActorId, t: TenantId, s: ScopeId, copy?: HeldScopeCopy, unverified?: HeldScopeUnverified) => admin.unarchiveScope(a, t, s, { copy, unverified }),
   } as const;
 
   /** #2005: the transitions that bring a scope (back) to life — each marks a copy first. */
@@ -12083,6 +12099,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // other step, so a refusal leaves everything as it was. What the host refuses by itself (another status,
       // a scope whose stores were given up) it still refuses, with nothing asked and nothing copied.
       let copy: HeldScopeCopy | undefined;
+      let unverified: HeldScopeUnverified | undefined;
       const heldAs = action === 'unsuspend' ? 'suspended' : action === 'unarchive' ? 'archived' : null;
       if (heldAs) {
         const text = (await c.req.text()).trim();
@@ -12090,21 +12107,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (!body.success) return refuseStatus(c, 400, `the ${action} body is not one: nothing was changed`);
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec?.status === heldAs && (await c.var.admin.scopeStoresFencedAt(c.get('actor'), tenantId, scopeId)) === null) {
+          const acked = body.data.acknowledge ?? {};
+          const deployment = await deploymentForScope(c, rec).catch(() => undefined);
+          const noMigrations = () => hasNoMigrations(c.var.admin, c.get('actor'), rec, deployment);
+          const nothingHeld = (answer: 'empty' | 'not-held') =>
+            refuse(c, 'conflict', `${action} refused: ${NOTHING_HELD[answer]}; the scope stays as it was`, { reason: `scope_${answer.replace('-', '_')}` });
           if (action === 'unarchive' && rec.vertical && servesInPlace) {
-            const answer = await deploymentForScope(c, rec).then((d) => askWhetherHeld(d?.client, scopeId), () => 'no-deployment' as const);
-            if (answer !== 'held') {
-              const { says, retry } = NOT_HELD[answer];
-              return refuse(c, retry ? 'unavailable' : 'conflict',
-                `${action} refused: ${says}. ${retry ? 'Redeploy the app if it is old or gone, then retry' : 'There is nothing to bring back, and trying again does not change that. A backup of it, if one was taken, restores into a new scope of the tenant'}; the scope stays as it was`,
-                { reason: `scope_${answer.replace('-', '_')}` });
-            }
+            const answer = await askWhetherHeld(deployment?.client, scopeId, noMigrations);
+            if (answer === 'empty' || answer === 'not-held') return nothingHeld(answer);
+            if (answer !== 'held') unverified = answer;
           }
+          // Where nobody could say, the copy is tried before a person is asked, so that one refusal names all
+          // there is to accept, and a copy that holds nothing is the answer the app did not give.
+          const unsaid = unverified && UNVERIFIED[unverified];
           try {
-            copy = await copyHeldIfBehind(c, rec, body.data.acknowledge?.withoutCopy);
+            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy);
           } catch (cause) {
+            if (unsaid && copyWasEmpty(cause) && !(await noMigrations())) return nothingHeld('empty');
             return refuseHeldCopy(c, rec, cause, `scope.${action}`, (why) =>
-              `nothing was changed: the app's data waits to be migrated, and the safety copy taken before that failed (${why}). ` +
-              `The scope is still ${heldAs}. Try again, or ${action} it without a copy (acknowledge.withoutCopy)`);
+              unsaid
+                ? `nothing was changed: we could not check that the app's data is there (${unsaid.says}), and no copy could be taken (${why}). ` +
+                  `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified and acknowledge.withoutCopy)`
+                : `nothing was changed: the app's data is not yet checked against the version it runs, which may change it, and the safety copy taken before that failed (${why}). ` +
+                  `The scope is still ${heldAs}. Try again, or ${action} it without a copy (acknowledge.withoutCopy)`,
+              unsaid ? ['unverified', 'withoutCopy'] : ['withoutCopy']);
+          }
+          if (unsaid && !acked.unverified) {
+            const kept = typeof copy === 'object' ? ` A copy of what the app holds was taken and is kept until ${copy.expiresAt.slice(0, 10)}.` : '';
+            return refuse(c, 'precondition_failed',
+              `nothing was changed: we could not check that the app's data is there (${unsaid.says}).${kept} ` +
+              `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified)`,
+              { reason: `scope_${unverified!.replace('-', '_')}`, acknowledge: ['unverified', ...(acked.withoutCopy ? ['withoutCopy'] : [])] });
           }
         }
       }
@@ -12232,7 +12265,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
-      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy);
+      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId, copy, unverified);
       if (machine) {
         try {
           await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');
@@ -14718,12 +14751,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       // K-79: the read migrates a suspended or archived app, as an erasure does, so its data is copied first.
       // Unlike an erasure it can wait: a copy that fails refuses it, with nothing read.
+      let copy: HeldScopeCopy | undefined;
       if (scope.status === 'suspended' || scope.status === 'archived') {
         try {
-          await copyHeldIfBehind(c, scope);
+          copy = await copyHeldIfBehind(c, scope);
         } catch (cause) {
           return refuseHeldCopy(c, scope, cause, 'subject.access', (why) =>
-            `nothing was read: the app's data waits to be migrated, and the safety copy taken before that failed (${why}). ` +
+            `nothing was read: the app's data is not yet checked against the version it runs, which may change it, and the safety copy taken before that failed (${why}). ` +
             `The scope is still ${scope.status}. Try again`);
         }
       }
@@ -14781,7 +14815,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       });
       // The admin row, with `onBehalfOf` from the attributed view (#977). The read is already in the
       // access log, one `readSubject` row per page.
-      await c.var.admin.recordSubjectAccess(actor, tenantId, scopeId, receipt).catch(relayHostRefusal);
+      await c.var.admin.recordSubjectAccess(actor, tenantId, scopeId, receipt, { copy }).catch(relayHostRefusal);
       return c.json({ package: pkg, receipt, html: renderSubjectAccessHtml(pkg) });
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);

@@ -283,7 +283,7 @@ import type { CapabilityVerbs } from './capability.js';
 import type { AttachmentVerbs } from './upload-link.js';
 import type { JobDeclarations, JobVerbs } from './job-start.js';
 import type { AuditedOperationRef, AuditedOperationRow } from './audit-outcome.js';
-import { substratError, type EntityStateName, type HeldScopeCopy, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
+import { substratError, type EntityStateName, type HeldScopeCopy, type HeldScopeUnverified, type PersonProfile, type ProcessRunStatus, type ScopeSignIn, type z } from '@substrat-run/contracts';
 import type { BuildUsageInput, TenantBuildUsageFilter, TenantBuildUsageRow } from './build-usage.js';
 import type { ModelUsageFilter, ModelUsageInput, ModelUsagePricing, ModelUsageWindow, TenantModelUsageMeterFilter, TenantModelUsageMeterRow } from './model-usage.js';
 import type { FindingPruneReport } from './findings.js';
@@ -5124,9 +5124,10 @@ export interface HostAdmin {
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
-   * audited act. Jurisdiction is untouched — it is fixed at provisioning (K-7). `opts.copy` as `unsuspendScope`'s.
+   * audited act. Jurisdiction is untouched — it is fixed at provisioning (K-7). `opts.copy` as `unsuspendScope`'s;
+   * `opts.unverified`, for the audit row too: why nobody could say that its data is there.
    */
-  unarchiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { copy?: HeldScopeCopy }): Promise<void>;
+  unarchiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: { copy?: HeldScopeCopy; unverified?: HeldScopeUnverified }): Promise<void>;
 
   /**
    * archived → reaped. The terminal reap (control-plane.md §4.4): wipe the scope DO's
@@ -5281,13 +5282,15 @@ export interface HostAdmin {
    * `subjectAccess` row with the receipt as `after` (an attributed view adds `onBehalfOf`, the
    * signed-in member the request was made for). The receipt carries counts, a reference and the
    * identity confirmation, never content. The read itself is in the access log already, one
-   * `readSubject` row per page, whichever side served it.
+   * `readSubject` row per page, whichever side served it. `opts.copy`, in the row's `before`: what stood
+   * behind the migration a held scope's read ran.
    */
   recordSubjectAccess(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     receipt: SubjectAccessReceipt,
+    opts?: { copy?: HeldScopeCopy },
   ): Promise<void>;
   /**
    * Subjects whose key row is tombstoned (`shredded_at` set), in subject-id order. With `owed`, also

@@ -11,6 +11,7 @@ import {
 } from '@substrat-run/contracts';
 import { DUE_MODULE_ID, TBOX_PURGE_DAYS } from '@substrat-run/contract-tests';
 import { scopeNotHeldRefusal, ulid } from '@substrat-run/kernel';
+import { MIGRATION_PROOF_KEY } from '../src/migration-proof.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
@@ -111,7 +112,10 @@ describe('a held scope runs no pending migration', () => {
   it('with nothing pending a held scope answers, and its alarm runs as it did', async () => {
     const s = await world({ behind: false });
     await deliver(s, 'suspended');
+    // As on a version this scope has not met: no pass of it is on record, and it is looked up, not assumed.
+    await storage(s, ({ storage: held }) => held.sql.exec('DELETE FROM _substrat_meta WHERE key = ?', MIGRATION_PROOF_KEY));
     await restart(s);
+    expect(await direct(s).attachmentTextRecheckPage(null)).toBeDefined();
     expect((await host.readSubjectLocal(s, dataSubjectId.parse(ulid()))).events).toEqual([]);
     expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
     // The run met the lifecycle at the host's door and waits its cadence: it was not stood still.

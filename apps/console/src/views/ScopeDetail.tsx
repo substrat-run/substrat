@@ -4,11 +4,12 @@ import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
 import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
-import { isHeldScopeCopyRefusal, type HeldScopeCopy, type HostnameBinding, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
+import { heldScopeAsks, type HeldScopeAcknowledgement, type HeldScopeCopy, type HostnameBinding, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
   availableActions,
   copyWords,
+  goOnWords,
   canReprovision,
   effectiveStatus,
   migrationSummary,
@@ -100,7 +101,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   /** K-79: the copy taken before a suspended or archived app migrates failed, and a person may go on without it. */
-  const [copyFailed, setCopyFailed] = useState<{ action: 'unsuspend' | 'unarchive'; said: string } | null>(null);
+  const [goOn, setGoOn] = useState<{ action: 'unsuspend' | 'unarchive'; said: string; asks: HeldScopeAcknowledgement[] } | null>(null);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
   // roles" condition. Null = not-yet/unavailable (degrades to nothing shown).
@@ -241,13 +242,14 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
     }
   }
 
-  const activeAgain = (action: 'unsuspend' | 'unarchive', opts?: { withoutCopy: true }) =>
+  const activeAgain = (action: 'unsuspend' | 'unarchive', accepted?: HeldScopeAcknowledgement[]) =>
     run(
       async () => {
         try {
-          return await (action === 'unsuspend' ? api.unsuspendScope : api.unarchiveScope)(scope.tenantId, scope.id, opts);
+          return await (action === 'unsuspend' ? api.unsuspendScope : api.unarchiveScope)(scope.tenantId, scope.id, accepted && Object.fromEntries(accepted.map((a) => [a, true])));
         } catch (e) {
-          if (isHeldScopeCopyRefusal((e as { body?: unknown }).body)) setCopyFailed({ action, said: (e as Error).message });
+          const asks = heldScopeAsks((e as { body?: unknown }).body);
+          if (asks) setGoOn({ action, said: (e as Error).message, asks });
           throw e;
         }
       },
@@ -650,19 +652,20 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           access), but a serving scope stops resolving the moment it archives. Name the
           hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
       <Dialog
-        open={copyFailed !== null}
-        title={`${copyFailed?.action === 'unarchive' ? 'Restore' : 'Unsuspend'} ${scopeHandle(scope, tenants)} without a copy?`}
+        open={goOn !== null}
+        title={`${goOn?.action === 'unarchive' ? 'Restore' : 'Unsuspend'} ${scopeHandle(scope, tenants)} all the same?`}
         danger
-        confirmLabel="Go on without a copy"
+        confirmLabel={goOnWords(goOn?.asks ?? []).confirm}
         width={520}
         onConfirm={() => {
-          const failed = copyFailed;
-          setCopyFailed(null);
-          if (failed) void activeAgain(failed.action, { withoutCopy: true });
+          const accepted = goOn;
+          setGoOn(null);
+          if (accepted) void activeAgain(accepted.action, accepted.asks);
         }}
-        onCancel={() => setCopyFailed(null)}
+        onCancel={() => setGoOn(null)}
       >
-        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>{copyFailed?.said}</p>
+        <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{goOnWords(goOn?.asks ?? []).says}</p>
+        <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>{goOn?.said}</p>
       </Dialog>
       <Dialog
         open={confirmArchive}

@@ -1,6 +1,6 @@
 import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE } from '@substrat-run/contracts';
 import { SCOPE_MIGRATION_UNKNOWN_REASONS, type ScopeMigrationStatus } from '@substrat-run/control-plane-api/browser';
-import type { EntitlementGrant, HeldScopeCopy, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
+import type { EntitlementGrant, HeldScopeAcknowledgement, HeldScopeCopy, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
 import type { RequestState } from '@substrat-run/ui';
 
 /**
@@ -297,6 +297,16 @@ export function migrationSummary(
     row: { label: 'Migrations', value: 'Unknown' },
     unknown: reading === 'unanswered' ? 'the control plane did not answer' : SCOPE_MIGRATION_UNKNOWN_REASONS[reading.reason],
   };
+}
+
+/** What a person accepts to make a suspended or archived app active all the same, in one dialog: every ask of the refusal. */
+export function goOnWords(asks: readonly HeldScopeAcknowledgement[]): { says: string; confirm: string } {
+  const [unchecked, uncopied] = [asks.includes('unverified'), asks.includes('withoutCopy')];
+  return unchecked && uncopied
+    ? { says: 'We could not check that the data is there, and no copy could be taken.', confirm: 'Go on unchecked and without a copy' }
+    : unchecked
+      ? { says: 'We could not check that the data is there.', confirm: 'Go on unchecked' }
+      : { says: 'No copy could be taken.', confirm: 'Go on without a copy' };
 }
 
 /** K-79: what was copied before a suspended or archived app migrates, for the toast that says it is active again. */

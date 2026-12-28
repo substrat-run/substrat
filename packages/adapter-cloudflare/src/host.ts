@@ -13796,7 +13796,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // is one idempotent write, and on a reaped scope the DO drops it (the reaped
         // marker survives `deleteAll()`), so nothing is resurrected.
         await this.projectScope(tenantId, scopeId);
-        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', opts?.copy && { copy: opts.copy });
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // And push AGAIN after it. The first push is a snapshot, and the directory does
         // not stop for it: a revoke that commits between that snapshot's read and the
         // flip fans out to every scope that is live at that moment — which this one is
@@ -13928,9 +13928,9 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAccess(actor, 'readSubject', { tenantId, scopeId }, { subjectId }, count);
       },
-      recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
+      recordSubjectAccess: async (actor, tenantId, scopeId, receipt, opts) => {
         await this.assertScope(tenantId, scopeId);
-        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
