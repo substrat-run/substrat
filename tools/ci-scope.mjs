@@ -401,6 +401,13 @@ export const BUILD_READS = [
     packages: ['@substrat-run/demo-ticket0', '@substrat-run/demo-tock'],
     suite: 'packages/cli/test/push-attachment-store.test.ts',
   },
+  // The dev suite imports vertical-host's built `invocation-log`, and the push harness links the built kernel and
+  // adapter-sqlite into its fixture and skips its cases when they are absent. The CLI declares none of the three.
+  {
+    reader: '@substrat-run/cli',
+    packages: ['@substrat-run/vertical-host', '@substrat-run/kernel', '@substrat-run/adapter-sqlite'],
+    suite: 'packages/cli/test/dev.test.ts',
+  },
   // The store hops bundle the router's store-call source, which imports the adapter's built
   // `routing` entry (K-64, #2995).
   {
@@ -531,10 +538,10 @@ export const READS = [
     suite: 'packages/adapter-cloudflare/test/hostname-lifecycle.test.ts',
   },
   // K-72's peer parity runs on the one in-repo pair that declares peer calls, reading each
-  // demo's `substrat.calls`: a change to either declaration re-judges it.
+  // demo's `substrat.calls` and its emitted model: a change to either re-judges it.
   {
     reader: '@substrat-run/adapter-cloudflare',
-    paths: /^demos\/(todo|notes)\/package\.json$/,
+    paths: /^demos\/(todo|notes)\/(package|model)\.json$/,
     suite: 'packages/adapter-cloudflare/test/peer-parity-todo-notes.test.ts',
   },
   // Holds the scope DO to one write-counted SQL handle; the adapter's own suite runs in
@@ -593,6 +600,43 @@ export const READS = [
     reader: '@substrat-run/vertical-host',
     paths: /^apps\/vertical-egress\/src\/worker\.ts$/,
     suite: 'packages/vertical-host/test/outbound-calls.test.ts',
+  },
+  // The platform entry is bundled in workerd over the adapter's source, and the adapter and the control plane
+  // depend on control-plane-api (for their own tests), so no edge selects the suites that read them back.
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^packages\/adapter-cloudflare\/src\//,
+    suite: 'packages/control-plane-api/test/platform-entry.workerd.test.ts',
+  },
+  // Which files define a carried-away scope's tombstone and which call the readers of it (the adapter's host among them).
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^packages\/adapter-cloudflare\/src\/host\.ts$/,
+    suite: 'packages/control-plane-api/test/tombstone-readers.test.ts',
+  },
+  // The source-build switches the control plane's worker reads, held to what the API names.
+  {
+    reader: '@substrat-run/control-plane-api',
+    paths: /^apps\/control-plane\/src\/worker\.ts$/,
+    suite: 'packages/control-plane-api/test/source-build-switches.test.ts',
+  },
+  // The bump classifier is held to a real vertical's emitted artifacts.
+  {
+    reader: '@substrat-run/cli',
+    paths: /^demos\/ticket0\/(model|openapi)\.json$/,
+    suite: 'packages/cli/test/bump.test.ts',
+  },
+  // The routes facet is bundled from the host's source, as the CLI's opt-in check builds it.
+  {
+    reader: '@substrat-run/cli',
+    paths: /^packages\/vertical-host\/src\//,
+    suite: 'packages/cli/test/routes-facet-optin.test.ts',
+  },
+  // The role-gate suite reads the control plane's project-clone source and the builder's project repository by path.
+  {
+    reader: '@substrat-run/dashboard',
+    paths: /^apps\/(control-plane\/src\/project-clone|builder\/src\/project-repository)\.ts$/,
+    suite: 'apps/dashboard/test/deployments-role-gate.test.ts',
   },
 ];
 
