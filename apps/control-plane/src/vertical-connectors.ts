@@ -38,8 +38,8 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * A typed credential is sealed for its trial (#3476) only where this control plane also answers the
  * fence that opens it (`CREDENTIAL_RESOLVER=on`).
  *
- * A call carries the host its connection's customer typed in (D-98, #4846) only where
- * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
+ * A call carries the host its connection's customer typed in (D-98, #4846) unless
+ * `CONNECTION_TYPED_HOSTS=off` stops it (`typed-hosts.ts`).
  *
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
  * where `SOURCE_ITEM_PRESIGN=on`; off, nothing it reads is asked. The

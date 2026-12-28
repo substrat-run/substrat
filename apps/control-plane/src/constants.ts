@@ -75,6 +75,12 @@ export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;
 export const DRAIN_ROW_ERROR_CHARS = 2_000;
 
 /**
+ * #3540 (c): the lease the pass asks for when it hands a scope its outbox prune, a day and two hours, so one
+ * hour's renewal carries it to the next. The scope caps it by its own clock at an hour past its next prune hour.
+ */
+export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
+
+/**
  * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
  * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
  * is off. Such rows are old and sort first, so left alone they would fill the capped read.

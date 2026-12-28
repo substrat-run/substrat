@@ -984,7 +984,9 @@ export {
   OUTBOX_PRUNED_DDL,
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
+  outboxAlarmPruned,
   outboxPruneAlarmAnswer,
+  outboxPruneHandOffAnswer,
   outboxPruneSummary,
   outboxPruneSummaryOf,
   outboxSubscriberDigest,
@@ -996,7 +998,9 @@ export {
   outboxPruneLapOpen,
   pruneInputOf,
   WatermarkPruned,
+  type OutboxAlarmPruned,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type OutboxPruneSummary,
   type OutboxPruneInput,
   type OutboxSubscriber,
@@ -1090,7 +1094,7 @@ export type {
   LiveIntentReceiverDeps,
 } from './broker-modes.js';
 // D-90 (§5): a queued peer call delivered by the broker itself, behind the handoff's `peer`.
-export { PEER_DELIVERY_POLICY, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
+export { PEER_DELIVERY_POLICY, PEER_FOLLOW_WAIT_MS, PEER_RECEIVER, peerIntentReceiver } from './broker-peer.js';
 export type { PeerIntentAnswer, PeerIntentReceiverDeps } from './broker-peer.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {

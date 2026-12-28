@@ -672,6 +672,84 @@ describe('VerticalClient.pruneDrainedEvents (#1334)', () => {
     await expect(client.pruneDrainedEventsCompared(s, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
     expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, alarmCompare: true }]);
   });
+
+  // #3540 (c): the hand-over rides the same prune. An older deployment strips it and prunes plainly, which
+  // reads as refused; an answer that does not parse is never read as taken.
+  it.each([
+    [JSON.stringify({ pruned: 2 }), { pruned: 2, handedOver: false, reason: 'this deployment cannot take it' }],
+    [JSON.stringify({ pruned: 0, handedOver: true, lapDays: 1 }), { pruned: 0, handedOver: true, lapDays: 1 }],
+    [JSON.stringify({ pruned: 3, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2 }), { pruned: 3, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2 }],
+    [JSON.stringify({ pruned: 0, handedOver: 'yes' }), { pruned: 0, handedOver: false, reason: 'its answer does not parse' }],
+  ])('handed over, reads %s', async (body, expected) => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    const handOff = { versionId: '01JTESTVRSN0000000000000AA', leaseMs: 93_600_000 };
+    await expect(client.takeOutboxPruneHandOff(s, handOff, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, handOff }]);
+  });
+});
+
+describe('VerticalClient.pruneDrainedEventsReporting (#3540 c)', () => {
+  // What the scope's alarm deleted rides the answer of a plain visit: read when it parses, dropped when it
+  // does not (never trusted), and a deployment without the route is `null` as for the plain prune.
+  const reported = { count: 7, through: '2026-09-01T00:00:00.000Z', at: '2026-09-17T03:00:00.000Z', upTo: 7 };
+  it.each([
+    [200, JSON.stringify({ pruned: 2 }), { pruned: 2 }],
+    [200, JSON.stringify({ pruned: 2, alarmPruned: reported }), { pruned: 2, alarmPruned: reported }],
+    [200, JSON.stringify({ pruned: 2, alarmPruned: { count: 'many' } }), { pruned: 2 }],
+    [404, '{}', null],
+    [501, '{}', null],
+  ])('answers %i as %s', async (status, body, expected) => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    await expect(client.pruneDrainedEventsReporting(s, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true }]);
+  });
+
+  it.each([[200, true], [404, false], [501, false]])('acknowledges a report on its own path: %i is %s', async (status, expected) => {
+    const sent: { url: string; body: unknown }[] = [];
+    const client = new VerticalClient({
+      fetch: (async (url: string, init: RequestInit) => {
+        sent.push({ url: new URL(url).pathname, body: JSON.parse(init.body as string) });
+        return new Response('{"acknowledged":true}', { status, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    await expect(client.acknowledgeOutboxPruneReport(s, 7)).resolves.toBe(expected);
+    expect(sent).toEqual([{ url: '/internal/prune-report-ack', body: { scopeId: s, upTo: 7 } }]);
+  });
+
+  it('carries the retention in the hand-over, and reads what the alarm deleted off a refused or taken answer', async () => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify({ pruned: 0, handedOver: true, alarmPruned: reported }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    const handOff = { versionId: '01JTESTVRSN0000000000000AA', leaseMs: 93_600_000, retentionDays: 365 };
+    await expect(client.takeOutboxPruneHandOff(s, handOff, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(
+      expect.objectContaining({ handedOver: true, alarmPruned: reported }),
+    );
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, handOff }]);
+  });
 });
 
 /**
