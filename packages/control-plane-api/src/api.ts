@@ -18348,6 +18348,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
 
   const declaresSupervisedClass = (classes: readonly string[] | null | undefined): boolean => !!classes?.includes(SUPERVISED_SCOPE_CLASS);
   /**
+   * scope-facets.md §8: what a stored manifest recorded as `platformBrokerFacet`, or undefined where it
+   * recorded nothing or cannot be read. A manifest this release's push wrote always reads, so an unreadable
+   * one holds no record: the promote leaves it to the upload's own check, and a current version reads false.
+   */
+  const brokerFacetRecorded = (json: string | null | undefined): boolean | undefined => {
+    if (!json) return undefined;
+    try {
+      const parsed = storedDeployManifest.safeParse(JSON.parse(json));
+      return parsed.success ? parsed.data.platformBrokerFacet : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /**
    * scope-facets.md §8: the version a script runs now, and whether its push recorded the supervised
    * broker's facet (`platformBrokerFacet`, absent read as false). Read only when the upload ships none.
    */
@@ -18359,9 +18373,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     supply: boolean,
   ): Promise<{ versionId: string; recorded: boolean } | null> => {
     if (supply || !current) return null;
-    const json = await admin.versionManifest(actor, slug, current.versionId);
-    const recorded = json ? storedDeployManifest.parse(JSON.parse(json)).platformBrokerFacet === true : false;
-    return { versionId: current.versionId, recorded };
+    return { versionId: current.versionId, recorded: brokerFacetRecorded(await admin.versionManifest(actor, slug, current.versionId)) === true };
   };
 
   /**
@@ -18492,8 +18504,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     versionId: string,
     earlierMajor?: number,
   ): Promise<string | null> => {
-    const json = await admin.versionManifest(actor, slug, versionId);
-    if (!json || storedDeployManifest.parse(JSON.parse(json)).platformBrokerFacet !== false) return null;
+    if (brokerFacetRecorded(await admin.versionManifest(actor, slug, versionId)) !== false) return null;
     let script: { ref: string; versionId: string } | null;
     if (earlierMajor !== undefined) {
       script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
