@@ -68,6 +68,37 @@ const inventory = (apps: string[], complete = true): RetirementInventory => ({
 });
 
 describe('one report, judged on its own (#3473)', () => {
+  it('does not hold a pair unproven for a kind a person settles on a consent page: no drain or broker kick delivers it, so no path can ever be recorded', () => {
+    const credential = kind({ kind: 'connect-credential', attribution: 'consent-page', settled: 1, brokerKick: 0, unattributed: 1, why: 'settled by the consent page a person visits, never by a drain or a broker kick' });
+    const p = pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), credential], omitted: [] } })));
+    expect(p.intents.verdict).toBe('consistent');
+    expect(p.limits.join()).toMatch(/connect-credential: 1 settled row exempt/);
+    // A kind whose writer records no path at all stays unproven: that is a gap in the evidence, not a rule.
+    const none = kind({ kind: 'some-kind', attribution: 'none', settled: 2, brokerKick: 0, unattributed: 2, why: 'this kind\'s receipt records no delivery path' });
+    expect(pairEvidenceOf(file(report(CRM, { evidenceByKind: { window: 50, kinds: [kind({}), none], omitted: [] } }))).intents.verdict).toBe('unproven');
+  });
+
+  it("does not count a copy beside an install as an intent configured off the broker: the drain refuses a copy's queued work (#2005), so it is exempt, not a block", () => {
+    const copy = scope({
+      scopeId: 'scope-copy',
+      kind: 'preview',
+      primary: false,
+      mode: 'off',
+      configured: { environment: null, intents: { path: 'drain', why: 'hands-off-nothing' }, lake: { path: 'drain', why: 'hands-off-nothing' } },
+      evidence: null,
+      evidenceNotApplicable: 'a copy',
+      evidenceByKind: null,
+    });
+    const p = pairEvidenceOf(file(report(CRM, {}, [scope(), copy])));
+    expect(p.intents.verdict).toBe('consistent');
+    expect(p.intents.reasons).toEqual([]);
+    expect(p.intents.configured).toEqual({ broker: 1, 'drain:hands-off-nothing': 1 });
+    expect(p.coverage.copies).toBe(1);
+    // An install configured off the broker still blocks, beside the same copy.
+    const off = scope({ scopeId: 'scope-off', configured: { environment: 'production', intents: { path: 'drain', why: 'not-switched' }, lake: broker } });
+    expect(pairEvidenceOf(file(report(CRM, {}, [off, copy]))).intents.verdict).toBe('blocked');
+  });
+
   it('reads a complete all-broker report as consistent for the intents, and the lake as configured only', () => {
     const p = pairEvidenceOf(file(report(CRM)));
     expect(p.intents).toMatchObject({ verdict: 'consistent', reasons: [], configured: { broker: 1 }, receipts: { brokerKick: 3, drain: 0 } });

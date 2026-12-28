@@ -83,8 +83,42 @@ export const READINESS_SCOPES_DEFAULT = 10;
 export const READINESS_SCOPES_MAX = 25;
 /** The most journal rows read per scope: the newest settled `provision-reconcile` intents. */
 export const READINESS_EVIDENCE_ROWS = 50;
+/**
+ * Pages one window may take (K-74). A journal read is newest first and one page is at most the rows above, so a
+ * scope busier than a page used to be `limited` for good. Now older pages are asked for with `before` (the oldest id
+ * of the page before), up to this many. Cost: at most `READINESS_PAGES` reads per window, two windows per install, so
+ * 2 x 4 x 25 = 200 journal reads in the worst read, each bounded by one page; a scope that settles fewer rows than a
+ * page costs the one read it cost before. A window that is still full at the last page is `limited`, as before.
+ */
+export const READINESS_PAGES = 4;
 /** The most journal rows read per scope for `evidenceByKind`: the newest settled intents of any kind. */
 export const READINESS_KIND_ROWS = 50;
+
+/**
+ * Settled rows newest first, paged by `before` until a page comes back short (the whole journal was read) or
+ * `READINESS_PAGES` pages are in. `limited` is true when more may remain. A deployment from before `before` answers
+ * the newest page again: a row not older than the bound ends the walk as limited, and says so in `note`.
+ */
+async function readPaged(
+  read: (f: PlatformRequestFilter) => Promise<PlatformRequestEntry[]>,
+  filter: PlatformRequestFilter,
+  pageRows: number,
+): Promise<{ rows: PlatformRequestEntry[]; limited: boolean; note: string | null }> {
+  const rows: PlatformRequestEntry[] = [];
+  let before: string | undefined;
+  for (let page = 0; page < READINESS_PAGES; page++) {
+    const got = await read({ ...filter, limit: pageRows, ...(before ? { before } : {}) });
+    if (before && got.some((r) => r.id === null || r.id >= before!)) {
+      return { rows, limited: true, note: 'the journal read does not page (this deployment ignores `before`)' };
+    }
+    rows.push(...got);
+    if (got.length < pageRows) return { rows, limited: false, note: null };
+    const oldest = got[got.length - 1]!.id;
+    if (oldest === null) return { rows, limited: true, note: 'a row without an id ends the walk' };
+    before = oldest;
+  }
+  return { rows, limited: true, note: null };
+}
 
 /**
  * The kinds whose control-plane handler records the drain's own `deliveryPath` in its settled
@@ -414,6 +448,15 @@ async function platformBrokerOf(
   }
 }
 
+/**
+ * A journal read that answers 501 or 404 names the deployment, not the route (K-74): every build of the platform
+ * host and of a vertical's host mounts `/internal/platform-requests/history`, so the app version running there is
+ * from before it, or is not a host that serves it. The report shows that, as an evidence gap, and not a bare status.
+ */
+const journalReason = (e: unknown) => {
+  const status = (e as { status?: unknown } | null)?.status;
+  return status === 501 || status === 404 ? `this deployment does not serve the journal read (answered ${status}); push the app's current version` : reason(e);
+};
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
 /** `ScopeReadiness.evidenceNotApplicable` for a scope that is not an install. */
@@ -550,12 +593,10 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
         journal = await deps.journalFor(scope);
         if (!journal) throw new Error('no deployment resolves for this scope');
         if (!issuer) {
-          const settled = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
-            kind: PROVISION_RECONCILE_KIND,
-            status: 'done',
-            limit: READINESS_EVIDENCE_ROWS,
-          });
-          evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: settled.length >= READINESS_EVIDENCE_ROWS };
+          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { kind: PROVISION_RECONCILE_KIND, status: 'done' }, READINESS_EVIDENCE_ROWS);
+          const settled = paged.rows;
+          if (paged.note) journalErrors.push(paged.note);
+          evidence = { read: settled.length, brokerKick: 0, drain: 0, unattributed: 0, unreadable: 0, limited: paged.limited };
           for (const row of settled) {
             const result = isUndecodablePlatformRequest(row) || row.decodeError ? undefined : provisionReconcileResult.safeParse(row.result);
             if (!result?.success) evidence.unreadable += 1;
@@ -565,21 +606,19 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
           }
         }
       } catch (e) {
-        if (issuer) kindOmissions.push(`scope ${scope.id}: journal: ${reason(e)}`);
-        else journalErrors.push(`journal: ${reason(e)}`);
+        if (issuer) kindOmissions.push(`scope ${scope.id}: journal: ${journalReason(e)}`);
+        else journalErrors.push(`journal: ${journalReason(e)}`);
       }
       // A separate window with its own failure accounting. The issuer only journals mail here.
       if (journal) {
         try {
-          const recent = await journal.listPlatformRequestHistory(q.tenantId, scope.id, {
-            ...(issuer ? { kind: SEND_EMAIL_KIND } : {}),
-            status: 'done',
-            limit: READINESS_KIND_ROWS,
-          });
-          evidenceByKind = { read: recent.length, limited: recent.length >= READINESS_KIND_ROWS, kinds: kindEvidenceOf(recent) };
+          const paged = await readPaged((f) => journal!.listPlatformRequestHistory(q.tenantId, scope.id, f), { ...(issuer ? { kind: SEND_EMAIL_KIND } : {}), status: 'done' }, READINESS_KIND_ROWS);
+          const recent = paged.rows;
+          evidenceByKind = { read: recent.length, limited: paged.limited, kinds: kindEvidenceOf(recent) };
+          if (paged.note) kindOmissions.push(`scope ${scope.id}: ${paged.note}`);
           if (evidenceByKind.limited) kindOmissions.push(`scope ${scope.id}: window full, older settled intents not read`);
         } catch (e) {
-          kindOmissions.push(`scope ${scope.id}: journal: ${reason(e)}`);
+          kindOmissions.push(`scope ${scope.id}: journal: ${journalReason(e)}`);
         }
       } else if (!issuer) kindOmissions.push(`scope ${scope.id}: journal not read`);
     } else {
@@ -587,7 +626,7 @@ export async function readDeliveryReadiness(deps: ReadinessReadDeps, q: Readines
     }
     if (errors.length > 0) configuredGaps.push(`scope ${scope.id}: ${errors.join('; ')}`);
     if (journalErrors.length > 0) evidenceGaps.push(`scope ${scope.id}: ${journalErrors.join('; ')}`);
-    if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS} settled ${PROVISION_RECONCILE_KIND} intents`);
+    if (evidence?.limited) evidenceGaps.push(`scope ${scope.id}: evidence limit, read the newest ${READINESS_EVIDENCE_ROWS * READINESS_PAGES} settled ${PROVISION_RECONCILE_KIND} intents`);
     rows.push({ scopeId: scope.id, status: scope.status, kind: scope.kind, primary, mode, platformBroker, configured, evidence, evidenceNotApplicable, evidenceByKind, errors: [...errors, ...journalErrors] });
   }
 

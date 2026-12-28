@@ -28,7 +28,7 @@
  * Types only are imported, so a CLI can run this file directly (`tools/broker-retirement-evidence.mts`).
  */
 import type { DeliveryReadiness, KindEvidence, ScopeReadiness } from './delivery-readiness-read.js';
-import type { ConfiguredPath } from './delivery-retirement-readiness.js';
+import { intentsExempt, type ConfiguredPath } from './delivery-retirement-readiness.js';
 
 export const RETIREMENT_INVENTORY_FORMAT = 'broker-retirement-inventory/1';
 
@@ -223,7 +223,10 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   }
 
   // -- intents: configuration, then the receipts ----------------------------------------------------
-  const nonBroker = intentPaths.filter((p) => p.path === 'drain' || p.path === 'unsupported');
+  // A copy's intents are exempt, not blocked: the drain settles what a preview, fork or snapshot queues (#2005).
+  const exempt = intentPaths.filter(intentsExempt);
+  if (exempt.length > 0) limits.push(`${exempt.length} scope${exempt.length === 1 ? '' : 's'} hands off nothing (a copy: the drain refuses what it queues, #2005) and is not counted for the intents`);
+  const nonBroker = intentPaths.filter((p) => (p.path === 'drain' || p.path === 'unsupported') && !intentsExempt(p));
   if (nonBroker.length > 0 && !r.issuer) blocked.push(`${nonBroker.length} scope${nonBroker.length === 1 ? '' : 's'} configured off the broker (${[...new Set(nonBroker.map(pathKey))].join(', ')})`);
   const unknown = intentPaths.filter((p) => p.path === 'unknown');
   if (unknown.length > 0) unproven.push(`${unknown.length} scope${unknown.length === 1 ? '' : 's'} with an unknown configured path (${[...new Set(unknown.map(pathKey))].join(', ')})`);
@@ -257,6 +260,12 @@ export function pairEvidenceOf(file: ReadinessReportFile): PairEvidence {
   if (receipts.unattributed > 0) unproven.push(`${receipts.unattributed} provision-reconcile receipts record no path`);
   if (receipts.unreadable > 0) unproven.push(`${receipts.unreadable} provision-reconcile receipts unreadable`);
   for (const k of byKind) {
+    // A kind settled by the consent page a person visits (`connect-provider`, `connect-credential`) is never delivered by a
+    // drain or a broker kick: no path applies to it and none can ever be recorded, so its rows are exempt, with the reason.
+    if (k.attribution === 'consent-page') {
+      if (k.settled > 0) limits.push(`${k.kind}: ${k.settled} settled row${k.settled === 1 ? '' : 's'} exempt: ${k.why ?? 'settled by a consent page, never delivered by a drain or a broker kick'}`);
+      continue;
+    }
     if (k.unattributed > 0) unproven.push(`${k.kind}: ${k.unattributed} settled rows unattributed${k.why ? ` (${k.why})` : ''}`);
     if (k.unreadable > 0) unproven.push(`${k.kind}: ${k.unreadable} settled rows unreadable`);
   }

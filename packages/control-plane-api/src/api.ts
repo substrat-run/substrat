@@ -10172,6 +10172,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       kind: c.req.query('kind'),
       status: c.req.query('status'),
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+      before: c.req.query('before') || undefined,
     });
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);

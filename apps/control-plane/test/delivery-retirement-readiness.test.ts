@@ -58,8 +58,10 @@ describe('drain retirement readiness (#3473)', () => {
       [CRM, null, { path: 'drain', why: 'hands-off-nothing' }, { path: 'drain', why: 'hands-off-nothing' }],
       [ISSUER, null, { path: 'unsupported', why: 'issuer-mail-shadow-only' }, { path: 'unknown', why: 'issuer-runs-no-scope' }],
     ]);
-    // Every part that is not the broker's is a blocker, and only those: the first entry has none.
-    expect(r.blockers).toHaveLength(2 * fleet.length - 3);
+    // Every part that is not the broker's is a blocker, and only those: the first entry has none. The two copies' intents
+    // (`hands-off-nothing`) are exempt (#2005), as the census counts primaries only; their lake path still counts.
+    expect(r.blockers).toHaveLength(2 * fleet.length - 3 - 2);
+    expect(r.blockers.some((x) => x.part === 'intents' && x.path.path === 'drain' && x.path.why === 'hands-off-nothing')).toBe(false);
     expect(r.blockers.some((x) => x.tenantId === a && x.app === CRM && x.environment === 'prod')).toBe(false);
   });
 

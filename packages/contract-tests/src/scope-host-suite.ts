@@ -998,6 +998,9 @@ export function scopeHostContractSuite(
       const rows = whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check' }));
       expect(rows.map((r) => r.id)).toEqual([second, first]);
       expect((whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', limit: 1 })))[0]!.id).toBe(second);
+      // `before` is the next page: only rows older than the id, still newest first.
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: second })).map((r) => r.id)).toEqual([first]);
+      expect(whole(await host.listPlatformRequestHistory(t1, s1, { kind: 'order-check', before: first }))).toEqual([]);
     });
 
     it('a vertical reads the outcome of its OWN intents in scope — ctx.platformRequests (#618)', async () => {

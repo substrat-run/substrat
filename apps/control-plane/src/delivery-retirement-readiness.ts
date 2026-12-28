@@ -126,6 +126,17 @@ export interface RetirementReadiness {
   blockers: { tenantId: string; app: string | null; environment: string | null; part: 'intents' | 'lake'; path: Exclude<ConfiguredPath, { path: 'broker' }> }[];
 }
 
+/**
+ * Whether an INTENT path is one the drain never runs for the scope, so that nothing is left to retire for it: a
+ * preview, a fork, a snapshot or an inactive scope (#2005). The drain settles what such a scope queues without a
+ * handler (`runIntentStep`), a mail is refused it (`reach: none`), a peer call or connector dispatch is refused, and its
+ * schedules and cross-app events are swept for primaries only. It is a copy's rule, not a gap, and it is the one rule
+ * the fleet census (which counts primaries only), the readiness blockers and the offline evidence all apply.
+ * The lake is not covered: the drain ships every active scope's events, a copy's own included, so a copy's lake path
+ * still counts as it did.
+ */
+export const intentsExempt = (path: ConfiguredPath): boolean => path.path === 'drain' && path.why === 'hands-off-nothing';
+
 const BROKER: ConfiguredPath = { path: 'broker' };
 const both = (p: ConfiguredPath) => ({ intents: p, lake: p });
 
@@ -187,7 +198,7 @@ export function retirementReadiness(
   const blockers = entries.flatMap(({ tenantId, app, environment, intents, lake }) =>
     (['intents', 'lake'] as const).flatMap((part) => {
       const path = part === 'intents' ? intents : lake;
-      return path.path === 'broker' ? [] : [{ tenantId, app, environment, part, path }];
+      return path.path === 'broker' || (part === 'intents' && intentsExempt(path)) ? [] : [{ tenantId, app, environment, part, path }];
     }),
   );
   return { ready: entries.length > 0 && blockers.length === 0, entries, blockers };
