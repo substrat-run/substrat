@@ -2,9 +2,11 @@
  * K-58 step 6 (#3374): the drain door. The app is the binding's props, so a script can have its own
  * app's scopes drained and no other's, whatever it sends.
  */
+import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import config from '../wrangler.jsonc?raw';
 import { answerScopePrompt, SCOPE_PROMPT_NO_APP, scopePromptsUploadOptions, type ScopePromptDeps } from '../src/scope-prompts.js';
 
 describe('the drain door (K-58 step 6)', () => {
@@ -52,11 +54,22 @@ describe('the drain door (K-58 step 6)', () => {
     warn.mockRestore();
   });
 
-  it('gives scripts the door only where the setting names a Worker service', () => {
+  it('gives scripts the door where the config names a Worker, and warns once where it does not', () => {
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: ' substrat-control-plane-test ' })).toEqual({ scopePrompts: { service: 'substrat-control-plane-test' } });
     for (const value of [undefined, ' ', 'https://cp']) expect(scopePromptsUploadOptions({ SCOPE_PROMPTS_SERVICE: value })).toEqual({});
     expect(warned).toHaveBeenCalledTimes(1);
     warned.mockRestore();
+  });
+
+  it('is not a switch: each environment in wrangler.jsonc names its own Worker', () => {
+    // The pool loads the top-level vars, so production's value is this suite's environment.
+    expect(scopePromptsUploadOptions(env as { SCOPE_PROMPTS_SERVICE?: string })).toEqual({ scopePrompts: { service: 'substrat-control-plane' } });
+    expect(config).toMatch(/^\t"name": "substrat-control-plane",$/m);
+    // The test env is named `test`, so wrangler deploys it as `<name>-test`.
+    expect(config.match(/"SCOPE_PROMPTS_SERVICE": "[^"]*"/g)).toEqual([
+      '"SCOPE_PROMPTS_SERVICE": "substrat-control-plane"',
+      '"SCOPE_PROMPTS_SERVICE": "substrat-control-plane-test"',
+    ]);
   });
 });

@@ -798,8 +798,8 @@ binding proves the app and not the install: the tenant and the scope are the scr
 is refused unless the directory has that scope on record as the app's, in that tenant. The most a
 hostile app can do is hurry the drain of its own installs, which is the bound the list above accepts.
 Why not a queue: the broker and the wake read the answer (who owns each phase, the delivery mode,
-whether the ask was kept), and a queue gives none. It is on where `SCOPE_PROMPTS_SERVICE` names the
-control plane, unset by default, and a script gets it at its next upload. A script without the binding,
+whether the ask was kept), and a queue gives none. `SCOPE_PROMPTS_SERVICE` names the control
+plane in each environment's config, so every script gets it at its next upload. A script without the binding,
 or on a kernel from before it, asks on the shared credential as it did.
 
 ## 10. The follow-on pull requests
