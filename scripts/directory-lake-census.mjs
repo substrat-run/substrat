@@ -32,7 +32,8 @@ const HELP = `node scripts/directory-lake-census.mjs [options]
 
 Counts, for every directory data set that captures, the rows before the cut that the lake does
 not hold. One lake query a page of rows; none for a data set that does not capture.
-Reads only; prints counts. A run that was stopped goes on where it left off.
+Prunes nothing; the control plane writes access-log rows for each request. Prints counts.
+A run that was stopped goes on where it left off.
 
   --file <env file> --cp <url>   the environment, both or neither (default: PROD)
   --dataset a,b                  only these data sets
