@@ -71,14 +71,30 @@ describe('a long run', () => {
     expect(stretchSlopes(long(() => 110, 18), READERS).map((x) => [x.from, x.to])).toEqual([[2, 8], [9, 16]]); // 17 and 18 are two points
   });
 
-  it('holds rounds 2-8 and the last stretch to the limit, and prints the stretch between without judging it', () => {
-    // Climbing only in rounds 9-16 (5 MB a round over 1,000 readers) and level again: not judged.
-    expect(judge(long((r) => 110 + (r <= 8 ? 0 : r <= 16 ? 5 * (r - 8) : 40)), READERS)).toEqual([]);
-    // Flat early and climbing from round 17: the last stretch fails, and the message names it.
+  it('judges rounds 2-8, the whole run and the last stretch, and prints the stretch between without judging it', () => {
+    // 8 MB a round over 1,000 readers (8 KB each) in rounds 9-16 alone and level again: the whole run still rises, and says so; 9-16 is not named.
+    const mid = judge(long((r) => 110 + (r <= 8 ? 0 : r <= 16 ? 8 * (r - 8) : 64)), READERS);
+    expect(mid).toEqual([expect.stringMatching(/over rounds 2 to 32 \(allowed 1024\); at 100000 closes a day/)]);
+    // Flat early and climbing from round 17: the last stretch and the whole run both fail, and the days belong to the highest.
     const late = judge(long((r) => 110 + (r <= 16 ? 0 : 3 * (r - 16))), READERS);
-    expect(late).toEqual([expect.stringMatching(/over rounds 17 to 32 \(allowed 1024\)/)]);
-    // With under three rounds in it (17 and 18 of 18) there is no slope to judge.
-    expect(judge(long((r) => 110 + (r > 16 ? 50 * r : 0), 18), READERS)).toEqual([]);
+    expect(late).toEqual([expect.stringMatching(/over rounds 2 to 32 \(allowed 1024\)$/), expect.stringMatching(/over rounds 17 to 32 \(allowed 1024\); at 100000 closes a day.*highest judged slope/)]);
+    // With under three rounds in the last stretch (17 and 18 of 18) it is not judged; a 9-to-18 round run is judged over 2 to 18 all the same.
+    expect(judge(long((r) => 110 + (r > 16 ? 50 * r : 0), 18), READERS)).toEqual([expect.stringMatching(/over rounds 2 to 18/)]);
+    expect(judge(long((r) => 110 + (r > 8 ? 4 * (r - 8) : 0), 12), READERS)).toEqual([expect.stringMatching(/over rounds 2 to 12/)]);
+  });
+
+  it("judges a real 32-round run's series: the problems it prints and the days it names", () => {
+    // 500 readers, one closed-and-settled anon reading a round (MiB), as a node run measured them.
+    const anon = [161.3, 166.6, 168.7, 167.5, 169.7, 170.1, 171.1, 170.0, 179.9, 178.0, 178.2, 178.0, 179.3, 179.4, 181.0, 182.4, 185.8, 186.1, 182.6, 185.9, 189.4, 196.0, 195.1, 196.2, 195.6, 197.6, 197.1, 199.1, 200.4, 200.8, 203.4, 196.2];
+    const run = anon.map((a, i) => ({ round: i + 1, wave: scope({ peakMB: 278.5, maxMB: 768, highMB: 700 }), closed: scope({ peakMB: 278.5, maxMB: 768, highMB: 700, anonMB: a }), open: 20, keptOpen: 20 }));
+    const got = judge(run, 500);
+    expect(got).toHaveLength(3);
+    expect(got[0]).toMatch(/over rounds 2 to 8 \(allowed 1024\)$/);
+    expect(got[1]).toMatch(/rose 2\d\d\d bytes per reader per round over rounds 2 to 32 .*would last \d\.\d days at this, the highest judged slope/);
+    expect(got[2]).toMatch(/over rounds 17 to 32 \(allowed 1024\)$/);
+    expect(got[0]).toMatch(/rose 1[23]\d\d bytes/);
+    // 9-16 alone would have passed.
+    expect(stretchSlopes(run, 500).find((x) => x.from === 9)!.bytesPerReaderPerRound).toBeLessThan(1024);
   });
 
   it('prints the rounds of a stopped run with their slopes, as stopped and never as a pass', () => {

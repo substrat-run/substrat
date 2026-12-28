@@ -105,10 +105,10 @@ export function slope(xs: number[], ys: number[]): number {
   return den === 0 ? 0 : num / den;
 }
 
-/** The settled-anonymous-memory slope of each stretch of a long run, for a reader of the figures. It judges nothing: `judge` keeps its one rule over rounds 2 to 8. */
-/** The last stretch starts here: it is the one held to the limit beside rounds 2 to 8. */
+/** The last stretch of a long run starts here: `judge` holds it to the limit beside rounds 2 to 8 and the whole run. */
 export const LAST_STRETCH_FROM = 17;
 
+/** The stretches of a long run whose settled-memory slopes are printed (`stretchSlopes`). `judge` holds rounds 2-8 and the last one to the limit, and the whole run besides; 9-16 is printed only. */
 export const STRETCHES: ReadonlyArray<readonly [number, number]> = [[2, 8], [9, 16], [17, Infinity]];
 
 /** A stretch is listed once it holds at least three settled readings: two points are not a slope. */
@@ -162,17 +162,29 @@ export function judge(rounds: RoundFigures[], readers: number): string[] {
   const out: string[] = [];
   const peak = Math.max(...scopes.map((s) => s!.peakMB));
   if (peak > first.highMB) out.push(`memory.peak ${peak} MB is over MemoryHigh ${first.highMB} MB (MemoryMax ${first.maxMB} MB)`);
-  const used = rounds.filter((r) => r.round >= RULE.from && r.round <= RULE.to);
-  const perRound = slope(used.map((r) => r.round), used.map((r) => r.closed!.anonMB)) * 1048576;
-  const perReader = perRound / Math.max(readers, 1);
-  if (perReader > RULE.bytesPerReaderPerRound)
-    out.push(`settled anonymous memory rose ${Math.round(perReader)} bytes per reader per round over rounds ${RULE.from} to ${RULE.to} (allowed ${RULE.bytesPerReaderPerRound}); at ${RULE.closesPerDay} closes a day the ${Math.round((first.maxMB - peak) * 10) / 10} MB between the peak and MemoryMax would last ${days(perReader, first.maxMB - peak).toFixed(1)} days`);
-  // The last stretch (round 17 on), once it has three settled readings, is held to the same limit: a rise that starts late is a rise.
+  // The settled-memory slope is judged over rounds 2 to 8 (the stretch the limit was set for) and, in a longer run, over every settled
+  // round from 2 to the last and over the last stretch: stretches differ, and 9-16 alone passed where the whole run did not. The
+  // days-left sentence is told of the highest of them, since that is the one the node would follow.
+  const perReaderOf = (from: number, to: number) => {
+    const used = rounds.filter((r) => r.round >= from && r.round <= to);
+    return (slope(used.map((r) => r.round), used.map((r) => r.closed!.anonMB)) * MB) / Math.max(readers, 1);
+  };
+  const lastRound = Math.max(...rounds.map((r) => r.round));
+  const judged: { from: number; to: number; perReader: number }[] = [{ from: RULE.from, to: RULE.to, perReader: perReaderOf(RULE.from, RULE.to) }];
+  if (lastRound > RULE.to) judged.push({ from: RULE.from, to: lastRound, perReader: perReaderOf(RULE.from, lastRound) });
   const last = stretchSlopes(rounds, readers).find((x) => x.from >= LAST_STRETCH_FROM);
-  if (last && last.bytesPerReaderPerRound > RULE.bytesPerReaderPerRound)
-    out.push(`settled anonymous memory rose ${last.bytesPerReaderPerRound} bytes per reader per round over rounds ${last.from} to ${last.to} (allowed ${RULE.bytesPerReaderPerRound})`);
+  if (last) judged.push({ from: last.from, to: last.to, perReader: perReaderOf(last.from, last.to) });
+  const highest = Math.max(...judged.map((j) => j.perReader));
+  for (const j of judged) {
+    if (j.perReader <= RULE.bytesPerReaderPerRound) continue;
+    const room = first.maxMB - peak;
+    out.push(
+      `settled anonymous memory rose ${Math.round(j.perReader)} bytes per reader per round over rounds ${j.from} to ${j.to} (allowed ${RULE.bytesPerReaderPerRound})` +
+        (j.perReader === highest ? `; at ${RULE.closesPerDay} closes a day the ${Math.round(room * 10) / 10} MB between the peak and MemoryMax would last ${days(j.perReader, room).toFixed(1)} days at this, the highest judged slope` : ''),
+    );
+  }
   const base = rounds.find((r) => r.round === RULE.from)!.closed!;
-  // The slope rule is over rounds 2 to 8 alone (the one the limit was set for); what must be true of every settled round is judged over all of them.
+  // What must be true of every settled round: socket and kernel memory against round 2's, and the open count.
   for (const r of rounds.filter((x) => x.round >= RULE.from)) {
     for (const k of ['sockMB', 'kernelMB'] as const)
       if (r.closed![k] - base[k] > RULE.settledMB) out.push(`settled ${k.replace('MB', '')} memory in round ${r.round} is ${Math.round((r.closed![k] - base[k]) * 10) / 10} MB over round ${RULE.from}'s (allowed ${RULE.settledMB})`);
