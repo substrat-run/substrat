@@ -6,6 +6,7 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { pinHour, unpinHour } from './pin-hour.js';
 import { permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, outboxPruneHourStart, OUTBOX_RETENTION_DAYS, ulid, type OutboxPruneAlarmAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
 import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, type OutboxPruneAlarmState } from '../src/outbox-prune-alarm.js';
@@ -31,10 +32,12 @@ let executors: OutboxSubscriber[] = [];
 const slot = globalThis as unknown as Record<symbol, unknown>;
 const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
 beforeAll(async () => {
+  pinHour();
   slot[KEY] = (e: typeof env) => Object.assign(purgeDueHost(e.PURGE_DUE_SCOPE), { outboxExecutorSubscribers: () => executors });
   await warmDurableObject(() => runInDurableObject(scopeDo(scopeId.parse(ulid())), (_i, state) => state.storage.getAlarm()));
 });
 afterAll(() => {
+  unpinHour();
   delete slot[KEY];
 });
 
