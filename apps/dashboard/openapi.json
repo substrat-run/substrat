@@ -23141,6 +23141,26 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "notRead": {
+                      "type": "object",
+                      "properties": {
+                        "half": {
+                          "type": "string"
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "half",
+                        "why",
+                        "before"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -27084,6 +27104,26 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "notRead": {
+                      "type": "object",
+                      "properties": {
+                        "half": {
+                          "type": "string"
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "half",
+                        "why",
+                        "before"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

@@ -89,7 +89,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf, type InstallReview } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type DirectoryHistoryNotRead, type InstallReview } from '@substrat-run/control-plane-api';
 import { TenantPlane, type TenantPlaneOptions, type HostnameBindingRow } from '@substrat-run/control-plane-api/app-install';
 import type { DeclaredSchedule } from './flow-graph.js';
 
@@ -1041,10 +1041,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * dashboard's "newest first" framing — `nextCursor` (the last entry's id, ULID order)
    * then walks older entries.
    */
-  auditLogPage(page: ListPage, scope?: ScopeId): Promise<Page<AdminLogEntry>> {
+  auditLogPage(page: ListPage, scope?: ScopeId): Promise<Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead }> {
     const q = new URLSearchParams({ tenantId: this.tenantId, order: 'desc' });
     if (scope) q.set('scopeId', scope);
-    return this.page<AdminLogEntry>(`/admin-log?${q}`, page);
+    return this.page<AdminLogEntry>(`/admin-log?${q}`, page) as Promise<Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead }>;
   }
 
   /** Older planes ignore the projection and return ordinary registry rows. */

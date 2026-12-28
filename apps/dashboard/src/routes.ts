@@ -315,6 +315,14 @@ export const adminLogRow = adminLogEntry.extend({
 });
 
 /**
+ * One page of the admin log. `notRead` (K-70): the rows before `before` are kept in the lake, which was not read for
+ * this page (`why`, the plane's word), so the list is whole only from `before` on.
+ */
+const adminLogPageOutput = pageOutput(adminLogRow).extend({
+  notRead: z.object({ half: z.string(), why: z.string(), before: z.string() }).optional(),
+});
+
+/**
  * One finding (contracts `findingEntry`). The plane owns `kind` (known: invariant, drift,
  * recurring), `status` (known: open, acked, resolved, suppressed), `severity` (known: info,
  * warning, critical), `resolution` (known: verdict, stale), each of `codes` (known: contracts
@@ -1398,7 +1406,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/list-app-audit': {
     summary: "One page of the control-plane admin log for one of this team's apps, newest first",
     input: z.object({ scopeId: z.string().min(1), ...pageInput }),
-    output: pageOutput(adminLogRow),
+    output: adminLogPageOutput,
     http: { method: 'GET', path: '/apps/{scopeId}/audit' },
   },
   'dashboard/get-app-flow': {
@@ -1560,7 +1568,7 @@ export const dashboardRoutes = defineRoutes({
     summary: "One page of this team's whole admin log, or one app's with `scopeId`, newest first",
     // An empty `scopeId` is no narrowing — the whole log, as the cookie route reads it.
     input: z.object({ scopeId: z.string().optional(), ...pageInput }),
-    output: pageOutput(adminLogRow),
+    output: adminLogPageOutput,
     http: { method: 'GET', path: '/audit' },
   },
   'dashboard/list-team-lake-events': {

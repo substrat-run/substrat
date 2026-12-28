@@ -871,6 +871,7 @@ export {
   prunableDirectoryDatasets,
   readAdminLogHistory,
   readWholeAdminLog,
+  type DirectoryHistoryNotRead,
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
