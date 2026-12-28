@@ -36,6 +36,7 @@ import {
   PLATFORM_BROKER_TWO_FORMS_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
+  PLATFORM_LAKE_PRUNE_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PLATFORM_HOST_DATA_MODULE,
@@ -303,6 +304,22 @@ export function platformBrokerSweepHandOffDecision(
 ): { supply: boolean } {
   if (!broker.supply) return { supply: false };
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_SWEEP_HANDOFF_MARK)) return { supply: true };
+  return { supply: false };
+}
+
+/**
+ * K-69 (#3540): whether a version's scopes can take the outbox prune over from the pass, decided once at
+ * push and recorded with the version (`platformLakePruneHandOff`), as the sweeper's report hand-off is.
+ * Only a version supplied the broker can (a scope's lake is the broker's only then), and only one whose
+ * scope object carries {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}. Never a refusal: such a version's scopes
+ * stay in the pass's visits.
+ */
+export function platformLakePruneHandOffDecision(
+  broker: { supply: boolean },
+  bundle: Pick<VerticalBundle, 'modules'>,
+): { supply: boolean } {
+  if (!broker.supply) return { supply: false };
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)) return { supply: true };
   return { supply: false };
 }
 

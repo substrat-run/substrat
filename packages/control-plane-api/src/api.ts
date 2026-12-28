@@ -704,6 +704,7 @@ import {
   platformBrokerFacetDecision,
   brokerFacetDropRefusal,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
   platformRoutesFacetDecision,
@@ -724,7 +725,7 @@ import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -732,13 +733,14 @@ import {
   liveVersionScripts,
   parseWireWalkCursor,
   runWireWalk,
+  wireFleetScriptNames,
   WIRE_WALK_LIMIT_DEFAULT,
   WIRE_WALK_LIMIT_MAX,
   WIRE_WALK_RELEASE_MAX,
   type WireWalkPass,
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
-import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
+import { readWireFaults, WireFleetTooLarge, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
@@ -20776,6 +20778,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const brokerSupply = platformBrokerDecision(manifest, { entry: manifest.entry, modules });
     // G (#3473): whether its scopes hand a sweeper's report to that broker (#4281), so they may leave the drain.
     const sweepHandOff = platformBrokerSweepHandOffDecision(brokerSupply, { modules });
+    // K-69 (#3540): whether its scopes can take the outbox prune over from the pass, so the pass may leave them.
+    const lakePruneHandOff = platformLakePruneHandOffDecision(brokerSupply, { modules });
     // H (#3473): where the plane requires it, a version that would still need the drain is refused while it is a push.
     const handOffRefusal = brokerHandOffRefusal(options.brokerHandOffRequired === true, manifest, brokerSupply, sweepHandOff);
     if (handOffRefusal !== undefined) return refuseStatus(c, 422, handOffRefusal);
@@ -21028,7 +21032,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
           // #1902: with the sweeper decision the push made, which no later upload re-makes.
           manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-            platformBrokerSweepHandOff: sweepHandOff.supply, platformBrokerFacet: brokerFacetSupply.supply }),
+            platformBrokerSweepHandOff: sweepHandOff.supply, platformLakePruneHandOff: lakePruneHandOff.supply,
+            platformBrokerFacet: brokerFacetSupply.supply }),
         });
       } catch (e) {
         await dropUnrecordedUpload(c, slug, id, deploymentRef);
@@ -26862,7 +26867,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
     const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
     const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
@@ -27002,12 +27007,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
     const faultReader = options.observability?.wireFaults?.bind(options.observability);
+    // This environment's own scripts, to tell its fault lines from other scripts' in the account's log (kept with the counts).
+    const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
       if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
       const window = wireFaultWindowOf(body.faults, new Date());
       if ('refused' in window) throw new ControlPlaneError(422, window.refused);
-      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours) });
+      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours, fleetScripts) });
     }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
@@ -27019,7 +27026,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours);
+    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -27042,7 +27049,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
-    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX), fleetScripts);
     // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
     const relayCaller =
       cursor !== null
@@ -27087,10 +27094,45 @@ function cachedWireCounts<T extends object>(
   return options.wireCountsCache ? options.wireCountsCache.read(key, load) : load();
 }
 
-/** The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike. */
-function fleetWireCounts(options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache }, hours: number) {
-  return cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+/** The names of this environment's own scripts, kept with the counts; rejects when the fleet cannot be listed. */
+async function fleetScriptNames(
+  options: { readonly wireCountsCache?: WireCountsCache },
+  admin: HostAdmin,
+  actor: PlatformActorId,
+): Promise<ReadonlySet<string>> {
+  // A fleet too large to list is kept as an answer too, so a request does not spend the whole bound again.
+  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => {
+    try {
+      return { names: await wireFleetScriptNames(admin, actor) };
+    } catch (error) {
+      if (error instanceof WireFleetTooLarge) return { tooLarge: error.bound };
+      throw error;
+    }
+  })) as { names?: ReadonlySet<string>; tooLarge?: string };
+  if (read.tooLarge !== undefined) throw new WireFleetTooLarge(read.tooLarge);
+  return read.names ?? Promise.reject(new Error('the fleet could not be listed'));
 }
+
+/**
+ * The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike: the lines of this
+ * environment's own scripts only. Another service's lines in the account's log, and lines naming no script, are left out;
+ * a fleet that cannot be listed leaves the counts unread, which hold the flip.
+ */
+async function fleetWireCounts(
+  options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache },
+  hours: number,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) {
+  const read = await cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+  if ('unread' in read) return read;
+  try {
+    return wireCountsOfScripts(read, await fleetScriptNames(options, admin, actor));
+  } catch (error) {
+    return { unread: error instanceof WireFleetTooLarge ? WIRE_DOWN_CHANNEL_HOLDS.fleetTooLarge : WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
+  }
+}
+
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room
