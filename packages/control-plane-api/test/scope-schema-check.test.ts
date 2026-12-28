@@ -9,7 +9,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { compareAppliedSchema, ulid } from '@substrat-run/kernel';
 // @ts-expect-error -- a plain script module, without types
-import { checkScopeSchema, schemaReport } from '../../../scripts/scope-schema/check.mjs';
+import { checkScopeSchema, loadOf, schemaReport } from '../../../scripts/scope-schema/check.mjs';
 import { UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 
@@ -26,7 +26,7 @@ describe('the staff check of a scope’s indexes and triggers', () => {
   let host: SqliteScopeHost;
   const t = tenantId.parse(ulid());
   /** What the app holds, per test. */
-  let journal: { moduleId: string; version: string }[];
+  let journal: { moduleId: string; version: string; appliedAt: string | null }[];
   let scopeDb: DatabaseSync;
   let queries: number;
 
@@ -45,8 +45,8 @@ describe('the staff check of a scope’s indexes and triggers', () => {
     return s;
   };
 
-  const check = async (s: string, holds: string, applied = MIGRATIONS.map((m) => m.version)) => {
-    journal = applied.map((version) => ({ moduleId: '@test/notes', version }));
+  const check = async (s: string, holds: string, applied = MIGRATIONS.map((m) => m.version), appliedAt: (string | null)[] = []) => {
+    journal = applied.map((version, i) => ({ moduleId: '@test/notes', version, appliedAt: appliedAt[i] ?? null }));
     scopeDb = new DatabaseSync(':memory:');
     scopeDb.exec(holds);
     queries = 0;
@@ -57,7 +57,7 @@ describe('the staff check of a scope’s indexes and triggers', () => {
         new VerticalClient({
           platformSecret: 'test-secret',
           fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-            if (String(input).includes('/internal/migrations')) return Response.json(journal.map((j) => ({ ...j, appliedAt: null })));
+            if (String(input).includes('/internal/migrations')) return Response.json(journal);
             queries += 1;
             const rows = scopeDb.prepare((JSON.parse(String(init?.body)) as { sql: string }).sql).all().map((r) => Object.values(r));
             return Response.json({ columns: ['at', 'type', 'name', 'tbl_name', 'sql'], rows, truncated: false });
@@ -80,6 +80,7 @@ describe('the staff check of a scope’s indexes and triggers', () => {
         return { exec: (q: string) => db.exec(q), query: (q: string) => db.prepare(q).all(), close: () => db.close() };
       },
       compareAppliedSchema,
+      loadsBefore: '2100-01-01T00:00:00.000Z',
     });
   };
 
@@ -118,12 +119,37 @@ describe('the staff check of a scope’s indexes and triggers', () => {
     expect(queries).toBe(2);
   });
 
+  // The copy an adopt or a rebind makes is no `restoreScope` in the log: its row is the changed route.
+  it('foretells what a move to another script removed, from the row the host writes for it', async () => {
+    const moved = await scopeOf(MIGRATIONS);
+    await host.admin.setScopeServingRef(staff, t, moved, 'script-a');
+    const result = await check(moved, TABLE + MIGRATIONS[1]!.sql, ['0001', '0002'], ['2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z']);
+    expect(result).toMatchObject({ log: { load: { action: 'setScopeServingRef' }, plainBinds: 0 }, missing: { length: 2 }, foretold: { told: true, onlyMissing: [], onlyForetold: [] } });
+    expect(schemaReport(result)).toContain('The two answers AGREE.');
+  });
+
+  it('foretells nothing where the journal does not date its rows', async () => {
+    const moved = await scopeOf(MIGRATIONS);
+    await host.admin.setScopeServingRef(staff, t, moved, 'script-a');
+    expect(await check(moved, TABLE)).toMatchObject({ checked: true, foretold: { told: false } });
+  });
+
   it.each([
-    ['a version that stores no migrations', async () => scopeOf(null), /no-migration-list/],
-    ['more SQL than the control plane shows', async () => scopeOf([...MIGRATIONS, step('0003', `CREATE TABLE big (id TEXT); -- ${'x'.repeat(256 * 1024)}`)]), /only part of this version’s 3 migrations/],
-    ['a scope that is not there', async () => ulid(), /the scope: 404/],
-  ])('claims nothing for %s', async (_, make, why) => {
+    ['a route that stays', 'setScopeServingRef', { servingRef: 'a' }, { servingRef: 'a' }, null],
+    ['a rebind in one write', 'bindScopeVersion', { servingRef: 'a' }, { versionId: 'v', servingRef: 'b' }, 'T2'],
+    ['a plain bind', 'bindScopeVersion', null, { versionId: 'v' }, null],
+    ['an import, up to when its dump was taken', 'importScope', null, { capturedAt: 'T1' }, 'T1'],
+  ])('reads %s', (_, action, before, after, until) => {
+    expect(loadOf({ action, at: 'T2', before, after })?.until ?? null).toBe(until);
+  });
+
+  it.each([
+    ['a version that stores no migrations', async () => scopeOf(null), /no-migration-list/, false],
+    ['more SQL than the control plane shows', async () => scopeOf([...MIGRATIONS, step('0003', `CREATE TABLE big (id TEXT); -- ${'x'.repeat(256 * 1024)}`)]), /only part of this version’s 3 migrations/, false],
+    ['a journal that names none of its migrations', async () => scopeOf([step('0009', TABLE)]), /names none of this version’s 1 migrations/, false],
+    ['a scope that is not there', async () => ulid(), /the scope: 404/, true],
+  ])('claims nothing for %s', async (_, make, why, failed) => {
     const result = await check(await make(), TABLE);
-    expect(result).toEqual({ checked: false, why: expect.stringMatching(why) });
+    expect(result).toEqual({ checked: false, failed, why: expect.stringMatching(why) });
   });
 });
