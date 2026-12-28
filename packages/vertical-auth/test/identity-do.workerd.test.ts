@@ -40,6 +40,16 @@ const source = `
           signedIn: await sweep.sessionRefresh('sid-new'),
         });
       }
+      if (path === '/config') {
+        const directory = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-config'));
+        await directory.setScopeConfig('scope-a', [{ key: 'SMTP_PASSWORD', value: 'v' }, { key: 'THEME', value: 'v' }, { key: 'substrat:auth', value: 'v' }]);
+        await directory.setScopeConfig('scope-b', [{ key: 'SMTP_PASSWORD', value: 'v' }]);
+        await directory.removeScopeConfig('scope-a', ['SMTP_PASSWORD', 'substrat:auth', 'MISSING']);
+        return Response.json({
+          a: Object.keys(await directory.getScopeConfig('scope-a')).sort(),
+          b: Object.keys(await directory.getScopeConfig('scope-b')),
+        });
+      }
       if (path === '/logout') {
         const directory = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-logout'));
         const ann = { sub: 'ann', issuedAt: '2026-12-01T00:00:10.000Z', issuerSid: 's-1' };
@@ -186,6 +196,12 @@ it("forgets a person the master erased in one scope, over the stub, and nothing 
     gone: [null, null, [], null],
     kept: ['01JZ00000000000000000ADA00', '01JZ0000000000000000BJ0RN0', { name: 'Björn', email: 'bjorn@example.com' }],
   });
+});
+
+it("removes a delivered setting from one scope's config, never a substrat: entry, over the stub", async () => {
+  const response = await runtime.dispatchFetch('https://acme.example/config');
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toEqual({ a: ['THEME', 'substrat:auth'], b: ['SMTP_PASSWORD'] });
 });
 
 it('records a logout for the whole tenant, and answers it with the wiring', async () => {

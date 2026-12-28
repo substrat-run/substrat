@@ -2073,7 +2073,7 @@ interface ScopeStubRpc {
   closeWorldBuild(at: string): Promise<boolean>;
   /** Mark the scope a copy (#2005); whether this call stamped it. */
   markCopy(): Promise<boolean>;
-  noteServed(tenantId: TenantId): Promise<{ noted: boolean }>;
+  noteServed(tenantId: TenantId, executors?: readonly OutboxSubscriber[]): Promise<{ noted: boolean }>;
   /** The lifecycle the platform last delivered to this scope (#1713), or null for none. */
   lifecycle(): Promise<StoredScopeLifecycle | null>;
   /** #2016: how `tenantId` reads against the scope's record, and its lifecycle — one door's read. */
@@ -4556,6 +4556,9 @@ export interface SwitchHoldClaim {
 /** K-74, G and H (#3473): {@link CloudflareScopeHost.brokerRetirementVerdict}. */
 export type BrokerRetirementVerdict = 'exempt' | 'unreadable' | 'withoutBroker' | 'withoutSweepHandOff' | 'leaves';
 
+/** The `by` of an admin row written from a report a scope made over its app's door: a claim, not the platform's finding. */
+export const SCOPE_DOOR_CLAIM = 'scope-door-claim';
+
 export class CloudflareScopeHost implements ScopeHost {
   readonly admin: HostAdmin;
 
@@ -6414,7 +6417,8 @@ export class CloudflareScopeHost implements ScopeHost {
    * serves the scope, the facet refuses it and its supervisor keeps asking the sweeper.
    */
   async noteServedLocal(tenantId: TenantId, scopeId: ScopeId): Promise<{ noted: boolean }> {
-    return this.scopeStub(scopeId).noteServed(tenantId);
+    // K-74: with the executors this fetch-path host names, so the scope notes the digest its alarm is compared with.
+    return this.scopeStub(scopeId).noteServed(tenantId, this.executorSubscribers());
   }
 
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
@@ -13381,7 +13385,7 @@ export class CloudflareScopeHost implements ScopeHost {
           // already names its `at` and `upTo`, and then no second row is written, only the acknowledgement again.
           const seenBefore = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 6 })).some((row) => {
             const after = row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null;
-            return after?.by === 'scope-alarm' && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
+            return (after?.by === 'scope-alarm' || after?.by === SCOPE_DOOR_CLAIM) && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
           });
           if (!seenBefore) await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
             pruned: byAlarm.count,
@@ -13748,8 +13752,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
+      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
+        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
       archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
@@ -13782,7 +13786,7 @@ export class CloudflareScopeHost implements ScopeHost {
         for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
         await this.deliverLifecycles(actor, { scopeId });
       },
-      unarchiveScope: async (actor, tenantId, scopeId) => {
+      unarchiveScope: async (actor, tenantId, scopeId, opts) => {
         // An archived scope is outside `fanOut`'s status filter (#1386), so every
         // tenant-level revoke that landed while it sat archived never reached its local
         // projection — and a bare flip would put that stale projection back on duty:
@@ -13797,7 +13801,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // is one idempotent write, and on a reaped scope the DO drops it (the reaped
         // marker survives `deleteAll()`), so nothing is resurrected.
         await this.projectScope(tenantId, scopeId);
-        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active');
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // And push AGAIN after it. The first push is a snapshot, and the directory does
         // not stop for it: a revoke that commits between that snapshot's read and the
         // flip fans out to every scope that is live at that moment — which this one is
@@ -13929,16 +13933,16 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAccess(actor, 'readSubject', { tenantId, scopeId }, { subjectId }, count);
       },
-      recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
+      recordSubjectAccess: async (actor, tenantId, scopeId, receipt, opts) => {
         await this.assertScope(tenantId, scopeId);
-        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+        await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the
         // epoch its claim compared, so the backfill can order every erasure. With a fence (#2285) it
         // claims what it read just before the key goes, and records the epoch that claim compared.
-        const stamp: ErasureEpochStamp = { erasureEpoch: fence?.epoch ?? await this.cp.scopeErasureEpoch(tenantId, scopeId), path: 'direct' };
+        const stamp: ErasureEpochStamp = { erasureEpoch: fence?.epoch ?? await this.cp.scopeErasureEpoch(tenantId, scopeId), path: 'direct', ...(fence?.copy ? { copy: fence.copy } : {}) };
         // Redact the live spine FIRST, destroy the key LAST. Both halves are idempotent and
         // a crash between them converges on retry, so the order is decided by which
         // half-done state harms the person: dying after the redaction leaves ciphertext in
@@ -14112,7 +14116,7 @@ export class CloudflareScopeHost implements ScopeHost {
         });
         // The epoch the claim compared (#1722): the backfill orders itself against this erasure by it.
         await this.recordAdmin(actor, 'shredSubject', { tenantId, scopeId },
-          { erasureEpoch: expected.epoch, path: 'orchestrated' } satisfies ErasureEpochStamp, receipt);
+          { erasureEpoch: expected.epoch, path: 'orchestrated', ...(expected.copy ? { copy: expected.copy } : {}) } satisfies ErasureEpochStamp, receipt);
         await this.recordAccess(actor, 'shredSubject', { tenantId, scopeId }, { subjectId },
           redactions.reduce((n, r) => n + r.events + r.intents + r.jobRuns + r.idempotencyResults + moduleRowsErased(r.vertical), 0));
         return receipt;
@@ -18709,6 +18713,56 @@ export class CloudflareScopeHost implements ScopeHost {
     if (typeof running === 'string') return false;
     const recorded = storedDeployManifest.shape.platformLakePruneHandOff.safeParse(Reflect.get(running.manifest, 'platformLakePruneHandOff'));
     return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+  }
+
+  /**
+   * K-74: whether this scope's running version was recorded at push as one whose scopes ask for their own outbox
+   * prune (`platformLakePruneAsk`), with that version's id; read as {@link lakePruneHandOff} reads. `false` for anything else.
+   */
+  async lakePruneAsk(scope: Scope): Promise<{ versionId: string } | false> {
+    const running = await this.runningManifestOf(scope);
+    if (typeof running === 'string') return false;
+    const recorded = storedDeployManifest.shape.platformLakePruneAsk.safeParse(Reflect.get(running.manifest, 'platformLakePruneAsk'));
+    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+  }
+
+  /**
+   * K-74: the admin row for what a scope's own alarm deleted, reported over its app's door (`ScopePrompts`), which proves the
+   * app and not the scope: the row says so (`by: 'scope-door-claim'`). What it decides is only whether a row is written, never
+   * a grant. By `at` and `upTo`, as the pass's visit does: the same `at` and `upTo` as a row is a repeat (acknowledge, write
+   * nothing); an `at` later than the last such row and not later than `nowMs` is written; otherwise neither. At most one such
+   * row for each UTC day it is WRITTEN (the row's own time, not the report's `at`): a second delete of a day is told the next
+   * day, and a scope with nothing more to delete still gets that row. A lower `upTo` alone refuses nothing (a restored scope).
+   */
+  async recordScopeReport(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    report: { count: number; through: string; at: string; upTo: number },
+    nowMs: number,
+  ): Promise<'written' | 'repeat' | 'refused'> {
+    const rows = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 12 })).map((row) => ({
+      recorded: row.at,
+      after: row.after as { by?: unknown; at?: unknown; upTo?: unknown; day?: unknown } | null,
+    }));
+    const ours = rows.filter((r) => r.after?.by === SCOPE_DOOR_CLAIM || r.after?.by === 'scope-alarm');
+    if (ours.some((r) => r.after?.at === report.at && r.after?.upTo === report.upTo)) return 'repeat';
+    const at = Date.parse(report.at);
+    if (!Number.isFinite(at) || at > nowMs || !Number.isInteger(report.count) || report.count < 1) return 'refused';
+    const lastAt = ours.map((r) => (typeof r.after?.at === 'string' ? Date.parse(r.after.at) : NaN)).find((t) => Number.isFinite(t));
+    if (lastAt !== undefined && !(at > lastAt)) return 'refused';
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    // The day a row was written is the one it carries (`day`, from the `nowMs` it was told at), else the row's own time.
+    if (ours.some((r) => r.after?.by === SCOPE_DOOR_CLAIM && (typeof r.after.day === 'string' ? r.after.day : String(r.recorded).slice(0, 10)) === today)) return 'refused';
+    await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
+      pruned: report.count,
+      drainedBefore: report.through,
+      by: SCOPE_DOOR_CLAIM,
+      at: report.at,
+      upTo: report.upTo,
+      day: today,
+    });
+    return 'written';
   }
 
   /** The stored manifest of the version this scope runs, or why it cannot be placed (`brokerRetirementVerdict`). */

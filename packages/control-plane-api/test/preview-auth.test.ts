@@ -266,15 +266,17 @@ class AppDeployments {
       ],
       restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
       deleteScope: async () => {},
-      configureInstance: async (input: { scopeId: string; entries: Array<{ key: string; value: string }> }) => {
+      configureInstance: async (input: { scopeId: string; entries: Array<{ key: string; value: string }>; remove?: string[] }) => {
         if (this.failDelivery.delete(version)) throw new Error('vertical refused configure: 400');
         const store = this.stores.get(version) ?? new Map<string, Record<string, string>>();
         this.stores.set(version, store);
         const cfg = store.get(input.scopeId) ?? {};
         for (const e of input.entries) cfg[e.key] = e.value;
+        for (const key of input.remove ?? []) delete cfg[key];
         store.set(input.scopeId, cfg);
         this.deliveries.push({ version, scopeId: input.scopeId, keys: input.entries.map((e) => e.key) });
         if (this.duringDelivery) await this.duringDelivery(version);
+        return { enforces: [], removed: input.remove ?? [] };
       },
       seedWorld: async (input: { scopeId: string; build: boolean; keepWorld?: true }) => {
         this.seeds.push({ version, scopeId: input.scopeId, build: input.build, ...(input.keepWorld ? { keepWorld: input.keepWorld } : {}) });
@@ -547,7 +549,10 @@ it("delivers a named environment's own settings at once and on every serve, over
   const sourceVersion = await publishSettingsVersion('1.0.4', settings);
   await host.admin.bindScopeVersion(staff, tenant, prod, sourceVersion);
   deployments.stores.set(sourceVersion, new Map([[prod, { THEME: 'dark', REGION: 'north' }]]));
-  const [v1, v2, v3] = [await publishSettingsVersion('1.1.0', settings), await publishSettingsVersion('1.1.1', settings), await publishSettingsVersion('1.1.2', settings)];
+  const [v1, v2, v3, v4] = [
+    await publishSettingsVersion('1.1.0', settings), await publishSettingsVersion('1.1.1', settings),
+    await publishSettingsVersion('1.1.2', settings), await publishSettingsVersion('1.1.3', settings),
+  ];
   const env = await created({ tag: 'staging', versionId: v1, ttlHours: null });
   const base = `/verticals/${encodeURIComponent(APP)}/environments`;
   expect((await app.request(base, { method: 'POST', headers: asStaff, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
@@ -566,11 +571,91 @@ it("delivers a named environment's own settings at once and on every serve, over
   expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('API_KEY');
   expect(deployments.stores.get(sourceVersion)?.get(prod)).toEqual({ THEME: 'dark', REGION: 'north' });
 
-  // Taken away, the carried key takes production's value again at the next serve.
-  expect(await (await app.request(`${base}/staging/settings/THEME`, { method: 'DELETE', headers: asStaff })).json())
-    .toEqual({ name: 'staging', key: 'THEME', set: false, changed: true });
+  const remove = async (key: string) =>
+    (await app.request(`${base}/staging/settings/${key}`, { method: 'DELETE', headers: asStaff })).json() as Promise<Record<string, unknown>>;
+  // Taken away, a key the app carries from production gets production's value at once.
+  expect(await remove('THEME')).toEqual({ name: 'staging', key: 'THEME', set: false, changed: true, removedFromApp: true, fromProduction: true });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)?.THEME).toBe('dark');
+
+  // Any other key is removed. A delivery that fails is said, and asking again tries the app again.
+  const v2Client = deployments.client(v2) as unknown as { configureInstance: (i: unknown) => Promise<unknown> };
+  const delivering = v2Client.configureInstance;
+  v2Client.configureInstance = async () => { throw new ControlPlaneError(503, 'deployment unavailable'); };
+  expect(await remove('REGION')).toMatchObject({ changed: true, removedFromApp: false, note: expect.stringContaining('still holds') });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)?.REGION).toBe('south');
+  v2Client.configureInstance = delivering;
+  expect(await remove('REGION')).toEqual({ name: 'staging', key: 'REGION', set: false, changed: false, removedFromApp: true });
+  expect(deployments.stores.get(v2)?.get(env.scopeId)).not.toHaveProperty('REGION');
+
+  // Removed while a serve is delivering: the serve does not deliver it again.
+  expect((await put('REGION', 'east')).status).toBe(200);
+  let removing: Promise<unknown> | null = null;
+  deployments.duringDelivery = async (version) => {
+    if (version !== v3 || removing) return;
+    removing = remove('REGION');
+    await removing;
+  };
   await created({ tag: 'staging', versionId: v3, ttlHours: null });
-  expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark', REGION: 'south' }));
+  deployments.duringDelivery = null;
+  expect(removing).not.toBeNull();
+  expect(deployments.stores.get(v3)?.get(env.scopeId)).toEqual(expect.objectContaining({ THEME: 'dark' }));
+  expect(deployments.stores.get(v3)?.get(env.scopeId)).not.toHaveProperty('REGION');
+
+  // Removed after the serve read its settings, before its delivery stores them: the serve takes it off again.
+  expect((await put('REGION', 'east')).status).toBe(200);
+  const v4Client = deployments.client(v4) as unknown as { configureInstance: (i: { entries: Array<{ key: string }> }) => Promise<unknown> };
+  const storing = v4Client.configureInstance;
+  let late: Promise<unknown> | null = null;
+  v4Client.configureInstance = async (input) => {
+    if (!late && input.entries.some((e) => e.key === 'REGION')) {
+      late = remove('REGION');
+      await late;
+    }
+    return storing(input);
+  };
+  await created({ tag: 'staging', versionId: v4, ttlHours: null });
+  v4Client.configureInstance = storing;
+  expect(late).not.toBeNull();
+  expect(deployments.stores.get(v4)?.get(env.scopeId)).not.toHaveProperty('REGION');
+
+  // Removed while a save delivers it, before the delivery stores: the save takes it off again and is not called delivered.
+  type Configure = (i: { entries: Array<{ key: string }>; remove?: string[] }) => Promise<unknown>;
+  const before = (first: (input: Parameters<Configure>[0]) => Promise<unknown> | null) => {
+    (v4Client as unknown as { configureInstance: Configure }).configureInstance = async (input) => {
+      const step = first(input);
+      if (step) await step;
+      return storing(input);
+    };
+  };
+  let racing: Promise<unknown> | null = null;
+  before((input) => (racing || !input.entries.some((e) => e.key === 'REGION') ? null : (racing = remove('REGION'))));
+  expect(await (await put('REGION', 'north')).json()).toMatchObject({ delivered: false, note: expect.stringContaining('taken off the running app again') });
+  expect(deployments.stores.get(v4)?.get(env.scopeId)).not.toHaveProperty('REGION');
+
+  // Set again while a removal is delivered, before it stores: the removal hands the new value back.
+  let saving: Promise<unknown> | null = null;
+  before((input) => (saving || !input.remove?.includes('REGION') ? null : (saving = put('REGION', 'west'))));
+  expect(await remove('REGION')).toMatchObject({ set: true, removedFromApp: false, note: expect.stringContaining('the running app has it') });
+  v4Client.configureInstance = storing;
+  expect(deployments.stores.get(v4)?.get(env.scopeId)?.REGION).toBe('west');
+});
+
+it("gives an environment production's value for a removed key only where both versions carry it (D-83)", async () => {
+  const carried = [{ key: 'THEME', description: 'Display theme', secret: false, previewCarry: true }];
+  const own = [{ key: 'THEME', description: 'Display theme', secret: false }];
+  const base = `/verticals/${encodeURIComponent(APP)}/environments`;
+  for (const [i, [tag, source, served]] of ([['alpha', own, carried], ['beta', carried, own]] as const).entries()) {
+    const sourceVersion = await publishSettingsVersion(`1.4.${i}`, [...source]);
+    await host.admin.bindScopeVersion(staff, tenant, prod, sourceVersion);
+    deployments.stores.set(sourceVersion, new Map([[prod, { THEME: 'dark' }]]));
+    const version = await publishSettingsVersion(`1.5.${i}`, [...served]);
+    const env = await created({ tag, versionId: version, ttlHours: null });
+    expect((await app.request(base, { method: 'POST', headers: asStaff, body: JSON.stringify({ name: tag }) })).status).toBe(201);
+    expect((await app.request(`${base}/${tag}/settings/THEME`, { method: 'PUT', headers: asStaff, body: JSON.stringify({ value: 'light' }) })).status).toBe(200);
+    expect(await (await app.request(`${base}/${tag}/settings/THEME`, { method: 'DELETE', headers: asStaff })).json())
+      .toEqual({ name: tag, key: 'THEME', set: false, changed: true, removedFromApp: true });
+    expect(deployments.stores.get(version)?.get(env.scopeId)).not.toHaveProperty('THEME');
+  }
 });
 
 it("seals a named environment's own secret, delivers it at once and on every serve, and answers it to nobody (D-83, #3530)", async () => {
@@ -625,8 +710,18 @@ it("seals a named environment's own secret, delivers it at once and on every ser
   await reopen(box(7));
 
   const removed = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
-  expect(removed).toMatchObject({ set: false, changed: true, secret: true, note: expect.stringMatching(/revoke it at its provider/) });
-  expect(JSON.stringify([await listed(), removed, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
+  expect(removed).toEqual({ name: 'staging', key: 'API_KEY', set: false, changed: true, secret: true, removedFromApp: true });
+  // The serve refused above left the environment on v2, which is where the removal is delivered.
+  expect(held(v2)).not.toHaveProperty('API_KEY');
+  // A deployment that does not confirm the removal: the answer says the running app still holds it.
+  const plain = deployments.client(v2) as unknown as { configureInstance: (i: unknown) => Promise<unknown> };
+  const confirming = plain.configureInstance;
+  plain.configureInstance = async (i) => { await confirming(i); return { enforces: [] }; };
+  expect((await put('API_KEY', { value: 'SECRET-two' })).status).toBe(200);
+  const kept = await (await app.request(`${base}/staging/settings/API_KEY`, { method: 'DELETE', headers: asStaff })).json();
+  expect(kept).toMatchObject({ removedFromApp: false, note: expect.stringMatching(/still holds the 'API_KEY'/) });
+  plain.configureInstance = confirming;
+  expect(JSON.stringify([await listed(), removed, kept, await host.admin.auditLog(staff, { limit: 500 })])).not.toContain('SECRET-');
 });
 
 describe("the app's service accounts on a preview (#4322)", () => {

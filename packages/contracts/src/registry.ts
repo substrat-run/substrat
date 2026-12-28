@@ -863,6 +863,43 @@ export const promoteSafetyCopy = z.discriminatedUnion('kind', [
 export type PromoteSafetyCopy = z.infer<typeof promoteSafetyCopy>;
 
 /**
+ * What stands behind a migration a suspended or archived app was still owed when it was made active, or a
+ * person was erased from it or their data read: the copy taken first, `not_needed` with nothing owed,
+ * `without_copy` where a person went on without one, `failed` where an erasure did, or `stores_fenced` where a
+ * deletion had begun on its stores, so that no copy of it can be whole.
+ */
+export type HeldScopeCopy = PromoteSafetyCopy | 'not_needed' | 'without_copy' | 'failed' | 'stores_fenced';
+
+/**
+ * Why nobody could say whether an archived app's data is still there, when it was unarchived all the same
+ * (`acknowledge.unverified`): it refused to say, runs a version that cannot, did not answer, or no deployment
+ * is bound to ask. Never that the data is gone, which nothing goes past.
+ */
+export type HeldScopeUnverified = 'refused' | 'too-old' | 'no-answer' | 'no-deployment';
+
+/**
+ * The `reason` on an unsuspend or unarchive refused because the app's data waits to be migrated and the
+ * copy taken before that failed (`precondition_failed`). The app stays as it was.
+ */
+export const HELD_SCOPE_COPY_REASON = 'held_scope_copy_failed' as const;
+
+/**
+ * What a person may accept to make a suspended or archived app active all the same: `unverified`, nobody could
+ * say whether its data is there, and `withoutCopy`, no copy could be taken.
+ */
+export const heldScopeAcknowledgement = z.enum(['unverified', 'withoutCopy']);
+export type HeldScopeAcknowledgement = z.infer<typeof heldScopeAcknowledgement>;
+
+/**
+ * Every acknowledgement an unsuspend or unarchive refused with this problem body (a transport's raw text, or
+ * parsed) goes on with, all of them in one request, or null where none does.
+ */
+export function heldScopeAsks(body: unknown): HeldScopeAcknowledgement[] | null {
+  const asks = z.object({ acknowledge: z.array(heldScopeAcknowledgement).min(1) }).safeParse(jsonIn(body));
+  return asks.success ? asks.data.acknowledge : null;
+}
+
+/**
  * #1756: what a scope bind may acknowledge. Only `exportBreak` — a bind has no digest
  * checkpoint of its own (those are promotion's), but pointing one install at a version that
  * drops an export its tenant's apps import breaks their edges the same way a promote does.
@@ -891,17 +928,19 @@ export function promoteReviewReasonIn(body: unknown): PromoteReviewReason | unde
   return reasonIn(body, PROMOTE_REVIEW_REASONS);
 }
 
+/** A problem body as a value: parsed where it is text, undefined where that is no JSON. */
+function jsonIn(body: unknown): unknown {
+  if (typeof body !== 'string') return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
 /** A problem body's `reason`, when it is one of `reasons`. Text (a transport's raw body) or parsed. */
 function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<string, R>>): R | undefined {
-  let parsed = body;
-  if (typeof body === 'string') {
-    try {
-      parsed = JSON.parse(body);
-    } catch {
-      return undefined;
-    }
-  }
-  const reason = (parsed as { reason?: unknown } | null)?.reason;
+  const reason = (jsonIn(body) as { reason?: unknown } | null | undefined)?.reason;
   return (Object.values(reasons) as unknown[]).includes(reason) ? (reason as R) : undefined;
 }
 

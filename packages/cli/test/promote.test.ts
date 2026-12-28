@@ -706,6 +706,16 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({})).toEqual([]);
   });
 
+  it('a release says in numbers what it copied in other teams and which it did not copy', () => {
+    expect(safetyCopyLines({ otherTeamsCopied: { installs: 3, teams: 2 }, heldInstalls: { suspended: 1, archived: 4, otherTeams: 2 } })).toEqual([
+      '  copied 3 install(s) in 2 other team(s) before the release',
+      '  7 installs are suspended or archived and were not copied by this release (1 suspended, 4 archived, 2 in other teams). Each is copied before it is ' +
+        'made active again. If the app is built with @substrat-run/adapter-cloudflare older than 0.308.0, it may be migrated before that, without a copy',
+    ]);
+    expect(safetyCopyLines({ heldInstalls: { suspended: 0, archived: 1, otherTeams: 0 } })[0]).toMatch(/^ {2}1 install is suspended or archived and was not copied by this release \(1 archived\)\. It is copied/);
+    expect(safetyCopyLines({ heldInstalls: { suspended: 0, archived: 0, otherTeams: 1 } })[0]).toContain('(1 in other teams)');
+  });
+
   it('an install both uncopied and not moved is not said to run the migration', () => {
     const marked = { scopeId: 's4', reason: 'the copy its script serves holds only a mark' };
     const lines = safetyCopyLines({ safetyCopiesSkipped: [marked], installsNotMoved: [marked] });

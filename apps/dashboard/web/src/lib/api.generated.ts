@@ -829,18 +829,18 @@ export interface DashboardClient {
   createPreview(input: { slug: string; tag: string; versionId: string; ttlHours?: number | null; empty?: boolean; sourceScopeId?: string; surface?: string; refresh?: boolean }): Promise<PreviewCreated>;
 
   /**
-   * Remove one stored environment value from this app
+   * Remove one stored environment value from this app and from the running app
    *
    * `DELETE /apps/{scopeId}/env/{key}` — `dashboard/delete-app-env`
    */
-  deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string }>;
+  deleteAppEnv(input: { scopeId: string; key: string }): Promise<{ deleted: string; removedFromApp: boolean; note?: string }>;
 
   /**
-   * Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production
+   * Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed
    *
    * `DELETE /apps/{scopeId}/environments/{name}/settings/{key}` — `dashboard/delete-app-environment-setting`
    */
-  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; note?: string }>;
+  deleteAppEnvironmentSetting(input: { scopeId: string; name: string; key: string }): Promise<{ key: string; changed: boolean; removedFromApp?: boolean; fromProduction?: boolean; note?: string }>;
 
   /**
    * Delete one archive fork belonging to this app
@@ -1521,7 +1521,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
 
   /**
    * This team's public reads per app and host (D-86)

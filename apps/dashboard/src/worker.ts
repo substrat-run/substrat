@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, reviewLine, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, prePromoteNoCopyIn, PRE_PROMOTE_NO_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type PromoteNoCopy, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -3652,13 +3652,53 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
           `support and bind a version); save again to retry once it does.`
         : `Saved, but not applied: ${cause}`;
   }
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value removed here while this save was
+  // delivering it is taken off the app again. Unconfirmed, the save is not called applied.
+  if (delivered) {
+    const fix = await correctAppEnvDelivery(dash, cp, scopeId.parse(appRow.app_scope_id),
+      { set: authored.filter((entry) => entry.value !== '').map((entry) => entry.key), removed: [] });
+    if (fix.failed.length > 0) {
+      delivered = false;
+      note = `${fix.failed.join(', ')} was removed while it was being saved, and the running app may still hold it: not confirmed. Save it again to replace it.`;
+    }
+  }
   return { ...saved, delivered, ...(note ? { note } : {}) };
 }
 
+/**
+ * Remove one env value here and from the running app, as a save delivers one. Asked of the app on every
+ * call, so a removal it did not confirm the first time is tried again; only an app setting's name reaches
+ * it. The answer says whether the app confirmed it: an app that did not still holds the value, and saving
+ * a new one replaces it there at once. Never a value in the answer.
+ */
 async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string) {
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/delete-app-env', { appScopeId: appRow.app_scope_id, key });
-  return { deleted: key };
+  // An install that did not finish is retried under a new scope, built from the values held here.
+  if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
+  const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value saved again while this removal was
+  // delivered is handed back to the app.
+  if (taken.removed.includes(key)) {
+    const fix = await correctAppEnvDelivery(dash, controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal), scopeId.parse(appRow.app_scope_id), { set: [], removed: [key] });
+    if (fix.corrected.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app has it.` };
+    if (fix.failed.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app may not have it: not confirmed. Save it again so the running app has it.` };
+  }
+  if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
+  return {
+    deleted: key, removedFromApp: false,
+    note: `Removed here, but the running app still holds the value it was last given${taken.cause ? ` (${taken.cause})` : ''}. ` +
+      'Save a new value to replace it in the app now.',
+  };
+}
+
+/** Remove settings from an app's running scope; the keys it confirmed, or none and why. Never throws. */
+async function takeAppEnvOff({ c, node }: TeamContext, appScopeId: string, keys: string[]): Promise<{ removed: string[]; cause?: string }> {
+  try {
+    return await controlPlaneFor(c.env, node.tenantId, node.principal).unconfigureInstance(scopeId.parse(appScopeId), keys);
+  } catch (e) {
+    return { removed: [], cause: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** The Previews tab's archive forks; create and delete retain the scope's app-management gate. */
@@ -7130,10 +7170,18 @@ class CopySkipRefused extends Error {
   }
 }
 
+/** K-79 (amended): the same for a promote refused for the installs that get no copy at all, in counts. */
+class NoCopyRefused extends Error {
+  constructor(message: string, readonly noCopy: PromoteNoCopy) {
+    super(message);
+    this.name = 'NoCopyRefused';
+  }
+}
+
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
+): Promise<z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['output']>> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
@@ -7154,6 +7202,9 @@ async function promoteDeploymentIn(
     // dialog lists and the person acknowledges by name.
     const copySkipped = prePromoteCopySkipsIn(body);
     if (copySkipped) throw new CopySkipRefused(e instanceof Error ? e.message : String(e), copySkipped);
+    // And one that would change installs it takes no copy of at all, with how many, for the person to accept.
+    const noCopy = prePromoteNoCopyIn(body);
+    if (noCopy) throw new NoCopyRefused(e instanceof Error ? e.message : String(e), noCopy);
     // Track B: a version without the supervisor class, refused while installs live in facets (a
     // rollback is where a team meets it). Its reason rides along, so the page says what to do.
     if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
@@ -7173,7 +7224,12 @@ async function promoteDeploymentIn(
   // that the migration runs on it without one.
   const skipped = answer?.safetyCopiesSkipped ?? [];
   const notMoved = answer?.installsNotMoved ?? [];
-  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
+  return {
+    promoted: true,
+    ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}),
+    ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}),
+    ...(answer?.heldInstalls ? { heldInstalls: answer.heldInstalls } : {}),
+  };
 }
 
 /**
@@ -8024,7 +8080,10 @@ const routeHandlers = {
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
+    return {
+      key: r.key, changed: r.changed, ...(r.removedFromApp !== undefined ? { removedFromApp: r.removedFromApp } : {}),
+      ...(r.fromProduction ? { fromProduction: true } : {}), ...(r.note ? { note: r.note } : {}),
+    };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),
@@ -9159,6 +9218,9 @@ app.onError((err, c) => {
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
   if (err instanceof CopySkipRefused) {
     return problem(c, 412, m, { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: err.copySkipped });
+  }
+  if (err instanceof NoCopyRefused) {
+    return problem(c, 412, m, { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: err.noCopy });
   }
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream

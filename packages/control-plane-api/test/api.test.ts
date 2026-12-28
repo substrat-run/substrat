@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -1637,6 +1637,36 @@ describe('control-plane API', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ applied: 0, enforces: ['outside-api'] });
     expect(configured).toEqual([{ tenantId: t1, scopeId: sQ, entries: [] }]);
+  });
+
+  it('removes a setting from the instance and answers only what it confirmed; never a key the settings cannot name', async () => {
+    const sR = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sR, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sR);
+    const configured: unknown[] = [];
+    let confirms: string[] | undefined = ['SMTP_PASSWORD'];
+    const fakeVertical = {
+      configureInstance: async (input: unknown) => {
+        configured.push(input);
+        return { enforces: [], ...(confirms ? { removed: confirms } : {}) };
+      },
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': fakeVertical } });
+    const send = (body: object) => delegated.request(`/tenants/${t1}/scopes/${sR}/configure`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+
+    const res = await send({ entries: [], remove: ['SMTP_PASSWORD'] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ applied: 0, enforces: [], removed: ['SMTP_PASSWORD'] });
+    expect(configured).toEqual([{ tenantId: t1, scopeId: sR, entries: [], remove: ['SMTP_PASSWORD'] }]);
+
+    // An instance that does not confirm it: nothing is said removed.
+    confirms = undefined;
+    expect(await (await send({ entries: [], remove: ['SMTP_PASSWORD'] })).json()).toEqual({ applied: 0, enforces: [], removed: [] });
+
+    // A platform key, or anything that is no setting's name, never reaches the instance.
+    configured.length = 0;
+    for (const key of ['substrat:auth', 'smtp_password']) expect((await send({ entries: [], remove: [key] })).status).toBe(400);
+    expect(configured).toEqual([]);
   });
 
   it('answers 501 when the scope has no reachable vertical deployment', async () => {
@@ -5797,6 +5827,29 @@ describe('control-plane API — deploy', () => {
     // An issuer runs no kernel scope, and the switch off (the default) accepts the old version, as before.
     expect((await pushRequired('fsm-issuer', form(manifest({ provides: ['oidc-issuer'] })))).status).toBe(201);
     expect((await push('fsm-handoff', form(manifest({ version: '0.1.1' })))).status).toBe(201);
+  });
+
+  it("a push stores what its code does of the lake prune, each on its own mark, and only with the broker supplied (K-74)", async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const stored = async (res: Response, slug: string) => JSON.parse((await host.admin.versionManifest(staff, slug, (await res.json()).id))!) as Record<string, unknown>;
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {}`;
+    const code = (...marks: string[]) => `${broker} ${scopeObject} ${marks.map((m) => `async ${m}() {}`).join(' ')} } export default {}`;
+    const slug = 'lake-prune-marks';
+    const both = await pushRequired(slug, form(manifest(), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_ASK_MARK)));
+    expect(both.status).toBe(201);
+    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true });
+    const ask = await pushRequired(slug, form(manifest({ version: '0.1.1' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_ASK_MARK)));
+    expect(await stored(ask, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: true });
+    const handOff = await pushRequired(slug, form(manifest({ version: '0.1.2' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)));
+    expect(await stored(handOff, slug)).toMatchObject({ platformLakePruneHandOff: true, platformLakePruneAsk: false });
+    // Neither mark in its code, or the mark with no broker supplied: neither is recorded.
+    const neither = await pushRequired(slug, form(manifest({ version: '0.1.3' }), 'worker.js', code()));
+    expect(await stored(neither, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: false });
+    const noBroker = await push('lake-prune-nobroker', form(manifest(), 'worker.js', `class S { async ${PLATFORM_LAKE_PRUNE_ASK_MARK}() {} async ${PLATFORM_LAKE_PRUNE_HANDOFF_MARK}() {} } export default {}`));
+    expect(noBroker.status).toBe(201);
+    expect(await stored(noBroker, 'lake-prune-nobroker')).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: false });
   });
 
   it('a version with no kernel scope passes the gate, decided from the upload, re-decided at every push, and refused in doubt (K-74)', async () => {

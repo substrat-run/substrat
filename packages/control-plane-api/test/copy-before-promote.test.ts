@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, substratError, tenantId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, substratError, tenantId, type PrincipalId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
   createR2BackupStore,
@@ -53,6 +53,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   /** What a read of an install throws, and the scripts that answer nobody. */
   const failing = new Map<string, Error>();
   const gone = new Set<string>();
+  /** The installs whose script serves a copy marked as carried away. */
+  const carriedAway = new Set<string>();
   /** Set to make the next serving upload fail, as an unreachable dispatch API does. */
   let uploadFails = false;
 
@@ -74,7 +76,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
       wipeCarriedCopy: async () => 'unfenced',
       loadMarker: async () => 'unfenced',
       keptCopy: async () => null,
-      readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
+      readTombstoneTable: async (sc: string) => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: carriedAway.has(sc) ? [['carried_away', '{"to":"elsewhere"}']] : [] }),
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         at(ref).set(sc, tables);
         return { tables: tables.length };
@@ -112,6 +114,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     events.length = 0;
     failing.clear();
     gone.clear();
+    carriedAway.clear();
     uploadFails = false;
   });
 
@@ -121,6 +124,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
   const world = async () => {
     const pin = `copy-${ulid().slice(-8).toLowerCase()}`;
     const t = tenantId.parse(ulid());
+    const home = t;
     await host.admin.createTenant(staff, { id: t, slug: pin, name: pin });
     const push = async (version: string, migration: string) => {
       const manifest = {
@@ -156,16 +160,23 @@ describe('a promote copies what it migrates before the new code is served (K-79)
       return { migrationChange: true, review: ((await res.json()) as { review: object }).review };
     };
     expect((await promote(v1.id)).status).toBe(200);
-    const install = async (opts: { jurisdiction?: 'eu'; note?: string } = {}): Promise<ScopeId> => {
+    const install = async (opts: { jurisdiction?: 'eu'; note?: string; team?: TenantId } = {}): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
+      const t = opts.team ?? home;
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(opts.jurisdiction ? { jurisdiction: opts.jurisdiction } : {}) });
       await host.admin.activateScope(staff, t, s);
       await host.admin.bindScopeVersion(staff, t, s, v1.id);
       at(stable).set(s, table(opts.note ?? 'before'));
       return s;
     };
+    /** Another team, with an install of this app on the script it serves from. */
+    const elsewhere = async () => {
+      const team = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: team, slug: `other-${team.toLowerCase()}`, name: 'other' });
+      return { team, s: await install({ team, note: 'theirs' }) };
+    };
     const prod = async () => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')!;
-    return { t, slug, stable, v1, push, promote, acked, install, prod };
+    return { t, slug, stable, v1, push, promote, acked, install, elsewhere, prod };
   };
   type World = Awaited<ReturnType<typeof world>>;
   const backupsOf = (t: TenantId, s: ScopeId) => backups.list({ tenantId: t, scopeId: s });
@@ -356,6 +367,81 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(at(w.stable).get(copy.snapshotScopeId)).toEqual(table('stays in the EU'));
   });
 
+  describe("another team's install of a private app", () => {
+    const silent = (w: { team: TenantId; s: ScopeId }, said: string) => {
+      expect(said).not.toContain(w.s);
+      expect(said).not.toContain(w.team);
+    };
+
+    it("is copied after the owner's, before the serve, and is said in numbers", async () => {
+      const w = await world();
+      const mine = await w.install();
+      const theirs = await w.elsewhere();
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = await w.acked(v2.id);
+      events.length = 0;
+      const res = await w.promote(v2.id, ack);
+      const said = await res.text();
+      expect(res.status, said).toBe(200);
+      expect(events).toEqual([`copy ${mine}`, `copy ${theirs.s}`, `serve ${w.stable}`]);
+      expect(await backupsOf(theirs.team, theirs.s)).toHaveLength(1);
+      expect(JSON.parse(said)).toMatchObject({ safetyCopies: [{ scopeId: mine }], otherTeamsCopied: { installs: 1, teams: 1 } });
+      silent(theirs, said);
+    });
+
+    it('whose copy fails refuses the release with nothing moved, and names no install', async () => {
+      const w = await world();
+      const theirs = await w.elsewhere();
+      failing.set(theirs.s, new ControlPlaneError(409, `scope ${theirs.s} is busy`));
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = await w.acked(v2.id);
+      events.length = 0;
+      const res = await w.promote(v2.id, ack);
+      const said = await res.text();
+      expect(res.status, said).toBe(412);
+      expect(said).toContain('the safety copy of an install in another team could not be taken (reference ');
+      expect(JSON.parse(said)).toMatchObject({ reason: 'pre_promote_copy_failed' });
+      silent(theirs, said);
+      expect(events.filter((e) => e.startsWith('serve'))).toEqual([]);
+    });
+
+    it('whose script serves an emptied copy is acknowledged in counts, never by name', async () => {
+      const w = await world();
+      const theirs = await w.elsewhere();
+      carriedAway.add(theirs.s);
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = await w.acked(v2.id);
+      const refused = await w.promote(v2.id, ack);
+      const said = await refused.text();
+      expect(refused.status, said).toBe(412);
+      expect(JSON.parse(said)).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 1, teams: 1 } });
+      silent(theirs, said);
+    });
+  });
+
+  it('names how many suspended and archived installs it did not copy, other teams’ without their status, and only where the database changes', async () => {
+    const w = await world();
+    const mine = await w.install();
+    const [paused, away] = [await w.install(), await w.install()];
+    const theirs = await w.elsewhere();
+    await host.admin.suspendScope(staff, w.t, paused);
+    await host.admin.archiveScope(staff, w.t, away);
+    await host.admin.archiveScope(staff, theirs.team, theirs.s);
+    const codeOnly = await w.promote((await w.push('0.1.1', 'g1')).id);
+    expect(codeOnly.status).toBe(200);
+    expect(await codeOnly.json()).not.toHaveProperty('heldInstalls');
+
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    events.length = 0;
+    const res = await w.promote(v2.id, ack);
+    const said = await res.text();
+    expect(res.status, said).toBe(200);
+    expect(JSON.parse(said).heldInstalls).toEqual({ suspended: 1, archived: 1, otherTeams: 1 });
+    expect(events).toEqual([`copy ${mine}`, `serve ${w.stable}`]);
+    for (const s of [paused, away, theirs.s]) expect(said).not.toContain(s);
+  });
+
   it('a listed app is released as before, with no copy (K-65)', async () => {
     const w = await world();
     const s = await w.install();
@@ -436,15 +522,27 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
   });
 
-  it('a tenant credential that names no person may not acknowledge a skipped copy', async () => {
+  // The dashboard's credential is a tenant token that names the person signed in to it (`onBehalfOf`).
+  it('a tenant credential acknowledges a missing copy only when it names a person', async () => {
     const w = await world();
     const s = await w.install();
+    const theirs = await w.elsewhere();
+    carriedAway.add(theirs.s); // no copy of another team's install, so it is acknowledged in counts
     const v2 = await w.push('0.2.0', 'g2');
-    const token = await mintTenantToken(TENANT_SECRET, { tenantId: w.t });
-    const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
-    expect(refused.status, await refused.clone().text()).toBe(403);
-    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+    const ack = await w.acked(v2.id);
+    const counted = { ...ack, noCopy: { installs: 1, teams: 1 } };
+    const signedAs = async (claims: { principal?: PrincipalId }) => ({
+      [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: w.t, ...claims }),
+      'content-type': 'application/json',
+    });
+    for (const acknowledge of [{ ...ack, copySkipped: [s] }, counted]) {
+      const refused = await w.promote(v2.id, acknowledge, await signedAs({}));
+      expect(refused.status, await refused.clone().text()).toBe(403);
+      expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
+    }
     expect((await w.prod()).versionId).toBe(w.v1.id);
+    const res = await w.promote(v2.id, counted, await signedAs({ principal: principalId.parse(ulid()) }));
+    expect(res.status, await res.clone().text()).toBe(200);
   });
 
   // The route gate answers a scope or build credential before this handler is reached; either way it

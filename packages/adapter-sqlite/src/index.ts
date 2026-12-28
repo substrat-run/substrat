@@ -16639,8 +16639,8 @@ export class SqliteScopeHost implements ScopeHost {
       },
       suspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
-      unsuspendScope: async (actor, tenantId, scopeId) =>
-        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
+      unsuspendScope: async (actor, tenantId, scopeId, opts) =>
+        transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active', opts?.copy && { copy: opts.copy }),
       archiveScope: async (actor, tenantId, scopeId) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
@@ -16668,8 +16668,8 @@ export class SqliteScopeHost implements ScopeHost {
         // D-83 with D-89: an archived install is bound no more, nor are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
       },
-      unarchiveScope: async (actor, tenantId, scopeId) => {
-        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active');
+      unarchiveScope: async (actor, tenantId, scopeId, opts) => {
+        await transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active', { copy: opts?.copy, unverified: opts?.unverified });
         // D-83 with D-89: an install returned is bound again, and so are the environments bound from it.
         await this.convergeEnvironmentsLocal(tenantId, environmentScopesBoundFromIn(switchSqlOf(this.directory), tenantId, [scopeId]));
       },
@@ -16786,9 +16786,9 @@ export class SqliteScopeHost implements ScopeHost {
         this.assertScope(tenantId, scopeId);
         this.recordAccess(actor, 'readSubject', { tenantId, scopeId }, { subjectId }, count);
       },
-      recordSubjectAccess: async (actor, tenantId, scopeId, receipt) => {
+      recordSubjectAccess: async (actor, tenantId, scopeId, receipt, opts) => {
         this.assertScope(tenantId, scopeId);
-        this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
+        this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, opts?.copy ? { copy: opts.copy } : null, subjectAccessReceipt.parse(receipt));
       },
       shredSubject: async (
         actor,
@@ -16808,6 +16808,7 @@ export class SqliteScopeHost implements ScopeHost {
         // #2285: a direct shred with a fence claims what it read, as the finalize does; the epoch
         // it records is the one its claim compared.
         if (fence) before.erasureEpoch = fence.epoch;
+        if (fence?.copy) before.copy = fence.copy;
         // Redact the live spine FIRST. Both halves are idempotent and a crash between them
         // converges on retry, so the order is decided by which half-done state harms the
         // person: dying after this leaves ciphertext in a backup that no key opens; dying
@@ -16989,7 +16990,7 @@ export class SqliteScopeHost implements ScopeHost {
           scopeId,
           subjectId,
           undefined,
-          { erasureEpoch: expected.epoch, path: 'orchestrated' },
+          { erasureEpoch: expected.epoch, path: 'orchestrated', ...(expected.copy ? { copy: expected.copy } : {}) },
           storeErasures,
         );
       },
