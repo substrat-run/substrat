@@ -377,7 +377,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     });
   });
 
-  it('names how many suspended and archived installs it did not migrate, other teams’ without their status, and only where the database changes', async () => {
+  it('names how many suspended and archived installs it did not copy, other teams’ without their status, and only where the database changes', async () => {
     const w = await world();
     const mine = await w.install();
     const [paused, away] = [await w.install(), await w.install()];

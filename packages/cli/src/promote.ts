@@ -283,6 +283,12 @@ export function withoutCopyCommand(
   ].join(' ');
 }
 
+/**
+ * The first adapter whose suspended or archived scope waits for its migration. A version does not record the one
+ * it was built with, so the line names it and claims nothing of this app.
+ */
+const HELD_WAITS_SINCE = '0.308.0';
+
 /** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
 export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken' | 'otherTeamsCopied' | 'heldInstalls'>): string[] {
   const taken = (result.safetyCopies ?? []).map((copy) => {
@@ -307,7 +313,11 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const own = [...(suspended > 0 ? [`${suspended} suspended`] : []), ...(archived > 0 ? [`${archived} archived`] : [])].join(', ');
   const split = otherTeams === 0 ? own : `${own ? `${own}, ` : ''}${otherTeams} in other teams`;
   const held = all > 0
-    ? [`  ${all === 1 ? '1 install is' : `${all} installs are`} suspended or archived and ${all === 1 ? 'was' : 'were'} not migrated by this release (${split})`]
+    ? [
+        `  ${all === 1 ? '1 install is' : `${all} installs are`} suspended or archived and ${all === 1 ? 'was' : 'were'} not copied by this release (${split}). ` +
+          `${all === 1 ? 'It is' : 'Each is'} copied before it is made active again. If the app is built with @substrat-run/adapter-cloudflare older than ` +
+          `${HELD_WAITS_SINCE}, it may be migrated before that, without a copy`,
+      ]
     : [];
   return [...taken, ...others, ...skipped, ...none, ...held, ...(result.installsNotMoved ?? []).map(notMovedLine)];
 }

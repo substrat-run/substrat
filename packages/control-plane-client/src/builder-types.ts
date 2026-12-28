@@ -214,7 +214,8 @@ export interface PromoteResult {
   otherTeamsCopied?: { installs: number; teams: number };
   /**
    * K-79: the suspended and archived installs whose data this version changes and which the release did not
-   * migrate: the owning team's own by status, and those of other teams as one number.
+   * copy: the owning team's own by status, and those of other teams as one number. Each is copied before it is
+   * made active again; an app built before adapter-cloudflare 0.308.0 may migrate one sooner.
    */
   heldInstalls?: { suspended: number; archived: number; otherTeams: number };
   /**

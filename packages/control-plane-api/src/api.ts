@@ -2786,7 +2786,7 @@ class ReapBackupRefused extends ControlPlaneError {
  * meets one is how such a scope is served from its data again.
  */
 /**
- * K-79: how many suspended and archived installs a release did not migrate: the owner's by status, and those of
+ * K-79: how many suspended and archived installs a release did not copy: the owner's by status, and those of
  * other teams as one number, since an owner is not told what state another team keeps its install in.
  */
 interface PromoteHeldInstalls {
@@ -8612,7 +8612,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    *   and a platform-owned app's or other teams' past the cap. Suspended ones count too: an app built before a
    *   held scope waited for its migration migrates them when they wake.
    * - `otherTeams`: which of these a private app's owner may not be shown: said in numbers, never by id.
-   * - `held`: how many installs on that code are suspended or archived, so not migrated by this release.
+   * - `held`: how many installs on that code are suspended or archived, so not copied by this release. Each is
+   *   copied before it is made active again. No version records what it was built with, so nothing here says
+   *   that their data waits until then: an app built with an adapter-cloudflare older than 0.308.0 may migrate one sooner.
    *
    * None where this control plane serves nothing in place (the promote changes no running code here),
    * and none for a listed app's new major, whose first serve moves no install.
@@ -12121,13 +12123,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             if (answer !== 'held') unverified = answer;
           }
           // Where nobody could say, the copy is tried before a person is asked, so that one refusal names all
-          // there is to accept, and a copy that holds nothing is the answer the app did not give.
+          // there is to accept, and a copy that holds nothing is the answer the app did not give. For the same
+          // reason it is tried with `withoutCopy` too, which then accepts any failure but that one.
           const unsaid = unverified && UNVERIFIED[unverified];
           try {
-            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy);
+            copy = await copyHeldIfBehind(c, rec, acked.withoutCopy && !unsaid);
           } catch (cause) {
             if (unsaid && copyWasEmpty(cause) && !(await noMigrations())) return nothingHeld('empty');
-            return refuseHeldCopy(c, rec, cause, `scope.${action}`, (why) =>
+            if (unsaid && acked.unverified && acked.withoutCopy) copy = 'without_copy';
+            else return refuseHeldCopy(c, rec, cause, `scope.${action}`, (why) =>
               unsaid
                 ? `nothing was changed: we could not check that the app's data is there (${unsaid.says}), and no copy could be taken (${why}). ` +
                   `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified and acknowledge.withoutCopy)`
@@ -12140,7 +12144,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             return refuse(c, 'precondition_failed',
               `nothing was changed: we could not check that the app's data is there (${unsaid.says}).${kept} ` +
               `The scope is still ${heldAs}. ${unsaid.next}, or ${action} it all the same (acknowledge.unverified)`,
-              { reason: `scope_${unverified!.replace('-', '_')}`, acknowledge: ['unverified', ...(acked.withoutCopy ? ['withoutCopy'] : [])] });
+              { reason: `scope_${unverified!.replace('-', '_')}`, acknowledge: ['unverified'] });
           }
         }
       }
@@ -20388,7 +20392,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const safetyCopies: PromoteSafetyCopy[] = [];
     const safetyCopiesSkipped: PromoteCopySkip[] = [];
     const { copy: migrated, uncopied, budgeted, otherTeams = new Set<string>(), held } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
-    /** What the answer says of the installs left as they are, in every shape of it. */
+    /** What the answer says of the suspended and archived installs, in every shape of it. */
     const heldAnswer = held ? { heldInstalls: held } : {};
     if (migrated.length > 0 || uncopied.length > 0) {
       const refused = await askHost(true);

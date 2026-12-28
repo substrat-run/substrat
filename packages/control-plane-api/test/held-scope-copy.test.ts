@@ -171,12 +171,12 @@ describe('a held install is copied before its data is migrated', () => {
     ['its storage has no ledger', 'scope_empty', () => { runs!.ledger = []; }],
     ['its storage has a ledger and only the platform’s tables', 'scope_empty', () => { runs!.tables = ['_substrat_migrations', '_substrat_outbox']; }],
     ['the app does not hold it', 'scope_not_held', (s: ScopeId) => { runs!.ledger = new ControlPlaneError(409, scopeNotHeldRefusal(s)); }],
-    // The app could not say, and the copy tried then holds nothing: that is the answer. `withoutCopy` tries none.
+    // The app could not say, and the copy tried then holds nothing: that is the answer.
     ['the app does not answer and its copy is empty', 'scope_empty', () => { runs!.ledger = new ControlPlaneError(504, 'no answer'); runs!.dump = []; }],
   ] as const)('an archived scope stays archived where %s, whatever is acknowledged', async (_why, reason, breaks) => {
     const w = await held('archived');
     breaks(w.s);
-    for (const body of [undefined, { acknowledge: { unverified: true } }, ...(runs!.dump === NOTES ? [BOTH] : [])]) {
+    for (const body of [undefined, { acknowledge: { unverified: true } }, BOTH]) {
       expect(await refusalOf(await post(w, 'unarchive', body))).toMatchObject({
         status: 409, reason, asks: null, text: expect.stringContaining('There is nothing to bring back, and trying again does not change that'),
       });
@@ -199,7 +199,7 @@ describe('a held install is copied before its data is migrated', () => {
     expect(refused.text).toContain(says);
     expect(refused.text).toContain('A copy of what the app holds was taken');
     // Going on without a copy is not going on unchecked.
-    expect((await refusalOf(await post(w, 'unarchive', { acknowledge: { withoutCopy: true } }))).asks).toEqual(['unverified', 'withoutCopy']);
+    expect((await refusalOf(await post(w, 'unarchive', { acknowledge: { withoutCopy: true } }))).asks).toEqual(['unverified']);
     expect(await statusOf(w)).toBe('archived');
     expect(await (await post(w, 'unarchive', { acknowledge: { unverified: true } })).json()).toMatchObject({ status: 'active', copy: { kind: 'backup' } });
     expect((await audited(w, 'unarchiveScope'))?.after).toMatchObject({ unverified: answered, copy: { kind: 'backup' } });
@@ -219,6 +219,12 @@ describe('a held install is copied before its data is migrated', () => {
     expect([await statusOf(w), await copies(w)]).toEqual(['archived', []]);
     expect(await (await post(w, 'unarchive', BOTH)).json()).toMatchObject({ status: 'active', copy: 'without_copy' });
     expect((await audited(w, 'unarchiveScope'))?.after).toMatchObject({ unverified: answered, copy: 'without_copy' });
+  });
+
+  it('with both acknowledged a copy that can be taken is taken all the same', async () => {
+    const w = await held('archived');
+    runs!.ledger = new ControlPlaneError(504, 'no answer');
+    expect(await (await post(w, 'unarchive', BOTH)).json()).toMatchObject({ status: 'active', copy: { kind: 'backup' } });
   });
 
   it('an app that has no migrations has no ledger to lose, and comes back', async () => {
