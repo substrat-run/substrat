@@ -24,8 +24,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-// 60: `/internal/prune-report-ack` joins `/internal/prune-drained`, the route it follows, in the unheld ones (#3540 c).
-const UNHELD = 60;
+const UNHELD = 59;
 
 /** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
 function internalRoutes(supplied = false): string[] {

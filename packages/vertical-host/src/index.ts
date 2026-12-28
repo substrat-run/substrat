@@ -2877,7 +2877,7 @@ export function mountPlatformSurface<Env extends object>(
   // deployment older than it answers 404 rather than reading the body as a prune: the report then waits.
   app.post('/internal/prune-report-ack', async (c) => {
     const body = z.object({ scopeId: scopeIdOf, upTo: z.number().int().min(1) }).parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.acknowledgeOutboxPruneReportLocal) return refuseStatus(c, 501, 'this deployment cannot acknowledge a prune report — redeploy it');
     await host.acknowledgeOutboxPruneReportLocal(body.scopeId, body.upTo);
     return c.json({ acknowledged: true });
