@@ -94,7 +94,7 @@ import { planeFor } from './plane.js';
 import { assertCleanReviewTree, reviewUploadForm } from './review-archive.js';
 import { formatReview, type ReviewRecordView } from './review-report.js';
 import { failureMessage } from './problem.js';
-import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js';
+import { dataLossCheckRequired, formatDataLossCheck, lostObjectWarnings } from './data-loss-check.js';
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { formatSeats, readSeats, unseat } from './seats.js';
@@ -1148,6 +1148,7 @@ async function reportPushed(
   }
   pushLog(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   pushLog(`  ${formatDataLossCheck(v.dataLoss)}`);
+  for (const warning of lostObjectWarnings(v.dataLoss)) console.error(`  ${warning}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
   for (const w of v.warnings ?? []) console.warn(`⚠ ${w}`);
@@ -2252,6 +2253,7 @@ async function cmdPreview(): Promise<void> {
         controlPlaneUrl, authHeader: header,
       });
       console.log(`  ${formatDataLossCheck(out.dataLoss)}`);
+      for (const warning of lostObjectWarnings(out.dataLoss)) console.error(`  ${warning}`);
       return out;
     };
     const pushed = pushedId ? { id: pushedId, verticalSlug: undefined as string | undefined } : await pushForPreview(linted!);
