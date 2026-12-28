@@ -309,19 +309,24 @@ function pump(
      * socket in the runtime, and a socket closed with received data unread is reset: the client then loses what it had been
      * sent and not yet read (the end of the last reply).
      */
-    let discarded = 0;
-    let lastIn = 0;
+    // The runtime allows one pending read: the loop below and the end's linger share it.
+    let pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+    const nextRead = () =>
+      (pendingRead ??= reader.read().finally(() => {
+        pendingRead = undefined;
+      }));
     const linger = async () => {
       const start = Date.now();
+      let discarded = 0;
+      let lastIn = start;;
       const quiet = Math.max(1, Math.floor(limits.lingerMs / 8));
-      lastIn = start;
       try {
         while (!settled && discarded < limits.lingerBytes) {
           const wait = Math.min(quiet - (Date.now() - lastIn), limits.lingerMs - (Date.now() - start));
           if (wait <= 0) return;
           let t: ReturnType<typeof setTimeout> | undefined;
           const got = await Promise.race([
-            reader.read(),
+            nextRead(),
             new Promise<null>((r) => (t = setTimeout(() => r(null), wait))),
           ]).finally(() => {
             if (t !== undefined) clearTimeout(t);
@@ -467,13 +472,8 @@ function pump(
       for (;;) {
         while (inFlight >= WINDOW && !done) await new Promise<void>((r) => (wake = r));
         if (done) return;
-        const { value, done: eof } = await reader.read();
-        if (done) {
-          // A read that was waiting when the end came: its bytes are part of what the end discards.
-          discarded += value?.byteLength ?? 0;
-          if (value?.byteLength) lastIn = Date.now();
-          return;
-        }
+        const { value, done: eof } = await nextRead();
+        if (done) return;
         if (eof) {
           // Half-close: tell the app, and keep the WebSocket open for what it still writes.
           ws.send(JSON.stringify({ t: 'eof' }));
