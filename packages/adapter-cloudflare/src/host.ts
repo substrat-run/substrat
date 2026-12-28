@@ -13373,17 +13373,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // (c): what the scope's own alarm deleted under the pass's hand-over, answered by this visit: its own row, naming
         // who deleted it, how many, and up to when (the cutoff it deleted up to, which the pass's row does not carry).
         if (byAlarm !== undefined) {
-          // A report whose acknowledgement was lost is answered again, and may have grown meanwhile. What was recorded
-          // is read off this scope's own rows (`upTo` of the latest by the alarm), so the row written holds only the
-          // rows above it: the same report writes none, a grown one writes the rest, never the part already recorded.
-          const recent = await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 20 });
-          const recorded = recent.reduce((top, row) => {
-            const after = row.after as { by?: unknown; upTo?: unknown } | null;
-            return after?.by === 'scope-alarm' && typeof after.upTo === 'number' ? Math.max(top, after.upTo) : top;
-          }, 0);
-          const fresh = byAlarm.upTo - Math.max(recorded, byAlarm.upTo - byAlarm.count);
-          if (fresh > 0) await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
-            pruned: fresh,
+          // A report whose acknowledgement was lost is answered again: it is the same report when a row of this scope
+          // already names its `at` and `upTo`, and then no second row is written, only the acknowledgement again.
+          const seenBefore = (await this.cp.auditLog({ tenantId, scopeId, action: ['pruneEvents'], order: 'desc', limit: 6 })).some((row) => {
+            const after = row.after as { by?: unknown; at?: unknown; upTo?: unknown } | null;
+            return after?.by === 'scope-alarm' && after.at === byAlarm.at && after.upTo === byAlarm.upTo;
+          });
+          if (!seenBefore) await this.recordAdmin(actor, 'pruneEvents', { tenantId, scopeId }, null, {
+            pruned: byAlarm.count,
             drainedBefore: byAlarm.through,
             by: 'scope-alarm',
             at: byAlarm.at,
