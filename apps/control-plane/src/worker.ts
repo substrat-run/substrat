@@ -277,6 +277,7 @@ import {
   lakePassNetSelects,
   LakePassNetTally,
   type LakePassNet,
+  readSignalsApps,
   executorFirstDueApps,
   sweepNetApps,
   scopeFacetMoveApps,
@@ -2513,6 +2514,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_INTENT_CAPS_BROKER?: string;
   /**
+   * K-78 (RFC live-client §14): which pushed apps' scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes
+   * open the signal socket of `GET /api/reads`. Unset ⇒ every app. `off` ⇒ none: the socket answers `501`
+   * and pages poll. `all`, or exact registry app IDs, comma-separated. Takes effect at the app's next
+   * upload or serve. No wrangler config sets it.
+   */
+  VERTICAL_READ_SIGNALS?: string;
+  /**
    * K-69, K-74: `all`, or exact registry app IDs, comma-separated, whose pushed scripts get
    * `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, so a first attempt an operation's tail missed is made by the
    * scope's alarm. Unset ⇒ none: the pass makes them. Takes effect at the app's next upload or serve; a
@@ -2830,6 +2838,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
     ...intentCapsUploadOptions(env),
+    // K-78: every app unless set; `off` is the stop button.
+    ...readSignalsUploadOptions(env),
     // K-69: no app unless named; no wrangler config sets either.
     ...alarmNetUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
@@ -2964,6 +2974,18 @@ function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet
     console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
+}
+
+let readSignalsRefusalLogged = false;
+
+/** K-78: the apps whose scripts get `SUBSTRAT_READ_SIGNALS`: every app unless set; `off` and a refused setting name none, a refusal once logged. */
+function readSignalsUploadOptions(env: Env): { readSignalsApps: ReadonlySet<string> | 'all' } {
+  const selection = readSignalsApps(env.VERTICAL_READ_SIGNALS);
+  if (selection.state === 'refused' && !readSignalsRefusalLogged) {
+    readSignalsRefusalLogged = true;
+    console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
+  }
+  return { readSignalsApps: selection.state === 'selected' ? selection.apps : new Set() };
 }
 
 let executorFirstDueRefusalLogged = false;

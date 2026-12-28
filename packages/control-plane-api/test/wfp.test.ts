@@ -65,6 +65,7 @@ async function metadataOf(
     platformHostBuilds?: readonly PlatformHostBuild[];
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
+    readSignalsApps?: ReadonlySet<string> | 'all';
     executorFirstDueApps?: ReadonlySet<string> | 'all';
     sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
@@ -100,6 +101,7 @@ async function metadataOf(
     ...(extra.platformHostBuilds ? { platformHostBuilds: extra.platformHostBuilds } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
+    ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
     ...(extra.executorFirstDueApps !== undefined ? { executorFirstDueApps: extra.executorFirstDueApps } : {}),
     ...(extra.sweepNet !== undefined ? { sweepNet: extra.sweepNet } : {}),
     ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
@@ -452,14 +454,23 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/auth-server', 'all')).toEqual([]);
   });
 
-  it("binds signals for reads on every app's script, and on no script that is not an app's (K-78)", async () => {
-    const switched = async (slug: string | undefined) => {
+  it('binds the read-signals switch on every app by default, and only on an app the setting names when it names some (K-78)', async () => {
+    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
-      const meta = await metadataOf({}, { bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] } });
+      const meta = await metadataOf({}, {
+        bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
+        ...(apps ? { readSignalsApps: apps } : {}),
+      });
       return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_READ_SIGNALS');
     };
-    expect(await switched('acme/todo')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }]);
-    expect(await switched(undefined)).toEqual([]);
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
+    expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
+    expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
+    // Unset is every app; the setting `off` reaches the uploader as an empty set.
+    expect(await switched('acme/todo')).toEqual(on);
+    expect(await switched('acme/todo', new Set())).toEqual([]);
+    expect(await switched('other/todo', 'all')).toEqual(on);
+    expect(await switched(undefined, 'all')).toEqual([]);
   });
 
   it('binds the first-attempt and net switches only on an app their settings name, and unset changes nothing (K-69)', async () => {

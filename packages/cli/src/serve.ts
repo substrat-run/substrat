@@ -1160,8 +1160,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       // 25d A: the app's routes in their facet, which the entry loads itself in a local run.
       const routesFacet = facet !== undefined && servesRoutesFacet(s.project) ? await bundleRoutesFacet(s.project) : undefined;
       if (routesFacet !== undefined) process.stdout.write(`${s.slug}: routes run in their facet, packaged once\n`);
-      // K-78: the signal socket is on, as the uploader binds it on every app's hosted script. Pages poll too, as the floor.
-      const signals: Record<string, string> = { SUBSTRAT_READ_SIGNALS: 'on' };
+      // K-78: the signal socket is on, as the uploader binds it on a hosted app by default; `SUBSTRAT_READ_SIGNALS=off`
+      // turns it off for this run. Pages poll either way, as the floor.
+      const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'off' ? {} : { SUBSTRAT_READ_SIGNALS: 'on' };
+      if (!('SUBSTRAT_READ_SIGNALS' in signals)) process.stdout.write(`${s.slug}: signals for reads are off\n`);
       writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet, routesFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,

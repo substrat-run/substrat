@@ -287,6 +287,13 @@ export interface WfpUploaderOptions {
    */
   intentCapsBrokerApps?: ReadonlySet<string> | 'all';
   /**
+   * K-78: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS` bound `on`,
+   * so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined is every app,
+   * as the setting's default is; an empty set (the setting `off`) binds nothing, and the socket answers `501`
+   * and pages poll. Plain text, so it follows the setting at each upload and serve.
+   */
+  readSignalsApps?: ReadonlySet<string> | 'all';
+  /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose pushed scripts get
    * `SUBSTRAT_SCOPE_FACET_MOVE` bound `on`, so a move registered on one of their scopes runs on its wake
    * (`scopeFacetMoveApps`). Bound only on a script that ships the supervisor class beside the object
@@ -545,10 +552,9 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
       (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
       app.text !== issuerMailBroker?.app;
-    // K-78: every app's script, at each upload and serve, so its scopes open the signal socket of
-    // `GET /api/reads`. Bound rather than assumed: the adapter an app bundles (0.263.0 on) reads it, and
-    // keeps it off where nobody binds it, in the platform's own scopes. The app is the upload's own reserved binding.
-    const bindReadSignals = relayApp !== undefined;
+    // K-78: every app unless the setting says otherwise. The app is the upload's own reserved binding.
+    const readSignals = opts.readSignalsApps ?? 'all';
+    const bindReadSignals = relayApp !== undefined && (readSignals === 'all' || readSignals.has(relayApp));
     // K-69: only for an app the setting names. The app is the upload's own reserved binding.
     const bindExecutorFirstDue = relayApp !== undefined &&
       (opts.executorFirstDueApps === 'all' || (opts.executorFirstDueApps?.has(relayApp) ?? false));
