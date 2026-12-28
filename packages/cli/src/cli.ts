@@ -72,7 +72,6 @@ import {
   formatDeclaredModel,
   formatPermissionSurface,
   readDeclaredModel,
-  asyncBuildAsked,
   followSourceBuild,
   followTarget,
   type PushedRelease,
@@ -326,9 +325,8 @@ Usage:
                                                The platform accepts the build and answers
                                                at once, and the push follows it to the
                                                version, so one that stops first loses
-                                               nothing. A platform that cannot builds
-                                               while the push waits, and so does one told
-                                               to with SUBSTRAT_ASYNC_BUILD=0
+                                               nothing. An older CLI that asks to wait may
+                                               be refused (426)
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -1084,8 +1082,6 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
-    asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
     entitlements: meta.entitlements,
@@ -2224,8 +2220,6 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and follows an accepted build as a push does (#2951).
-        asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
         envSpec: meta.envSpec,
