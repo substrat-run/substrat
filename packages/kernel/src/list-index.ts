@@ -616,7 +616,7 @@ export function listQuery(plan: ListIndexPlan, params: ListQueryParams): Compose
   } else {
     ranges.push({ params: [] });
   }
-  // A SELECT to each range, so each seeks; under the one ORDER BY SQLite merges them without a sort.
+  // A SELECT to each range, so each seeks; under the one ORDER BY SQLite merges them and stops at the limit.
   const selects = ranges.map((range) => {
     const terms = range.sql === undefined ? where : [...where, range.sql];
     return `SELECT * FROM ${plan.table}${terms.length ? ` WHERE ${terms.join(' AND ')}` : ''}`;
