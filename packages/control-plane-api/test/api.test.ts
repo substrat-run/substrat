@@ -1639,6 +1639,36 @@ describe('control-plane API', () => {
     expect(configured).toEqual([{ tenantId: t1, scopeId: sQ, entries: [] }]);
   });
 
+  it('removes a setting from the instance and answers only what it confirmed; never a key the settings cannot name', async () => {
+    const sR = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sR, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sR);
+    const configured: unknown[] = [];
+    let confirms: string[] | undefined = ['SMTP_PASSWORD'];
+    const fakeVertical = {
+      configureInstance: async (input: unknown) => {
+        configured.push(input);
+        return { enforces: [], ...(confirms ? { removed: confirms } : {}) };
+      },
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': fakeVertical } });
+    const send = (body: object) => delegated.request(`/tenants/${t1}/scopes/${sR}/configure`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+
+    const res = await send({ entries: [], remove: ['SMTP_PASSWORD'] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ applied: 0, enforces: [], removed: ['SMTP_PASSWORD'] });
+    expect(configured).toEqual([{ tenantId: t1, scopeId: sR, entries: [], remove: ['SMTP_PASSWORD'] }]);
+
+    // An instance that does not confirm it: nothing is said removed.
+    confirms = undefined;
+    expect(await (await send({ entries: [], remove: ['SMTP_PASSWORD'] })).json()).toEqual({ applied: 0, enforces: [], removed: [] });
+
+    // A platform key, or anything that is no setting's name, never reaches the instance.
+    configured.length = 0;
+    for (const key of ['substrat:auth', 'smtp_password']) expect((await send({ entries: [], remove: [key] })).status).toBe(400);
+    expect(configured).toEqual([]);
+  });
+
   it('answers 501 when the scope has no reachable vertical deployment', async () => {
     // Co-located/contract-test hosts run no vertical code — "authored but not
     // delivered" must be distinguishable from a failure, so: 501, not 500.

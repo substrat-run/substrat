@@ -2014,9 +2014,9 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/env' },
   },
   'dashboard/delete-app-env': {
-    summary: "Remove one stored environment value from this app",
+    summary: "Remove one stored environment value from this app and from the running app",
     input: z.object({ scopeId: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ deleted: z.string() }),
+    output: z.object({ deleted: z.string(), removedFromApp: z.boolean(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/env/{key}' },
   },
 
@@ -2265,9 +2265,9 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
-    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
+    summary: "Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), removedFromApp: z.boolean().optional(), fromProduction: z.boolean().optional(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   // #3530 step 6: the connections a named environment's own scope holds, read-only. Never the team's,

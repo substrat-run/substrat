@@ -45,7 +45,7 @@ import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthVie
 import { DELETE_UNFINISHED } from './rows.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, correctAppEnvDelivery, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -3652,13 +3652,53 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
           `support and bind a version); save again to retry once it does.`
         : `Saved, but not applied: ${cause}`;
   }
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value removed here while this save was
+  // delivering it is taken off the app again. Unconfirmed, the save is not called applied.
+  if (delivered) {
+    const fix = await correctAppEnvDelivery(dash, cp, scopeId.parse(appRow.app_scope_id),
+      { set: authored.filter((entry) => entry.value !== '').map((entry) => entry.key), removed: [] });
+    if (fix.failed.length > 0) {
+      delivered = false;
+      note = `${fix.failed.join(', ')} was removed while it was being saved, and the running app may still hold it: not confirmed. Save it again to replace it.`;
+    }
+  }
   return { ...saved, delivered, ...(note ? { note } : {}) };
 }
 
+/**
+ * Remove one env value here and from the running app, as a save delivers one. Asked of the app on every
+ * call, so a removal it did not confirm the first time is tried again; only an app setting's name reaches
+ * it. The answer says whether the app confirmed it: an app that did not still holds the value, and saving
+ * a new one replaces it there at once. Never a value in the answer.
+ */
 async function deleteAppEnvIn(ctx: TeamContext, appScopeId: string, key: string) {
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/delete-app-env', { appScopeId: appRow.app_scope_id, key });
-  return { deleted: key };
+  // An install that did not finish is retried under a new scope, built from the values held here.
+  if (appRow.status === 'failed') return { deleted: key, removedFromApp: false, note: 'Removed here. The install did not finish, and retrying it does not give the app this value.' };
+  const taken = await takeAppEnvOff(ctx, appRow.app_scope_id, [key]);
+  // The one rule after a delivery (`correctAppEnvDelivery`): a value saved again while this removal was
+  // delivered is handed back to the app.
+  if (taken.removed.includes(key)) {
+    const fix = await correctAppEnvDelivery(dash, controlPlaneFor(ctx.c.env, ctx.node.tenantId, ctx.node.principal), scopeId.parse(appRow.app_scope_id), { set: [], removed: [key] });
+    if (fix.corrected.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app has it.` };
+    if (fix.failed.length) return { deleted: key, removedFromApp: false, note: `A new ${key} was saved meanwhile, and the running app may not have it: not confirmed. Save it again so the running app has it.` };
+  }
+  if (taken.removed.includes(key)) return { deleted: key, removedFromApp: true };
+  return {
+    deleted: key, removedFromApp: false,
+    note: `Removed here, but the running app still holds the value it was last given${taken.cause ? ` (${taken.cause})` : ''}. ` +
+      'Save a new value to replace it in the app now.',
+  };
+}
+
+/** Remove settings from an app's running scope; the keys it confirmed, or none and why. Never throws. */
+async function takeAppEnvOff({ c, node }: TeamContext, appScopeId: string, keys: string[]): Promise<{ removed: string[]; cause?: string }> {
+  try {
+    return await controlPlaneFor(c.env, node.tenantId, node.principal).unconfigureInstance(scopeId.parse(appScopeId), keys);
+  } catch (e) {
+    return { removed: [], cause: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 /** The Previews tab's archive forks; create and delete retain the scope's app-management gate. */
@@ -8024,7 +8064,10 @@ const routeHandlers = {
   },
   'dashboard/delete-app-environment-setting': async (ctx, { scopeId: app, name, key }) => {
     const r = await appEnvironmentSettingIn(ctx, app, name, key, null);
-    return { key: r.key, changed: r.changed, ...(r.note ? { note: r.note } : {}) };
+    return {
+      key: r.key, changed: r.changed, ...(r.removedFromApp !== undefined ? { removedFromApp: r.removedFromApp } : {}),
+      ...(r.fromProduction ? { fromProduction: true } : {}), ...(r.note ? { note: r.note } : {}),
+    };
   },
   'dashboard/list-app-hostnames': async (ctx, { scopeId: app }) => listAppHostnamesIn(ctx, app),
   'dashboard/add-app-hostname': async (ctx, { scopeId: app, ...body }) => addAppHostnameIn(ctx, app, body),

@@ -7956,7 +7956,7 @@
     "/api/teams/{teamId}/apps/{scopeId}/env/{key}": {
       "delete": {
         "operationId": "dashboard-delete-app-env",
-        "summary": "Remove one stored environment value from this app",
+        "summary": "Remove one stored environment value from this app and from the running app",
         "parameters": [
           {
             "name": "teamId",
@@ -7995,10 +7995,17 @@
                   "properties": {
                     "deleted": {
                       "type": "string"
+                    },
+                    "removedFromApp": {
+                      "type": "boolean"
+                    },
+                    "note": {
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "deleted"
+                    "deleted",
+                    "removedFromApp"
                   ],
                   "additionalProperties": false
                 }
@@ -8035,7 +8042,7 @@
     "/api/teams/{teamId}/apps/{scopeId}/environments/{name}/settings/{key}": {
       "delete": {
         "operationId": "dashboard-delete-app-environment-setting",
-        "summary": "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
+        "summary": "Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed",
         "parameters": [
           {
             "name": "teamId",
@@ -8085,6 +8092,12 @@
                       "type": "string"
                     },
                     "changed": {
+                      "type": "boolean"
+                    },
+                    "removedFromApp": {
+                      "type": "boolean"
+                    },
+                    "fromProduction": {
                       "type": "boolean"
                     },
                     "note": {
