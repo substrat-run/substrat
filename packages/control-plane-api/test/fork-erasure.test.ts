@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { FORK_NOT_SEARCHED_NOTE, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { dataSubjectId, platformActorId, scopeId, tenantId, type OwedErasureList, type ScopeId, type SubjectShredReceipt, type SubjectShredStatus } from '@substrat-run/contracts';
 import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { OWN_DATA_DOOR_ANSWERED, ownDataWaitReason } from '../src/dependent-people.js';
 
 /**
  * #37: an erasure reaches the copies forked from its scope. Each scope of the tenant whose `forkedFrom`
@@ -125,6 +127,43 @@ describe('an erasure reaches the copies forked from its scope (#37)', () => {
     expect(await status(null)).toMatchObject({ state: 'done', note: expect.stringMatching(/the count could not be made\.$/) });
     expect(await status(2)).toMatchObject({ state: 'done', note: expect.stringMatching(kept) });
     expect((await status(2) as { note: string }).note).not.toMatch(/not counted/);
+  });
+
+  it('shows the newest answer, in the status and in the owed list: a door line written since a row was held, and a door that has answered since', async () => {
+    const target = await scope();
+    const subject = dataSubjectId.parse(ulid());
+    expect((await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { method: 'POST', headers: auth })).status).toBe(200);
+    // A door held and never tried ("not asked yet"), and a line written after it that says the door was down.
+    const dependent = { vertical: 'dep-app', scopeId: scopeId.parse(ulid()) };
+    await host.admin.holdDependentErasures!(staff, t, subject, [dependent]);
+    const db = new Database(join(dir, '_directory.sqlite'));
+    try {
+      db.prepare('INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        ulid(), staff, 'eraseAtDependents', t, null,
+        JSON.stringify({ subjectId: subject, dependents: [{ ...dependent, outcome: 'outstanding', attempts: 1, error: 'door-down: 503 Service Unavailable' }] }),
+        new Date(Date.now() + 1000).toISOString(),
+      );
+    } finally {
+      db.close();
+    }
+    const status = (await (await app.request(`/tenants/${t}/scopes/${target}/subjects/${subject}/shred`, { headers: auth })).json()) as SubjectShredStatus;
+    expect(status.state === 'done-here' && status.receipt.dependents?.find((d) => d.scopeId === dependent.scopeId)).toMatchObject({ outcome: 'outstanding', attempts: 1, error: 'door-down: 503 Service Unavailable' });
+    expect((await owedList()).dependents.find((d) => d.scopeId === dependent.scopeId)).toMatchObject({ attempts: 1, reason: 'door-down: 503 Service Unavailable' });
+
+    // Its own data, owed on the door's 503: once the door has answered (its row settles), the list says so, and while the
+    // door is still owed with newer words, those words.
+    const own = await scope();
+    const person = dataSubjectId.parse(ulid());
+    await host.admin.holdOwedErasure!(staff, t, own, person, null);
+    await host.admin.recordOwedErasure!(staff, t, own, person, { outcome: 'owed', reason: ownDataWaitReason('door-down: 503 Service Unavailable') });
+    const reasonOf = async () => (await owedList()).erasures.find((e) => e.scopeId === own && e.subjectId === person)?.reason;
+    const door = { vertical: 'dep-app', scopeId: own };
+    await host.admin.holdDependentErasures!(staff, t, person, [door]);
+    expect(await reasonOf()).toBe(ownDataWaitReason('door-down: 503 Service Unavailable'));
+    await host.admin.recordDependentErasures!(staff, t, person, [{ ...door, outcome: 'outstanding', attempts: 2, error: 'door-down: timed out' }]);
+    expect(await reasonOf()).toBe(ownDataWaitReason('door-down: timed out'));
+    await host.admin.recordDependentErasures!(staff, t, person, [{ ...door, outcome: 'erased', logins: 1, seats: 1, attempts: 3 }]);
+    expect(await reasonOf()).toBe(OWN_DATA_DOOR_ANSWERED);
   });
 
   it("says 'done' only once no fork and no dependent app is still owed, and names the dependents on the receipt", async () => {

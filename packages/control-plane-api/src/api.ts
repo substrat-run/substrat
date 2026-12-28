@@ -387,7 +387,7 @@ import {
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
 import type { TenantStudioEnd } from './tenant-studio-end.js';
-import { dependentsOf, erasePersonAtScope, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
+import { dependentsOf, erasePersonAtScope, owedLedgersNow, ownDataOfReceipt, ownDataRoundReason, ownDataRoundsOf, ownDataSeenAt, ownDataWaitOf, ownDataWaitReason } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
@@ -14027,7 +14027,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     c: ReqCtx,
     tenantId: TenantId,
     subjectId: string,
-    owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string }[],
+    owedDependents: readonly { subjectId: string; scopeId: string; attempts: number; reason: string; firstAt?: string }[],
   ): Promise<{ lines: DependentErasure[]; doorAt: Map<string, string>; complete: boolean }> => {
     // Every row of the tenant's, page by page: other people's erasures and retries do not push the person's lines out
     // of reach. A read that reaches the cap first says so.
@@ -14038,13 +14038,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-63: the app a line further down the chain takes its people from, from whichever row named it: the dependents'
     // own pass asks a door without knowing the chain, so its row does not.
     const viaOf = new Map<string, string>();
+    /** When each scope's newest line was written: against the ledger's row, the newer answer is the one shown. */
+    const newestAt = new Map<string, string>();
     for (const row of rows) {
       const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
       if (after?.subjectId !== subjectId || !Array.isArray(after.dependents)) continue;
       for (const d of after.dependents) {
         const parsed = dependentErasure.safeParse(d);
         if (!parsed.success) continue;
-        if (!newest.has(parsed.data.scopeId)) newest.set(parsed.data.scopeId, parsed.data);
+        if (!newest.has(parsed.data.scopeId)) {
+          newest.set(parsed.data.scopeId, parsed.data);
+          newestAt.set(parsed.data.scopeId, row.at);
+        }
         if (parsed.data.outcome === 'erased' && !doorAt.has(parsed.data.scopeId)) doorAt.set(parsed.data.scopeId, row.at);
         if (parsed.data.via !== undefined && !viaOf.has(parsed.data.scopeId)) viaOf.set(parsed.data.scopeId, parsed.data.via);
       }
@@ -14053,6 +14058,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const via = viaOf.get(line.scopeId);
       const d = via === undefined ? line : { ...line, via };
       const open = owedDependents.find((o) => o.subjectId === subjectId && o.scopeId === d.scopeId);
+      // The newest answer wins (read side only): the ledger's row is rewritten at each try, so it is the latest, except
+      // for one held and never tried (`attempts` 0, "not asked yet"), which a line written since it was held outdates.
+      const at = newestAt.get(d.scopeId);
+      if (open && open.attempts === 0 && at !== undefined && (open.firstAt === undefined || at >= open.firstAt)) return d;
       return open
         ? { vertical: d.vertical, scopeId: d.scopeId, ...(via === undefined ? {} : { via }), outcome: 'outstanding' as const, attempts: Math.max(1, open.attempts), error: open.reason }
         : d;
@@ -14096,7 +14105,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const subjectId = dataSubjectIdSchema.parse(c.req.param('subjectId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    const ledgers = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    // The own-data rows' reasons as the newest answer gives them (`owedReasonNow`): read side only.
+    const ledgers = owedLedgersNow(await c.var.admin.owedErasures(c.get('actor'), tenantId));
     const owedNow = ledgers.erasures;
     const owed = owedNow.find((e) => e.scopeId === scopeId && e.subjectId === subjectId);
     if (owed) return c.json({ state: 'owed', owed } satisfies SubjectShredStatus);
@@ -14250,7 +14260,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   app.get('/tenants/:tenantId/erasures/owed', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     if (!c.var.admin.owedErasures) return refuseStatus(c, 501, 'this host keeps no owed erasures');
-    return c.json(await c.var.admin.owedErasures(c.get('actor'), tenantId));
+    // The newest answer wins, read side only, as on the status: an own-data row's reason by its door's ledger row, and a
+    // door row held and never tried by the door line written since it was held (read only when there is such a row).
+    const raw = await c.var.admin.owedErasures(c.get('actor'), tenantId);
+    let dependents = raw.dependents;
+    if (dependents.some((d) => d.attempts === 0)) {
+      const read = await readBack(c, { tenantId, action: 'eraseAtDependents' });
+      dependents = dependents.map((d) => {
+        if (d.attempts !== 0) return d;
+        for (const row of read.rows) {
+          if (d.firstAt !== undefined && row.at < d.firstAt) break;
+          const after = row.after as { subjectId?: unknown; dependents?: unknown } | null;
+          if (after?.subjectId !== d.subjectId || !Array.isArray(after.dependents)) continue;
+          const line = after.dependents.map((x) => dependentErasure.safeParse(x)).find((x) => x.success && x.data.scopeId === d.scopeId);
+          if (!line?.success) continue;
+          return line.data.outcome === 'outstanding'
+            ? { ...d, attempts: line.data.attempts, reason: line.data.error }
+            : { ...d, reason: `the people door answered at ${row.at}; this row settles at its next pass` };
+        }
+        return d;
+      });
+    }
+    return c.json(owedLedgersNow({ ...raw, dependents }));
   });
 
   // -- subject access (D-74, GDPR Art. 15) ------------------------------------
