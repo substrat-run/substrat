@@ -3777,7 +3777,7 @@ function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, se
     fetcher.fetch.bind(fetcher),
     on,
   );
-  return new VerticalClient({ fetch, platformSecret: secret });
+  return new VerticalClient({ fetch, platformSecret: secret, scriptRef: ref });
 }
 
 /** Resolve a vertical by a KNOWN dispatch script name (#286) — scopes on the stable

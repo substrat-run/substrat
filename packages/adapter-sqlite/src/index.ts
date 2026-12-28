@@ -1486,7 +1486,7 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, COPY_SETTLE_GUARD_SQL, COPY_STRAND_INSERT_SQL, STRANDED_MOVE_ID, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -15011,15 +15011,22 @@ export class SqliteScopeHost implements ScopeHost {
       },
       settleScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, state, marker, opts) =>
         this.directory.transaction(() => {
+          // #5537: a stranded entry never settles; a settle to `stranded` records the script's storage class.
+          const strandedClass = state === 'stranded' ? (opts?.strandedClass ?? null) : null;
           const settled = this.directory.prepare(
             `UPDATE scope_script_copies SET state = ?, load_stamp = ?, revision = ?,
+               stranded_class = CASE WHEN ? = 'stranded' THEN ? ELSE stranded_class END,
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
-               AND (state <> 'done' OR ? = 'done')
+               AND ${COPY_SETTLE_GUARD_SQL}
                ${opts?.claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
-          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, tenantId, scopeId, scriptRef, moveId, state,
+          ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, state, strandedClass, tenantId, scopeId, scriptRef, moveId, state,
             ...(opts?.claimedBy === undefined ? [] : [opts.claimedBy])).changes > 0;
           if (settled && state === 'done') this.directory.prepare(COPY_BACKFILL_SUPERSEDE_SQL).run(tenantId, scopeId);
+          // Under the fixed move id, a script no move named: the entry is written when none is there.
+          if (!settled && state === 'stranded' && moveId === STRANDED_MOVE_ID) {
+            return this.directory.prepare(COPY_STRAND_INSERT_SQL).run(tenantId, scopeId, scriptRef, strandedClass).changes > 0;
+          }
           return settled;
         })(),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) => {
@@ -19362,6 +19369,8 @@ export class SqliteScopeHost implements ScopeHost {
     // K-63: 1 where the tenant bound the target as the caller's people master; NULL on every other row and
     // on every row written before it. Nothing here rewrites a row: the people-binding backfill records them.
     this.ensureColumn(this.directory, 'peer_bindings', 'people', 'people INTEGER');
+    // #5537: the storage class of the script a stranded copy is in; NULL on every other row and where unknown.
+    this.ensureColumn(this.directory, 'scope_script_copies', 'stranded_class', 'stranded_class TEXT');
     // §4.8's grace-window timestamp on tenants (mirrors scopes' archived_at).
     this.ensureColumn(this.directory, 'tenants', 'deleting_at', 'deleting_at TEXT');
     this.ensureColumn(
