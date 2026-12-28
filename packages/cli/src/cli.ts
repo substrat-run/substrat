@@ -325,8 +325,8 @@ Usage:
                                                The platform accepts the build and answers
                                                at once, and the push follows it to the
                                                version, so one that stops first loses
-                                               nothing. The platform builds no other way:
-                                               a push that asks to wait is refused (426)
+                                               nothing. A push that asks to wait may be
+                                               refused by the platform (426)
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads

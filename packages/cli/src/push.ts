@@ -3124,7 +3124,7 @@ async function sendSource(
   }
   const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
   // D-66: every push asks for an accepted build: the platform answers 202 at once and the push
-  // follows it. A push that did not ask is refused with a 426 naming this.
+  // follows it. A push that did not ask may be refused with a 426 naming this.
   const headers = {
     'content-type': 'application/json',
     ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
