@@ -722,7 +722,7 @@ import { oldSpellingRefusal, oldSpellingWarning, readOldSpellings } from './old-
 import { startupHeapWarning } from './startup-heap.js';
 import { fileReleaseSizeFinding } from './release-size.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireCountsOfScripts, WIRE_DOWN_CHANNEL_HOLDS, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -26679,7 +26679,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
     const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours, c.var.admin, actor) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
     const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
@@ -26820,9 +26820,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
     const faultReader = options.observability?.wireFaults?.bind(options.observability);
     // This environment's own scripts, to tell its fault lines from other scripts' in the account's log (kept with the counts).
-    const fleetScripts = async () =>
-      ((await cachedWireCounts(options, ['fleetScripts'], async () => ({ names: await wireFleetScriptNames(c.var.admin, actor) }))) as { names?: ReadonlySet<string>; unread?: string }).names ??
-      Promise.reject(new Error('the fleet could not be listed'));
+    const fleetScripts = () => fleetScriptNames(options, c.var.admin, actor);
     // The faults over a window of the caller's: one query, and none of the report's own.
     if (body.faults) {
       if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
@@ -26840,7 +26838,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await fleetWireCounts(options, hours);
+    const counts = await fleetWireCounts(options, hours, c.var.admin, actor);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -26908,10 +26906,36 @@ function cachedWireCounts<T extends object>(
   return options.wireCountsCache ? options.wireCountsCache.read(key, load) : load();
 }
 
-/** The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike. */
-function fleetWireCounts(options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache }, hours: number) {
-  return cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+/** The names of this environment's own scripts, kept with the counts; rejects when the fleet cannot be listed. */
+async function fleetScriptNames(
+  options: { readonly wireCountsCache?: WireCountsCache },
+  admin: HostAdmin,
+  actor: PlatformActorId,
+): Promise<ReadonlySet<string>> {
+  const read = (await cachedWireCounts(options, ['fleetScripts'], async () => ({ names: await wireFleetScriptNames(admin, actor) }))) as { names?: ReadonlySet<string> };
+  return read.names ?? Promise.reject(new Error('the fleet could not be listed'));
 }
+
+/**
+ * The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike: the lines of this
+ * environment's own scripts only. Another service's lines in the account's log, and lines naming no script, are left out;
+ * a fleet that cannot be listed leaves the counts unread, which hold the flip.
+ */
+async function fleetWireCounts(
+  options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache },
+  hours: number,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) {
+  const read = await cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
+  if ('unread' in read) return read;
+  try {
+    return wireCountsOfScripts(read, await fleetScriptNames(options, admin, actor));
+  } catch {
+    return { unread: WIRE_DOWN_CHANNEL_HOLDS.fleetUnread };
+  }
+}
+
 
 /**
  * The most a release upload's body may be: the decoded cap, as base64 (4 bytes per 3), plus room

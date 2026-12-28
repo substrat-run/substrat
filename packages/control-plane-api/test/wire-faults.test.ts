@@ -16,6 +16,7 @@ import { createCfObservabilityReader } from '../src/cf-observability.js';
 import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import { readWireFaults, wireFaultAnswerOf, WIRE_FAULT_REASONS as R, WIRE_FAULT_ROWS_MAX, type WireFaultPoint, type WireFaultReport } from '../src/wire-faults.js';
+import { WIRE_DOWN_CHANNEL_HOLDS } from '../src/wire-down-channel.js';
 
 const UNTIL = new Date('2026-12-02T06:00:00.000Z');
 const at = (hour: number) => `2026-12-02T0${hour}:00:00.000Z`;
@@ -206,6 +207,15 @@ describe('on the readiness route', () => {
       expect(later.status, await later.clone().text()).toBe(200);
       expect(await later.json()).not.toHaveProperty('faults');
       expect(wireFaults).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('another script’s signed lines do not lift the hold that no signed call of this fleet was accepted', async () => {
+    const rows = [{ deploymentRef: 'elsewhere', versionId: 'v1', outcome: 'signed-accepted', reason: null, legacy: 'absent', count: 9 }];
+    await withApp({ wireCounts: counts({ rows }), wireFaults: faults() }, async (post) => {
+      const body = (await (await post({})).json()) as { blockers: { signedOnly: Array<{ reason: string }> }; counts: { tally: { signedAccepted: number } } };
+      expect(body.blockers.signedOnly.map((b) => b.reason)).toContain(WIRE_DOWN_CHANNEL_HOLDS.noSigned);
+      expect(body.counts.tally.signedAccepted).toBe(0);
     });
   });
 
