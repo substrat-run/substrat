@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { pruneAskRefusal } from '../src/prune-ask.js';
 import { answerScopePrompt, SCOPE_PROMPT_NO_APP, scopePromptsUploadOptions, type ScopePromptDeps } from '../src/scope-prompts.js';
 
 describe('the drain door (K-58 step 6)', () => {
@@ -39,6 +40,34 @@ describe('the drain door (K-58 step 6)', () => {
     const answered = await ask(over, body, path);
     expect(answered.status).toBe(status);
     expect(answered.drain).not.toHaveBeenCalled();
+  });
+
+  // K-74: an ask for the outbox prune the setting refuses for every scope reads nothing, so no directory call and no audited read.
+  it.each<[string, string | undefined, string | undefined]>([
+    ['the setting unset', undefined, undefined],
+    ['compare', 'compare:all', undefined],
+    ['on that still reads as compare', 'on:all', undefined],
+    ['a value refused', 'nonsense', undefined],
+  ])('refuses a prune ask under %s before the record is read', async (_, setting, since) => {
+    const record = vi.fn<ScopePromptDeps['record']>(async () => rec);
+    const answered = await ask({ record, pruneRefusal: () => pruneAskRefusal(setting, since) }, { prune: { versionId: 'v' } });
+    expect(answered.status).toBe(200);
+    expect(answered.drain).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('answers a refused prune ask `not selected`, and reads the record and drains where the setting can select a scope', async () => {
+    expect(pruneAskRefusal('on:all', '2020-01-01')).toBeNull();
+    expect(pruneAskRefusal(undefined, undefined)).toBe('not selected');
+    const record = vi.fn<ScopePromptDeps['record']>(async () => rec);
+    const drain = vi.fn<ScopePromptDeps['drain']>(async () => Response.json({ drained: 0 }));
+    const door = (over: Partial<ScopePromptDeps>) =>
+      answerScopePrompt({ props: { app }, record, drain, ...over }, new Request('https://control-plane/internal/drain-scope', { method: 'POST', body: JSON.stringify({ tenantId: t, scopeId: s, prune: { versionId: 'v' } }) }));
+    expect(await (await door({ pruneRefusal: () => 'not selected' })).json()).toEqual({ pruneHandOff: { refused: 'not selected' } });
+    expect(record).not.toHaveBeenCalled();
+    await door({ pruneRefusal: () => pruneAskRefusal('on:all', '2020-01-01') });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(drain.mock.calls).toEqual([[{ tenantId: t, scopeId: s }, rec, { versionId: 'v' }]]);
   });
 
   it('writes one line when a binding names no app: the scope asked for, and nothing else', async () => {

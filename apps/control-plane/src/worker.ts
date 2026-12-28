@@ -29,7 +29,7 @@ import { Hono, type Context } from 'hono';
 import { readGithubChanges } from './github-changes.js';
 import { writeGithubCheckRuns } from './github-check-runs.js';
 import { pruneReviews } from './review-store.js';
-import { answerPruneAsk } from './prune-ask.js';
+import { answerPruneAsk, pruneAskRefusal } from './prune-ask.js';
 import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
@@ -7127,6 +7127,7 @@ export class ScopePrompts extends WorkerEntrypoint<Env> {
       {
         props: this.ctx.props,
         record: (t, s) => hostFor(this.env).admin.getScopeRecord(SWEEP_ACTOR, t, s),
+        pruneRefusal: () => pruneAskRefusal(this.env.LAKE_PASS_NET, this.env.LAKE_PASS_NET_COMPARED_SINCE),
         drain: async (ask, rec, prune) => {
           const answered = await drainScopeAnswer(this.env, ask, rec);
           if (prune === undefined || !answered.ok) return answered;

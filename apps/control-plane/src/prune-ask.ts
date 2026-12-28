@@ -6,6 +6,7 @@
  * would have left it out anyway ("not selected", "not owned"): those leave no trace.
  */
 import type { Scope } from '@substrat-run/contracts';
+import { lakePassNetOf } from '@substrat-run/control-plane-api';
 
 export interface PruneAskDeps {
   /** Whether `LAKE_PASS_NET=on` selects this scope's app (and the date holds). */
@@ -67,4 +68,14 @@ export async function answerPruneAsk(deps: PruneAskDeps, rec: Scope, raw: unknow
       ...(report && written !== 'refused' ? { acknowledged: { at: report.at, upTo: report.upTo } } : {}),
     },
   };
+}
+
+/**
+ * Why no scope's ask for its prune can be granted by the setting alone, or null where one can: only `LAKE_PASS_NET=on`
+ * (with its compared-since day) selects a scope, and unset, `compare`, an `on` still reading as compare, or a refused value
+ * select none. The answer is the one `answerPruneAsk` gives a scope that is not selected.
+ */
+export function pruneAskRefusal(setting: unknown, comparedSince: unknown): string | null {
+  const net = lakePassNetOf(setting, comparedSince);
+  return net.state === 'selected' && net.mode === 'on' ? null : 'not selected';
 }

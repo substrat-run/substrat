@@ -14,6 +14,11 @@ export interface ScopePromptDeps {
   record(tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined>;
   /** The route's own answer (`drainScopeAnswer`), for a scope this door admitted. */
   drain(ask: Record<string, unknown>, rec: Scope, prune?: unknown): Promise<Response>;
+  /**
+   * K-74: why NO scope's ask for its outbox prune can be granted now, from the control plane's own setting alone, or null.
+   * Asked before the record is read, so a refusal that is the same for every scope costs no directory call.
+   */
+  pruneRefusal?(): string | null;
 }
 
 /**
@@ -50,6 +55,12 @@ export async function answerScopePrompt(deps: ScopePromptDeps, request: Request)
   const t = tenantId.safeParse(ask.tenantId);
   const s = scopeId.safeParse(ask.scopeId);
   if (!t.success || !s.success) return refuse('validation_failed', 'tenantId and scopeId (ULIDs) are required');
+  // K-74: an ask for the outbox prune that the setting refuses for every scope is answered before the directory is read: no
+  // record, no audited read, and nothing that says whether the scope exists. The scope hears only its own refusal.
+  if (prune !== undefined) {
+    const refused = deps.pruneRefusal?.() ?? null;
+    if (refused !== null) return Response.json({ pruneHandOff: { refused } });
+  }
   let rec: Scope | undefined;
   try {
     rec = await deps.record(t.data, s.data);
