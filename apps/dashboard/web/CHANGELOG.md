@@ -1,5 +1,37 @@
 # @substrat-run/dashboard-web
 
+## 0.23.64
+
+### Patch Changes
+
+- 79ed376: Dark mode follows the system by default. The top bar has an Appearance menu (System, Light, Dark), remembered in this browser; an old stored "light" from the dashboard reads as System. Dark text and the primary button's hover meet WCAG AA.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [9374b9c]
+- Updated dependencies [ede3f7e]
+- Updated dependencies [10de5af]
+- Updated dependencies [39f0070]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [985a6a6]
+- Updated dependencies [ae30017]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [b99d21e]
+- Updated dependencies [1b262e0]
+- Updated dependencies [7b8491f]
+- Updated dependencies [610c984]
+- Updated dependencies [79ed376]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/elements@0.15.0
+  - @substrat-run/model-view@0.20.0
+
 ## 0.23.63
 
 ### Patch Changes
