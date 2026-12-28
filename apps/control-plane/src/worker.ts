@@ -117,6 +117,7 @@ import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { buildPackagesList } from './build-packages-list.js';
 import { oldBuildPaths } from './old-build-paths.js';
+import { dueWorkOwner, dueWorkOwners, switchesInForce, waitedDeploysOf } from './switches-in-force.js';
 import { brokerRetirementCensus, CENSUS_STATUSES } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -5593,15 +5594,7 @@ function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
  * over. The kinds still switched are the ones not yet on for every tenant.
  */
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
-  if (!env.TENANT_DUE_WORK) return false;
-  const reach = !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge' || kind === 'erasures') return reach;
-  if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'reconcile') return reconcileOwnedByTenant(env);
-  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
-  if (kind === 'meter') return env.METER_ON_WAKE === 'on';
-  return true;
+  return dueWorkOwner(env, kind).owner === 'tenant';
 }
 
 /**
@@ -8092,7 +8085,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // The console's assistant: absent while its switch is off, and its routes say so.
     assistant: assistantFor(env),
     // D-66: off until set. `WAITED_DEPLOYS=refuse` refuses a deploy whose client does not ask to have the build accepted.
-    ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
+    ...(waitedDeploysOf(env.WAITED_DEPLOYS).refuse ? { waitedDeploys: 'refuse' as const } : {}),
     // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
     // edge reads `unavailable`.
     crossVertical: crossVerticalFor(env, apiHost),
@@ -10655,7 +10648,8 @@ export default {
       });
       const counts = Object.fromEntries(Object.entries(result.byPath).map(([path, s]) => [path, { versions: s.versions, unknown: s.unknownVersions, scopes: s.scopes }]));
       console.log('old-build-paths', JSON.stringify({ versions: result.versions.length, clear: result.clear, reads: result.reads, byPath: counts }));
-      return c.json(result);
+      // What the switches say here, never their values: who owns each kind of due work, and the settings the target document waits on.
+      return c.json({ ...result, dueWorkOwners: dueWorkOwners(c.env), switches: switchesInForce(c.env) });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

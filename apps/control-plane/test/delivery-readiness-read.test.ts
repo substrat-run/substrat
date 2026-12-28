@@ -606,5 +606,9 @@ describe('the read of which apps hold back which old path, to staff alone', () =
     expect(Object.keys(body.byPath)).toEqual(['drain', 'unwoken', 'reconcile', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling']);
     expect(Array.isArray(body.versions)).toBe(true);
     expect(body.notRecorded.length).toBeGreaterThan(0);
+    // What the switches say here, as states and never as values.
+    const { dueWorkOwners, switches } = body as unknown as { dueWorkOwners: { kind: string; owner: string }[]; switches: { setting: string; state: string }[] };
+    expect(dueWorkOwners.map((o) => o.kind)).toContain('hostname');
+    expect(switches.map((s) => s.setting)).toEqual(expect.arrayContaining(['WAITED_DEPLOYS', 'LAKE_PASS_NET']));
   });
 });
