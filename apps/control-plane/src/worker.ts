@@ -6927,9 +6927,16 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   const broker = delivery.mode;
   // A live tenant's scope keeps looking on its back-off (`scope`): a kick of its own then runs
   // what its broker has not asked for within the hold, which is the backstop.
+  // #3540 (c): whether this ask is the backstop of a lake the pass no longer visits outside its hour.
+  const lakeBackstopAsk =
+    kick.events && body.source === 'scope' && delivery.lake === true && Boolean(modeRec?.vertical) && modeRec?.status === 'active' && lakeBackstopSelects(env, modeRec!.vertical!);
   const wake = {
     ...owners,
     ...(broker === 'live' ? { platformRequests: 'scope' as const } : {}),
+    // Its events stay the scope's own to ask for, on its back-off, while any are left: the kick leaves a young
+    // event to the broker, so the ask that finds it older than the hold is the one that ships it. Answered `pass`
+    // the scope would not ask again for an hour, and the pass no longer comes.
+    ...(lakeBackstopAsk ? { events: 'scope' as const } : {}),
     broker,
     ...(delivery.environment ? { brokerEnvironment: delivery.environment } : {}),
     // A6 (#3472): the scope hands its events off owed to the lake, while this stays true.
@@ -6965,10 +6972,10 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, ro
   }
   // #3540 (c): under `LAKE_PASS_NET=on`, the pass no longer kicks a marked scope's drain object outside
   // the scope's hour, so a scope's own wake asking for its lake is that backstop: the same kick, which
-  // leaves a young event to the broker and ships the older ones. Still answered `pass`, so the scope
-  // asks at most once an hour. A kick that cannot land puts the scope in today's behind set, where the
+  // leaves a young event to the broker and ships the older ones. Answered `scope`, so the scope asks
+  // again on its back-off while events are left. A kick that cannot land puts the scope in today's behind set, where the
   // pass visits and kicks it as before for the rest of the day.
-  if (kick.events && body.source === 'scope' && delivery.lake && modeRec?.vertical && modeRec.status === 'active' && lakeBackstopSelects(env, modeRec.vertical)) {
+  if (lakeBackstopAsk) {
     const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']);
     if (lakeBackstop === 'lost' || lakeBackstop === 'unwired') {
       await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [sids.data], remove: [], hour: -1 }).catch((err: unknown) => {

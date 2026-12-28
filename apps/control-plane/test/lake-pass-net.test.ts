@@ -264,8 +264,8 @@ it("under `on`, a scope's own ask for its lake kicks its drain object, and under
   for (const [settings, kicked] of [[onSettings(), true], [{ LAKE_PASS_NET: `compare:${apps.handOut}` }, false]] as const) {
     const answer = (await (await drainScopeAnswer(baseEnv(settings) as never, ownAsk(scopes.handOut))).json()) as Record<string, unknown>;
     expect(answer.lakeBackstop, JSON.stringify(settings)).toEqual(kicked ? expect.stringMatching(/^(ran|coalesced|deferred)$/) : undefined);
-    // Still `pass`: the scope keeps asking at most once an hour.
-    expect(answer.wake).toMatchObject({ events: 'pass' });
+    // Under `on` the events stay the scope's to ask for on its back-off, since the pass no longer comes; else `pass`.
+    expect(answer.wake).toMatchObject({ events: kicked ? 'scope' : 'pass' });
   }
 });
 
