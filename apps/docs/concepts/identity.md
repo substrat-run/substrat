@@ -540,6 +540,11 @@ before dependent apps' own data was erased reads `done-here` that way where it r
 which is the truth: the app's own data was not erased then, and asking the erasure again erases it.
 An app uninstalled since, or a scope gone from the directory, holds nothing, and is not named.
 
+A dependent line's own-data counts are its newest round's. Where the erasure took more than one round
+there (an app with no people door is erased at once, again, and once more when its door first answers),
+`ownData.allRounds` adds them up: every receipt at that app since the master's receipt of the erasure.
+A try that failed before its receipt left no counts, so it is not in the sum.
+
 Each app under `unconfirmed` is named again under `stillOwed.unconfirmedApps`, in the same order, with
 its slug (`vertical`, and `via` where the line has one), a `reason` and `next`, what to do about it:
 `not-found` (nothing was found there under the person's id, and the newest records that would show

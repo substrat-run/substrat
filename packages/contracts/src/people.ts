@@ -202,6 +202,20 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *
  * Absent: not reached, as for an erasure made before dependents' own data was.
  */
+/**
+ * K-63: every round of a dependent's own data in the erasure the line belongs to, summed over the app's receipts since
+ * the master's receipt of that erasure (or its newest door row, where the status has no master receipt). The line's own
+ * counts are the newest round's; these are all of them. Only receipts are summed: a try that failed before its receipt
+ * left no counts. Present only when there was more than one round and the record was read back that far.
+ */
+export const ownDataAllRounds = z.object({
+  rounds: z.number().int().min(2),
+  eventsRedacted: z.number().int().nonnegative(),
+  rowsErased: z.number().int().nonnegative(),
+  alsoErased: z.number().int().nonnegative(),
+});
+export type OwnDataAllRounds = z.infer<typeof ownDataAllRounds>;
+
 export const dependentOwnData = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('erased'),
@@ -216,6 +230,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
      * there, and why its file events were not counted when they were not. Absent on a line written before it.
      */
     note: z.string().optional(),
+    /** The counts above are the newest round's; this is every round's (`ownDataAllRounds`). */
+    allRounds: ownDataAllRounds.optional(),
   }),
   z.object({
     outcome: z.literal('nothing-declared'),
@@ -225,6 +241,8 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     alsoErased: z.number().int().positive().optional(),
     /** As on `erased`. */
     note: z.string().optional(),
+    /** As on `erased`. */
+    allRounds: ownDataAllRounds.optional(),
   }),
   z.object({
     outcome: z.literal('owed'),

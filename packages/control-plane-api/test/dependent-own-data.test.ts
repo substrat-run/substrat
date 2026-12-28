@@ -690,6 +690,39 @@ describe("an erasure at the master erases each dependent's own data, after its d
     }
   };
 
+  it("shows a dependent's newest round in its own counts and every round of the erasure in allRounds", async () => {
+    const { tn, at, post, read } = await tenantOfItsOwn('rounds');
+    const m = await at('todo');
+    const dep = await at('notes', { master: 'todo' });
+    const subject = dataSubjectId.parse(ulid());
+    await post(m, subject);
+    const lineOf = async () => {
+      const s = await read(m, subject);
+      return s.state === 'done' || s.state === 'done-here' ? s.receipt.dependents?.find((d) => d.scopeId === dep)?.ownData : undefined;
+    };
+    const first = await lineOf();
+    expect(first?.outcome === 'erased' || first?.outcome === 'nothing-declared').toBe(true);
+    // One round: no total beside it.
+    expect(first).not.toHaveProperty('allRounds');
+    // A later round of the same erasure that found nothing, as a retry leaves it: its receipt, newer than the first.
+    const db = new Database(join(dir, '_directory.sqlite'));
+    let earlier: SubjectShredReceipt;
+    try {
+      earlier = JSON.parse((db.prepare("SELECT after FROM _substrat_admin_log WHERE action = 'shredSubject' AND scope_id = ? ORDER BY at DESC LIMIT 1").get(dep) as { after: string }).after);
+    } finally {
+      db.close();
+    }
+    // A round that erased something, and a later one of the same erasure that found nothing, as a retry leaves them.
+    const some = { ...earlier, eventsRedacted: 3, verticalRows: [{ module: 'notes', entityType: 'note', mode: 'delete', rows: 2 }] };
+    const nothing = { ...earlier, eventsRedacted: 0, intentsRedacted: 0, jobRunsRedacted: 0, verticalRows: [{ module: 'notes', entityType: 'note', mode: 'delete', rows: 0 }], hookRows: [], storeErasures: [] };
+    plantRow({ action: 'shredSubject', tenant: tn, scope: dep, after: some, at: new Date(Date.now() + 500).toISOString() });
+    plantRow({ action: 'shredSubject', tenant: tn, scope: dep, after: nothing, at: new Date(Date.now() + 1000).toISOString() });
+    const line = await lineOf();
+    const rowsOf = (r: SubjectShredReceipt) => [...r.verticalRows, ...r.hookRows].reduce((n, x) => n + x.rows, 0);
+    // The line's own counts are the newest round's (nothing); allRounds holds all three.
+    expect(line).toMatchObject({ outcome: 'erased', eventsRedacted: 0, rowsErased: 0, allRounds: { rounds: 3, eventsRedacted: earlier.eventsRedacted + 3, rowsErased: rowsOf(earlier) + 2 } });
+  });
+
   it('says not-found only when the earlier records were read in full: one row below their limit, and not at it', async () => {
     const { tn, at, post, read } = await tenantOfItsOwn('earlier-limit');
     const m = await at('todo');

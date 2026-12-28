@@ -13990,15 +13990,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     subjectId: string,
     doorAt: string | undefined,
     owedNow: readonly { subjectId: string; scopeId: string; reason: string }[],
+    /** When the erasure the line belongs to began here (the master's receipt), the bound of `allRounds`; else the door row. */
+    since?: string,
   ): Promise<{ ownData: DependentOwnData | undefined; complete: boolean }> => {
     const owed = owedNow.find((o) => o.subjectId === subjectId && o.scopeId === scopeId);
     if (owed) return { ownData: { outcome: 'owed', reason: owed.reason, kind: ownDataWaitOf(owed.reason) }, complete: true };
-    // The scope's erasures back to the person's newest, page by page: a scope with many erasures of other people since
-    // then still finds the person's, or says it could not read back that far.
-    const read = await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
-    const row = read.rows.find((e) => subjectOf(e) === subjectId);
+    const bound = since ?? doorAt;
+    // The scope's erasures back to the erasure's start (every round of it, for `allRounds`), page by page. Where the
+    // person has no receipt since then, or no bound is known, back to the person's newest, as before: a scope with many
+    // erasures of other people since then still finds the person's, or says it could not read back that far.
+    const rounds = bound !== undefined ? await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => e.at < bound }) : undefined;
+    const ofRounds = (rounds?.rows ?? []).filter((e) => subjectOf(e) === subjectId && e.at >= bound!);
+    const read = ofRounds.length > 0 ? rounds! : await readBack(c, { tenantId, scopeId, action: 'shredSubject' }, { found: (e) => subjectOf(e) === subjectId });
+    const row = ofRounds[0] ?? read.rows.find((e) => subjectOf(e) === subjectId);
     const receipt = row && !(doorAt !== undefined && row.at < doorAt) ? subjectShredReceipt.safeParse(row.after) : undefined;
-    return { ownData: receipt?.success ? ownDataOfReceipt(receipt.data) : undefined, complete: read.complete };
+    if (!receipt?.success) return { ownData: undefined, complete: read.complete };
+    const ownData = ownDataOfReceipt(receipt.data);
+    // Every round, summed, where there was more than one and the read reached the erasure's start.
+    const all = rounds?.complete ? ofRounds.map((e) => subjectShredReceipt.safeParse(e.after)).filter((x) => x.success).map((x) => x.data) : [];
+    if (all.length > 1 && ownData.outcome !== 'owed' && ownData.outcome !== 'not-found') {
+      const sum = (f: (r: SubjectShredReceipt) => number) => all.reduce((n, r) => n + f(r), 0);
+      ownData.allRounds = {
+        rounds: all.length,
+        eventsRedacted: sum((r) => r.eventsRedacted),
+        rowsErased: sum((r) => [...r.verticalRows, ...r.hookRows].reduce((n, x) => n + x.rows, 0)),
+        alsoErased: sum((r) => (r.intentsRedacted ?? 0) + (r.jobRunsRedacted ?? 0) + (r.storeErasures ?? []).reduce((n, e) => n + e.erased, 0)),
+      };
+    }
+    return { ownData, complete: read.complete };
   };
 
   /**
@@ -14150,7 +14169,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** Lines whose own data is not known to be erased: no receipt that is evidence and no owed row, and a scope still there. */
       const unknownOwn: DependentErasure[] = [];
       for (const d of doors.lines) {
-        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow);
+        const own = await ownDataNow(c, tenantId, d.scopeId, subjectId, doors.doorAt.get(d.scopeId), owedNow, done.at);
         if (!own.complete) unread.push(`the erasure rows of scope ${d.scopeId}`);
         if (!own.ownData && !(await scopeLeftNothing(c, tenantId, d.scopeId))) unknownOwn.push(d);
         dependents.push(own.ownData ? { ...d, ownData: await seenAt(c, tenantId, subjectId, d, own.ownData, shallow) } : d);
