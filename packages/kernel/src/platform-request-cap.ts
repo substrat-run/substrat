@@ -95,8 +95,8 @@ export const MAX_PENDING_CONNECTOR_DISPATCHES = 32;
  * control plane's connect doors read the one request they redeem by id, so no read grows with
  * them. The 256-row ceiling and 4 MiB budget that bounded the unpaged read are gone with it.
  *
- * The uploader binds it, as plain text, on the scripts of the apps the control plane's
- * `VERTICAL_INTENT_CAPS_BROKER` names; the pure host takes `SqliteScopeHostOptions.intentCaps`.
+ * The uploader binds it, as plain text, on every app's script but the issuer whose mail the broker
+ * carries; the pure host takes `SqliteScopeHostOptions.intentCaps`.
  * Unset (the default), every scope refuses at the caps exactly as before. Set, a scope still refuses
  * unless {@link intentCapsLifted} says its deployment hands its intents to the broker.
  */

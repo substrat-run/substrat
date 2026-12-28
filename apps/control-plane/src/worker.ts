@@ -275,7 +275,6 @@ import {
   brokerDatasetReadiness,
   brokerDeliveryLakeApps,
   storeCallPersonApps,
-  intentCapsBrokerApps,
   lakePassNetOf,
   lakePassNetSelects,
   LakePassNetTally,
@@ -2568,15 +2567,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_STORE_CALL_PERSON?: string;
   /**
-   * B18 (K-74, owner decisions 2026-12-08 and 2026-12-11): `all`, or exact registry app IDs,
-   * comma-separated, whose pushed scripts get `SUBSTRAT_INTENT_CAPS=broker`, so a scope of theirs that the broker serves live for
-   * production refuses at nothing instead of at the pending-intent caps (`intentCapsLifted`): the
-   * drain reads its pending intents in pages (#4183). Unset ⇒ none; the
-   * issuer-mail app is never bound. Under any value, a scope on the drain path (off, shadow, a named environment, a version without the platform broker) keeps the caps.
-   * Takes effect at the app's next upload or serve. No wrangler config sets it.
-   */
-  VERTICAL_INTENT_CAPS_BROKER?: string;
-  /**
    * #4361 row 6 (RFC live-client §14): `all`, or exact registry app IDs, comma-separated, whose pushed
    * scripts get `SUBSTRAT_READ_SIGNALS=on`, so their scopes open the signal socket of `GET /api/reads`.
    * Unset ⇒ none: the socket answers `501` and pages poll. Takes effect at the app's next upload or
@@ -2899,8 +2889,6 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
-    // B18: no app unless named; no wrangler config sets it.
-    ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
     // K-69: no app unless named; no wrangler config sets either.
@@ -3025,18 +3013,6 @@ function storeCallPersonUploadOptions(env: Env): { storeCallPersonApps?: Readonl
     console.warn(`No pushed app makes its store calls as the person. VERTICAL_STORE_CALL_PERSON: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { storeCallPersonApps: selection.apps } : {};
-}
-
-let intentCapsRefusalLogged = false;
-
-/** B18: the apps whose scripts get `SUBSTRAT_INTENT_CAPS`; a refused setting names none, once logged. */
-function intentCapsUploadOptions(env: Env): { intentCapsBrokerApps?: ReadonlySet<string> | 'all' } {
-  const selection = intentCapsBrokerApps(env.VERTICAL_INTENT_CAPS_BROKER);
-  if (selection.state === 'refused' && !intentCapsRefusalLogged) {
-    intentCapsRefusalLogged = true;
-    console.warn(`No pushed app's intent caps are lifted. VERTICAL_INTENT_CAPS_BROKER: ${selection.reason}`);
-  }
-  return selection.state === 'selected' ? { intentCapsBrokerApps: selection.apps } : {};
 }
 
 let readSignalsRefusalLogged = false;
@@ -10574,11 +10550,9 @@ export default {
       const host = hostFor(c.env);
       // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
       const switches = deliveryBrokerSwitchesOf(c.env);
-      const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
       const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope), {
         drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
         lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
-        capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),
         shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
       });
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
