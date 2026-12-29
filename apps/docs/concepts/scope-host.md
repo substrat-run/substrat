@@ -32,17 +32,18 @@ interface ScopeStub {
 
 Operation names are module-namespaced: `'workorder/create'`, `'invoicing/export'`.
 
-This is a teaching subset. The live `ScopeHost` has since grown a per-tenant relational
+This is a teaching subset. The live `ScopeHost` also has a per-tenant relational
 store (`provisionTenantStore` / `openTenantStore`), scope import/restore/snapshot
 (`importScope`, `restoreScope`, `snapshotScope`), connector methods, and a scheduler seam
 (`getSystemScope` opens a stub whose authority is a module on a timer, and
-`registeredSchedules` / `runDueSchedules` let the [platform sweep](/concepts/platform#scheduled-work)
-run an app's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
-runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments),
-and `serveContainerPass`, the door a [container pass](/concepts/platform#container-passes) reaches its run through),
+`registeredSchedules` / `runDueSchedules` let the app's scope sweeper
+run its [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
+runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments)),
+scope stores (`getScopeStore`, see [Scope stores](/concepts/scope-stores)),
 and child scopes under a parent (`getChildScope`, see
 [Scope types and child scopes](/reference/adapter-sqlite#scope-types-and-child-scopes)) — surfaces
-the rest of these docs introduce where they belong.
+the rest of these docs introduce where they belong. The hosted host adds `serveContainerPass`, the
+door a [container pass](/concepts/platform#container-passes) reaches its run through.
 
 The stub has more optional members than the sketch shows, and each door gives a stub only the ones
 it can honour. A caller that finds one missing, or a wrapper that dropped it, reads that as "not
@@ -84,6 +85,11 @@ caller on what it emits, and `ctx.check` stays the one gate. `deliverToPeer` is 
 half of [cross-app events](/guide/architecture#between-verticals-exports-and-imports):
 it applies a batch another app exported, entering through the peer door.
 
+`getImpersonatedScope` is for staff who have opened a recorded session to see what a named person
+sees. Checks answer about that person, and every record keeps
+[both actors](/concepts/events#impersonation). The session is read again on every call, and a
+read-only one commits nothing.
+
 ### What the harness around a call can observe
 
 `getScope` takes a fourth argument, `ScopeStubOptions`, for the HTTP layer around an operation
@@ -95,7 +101,7 @@ rather than for the module. Its observers fire only after an invoke **commits**:
   committed an event of a type this deployment exports to another app.
 
 A hosted app turns each into a response header. The router reads it and asks the platform
-to act on that scope now, instead of at the next sweep. `kickFlags` (from
+to act on that scope now. `kickFlags` (from
 `@substrat-run/vertical-host`) wires both with one call:
 
 ```ts
@@ -104,14 +110,18 @@ return host.getScope(principal, tenantId, scopeId, {
 });
 ```
 
-An app that leaves this out still works, and waits for the sweep. The flags carry no
+An app that leaves this out still works, more slowly. For an intent, a hosted scope also asks for
+itself, two seconds after the commit, and
+[keeps asking while one is pending](/concepts/platform#platform-intents). An exported event has no
+such second path: without the flag it waits for the platform's sweep. The flags carry no
 authority: the router strips every inbound `x-substrat-*` header, so only a response can raise
 one. The intent flag's value names the scope the intents went into, since a worker serving
 several scopes under one hostname picks the scope per request. The platform always drains the
 routed scope, and drains the named scope as well when both are live installs (active, not a
 preview or a fork) in the same tenant under the same app. The header holds one scope, so
 when one request writes intents into several scopes that are not the routed one, only the last is
-drained at once and the sweep picks up the rest. The exports flag always acts on the routed scope.
+drained by the flag, and the others ask for themselves. The exports flag always acts on the routed
+scope.
 
 ### Preconditions travel per invocation, not in the input
 
@@ -129,8 +139,12 @@ interface InvokeOptions {
 }
 ```
 
-One bag rather than a parameter per concern, because the two are **one precondition pass at one
-point in the invoke** — before the guards, inside the transaction.
+These are the four that change what a call does or answers. The rest of the bag carries ids for the
+trace and reports what the call did (its events, log lines and started runs), and `mountOperations`
+fills it in.
+
+One bag rather than a parameter per concern, because `ifMatch` and `idempotencyKey` are **one
+precondition pass at one point in the invoke** — before the guards, inside the transaction.
 
 - **`ifMatch`** is the version the caller believes it is writing over, verbatim from the header
   (quoted, and possibly a list). **`onEntityVersion`** is called after a guarded operation
@@ -191,9 +205,18 @@ interface OperationContext {
 
 This is the core of the context. It also carries `relink`, the archive and trash moves
 (`archive`, `unarchive`, `trash`, `restore`, `entityState`, `pageTrashed`, `searchTrashed`),
-`grantedEntities`, `attachments`, `jobs` and a few smaller reads; the pages on
+`grantedEntities`, `attachments` and `jobs`; the pages on
 [archive and trash](/concepts/archive-and-trash), [attachments](/concepts/attachments) and
-[permissions](/concepts/permissions) describe them.
+[permissions](/concepts/permissions) describe them. Others belong to one feature each:
+
+| Member | What it is for |
+|---|---|
+| `verifiedEmail` | [the caller's verified address](/concepts/identity#the-caller-s-verified-address), or `null` |
+| `personProfile` | a person's name, where the app takes its [people from another app](/concepts/identity#people-owned-by-another-app) |
+| `requireKey` · `releaseKey` | a second key on part of a scope, below |
+| `storeProof` | the single-use proof a [scope store](/concepts/scope-stores#calling-it) call needs |
+| `sourceItems` | links to [files that stay at the customer's storage](/concepts/files-at-source) |
+| `scheduleDue` | when a schedule declared `due: 'event'` [next has work](/book/11-the-two-clocks#work-due-by-event-runs-from-the-scope-s-own-alarm) |
 
 - **`sql`** queries the scope's own database — synchronously, because the data is local
   to the execution domain. One network hop to reach the scope, then local queries.
@@ -201,17 +224,16 @@ This is the core of the context. It also carries `relink`, the archive and trash
   `new Date()` and `Date.now()` are `boundary-lint` R6 violations, the same class of ban
   as `node:*`. It is **stable for the whole invocation**: every call returns the same
   value, so two rows written in one transaction cannot disagree about when they were
-  written, and an event carries the same instant as the row it describes. The host
-  injects it (`clock` on the host options), which is what makes elapsed time assertable —
+  written, and an event carries the same instant as the row it describes. The local host
+  takes a `clock` in its options, which is what makes elapsed time assertable —
   see [Testing with a clock](#testing-with-a-clock).
 - **`log`** writes one structured line per call. The host stamps what it knows (tenant,
   scope, operation, invocation id, and whether a person, a connector, a schedule, a shared
   link or another app is running the code), and your code supplies only a **template** and its
   fields: `ctx.log.warn('reply to {ticketId} bounced: {reason}', { ticketId, reason })`.
-  Keep the template a constant. Every line from one call site then shares it, so the lines
-  can be grouped into patterns and filtered by operation — the purpose of the template, which
-  the dashboard's log reads are still to pick up. A template built from values makes each line
-  its own pattern. A call never throws: oversized values are
+  Keep the template a constant. Every line from one call site then shares it, and the dashboard's
+  logs can group an app's lines into patterns, count each one and open the lines behind it. A
+  template built from values makes each line its own pattern. A call never throws: oversized values are
   trimmed, a non-primitive field is stringified, and a capability secret minted in the same
   call is withheld. It is not transactional, so a line is kept even when the operation later
   rolls back — those are usually the lines you want.
@@ -252,7 +274,7 @@ This is the core of the context. It also carries `relink`, the archive and trash
   when the tenant does not hold the key; expiry is applied at read, so a non-null
   result is always live. The kernel enforces presence + expiry; the app decides
   what `quota` means. On a hosted app this reads a scope-local projection. See
-  [The platform layer](/concepts/platform#entitlements-gate-modules-not-features).
+  [The platform layer](/concepts/platform#entitlements-gate-operations-and-carry-plans).
 - **`link`** records a child→parent relation tuple (e.g. work order → facility) used by
   the permission evaluator's entity-edge rule. The relation must be declared in a
   registered module's `entityRelations`. Idempotent.
@@ -264,6 +286,11 @@ This is the core of the context. It also carries `relink`, the archive and trash
   an app where a person shares their own record would need a membership table consulted by
   hand in every handler — the forgotten-`WHERE`-clause failure this platform exists to
   remove.
+- **`requireKey`** / **`releaseKey`** mark an entity as needing a second key: from then on a check
+  on it, or on anything beneath it along `ctx.link` edges, needs that key on the marked entity as
+  well as the one it asks for. `ctx.page` and `ctx.search` leave out the rows a caller does not pass
+  the mark for. A list you write in `ctx.sql` filters its own rows, as for any entity check. A mark
+  adds a requirement and never denies one, and only somebody who holds the key can place or release it.
 - **`canAssign`** is the bound on handing out a role: the caller may assign (or remove) a
   role only if it already holds every permission that role carries here. It is not the
   permission check. The operation still opens with its own `ctx.check`, then asks this.
@@ -302,7 +329,7 @@ clock: the interesting branch never runs inside a 40 ms test. The usual workarou
 to sleep (slow and flaky) or to shrink the window to zero, which proves that an
 already-expired thing is expired and nothing about expiry.
 
-The host takes a `clock`, so a suite can move time on purpose:
+The local host, `SqliteScopeHost`, takes a `clock`, so a suite can move time on purpose:
 
 ```ts
 import { manualClock } from '@substrat-run/kernel';
@@ -322,6 +349,12 @@ await otto.invoke('shop/add-to-cart', { … });
 No real time passes. `frozenClock(at)` is the simpler form when a test only needs one
 fixed instant. Both come from `@substrat-run/kernel`, so an app's own suite gets them
 without depending on our test tooling.
+
+The hosted host has no such option. It reads the time inside the scope's Durable Object, which the
+runtime constructs, so `clock` is a compile error there rather than an option that moves half of what
+it should. Both hosts judge an expiry with the same rule, so test the transition locally.
+[The suites the two adapters do not share](/reference/contract-tests#the-suites-the-two-adapters-do-not-share)
+says which these are.
 
 **Timestamps are stored as ISO 8601 text.** `ctx.now()` returns an `Instant` — an ISO
 string with an offset — and that is what goes in the column (`created_at TEXT NOT NULL`).
@@ -352,10 +385,12 @@ because we shared memory" bugs are impossible by construction.
 
 `getScope` validates `(tenantId, scopeId)` against the directory. A mismatched pair
 throws; it never resolves to another tenant's scope. The same fail-closed path also
-gates lifecycle status: a suspended or deleting **tenant**, or a suspended or archived
-**scope**, fails `getScope` — which is how suspend and archive actually contain.
+gates lifecycle status: unless both the **tenant** and the **scope** are active, `getScope`
+fails — which is how suspend and archive actually contain. A child scope whose type accepts only
+its parent refuses `getScope` too, and is reached through `getChildScope`.
 Operations are gated once more at `invoke`: a module whose `entitlementKey` the tenant
-does not hold does not resolve.
+does not hold does not resolve. The one exception is a module's own declared schedule, which runs on
+its [system grant](/concepts/platform#entitlements-gate-operations-and-carry-plans).
 
 A tenant can select the install that supplies people to a dependent app. When the
 directory backfills that choice, it marks the binding it read with `setPeerBinding`
@@ -369,9 +404,9 @@ The event envelope's origin fields are not parameters. See
 
 ### A signed platform call is accepted once
 
-Each scope keeps the nonces of the signed platform calls it accepted, so the same call sent
-again is refused. That record belongs to the store, not to the scope's data: a dump, a copy or
-a restore never carries it, and module code never sees it.
+When a scope accepts a signed platform call that changes state, it keeps the call's nonce, so the
+same call sent again is refused. That record belongs to the store, not to the scope's data: a dump,
+a copy or a restore never carries it, and module code never sees it.
 
 ## In-scope functions vs registered operations
 
@@ -399,10 +434,10 @@ host.defineOperation('acme/create-priced-workorder', async (ctx, input) => {
 ## SQL limits on `ctx.sql`
 
 A scope's database is a Durable Object's SQLite when deployed and `better-sqlite3` locally,
-and the Durable Object's build sets four limits far below stock SQLite's. Left alone, a statement
+and the Durable Object's build sets the limits below far under stock SQLite's. Left alone, a statement
 over one would run in every local test and fail on the first deployed call, so **the node adapter
-enforces the first three of these on `ctx.sql`** and refuses with the Durable Object's own
-message. Your suite sees what production sees for them, and the fourth needs one line in your
+enforces all but the last of these on `ctx.sql`** and refuses with the Durable Object's own
+message. Your suite sees what production sees for them, and the last needs one line in your
 own test setup to see the same thing. The `LIKE`/`GLOB` pattern limit is **not** enforced by the
 adapter itself: node's SQLite allows 50 000 bytes, and enforcing it there would replace SQLite's
 `like()` on every connection in production — a JavaScript call per row and no `LIKE` prefix index
@@ -424,6 +459,8 @@ If your own suite typechecks against the subpath, it needs `@types/better-sqlite
 | Terms in one compound `SELECT` (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) | **5** | `too many terms in compound SELECT` |
 | Bound parameters in one statement | **100** | `too many SQL variables at offset N` (`variable number must be between ?1 and ?100` for `?101`) |
 | Statement length | **100 000 bytes** (UTF-8, the whole string) | `statement too long` |
+| Columns in one table | **100** | `too many columns on <table>` |
+| Columns in one result set | **100** | `too many columns in result set` |
 | `LIKE` / `GLOB` pattern length | **50 bytes** (UTF-8), not adapter-enforced — opt in with `@substrat-run/adapter-sqlite/testing` | `LIKE or GLOB pattern too complex` |
 
 These are measured against a real Durable Object, not read from documentation
@@ -459,6 +496,10 @@ from `@substrat-run/kernel`. How they are counted:
   names `inList` after the Durable Object's own words.
 - **Statement length** is the whole string handed to `ctx.sql`, so a multi-statement string
   counts once.
+- **Columns** in a table are counted after a migration has run, generated columns included, so a
+  migration that makes a table too wide is refused and rolled back. A result set is counted at the
+  outermost `SELECT`, `*` expanded, and at every inner one for the columns written out. A `*` in an
+  inner `SELECT` is the one case the node adapter does not see: name the columns there.
 - **`LIKE`** is a pattern built from input: a search term becomes `%term%` plus an escape per
   wildcard. Bound the term in bytes, or match with `instr(lower(col), lower(?))`.
 
