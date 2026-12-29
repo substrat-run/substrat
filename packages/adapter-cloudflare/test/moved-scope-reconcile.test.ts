@@ -85,6 +85,8 @@ describe('a moved scope is reconciled at its new script', () => {
   const handedOver = new Map<DurableObjectNamespace, Set<string>>();
   let dir: CloudflareScopeHost;
   let api: ReturnType<typeof createControlPlaneApi>;
+  /** The same, where a move hardly waits for what is under way. */
+  let hurried: ReturnType<typeof createControlPlaneApi>;
   /** How long a move waits for its reconcile: the default, but in the one test about it. */
   let waitMs: number | undefined;
   /** How long a change to an app's people waits for its move: the default, but where it is refused. */
@@ -193,7 +195,7 @@ describe('a moved scope is reconciled at its new script', () => {
       }),
     }));
     await dir.admin.setVerticalServing(staff, slug, { ref: live, versionId, doClasses: [], migrationTag: 't1' });
-    api = createControlPlaneApi({
+    const options: Parameters<typeof createControlPlaneApi>[0] = {
       host: dir,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateTenantService: tenantTokenAuth(SECRET, staff),
@@ -204,7 +206,9 @@ describe('a moved scope is reconciled at its new script', () => {
       get settingsMoveWaitMs() { lockAsked(); return lockWaitMs; },
       resolveVerticalVersion: async (_slug: string, id: string) => clientFor(scriptOf(id)),
       resolveVerticalRef: async (ref: string) => clientFor(ref),
-    });
+    };
+    api = createControlPlaneApi(options);
+    hurried = createControlPlaneApi({ ...options, moveMarkWaitMs: 20 });
   });
   afterAll(async () => dir.close());
 
@@ -238,8 +242,8 @@ describe('a moved scope is reconciled at its new script', () => {
   };
   const reconcile = async (n: { tenantId: TenantId; scopeId: ScopeId }) =>
     (await api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/provision`, { method: 'POST', headers: auth, body: '{}' })).status;
-  const adopt = (n: { tenantId: TenantId; scopeId: ScopeId }) =>
-    api.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/adopt-serving`, { method: 'POST', headers: auth });
+  const adopt = (n: { tenantId: TenantId; scopeId: ScopeId }, through = api) =>
+    through.request(`/tenants/${n.tenantId}/scopes/${n.scopeId}/adopt-serving`, { method: 'POST', headers: auth });
   /**
    * Move the scope, with `change` run just before the route changes: after the move's last look at the copy it leaves,
    * since a change before that look has the scope copied again, with the change in it.
@@ -721,9 +725,12 @@ describe('a moved scope is reconciled at its new script', () => {
         repeats: true,
       },
     };
-    const doors = Object.entries(DOORS);
+    /** The removals the scope's own store takes from the platform: they wait for no move. */
+    const open = Object.entries(DOORS).filter(([name]) => ['an entity grant revoked', 'a capability revoked'].includes(name));
+    /** Those that are a change to the app's people (`changePeople`): they and a move take turns. */
+    const locked = Object.entries(DOORS).filter((door) => !open.some(([name]) => name === door[0]));
 
-    /** Start the scope's move and hold it right before its route changes: past its export and its last look at the source. */
+    /** Start the scope's move and hold it right before its route changes: past its export and its last look at the source, with the scope taken. */
     const heldMove = async (at: Placed) => {
       let reached = () => {};
       let letGo = () => {};
@@ -760,7 +767,7 @@ describe('a moved scope is reconciled at its new script', () => {
     };
     const servingRef = async (at: Placed) => (await dir.admin.getScopeRecord(staff, at.t, at.s))?.servingRef ?? null;
 
-    it.each(doors)('%s as the route changes: it is made in the new copy as well', async (_name, door) => {
+    it.each(open)('%s as the route changes: it is made in the new copy as well', async (_name, door) => {
       const at = await place();
       await cleared(async () => {
         let move: Awaited<ReturnType<typeof heldMove>>;
@@ -777,7 +784,7 @@ describe('a moved scope is reconciled at its new script', () => {
       expect([await door.held(FROM, at), await door.held(TO, at)]).toEqual([false, false]);
     });
 
-    it.each(doors)('%s with its answer lost while a move is open: the move is refused, and one made again carries it', async (_name, door) => {
+    it.each(open)('%s with its answer lost while a move is open: the move is refused, and one made again carries it', async (_name, door) => {
       const at = await place();
       await cleared(async () => {
         let move: Awaited<ReturnType<typeof heldMove>>;
@@ -797,7 +804,7 @@ describe('a moved scope is reconciled at its new script', () => {
     });
 
     // The new copy was made after the removal, so each app there finds nothing left and says so in its own way.
-    it.each(doors)('%s and the whole move made before it answers: still a success', async (_name, door) => {
+    it.each(open)('%s and the whole move made before it answers: still a success', async (_name, door) => {
       const at = await place();
       await cleared(async () => {
         onRemoval('after', at, door, async () => { expect((await adopt(at.node)).status).toBe(200); });
@@ -808,21 +815,52 @@ describe('a moved scope is reconciled at its new script', () => {
       expect(await door.held(TO, at)).toBe(false);
     });
 
-    /** The scope taken by its move, as a mover takes it in the directory: a change to its people waits meanwhile. */
-    const takenByMove = async (at: Placed) => {
-      const inDirectory = <T,>(run: (plane: { markScopeMove(t: string, s: string): { mark: string }; releaseScopeMark(t: string, s: string, mark: string): unknown }) => T) =>
-        runInDurableObject(env.PC_CONTROL_PLANE.get(env.PC_CONTROL_PLANE.idFromName('control-plane')), (plane) => run(plane as never));
-      const { mark } = await inDirectory((plane) => plane.markScopeMove(at.t, at.s));
-      expect(mark).toMatch(/^move:/);
-      return () => inDirectory((plane) => { plane.releaseScopeMark(at.t, at.s, mark); });
-    };
-    /** The removals that are a change to the app's people (`changePeople`): the lock is outside, the removal inside. */
-    const locked = doors.filter(([name]) => !['an entity grant revoked', 'a capability revoked'].includes(name));
+    it.each(locked)('%s as a move comes to take the scope: the move waits for it, and the new copy is made without the access', async (_name, door) => {
+      const at = await place();
+      const mark = dir.admin.markScopeMove!.bind(dir.admin);
+      let waits = () => {};
+      const waiting = new Promise<void>((done) => { waits = done; });
+      const refusals: unknown[] = [];
+      const spy = vi.spyOn(dir.admin, 'markScopeMove').mockImplementation(async (...args) => {
+        const answer = await mark(...args);
+        if ('refused' in answer) { refusals.push(answer.refused); waits(); }
+        return answer;
+      });
+      let moving: Promise<Response> | undefined;
+      await cleared(async () => {
+        onRemoval('before', at, door, async () => { moving = Promise.resolve(adopt(at.node)); await waiting; });
+        const res = await door.ask(at);
+        expect(res.ok, await res.clone().text()).toBe(true);
+        const moved = await moving!;
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        // Nothing was sent to the copy the move made: it was made after the removal.
+        expect(new Set(askedAt(at, door))).toEqual(new Set([pushed]));
+      }).finally(() => spy.mockRestore());
+      expect(refusals[0]).toBe('delivering');
+      expect(await servingRef(at)).toBe(live);
+      expect(await door.held(TO, at)).toBe(false);
+    });
+
+    it.each(locked)('%s with its answer lost: no move is made until it can no longer be under way, and that one carries it', async (_name, door) => {
+      const at = await place();
+      await cleared(async () => {
+        onRemoval('after', at, door, async () => { throw new Error('the answer was lost'); });
+        expect((await door.ask(at)).ok).toBe(false);
+        expect((await adopt(at.node, hurried)).status).toBe(409);
+        expect(await servingRef(at)).toBeNull();
+      });
+      // Its mark ends by itself, 90 seconds after it was given.
+      await runInDurableObject(env.PC_CONTROL_PLANE.get(env.PC_CONTROL_PLANE.idFromName('control-plane')), (_plane, state) => {
+        expect(state.storage.sql.exec(`DELETE FROM scope_sign_in_detached WHERE scope_id = ? RETURNING token`, at.s).toArray()).toHaveLength(1);
+      });
+      expect((await adopt(at.node)).status).toBe(200);
+      expect(await servingRef(at)).toBe(live);
+      expect(await door.held(TO, at)).toBe(false);
+    });
 
     it.each(locked)('%s while the move has the scope is refused: nothing is sent, and the move goes through', async (_name, door) => {
       const at = await place();
       const move = await heldMove(at);
-      const release = await takenByMove(at);
       const epoch = await dir.admin.scopeErasureEpoch(staff, at.t, at.s);
       lockWaitMs = 0;
       await cleared(async () => {
@@ -832,20 +870,17 @@ describe('a moved scope is reconciled at its new script', () => {
       // Raised, the number would refuse the move that is under way.
       expect(await dir.admin.scopeErasureEpoch(staff, at.t, at.s)).toBe(epoch);
       expect((await move.finish()).status).toBe(200);
-      await release();
     });
 
     it.each(locked)('%s that waited for the move is sent once, to the new script', async (_name, door) => {
       const at = await place();
       const move = await heldMove(at);
-      const release = await takenByMove(at);
       // The route has read the scope by then, in the script it is leaving, and asks for the lock next.
       const reachedLock = new Promise<void>((done) => { lockAsked = done; });
       await cleared(async () => {
         const asked = door.ask(at);
         await reachedLock;
         expect((await move.finish()).status).toBe(200);
-        await release();
         const res = await asked;
         expect(res.ok, await res.clone().text()).toBe(true);
         expect(askedAt(at, door)).toEqual([live]);
@@ -867,7 +902,7 @@ describe('a moved scope is reconciled at its new script', () => {
     // Open at the look before the send, and read after it: only the raise after the send refuses this move. The
     // answer is lost as well, since a send that failed may have removed all the same.
     it('a move already open that reads the store just before the removal is refused, though the answer was lost', async () => {
-      const door = DOORS['a role seat taken back']!;
+      const door = DOORS['an entity grant revoked']!;
       const at = await place();
       const held = { entered: () => {}, go: () => {} };
       const entered = new Promise<void>((done) => { held.entered = done; });
@@ -894,7 +929,7 @@ describe('a moved scope is reconciled at its new script', () => {
     });
 
     it('a removal whose request ends right after it was made still refuses the open move', async () => {
-      const door = DOORS['a role seat taken back']!;
+      const door = DOORS['an entity grant revoked']!;
       const at = await place();
       const list = dir.admin.listScopeScriptCopies.bind(dir.admin);
       const move = await heldMove(at);
