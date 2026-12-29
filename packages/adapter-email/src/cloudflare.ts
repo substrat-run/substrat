@@ -3,7 +3,6 @@ import {
   type EmailMessage,
   type EmailTransport,
   type SendResult,
-  fileAttachments,
   prepareMessage,
 } from './transport.js';
 
@@ -67,7 +66,7 @@ export class CloudflareEmailTransport implements EmailTransport {
 
   async send(message: EmailMessage): Promise<SendResult> {
     const m = prepareMessage(message);
-    const attachments = fileAttachments(m);
+    const attachments = m.attachments ?? [];
     const response = await this.binding.send({
       to: m.to.map(toBinding),
       from: toBinding(m.from),

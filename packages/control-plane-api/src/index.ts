@@ -192,7 +192,7 @@ export {
   type StoreMoveJobs,
   type StoreMoveJobSpec,
 } from './store-move-job.js';
-export { sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
+export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
   ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
@@ -350,6 +350,7 @@ export {
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   type InstallReconcileDeps,
+  type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
@@ -364,10 +365,16 @@ export {
 } from './reconcile-warmup.js';
 export {
   tenantDueEvidenceRange,
+  tenantDueObjectsOf,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
+  TENANT_DUE_OBJECTS_MAX,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReader,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReader,
+  type DirectoryArmedWorkReading,
+  type TenantDueObjectReading,
+  type TenantDueObjectsReader,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';
@@ -549,7 +556,7 @@ export {
   type BrokerDeliveryLakeReadiness,
 } from './broker-delivery-lake.js';
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
-export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { READ_SIGNALS_OFF, READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
 export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
@@ -924,6 +931,8 @@ export {
 } from './peer-call-read.js';
 export type { PeerCallFailureCause, PeerCallPart, PeerCallPartFailure, PeerCallPartsRead } from './peer-call-read.js';
 export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
+export { LOG_COUNT_NAMES, readLogCountsInParts } from './log-counts-read.js';
+export type { LogCount, LogCountName, LogCountRead, LogCountRow, LogCountsPart, LogCountsRead, LogCountUnread } from './log-counts-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
 

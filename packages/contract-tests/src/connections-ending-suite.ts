@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { connectionId, platformActorId, scopeId, tenantId, type ConnectionId, type TenantId } from '@substrat-run/contracts';
-import { BEFORE_CONNECTIONS_END_MS, ulid, type BeforeConnectionsEnd, type ConnectionsEnding, type ScopeHost } from '@substrat-run/kernel';
+import { connectionId, platformActorId, scopeId, tenantId, type ConnectionId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { BEFORE_CONNECTIONS_END_MS, judgedBindingsOf, ulid, type BeforeConnectionsEnd, type ConnectionsEnding, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
 
@@ -152,6 +152,56 @@ export function connectionsEndingContractSuite(
       ]);
       expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('archived');
       expect((await host.admin.getScopeRecord(staff, t, child))?.status).toBe('archived');
+    });
+
+    // #4401: the archive route judges who is bound to the install, then archives. `judgedBindings` is what it
+    // read, and the archive's own transaction refuses a bind made after that read.
+    it('an archive given the bindings its guard read refuses a later one, into the scope or a child, and runs nothing for one it can see', async () => {
+      const { t } = await team(host);
+      for (const key of ['scope-types', 'scope-type-clinic', 'scope-type-record']) await host.admin.grantEntitlement(staff, t, key);
+      for (const key of [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE]) {
+        await host.admin.defineRole(staff, t, { key, permissions: [SCOPE_TYPE_READ_NOTE], source: 'vertical' });
+      }
+      const target = scopeId.parse(ulid());
+      const child = scopeId.parse(ulid());
+      const [first, second] = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+      const provision = async (s: ScopeId, app: string, extra: { scopeType?: string; parentScopeId?: ScopeId } = {}) => {
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: app, ...extra });
+        await host.admin.activateScope(staff, t, s);
+      };
+      await provision(target, 'scope-types');
+      await provision(child, 'scope-types', { scopeType: 'record', parentScopeId: target });
+      await provision(first, 'ending-caller');
+      await provision(second, 'ending-caller');
+      const bind = (caller: ScopeId, to: ScopeId) => host.admin.setPeerBinding(staff, t, caller, 'scope-types', to, ['@acme/ending.notes@1']);
+      const read = async () =>
+        (await Promise.all([target, child].map(async (s) => judgedBindingsOf(s, await host.admin.contractBindingsTo(staff, t, s))))).flat();
+      const archive = async (judgedBindings: Awaited<ReturnType<typeof read>>) => host.admin.archiveScope(staff, t, target, { judgedBindings });
+      const statuses = async () => Promise.all([target, child].map(async (s) => (await host.admin.getScopeRecord(staff, t, s))?.status));
+
+      const before = await read();
+      await bind(first, target);
+      seen.length = 0;
+      await expect(archive(before)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(`install_bound: ${first} was bound`) });
+      expect(seen).toEqual([]);
+
+      // Bound while the hook runs, so only the archive's write can see it.
+      const judged = await read();
+      let late: Promise<unknown> | undefined;
+      behave = async () => { await (late ??= bind(second, child)); };
+      try {
+        await expect(archive(judged)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(`install_bound: ${second} was bound`) });
+      } finally {
+        behave = async () => undefined;
+      }
+      expect(seen).not.toEqual([]);
+      expect(await statuses()).toEqual(['active', 'active']);
+      expect(await host.admin.peerBinding(staff, t, second, 'scope-types')).toMatchObject({ targetScopeId: child, invalidated: false });
+
+      // Every binding read: the archive goes through, as it does when the guard admits them.
+      await archive(await read());
+      expect(await statuses()).toEqual(['archived', 'archived']);
+      expect(await host.admin.peerBinding(staff, t, first, 'scope-types')).toMatchObject({ targetScopeId: target, invalidated: true });
     });
   });
 }

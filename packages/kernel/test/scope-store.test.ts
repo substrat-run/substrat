@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { errorCodeOf, mergeDumpPages, PLATFORM_STORE_CODE, platformActorId, scopeId, StoreError, STORE_STAGE_MAX_AGE_MS, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { errorCodeOf, jsonTables, mergeDumpPages, storeStagePageInput, PLATFORM_STORE_CODE, platformActorId, scopeId, StoreError, STORE_STAGE_MAX_AGE_MS, substratError, tenantId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
   callReservedStoreOperation,
   callScopeStore,
@@ -279,6 +279,20 @@ describe('callReservedStoreOperation (#2207)', () => {
     expect(wiped).toEqual({});
   });
 
+  it('carries bytes to a driver and back as JSON does, and refuses a page whose bytes were lost to it', async () => {
+    const files = (cell: unknown) => ({ name: 'files', ddl: 'CREATE TABLE files (body BLOB)', columns: ['body'], rows: [[cell]] });
+    const bytes = new Uint8Array([0, 255, 7]);
+    const [tagged] = jsonTables([files(bytes)]);
+    let sent: unknown;
+    await callReservedStoreOperation(async (request) => ((sent = JSON.parse(JSON.stringify(request))), { result: { staged: true } }), 'substrat.stage-page', { stageId: 's', seq: 0, tables: [files(bytes)] });
+    expect(sent).toMatchObject({ input: { tables: [{ rows: { tagged: [[{ $bytes: 'AP8H' }]] } }] } });
+    expect(storeStagePageInput.parse((sent as { input: unknown }).input).tables[0]!.rows).toEqual([[bytes]]);
+    const answering = (table: unknown) =>
+      callReservedStoreOperation(async () => ({ result: JSON.parse(JSON.stringify({ tables: [table], next: null, revision: '7' })) as object }), 'substrat.export-page', { cursor: null, maxBytes: 100 });
+    expect((await answering(tagged)).tables[0]!.rows).toEqual([[bytes]]);
+    await expect(answering(files(new ArrayBuffer(2)))).rejects.toThrow(/in table "files", column "body"/);
+  });
+
   it('refuses a paged operation whose input is not what it takes, before the store is called', async () => {
     const refuse = async (operation: 'substrat.export-page' | 'substrat.stage-page' | 'substrat.commit-stage' | 'substrat.discard-stage', input: unknown) => {
       let called = false;
@@ -344,6 +358,14 @@ function seeded(seed: number): () => number {
 const sizeOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
 describe('storeDumpPages (D-69)', () => {
+  it('weighs bytes as JSON will carry them, so a page of files stays within its size', () => {
+    const files = { name: 'files', ddl: 'CREATE TABLE files (body BLOB)', columns: ['body'], rows: Array.from({ length: 9 }, () => [new Uint8Array(300).buffer]) };
+    const pages = storeDumpPages([files], 1_000);
+    expect(pages.flatMap((page) => page[0]!.rows)).toHaveLength(9);
+    expect(pages.length).toBeGreaterThan(3);
+    for (const page of pages) expect(JSON.stringify(jsonTables(page)).length).toBeLessThanOrEqual(1_000);
+  });
+
   it('gives no tables as one empty page, so an empty stage still replaces the object', () => {
     expect(storeDumpPages([], 100)).toEqual([[]]);
   });

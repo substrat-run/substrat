@@ -98,3 +98,38 @@ it('an entry is written when its outcome, reason, error or version changes, when
     (state.storage.sql.exec(`SELECT at FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray() as { at: string }[]).map((r) => Date.parse(r.at) - t));
   expect(kept).toEqual(sent.filter(([, , written]) => written).map(([after]) => after));
 });
+
+it('a schedule that fails on every pass, beside its scope\'s pulse, writes one failure and one pulse a window for an hour, and never looks silent', async () => {
+  // A one-minute schedule that always fails, run by every pass two minutes apart, and the scope's pulse in the
+  // first three minutes of every ten (`schedulePulseDue`): the two share the unit `<scope>:<operation>`. Each
+  // compared with the unit's newest row, the other broke its hold, and both were written in every pass of the
+  // pulse window: four rows a window. Now a failure is compared with the newest run and a pulse with the newest pulse.
+  const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`repeat-${ulid()}`));
+  const directory = stub as unknown as Directory;
+  const tenant = ulid();
+  const scope = ulid();
+  await directory.createTenant(tenant, `r-${tenant.toLowerCase()}`, 'Failing', NOW);
+  const counter = await runInDurableObject(stub, (_i, state) => countRowsWritten(() => state.storage));
+  for (let at = HOUR_START; at < HOUR_START + 3_600_000; at += PASS_MS) {
+    await directory.recordSweepRun(entry(tenant, scope, 'tick', at, { outcome: 'failed', error: 'the provider is down' }));
+    if (at % (10 * 60_000) < 3 * 60_000) await directory.recordSweepRun(entry(tenant, scope, 'tick', at + 1, { error: null }));
+  }
+  const written = counter.total();
+  counter.stop();
+  const rows = await runInDurableObject(stub, (_i, state) =>
+    state.storage.sql.exec(`SELECT outcome, at FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray() as { outcome: string; at: string }[]);
+  const report = `rows written per table: ${JSON.stringify(written)}; rows ${JSON.stringify(rows.map((r) => `${r.outcome} ${r.at.slice(11, 16)}`))}`;
+  // Six windows: a failure and a pulse in each, each row the table and its five indexes. Before: 25 rows, the two
+  // breaking each other's hold in both passes of the pulse window (150 rows written to the table, 55 to the findings).
+  expect(rows.filter((r) => r.outcome === 'failed'), report).toHaveLength(6);
+  expect(rows.filter((r) => r.outcome === 'skipped'), report).toHaveLength(6);
+  expect(sum(written, '_substrat_sweep_runs'), report).toBeLessThanOrEqual(12 * 6);
+  // A written failure observes its finding; a held one does not.
+  expect(sum(written, '_substrat_findings'), report).toBeLessThanOrEqual(27);
+  expect(Object.keys(written).filter((t) => !t.includes('_substrat_sweep_runs') && !t.includes('_substrat_findings')), report).toEqual([]);
+  // The newest failure is the schedule's `lastRun`: at most the failure window old at every pass.
+  const failures = rows.filter((r) => r.outcome === 'failed').map((r) => Date.parse(r.at));
+  for (let i = 1; i < failures.length; i++) expect(failures[i]! - failures[i - 1]!).toBeLessThanOrEqual(FAILURE_REPEAT_REFRESH_MS + PASS_MS);
+  const times = rows.map((r) => Date.parse(r.at));
+  for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeLessThan(SILENT_AFTER_MS);
+}, 30_000);

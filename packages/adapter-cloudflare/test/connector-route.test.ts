@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   connectorDispatchPayload,
+  domainEvent,
   permissionKey,
   principalId,
   scopeId,
@@ -16,7 +17,9 @@ import {
   intentPayloadCarriesSubject,
   ulid,
 } from '@substrat-run/kernel';
+import { connectorDeliveryWithoutSubject } from '@substrat-run/kernel/testing';
 import { CloudflareScopeHost } from './test-host.js';
+import { connectorRoutePayload } from '../src/executor-route.js';
 
 /**
  * #574 phase 3, the vertical half: a CP-less host cannot run a connector (no
@@ -179,6 +182,32 @@ describe('CP-less connector routing (#574 phase 3)', () => {
     expect(intentPayloadCarriesSubject(routed.payload, subject)).toBe(true);
     // A different subject's erasure must not select this row.
     expect(intentPayloadCarriesSubject(routed.payload, ulid())).toBe(false);
+    // And the erasure keeps the delivery, emptied as the outbox row is: the drain still parses it.
+    const emptied = connectorDeliveryWithoutSubject(routed.kind, routed.payload, subject);
+    expect(emptied).not.toContain('anna-ek-was-here');
+    const kept = connectorDispatchPayload.parse(JSON.parse(emptied as string)).event;
+    expect(kept.subjectId).toBe(subject);
+    expect(kept.payload).toBeNull();
+  });
+
+  it('routes an event already erased with its payload written as null, which the drain parses', () => {
+    // An erasure can land before the route (a full journal, a retry): the outbox row's payload is
+    // then NULL, read as undefined, and JSON would drop the key the drain's parse requires.
+    const subject = ulid();
+    const event = domainEvent.parse({
+      id: ulid(),
+      type: 'test.happened',
+      schemaVersion: 1,
+      occurredAt: new Date().toISOString(),
+      tenantId: t,
+      scopeId: s,
+      actor: { system: 'test' },
+      entity: { entityType: 'test-thing', entityId: 'x1' },
+      piiClass: 'direct',
+      subjectId: subject,
+      payload: undefined,
+    });
+    expect(connectorDispatchPayload.parse(JSON.parse(connectorRoutePayload('signer', event))).event.payload).toBeNull();
   });
 
   it('dispatchConnector fails closed on a CP-less host — routing exists because running cannot', async () => {

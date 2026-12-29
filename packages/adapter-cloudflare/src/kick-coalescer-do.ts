@@ -1,3 +1,4 @@
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
 
@@ -165,12 +166,14 @@ export function defineKickCoalescerDO<Env>(
       const base: KickState = prior ?? { producer: { tenantId, scopeId }, lastStartedAt: 0, dirty: false };
       const state: KickState = { ...base, wants: wantsUnion(base, wants ?? null) };
       if (this.#running) {
-        await this.ctx.storage.put('state', { ...state, dirty: true });
+        await this.#keepDirty(prior, state);
         return 'coalesced';
       }
       const now = Date.now();
       if (config.passesFromAlarm || now - state.lastStartedAt < windowAfter(state.failures)) {
-        await this.ctx.storage.put('state', { ...state, dirty: true });
+        await this.#keepDirty(prior, state);
+        // A kick's due window end is set for now (after a due time this object set already), so its pass runs at once; one made while this object's
+        // alarm runs is set after the time that run is for.
         await this.#armFor(state.lastStartedAt, state.failures);
         return 'deferred';
       }
@@ -185,7 +188,12 @@ export function defineKickCoalescerDO<Env>(
      * the delete may run at once without breaking the bound. Only its own key: a subclass that
      * keeps something of its own across windows (#3461) keeps it.
      */
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       const state = await this.ctx.storage.get<KickState>('state');
       if (!state || this.#running) return;
       // The window holds even against an early alarm: re-arm for its end rather than act.
@@ -203,7 +211,7 @@ export function defineKickCoalescerDO<Env>(
       }
       if (state.later) {
         if (state.later.at <= Date.now()) await this.#pass({ ...state, wants: [...state.later.wants] }, true);
-        else await this.ctx.storage.setAlarm(state.later.at);
+        else await setAlarmAfterRunning(this.ctx.storage, state.later.at);
         return;
       }
       await this.ctx.storage.deleteAlarm();
@@ -272,11 +280,20 @@ export function defineKickCoalescerDO<Env>(
       }
     }
 
+    /**
+     * Store the kick's ask as dirty, unless the stored state already is exactly that: a kick that
+     * repeats an ask already held (dirty, the same wants) writes nothing. Only the put is skipped;
+     * the caller arms the window's end as before.
+     */
+    async #keepDirty(prior: KickState | undefined, state: KickState): Promise<void> {
+      const next: KickState = { ...state, dirty: true };
+      if (prior !== undefined && JSON.stringify(prior) === JSON.stringify(next)) return;
+      await this.ctx.storage.put('state', next);
+    }
+
     /** Arm the trailing pass for the end of the window that started at `startedAt`, after `failures` in a row. */
     async #armFor(startedAt: number, failures?: number): Promise<void> {
-      const at = startedAt + windowAfter(failures);
-      const existing = await this.ctx.storage.getAlarm();
-      if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+      await armAlarmNoLaterThan(this.ctx.storage, startedAt + windowAfter(failures));
     }
   };
 }

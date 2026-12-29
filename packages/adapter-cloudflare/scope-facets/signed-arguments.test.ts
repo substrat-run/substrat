@@ -21,8 +21,9 @@ import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from '
 import hostSource from '../src/host.ts?raw';
 import { at, DERIVED_ARGUMENTS, ROWS, within, type Args, type Row } from './signed-rows.js';
 
-/** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, and empty ones. */
+/** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, bytes, and empty ones. */
 function leafPaths(value: unknown, prefix: string[] = []): string[] {
+  if (value instanceof Uint8Array) return [prefix.join('.')];
   const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : value !== null && typeof value === 'object' ? Object.entries(value) : undefined;
   if (entries === undefined || entries.length === 0) return prefix.length === 0 ? [] : [prefix.join('.')];
   return entries.flatMap(([key, v]) => leafPaths(v, [...prefix, key]));
@@ -33,7 +34,9 @@ function changeLeaf(args: Args, path: string[]): Args {
   const change = (value: unknown, rest: string[]): unknown => {
     if (rest.length === 0) {
       if (typeof value === 'string') return `${value}~`;
-      if (typeof value === 'number') return value + 1;
+      if (typeof value === 'number') return Number.isFinite(value) ? value + 1 : -value;
+      if (typeof value === 'bigint') return value + 1n;
+      if (value instanceof Uint8Array) return value.map((b) => b ^ 1);
       if (typeof value === 'boolean') return !value;
       if (Array.isArray(value)) return [...value, 'changed'];
       if (value !== null && typeof value === 'object') return { ...value, changed: 1 };

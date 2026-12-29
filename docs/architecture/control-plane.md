@@ -35,7 +35,7 @@ logged, and the permission suite in `packages/contract-tests` holds all of that.
 refused checks are built too, in the scope-local `_substrat_denials` twin §4.6 describes,
 with the reader #867 gave it. So is the retention half: the
 platform sweep's last phase (`packages/kernel/src/platform-sweep.ts`) ships drained
-batches to Tier 2 as `access-log/<firstId>-<lastId>.ndjson` in R2 and prunes what it
+batches to Tier 2 as `access-log/<firstId>-<lastId>-<digest>.ndjson` in R2 and prunes what it
 shipped, and old batches age out of R2 on their own window
 ([#557](https://github.com/substrat-run/substrat/issues/557)). What is **not** built
 is a read surface: the log is queried through `HostAdmin.accessLog`, with no HTTP route
@@ -1037,10 +1037,13 @@ the point).
 
 Tier 2 is an **`AccessLogSink`** (kernel) — a seam, not a vendor. The control plane binds
 an R2 implementation that writes **NDJSON**, one row per line, to
-`access-log/<firstId>-<lastId>.ndjson` in the platform's own backup bucket. The key is the
+`access-log/<firstId>-<lastId>-<digest>.ndjson` in the platform's own backup bucket. The key is the
 batch's id range, which is also its time range (a ULID sorts chronologically), so *"which
-object holds March"* is answered without a manifest, and re-shipping a batch overwrites in
-place rather than accumulating duplicates.
+object holds March"* is answered without a manifest, followed by 16 hex characters of the
+SHA-256 of the batch's ids. Re-shipping an identical batch overwrites in place rather than
+accumulating duplicates, and two batches with the same first and last id but other rows between
+them are two objects, so neither replaces the other. Objects written before the digest
+(`access-log/<firstId>-<lastId>.ndjson`) are still dated by their key.
 
 NDJSON rather than a JSON array because a truncated object still parses up to its last
 newline, and because a line format is what Splunk, Datadog, a compliance-automation
@@ -1052,17 +1055,24 @@ The platform sweep runs one cycle per pass, and **the order is the whole safety 
 
 1. read the oldest undrained rows (bounded per pass — a cron tick has a budget);
 2. **ship** them, and let the sink confirm durability before it resolves;
-3. only **then** stamp `drained_at`, which is what licenses deletion;
-4. **prune** drained rows.
+3. only **then** delete what was shipped (`deleteShippedAccessLog`): the batch's own rows, by
+   id, while undrained, in one write. It used to stamp `drained_at` and then delete in a
+   second write; one write is one row written per access row instead of two. By id: a row
+   is removed only once its own shipment is confirmed, and any other row waits for its own
+   (an id is minted where the read happened, so one object's id range may start below the
+   previous one's end);
+4. **prune** rows an earlier release stamped `drained_at` and did not delete.
 
 Reversing 2 and 3 turns one failed upload into permanently deleted evidence. A throw
 anywhere leaves every row exactly where it was, and the next tick retries — the shipment is
-idempotent by key, and the stamp is idempotent by its `IS NULL` guard. Step 4 prunes
-independently of what this pass shipped, so a tick that died between stamp and prune
-self-heals rather than stranding rows.
+idempotent by key, and the delete is idempotent by its `drained_at IS NULL` guard. A tick
+that died between 2 and 3 ships the same rows again. Step 4 prunes independently of what
+this pass shipped, so a stamp left behind by an earlier release self-heals rather than
+stranding rows.
 
 The egress is itself audited: `drainAccessLog` in the admin log records how many rows left
-and where they landed, and `pruneAccessLog` records how many were then deleted — both with
+and where they landed, and `pruneAccessLog` records how many were then deleted — written in
+the delete's own transaction, as they were for the stamp and the prune, and both with
 the applied payload in `after`, per `adminLogEntry`'s contract. *Which* rows a pruned range
 covered is answerable from the permanent log, not only from the object store.
 

@@ -25,8 +25,8 @@ Full documentation: **[substrat.net/connectors/woocommerce](https://substrat.net
   each trashed or deleted one through the same landing operation (`change: 'removed'`).
 - **Handed one connection per call, and never the platform** (D-73, #3377). The control plane
   calls `runWooCommerceCall` over the one connector call contract (`connectorScriptCallRequest` →
-  `connectorCallResponse`), in its own process: `probe-candidate`, `probe`, `sweep` (one bound
-  scope) and `dispatch`. Each call carries the opened credential, a `fetch` the platform records,
+  `connectorCallResponse`), in its own process: `prepare` (a key pinned to its store before it is
+  stored), `probe-candidate`, `probe`, `sweep` (one bound scope) and `dispatch`. Each call carries the opened credential, a `fetch` the platform records,
   and for a scoped call a door that lands through the binding as the connection; a sweep is also
   handed the connection's state for its scope (its cursor and delivered ids). Which connection a
   binding or a request opens (the store it records, a scope's own), the landing-key wait and the

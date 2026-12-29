@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ORPHAN_SWEEP_UNLICENSED, refuseUnlicensedOrphanSweep, ulid, type OrphanSweepReport } from '@substrat-run/kernel';
+import { ORPHAN_SWEEP_UNLICENSED, refuseUnlicensedOrphanSweep, ulid, type OrphanRefusalReason, type OrphanSweepReport } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, toProblem, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError, sweepScopeAttachments, VerticalClient } from '../src/index.js';
 
@@ -78,43 +78,52 @@ describe('sweepScopeAttachments (#2314)', () => {
   });
 
   describe('refused before any deployment is asked', () => {
-    const refusedWithoutCall = async (tenant: TenantId, s: ScopeId, pattern: RegExp) => {
+    const refusedWithoutCall = async (tenant: TenantId, s: ScopeId, pattern: RegExp, reason: OrphanRefusalReason) => {
       asked.length = 0;
       const out = await sweepScopeAttachments(reach(), tenant, s, { dryRun: true });
-      expect(out).toEqual({ refused: expect.stringMatching(pattern) });
+      expect(out).toEqual({ refused: expect.stringMatching(pattern), reason });
       expect(asked).toEqual([]);
     };
 
     it('a scope not on record', async () => {
-      await refusedWithoutCall(t, scopeId.parse(ulid()), /not on record/);
+      await refusedWithoutCall(t, scopeId.parse(ulid()), /not on record/, 'scope-not-on-record');
     });
 
     it('a scope in another tenant', async () => {
       const s = await provision();
       const other = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: other, slug: `other-${other.toLowerCase()}`, name: 'Other' });
-      await refusedWithoutCall(other, s, /not on record/);
+      await refusedWithoutCall(other, s, /not on record/, 'scope-not-on-record');
     });
 
     it('an archived scope, and a reaped one', async () => {
       const s = await provision();
       await host.admin.archiveScope(staff, t, s);
-      await refusedWithoutCall(t, s, /is archived/);
+      await refusedWithoutCall(t, s, /is archived/, 'scope-not-active');
       await host.admin.reapScope(staff, t, s, { force: true });
-      await refusedWithoutCall(t, s, /is reaped/);
+      await refusedWithoutCall(t, s, /is reaped/, 'scope-not-active');
     });
 
     it('a fork and a clean-room preview', async () => {
       const source = await provision();
-      await refusedWithoutCall(t, await provision({ forkedFrom: source, forkedAt: new Date().toISOString() }), /is a copy/);
-      await refusedWithoutCall(t, await provision({ kind: 'preview' }), /is a copy/);
+      await refusedWithoutCall(t, await provision({ forkedFrom: source, forkedAt: new Date().toISOString() }), /is a copy/, 'scope-is-a-copy');
+      await refusedWithoutCall(t, await provision({ kind: 'preview' }), /is a copy/, 'scope-is-a-copy');
     });
 
     it('a scope bound to no vertical', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s });
       await host.admin.activateScope(staff, t, s);
-      await refusedWithoutCall(t, s, /no app/);
+      await refusedWithoutCall(t, s, /no app/, 'no-app');
+    });
+
+    it('a scope no version is bound to, on no script and on a serving one', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await refusedWithoutCall(t, s, /no deployment serves/, 'no-deployment');
+      await host.admin.setScopeServingRef(staff, t, s, 'sweep-vert-serving');
+      await refusedWithoutCall(t, s, /no version is known/, 'no-version');
     });
 
     it('a scope under a suspended tenant', async () => {
@@ -125,16 +134,17 @@ describe('sweepScopeAttachments (#2314)', () => {
       await host.admin.activateScope(staff, held, s);
       await host.admin.bindScopeVersion(staff, held, s, v1);
       await host.admin.setTenantStatus(staff, held, 'suspended');
-      await refusedWithoutCall(held, s, /suspended/);
+      await refusedWithoutCall(held, s, /suspended/, 'tenant-not-active');
     });
 
-    for (const state of ['pending', 'eligible', 'retained', 'kept'] as const) {
+    // A move settles its own copy (`copy-moving`); any other stays until staff settle it.
+    for (const [state, reason] of [['pending', 'copy-moving'], ['eligible', 'copy-moving'], ['retained', 'copy-held'], ['kept', 'copy-held']] as const) {
       it(`a scope with a ${state} copy in another script`, async () => {
         const s = await provision();
         const move = ulid();
         await host.admin.recordScopeScriptCopy(staff, t, s, 'sweep-vert-old', move, { role: 'source' });
         if (state !== 'pending') await host.admin.settleScopeScriptCopy(staff, t, s, 'sweep-vert-old', move, state);
-        await refusedWithoutCall(t, s, new RegExp(`sweep-vert-old: ${state}`));
+        await refusedWithoutCall(t, s, new RegExp(`sweep-vert-old: ${state}`), reason);
       });
     }
 
@@ -148,6 +158,15 @@ describe('sweepScopeAttachments (#2314)', () => {
       expect(asked).toHaveLength(1);
     });
 
+    it('a held copy beside a moving one is named as the held one, which outlasts it', async () => {
+      const s = await provision();
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, s, 'sweep-vert-a', ulid(), { role: 'source' });
+      await host.admin.recordScopeScriptCopy(staff, t, s, 'sweep-vert-b', move, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, s, 'sweep-vert-b', move, 'kept');
+      await refusedWithoutCall(t, s, /sweep-vert-b: kept/, 'copy-held');
+    });
+
     it('a copy past the first ledger page still refuses', async () => {
       const s = await provision();
       for (let i = 0; i < 100; i++) {
@@ -156,14 +175,14 @@ describe('sweepScopeAttachments (#2314)', () => {
         await host.admin.settleScopeScriptCopy(staff, t, s, `sweep-vert-a${String(i).padStart(3, '0')}`, move, 'done');
       }
       await host.admin.recordScopeScriptCopy(staff, t, s, 'sweep-vert-z', ulid(), { role: 'source' });
-      await refusedWithoutCall(t, s, /sweep-vert-z: pending/);
+      await refusedWithoutCall(t, s, /sweep-vert-z: pending/, 'copy-moving');
     });
 
     it('a route whose script cannot be reached: never a fallback to another one', async () => {
       const s = await provision();
       asked.length = 0;
       const out = await sweepScopeAttachments({ ...reach(), resolveRef: async () => undefined }, t, s, { dryRun: true });
-      expect(out).toEqual({ refused: expect.stringMatching(/cannot be reached/) });
+      expect(out).toEqual({ refused: expect.stringMatching(/cannot be reached/), reason: 'deployment-unreachable' });
       expect(asked).toEqual([]);
     });
   });
@@ -185,7 +204,7 @@ describe('sweepScopeAttachments (#2314)', () => {
     it('a deployment answering another version than the one routed to (a promote mid-pass) is a refusal, not an error', async () => {
       const s = await provision();
       const promoted = new ControlPlaneError(409, 'refused: this script runs version B, not A, the one the platform routed this pass to');
-      expect(await sweepScopeAttachments(failing(promoted), t, s, { dryRun: false })).toEqual({ refused: expect.stringMatching(/runs version B, not A/) });
+      expect(await sweepScopeAttachments(failing(promoted), t, s, { dryRun: false })).toEqual({ refused: expect.stringMatching(/runs version B, not A/), reason: 'deployment-conflict' });
     });
 
     it("a destructive pass the scope refuses for want of its own licence (#2350) is unlicensed, read off the wire", async () => {
@@ -209,13 +228,16 @@ describe('sweepScopeAttachments (#2314)', () => {
       expect(await sweepScopeAttachments(wired, t, s, { dryRun: false })).toEqual({ unlicensed: expect.stringMatching(/no orphan-sweep dry run/) });
       // The twin: the same status with any other reason stays a refusal.
       const other = new ControlPlaneError(409, 'is a copy', undefined, { body: JSON.stringify({ code: 'conflict', reason: 'something_else' }) });
-      expect(await sweepScopeAttachments(failing(other), t, s, { dryRun: false })).toEqual({ refused: 'is a copy' });
+      expect(await sweepScopeAttachments(failing(other), t, s, { dryRun: false })).toEqual({ refused: 'is a copy', reason: 'deployment-conflict' });
     });
 
     it("the deployment's own refusal (a conflict, a JSON not-found) is a refusal", async () => {
       const s = await provision();
-      for (const err of [new ControlPlaneError(409, 'is a copy'), new ControlPlaneError(404, 'unknown scope', undefined, { body: '{"error":"unknown scope"}' })]) {
-        expect(await sweepScopeAttachments(failing(err), t, s, { dryRun: true })).toEqual({ refused: expect.stringMatching(/copy|unknown/) });
+      for (const [err, reason] of [
+        [new ControlPlaneError(409, 'is a copy'), 'deployment-conflict'],
+        [new ControlPlaneError(404, 'unknown scope', undefined, { body: '{"error":"unknown scope"}' }), 'deployment-not-found'],
+      ] as const) {
+        expect(await sweepScopeAttachments(failing(err), t, s, { dryRun: true })).toEqual({ refused: expect.stringMatching(/copy|unknown/), reason });
       }
     });
 

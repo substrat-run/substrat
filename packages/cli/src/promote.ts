@@ -283,6 +283,11 @@ export function withoutCopyCommand(
   ].join(' ');
 }
 
+const leftOutWords = (leftOut: string[] | 'not known' | undefined): string =>
+  leftOut === 'not known' ? '. It names none of the app\'s own indexes and triggers, so a restore puts none back'
+  : leftOut?.length ? `. A restore of it does not put back: ${leftOut.join(', ')}`
+  : '';
+
 /**
  * The first adapter whose suspended or archived scope waits for its migration. A version does not record the one
  * it was built with, so the line names it and claims nothing of this app.
@@ -294,7 +299,7 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
-      ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
+      ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}${leftOutWords(copy.leftOut)}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
   const unmoved = new Set((result.installsNotMoved ?? []).map((skip) => skip.scopeId));

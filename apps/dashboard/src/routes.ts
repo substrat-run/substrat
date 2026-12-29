@@ -84,6 +84,7 @@ import {
   PREVIEW_MODES,
   REBIND_REVIEW_REASONS,
   scopeDump,
+  scopeDumpJson,
   scopeQueryResult,
   scopeTable,
   scopeTablePage,
@@ -1089,27 +1090,32 @@ export const appReleaseNoticeView = z.object({
 });
 
 /**
- * D-84 (#3614): the install review of the version a move between majors goes to, shown again before
- * the team moves (plugin-listing.md §6). A reading of the plane's review, not the review: the
- * permission half as roles with their keys, what the install grants its admin, the hosts and
- * connectors it declares and the apps it names, and the review's digest. Null when there is no newer
- * major, or the review the plane holds is not of that version.
+ * The install review of one version, as the install form and the move to a newer major draw it
+ * (D-84, #3614, plugin-listing.md §5/§6): a reading of the plane's review, every fact it has, and
+ * the review's digest. Null when there is no version to review, or the plane reviews another one.
  */
-export const appMoveReviewView = z.object({
+export const installReviewView = z.object({
   review: z
     .object({
       versionId: z.string(), version: z.string(), major: z.number().nullable(), digest: z.string(),
-      // Every permission key the version declares, with its description and whether it is held by the system.
-      permissionDefs: z.array(z.object({ key: z.string(), description: z.string(), system: z.boolean() })),
-      roles: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
-      // The registry beyond its roles: entity-grant shapes, exports, imports, delegations, connection
-      // landings, connectors' grants, stores, scope types, issuer scopes, each row as one line.
+      // The permission half as `PERMISSIONS.md` writes it: keys, roles, coverage, entity-grant shapes
+      // (`review-permissions.ts`). Null when the version records no readable permission registry.
+      permissionsMd: z.string().nullable(),
+      // The registry beyond that: exports, imports, delegations, connection landings, connectors'
+      // grants, stores, scope types, issuer scopes, each row as one line.
       registry: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
-      ownerGrants: z.array(z.string()),
+      // What the installing admin is granted, each key with what it allows where the version says.
+      ownerGrants: z.array(z.object({ key: z.string(), description: z.string().nullable() })),
       outbound: z.array(z.string()),
-      connectors: z.array(z.string()),
+      // `asks`: what a person types to connect it. `readable`: the secrets among them the app's own
+      // code is handed. `typedHost`: it may call the server whose address that person types.
+      connectors: z.array(z.object({
+        name: z.string(), description: z.string(), asks: z.array(z.string()), readable: z.array(z.string()),
+        typedHost: z.boolean(), detail: z.string(),
+      })),
       publicReadMaxBytes: z.number().nullable(),
-      apps: z.array(z.string()),
+      // The other apps of the team it names. `people`: it also takes its people from that one.
+      apps: z.array(z.object({ app: z.string(), people: z.boolean() })),
       dependencies: z.array(z.string()),
       contracts: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
       // null: the plane holds no migration set for it, which is not the same as none.
@@ -1805,7 +1811,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/get-app-move-review': {
     summary: 'The install review of the newer major this app may move to, shown again before the move',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: appMoveReviewView,
+    output: installReviewView,
     http: { method: 'GET', path: '/apps/{scopeId}/move-review' },
   },
   'dashboard/move-installed-app-major': {
@@ -1865,7 +1871,8 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/export-installed-app': {
     summary: 'Export this app’s data as a dump',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: scopeDump.extend({ masked: z.boolean() }),
+    // The dump as JSON: a parse that read its cells back would answer them untagged.
+    output: scopeDumpJson.extend({ masked: z.boolean() }),
     http: { method: 'GET', path: '/apps/{scopeId}/export' },
   },
   'dashboard/subject-access': {
@@ -1884,7 +1891,9 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // What the app held that the load did not put back, as the load records it: a file that names none
+    // of the app's indexes, triggers and views loads without them.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), notPutBack: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
   },
 
@@ -2533,6 +2542,14 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ verticalSlug: z.string().min(1) }),
     output: contractChoices,
     http: { method: 'GET', path: '/install/contracts' },
+  },
+  // D-84 (#3614): what the version an install would bind asks of the team, shown before installing
+  // somebody else's app. It gates nothing: an approved listing is no consent step.
+  'dashboard/install-review': {
+    summary: 'What a new install of an app would ask of the team: permissions, hosts, connectors, contracts and migrations',
+    input: z.object({ verticalSlug: z.string().min(1) }),
+    output: installReviewView,
+    http: { method: 'GET', path: '/install/review' },
   },
   // The models a `kind: 'model'` setting may hold, for the install form's picker: an app that does
   // not exist yet has no Environment read to carry them (#1054). The same for every team.
