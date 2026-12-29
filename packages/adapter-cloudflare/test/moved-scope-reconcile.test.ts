@@ -364,11 +364,45 @@ describe('a moved scope is reconciled at its new script', () => {
     });
   }
 
+  // The key is given again as its removal is sent, so the removal takes it off and it has to be delivered once more.
+  it.each([
+    ['stays given when that delivery fails once', async () => { throw new Error('no answer'); }, [KEY]],
+    ['is taken off when it is taken back during that delivery', async (at: Installed) => {
+      await dir.admin.revokeFromConnection(staff, { connectionId: at.connection, permission: KEY, node: at.node, revokedBy: staff });
+    }, []],
+  ] as const)('a connection key delivered again %s', async (_name, during, left) => {
+    const at = await install();
+    const grant = { connectionId: at.connection, permission: KEY, node: at.node };
+    let stage: 'removal' | 'giving' | 'delivery' | 'done' = 'removal';
+    try {
+      await moveWith(at.node, async () => {
+        await dir.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
+        steps.before = async (path, ref, s) => {
+          if (s !== at.s || ref !== live) return;
+          if (stage === 'removal' && path === '/internal/connector-revoke') {
+            stage = 'giving';
+            await dir.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
+            stage = 'delivery';
+          } else if (stage === 'delivery' && path === '/internal/connector-grant') {
+            stage = 'done';
+            await during(at);
+          }
+        };
+      });
+    } finally {
+      delete steps.before;
+    }
+    expect(stage).toBe('done');
+    expect(await holds(TO, at.s, at.connection)).toMatchObject({ scopeWide: left });
+  });
+
   it('a connection key given again while a reconcile runs stays given', async () => {
     const at = await install();
     const grant = { connectionId: at.connection, permission: KEY, node: at.node };
     await dir.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
     let given = false;
+    const revokes = () => sent.filter((r) => r.scopeId === at.s && r.path === '/internal/connector-revoke').length;
+    const before = revokes();
     // After the removals were read, and before the copy says what it holds.
     steps.before = async (path, _ref, s) => {
       if (given || s !== at.s || !path.startsWith('/internal/connector-grants')) return;
@@ -381,6 +415,7 @@ describe('a moved scope is reconciled at its new script', () => {
       delete steps.before;
     }
     expect(given).toBe(true);
+    expect(revokes()).toBe(before); // never taken off: the record is read after the copy
     expect(await holds(FROM, at.s, at.connection)).toMatchObject({ scopeWide: [KEY] });
   });
 
@@ -441,6 +476,36 @@ describe('a moved scope is reconciled at its new script', () => {
       warned.mockRestore();
     }
     expect(MOVED_RECONCILE_MS).toBe(10_000);
+  });
+
+  it('the time one request has for its reconciles is not spent by the moves between them', async () => {
+    const nodes = await Promise.all([0, 1].map(async () => {
+      const s = scopeId.parse(ulid());
+      owners.set(s, principalId.parse(ulid()));
+      await dir.provisionScope(staff, { tenantId: home, scopeId: s, vertical: slug });
+      await dir.admin.activateScope(staff, home, s);
+      await dir.admin.bindScopeVersion(staff, home, s, versionId);
+      await dir.admin.setScopeServingRef(staff, home, s, null);
+      await clientFor(pushed).provisionInstance({ tenantId: home, scopeId: s, owner: owners.get(s)!, slug: `h-${s.toLowerCase()}`, name: 'Home' } as Parameters<VerticalClient['provisionInstance']>[0]);
+      return { tenantId: home, scopeId: s };
+    }));
+    waitMs = 1_500;
+    let loads = 0;
+    // The second scope's load alone takes longer than all the time there is for reconciles.
+    steps.before = async (path, ref) => {
+      if (ref !== live || !path.startsWith('/internal/restore')) return;
+      loads += 1;
+      if (loads === 2) await new Promise((loaded) => setTimeout(loaded, 1_600));
+    };
+    try {
+      const res = await api.request(`/verticals/${slug}/adopt-serving`, { method: 'POST', headers: auth, body: '{}' });
+      expect(res.status, await res.clone().text()).toBe(200);
+    } finally {
+      waitMs = undefined;
+      delete steps.before;
+    }
+    expect(loads).toBe(2);
+    for (const n of nodes) expect((await dir.admin.getScopeRecord(staff, home, n.scopeId))?.provisionedVersionId).toBe(versionId);
   });
 
   it('a scope suspended while it moves is held in the new copy before that copy\'s own work is armed', async () => {

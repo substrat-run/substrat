@@ -26,7 +26,7 @@ export interface MovedScopeDeps extends ReconcileNowDeps, EnvironmentScopeReconc
   admin: ReconcileNowDeps['admin'] & EnvironmentScopeReconcileDeps['admin'] & Pick<HostAdmin, 'recordOpsFailure'>;
 }
 
-/** How long one request spends reconciling the scopes it moved, however many they are. */
+/** How long one request spends reconciling the scopes it moved, however many they are. The moves themselves do not count. */
 export const MOVED_RECONCILE_MS = 10_000;
 
 type Node = { tenantId: TenantId; scopeId: ScopeId };
@@ -42,7 +42,9 @@ export async function reconcileMovedScope(deps: MovedScopeDeps, node: Node, move
     reconcileAtOnce(deps, node, moveId).then(() => false),
     new Promise<true>((up) => { timer = setTimeout(() => up(true), waitMs); }),
   ]).finally(() => clearTimeout(timer));
-  if (late) await notReconciled(deps, node, moveId, new ControlPlaneError(504, 'its copy there was not reconciled in time'));
+  if (late) await notReconciled(deps, node, moveId, new ControlPlaneError(504, waitMs <= 0
+    ? 'its copy there was not asked: this request had spent its time reconciling the scopes it moved before'
+    : 'its copy there was not reconciled in time'));
 }
 
 const tellStaff = ({ admin, actor }: MovedScopeDeps, node: Node, moveId: string, status: number, message: string): Promise<void> =>
@@ -51,19 +53,23 @@ const tellStaff = ({ admin, actor }: MovedScopeDeps, node: Node, moveId: string,
     status, message: `scope ${node.scopeId} moved to another script ${message}`,
   });
 
-/** A reconcile that did not complete: told to staff when no later one can answer for it. Never throws. */
-async function notReconciled(deps: MovedScopeDeps, node: Node, moveId: string, err: unknown): Promise<void> {
+/**
+ * A reconcile that did not complete: told to staff when no later one can answer for it. Never throws. `stillHeld`: why
+ * the connection grants taken back could not be sent to the new copy on their own either.
+ */
+async function notReconciled(deps: MovedScopeDeps, node: Node, moveId: string, err: unknown, stillHeld?: string): Promise<void> {
   const failed = err instanceof Error ? err.message : String(err);
   const status = err instanceof ControlPlaneError ? err.status : 500;
-  console.warn('substrat: a moved scope was not reconciled within its move', { ...node, moveId, err: failed });
+  const held = stillHeld ? `. The connection grants taken back meanwhile may still be held there: ${stillHeld}` : '';
+  console.warn('substrat: a moved scope was not reconciled within its move', { ...node, moveId, err: failed, ...(stillHeld ? { stillHeld } : {}) });
   try {
     const scope = await deps.admin.getScopeRecord(deps.actor, node.tenantId, node.scopeId);
     if (scope && !isPrimaryScope(scope)) {
       await tellStaff(deps, node, moveId, status, 'and what the platform changed while it was being moved may not have reached the new copy. ' +
-        `No scheduled reconcile takes a preview, a fork or a named environment; \`substrat scope provision\` seats a named environment again: ${failed}`);
+        `No scheduled reconcile takes a preview, a fork or a named environment; \`substrat scope provision\` seats a named environment again: ${failed}${held}`);
     } else if (status === 409 || status === 501) {
       await tellStaff(deps, node, moveId, status, 'and its app refused the reconcile there, so nothing the platform removed while it was being ' +
-        `moved was taken off the new copy but the connection grants: ${failed}`);
+        `moved was taken off the new copy${stillHeld ? '' : ' but the connection grants'}: ${failed}${held}`);
     }
   } catch (again) {
     console.error('substrat: a moved scope was not reconciled, and staff could not be told', { ...node, moveId, err: again instanceof Error ? again.message : String(again) });
@@ -95,11 +101,7 @@ async function reconcileAtOnce(deps: MovedScopeDeps, node: Node, moveId: string)
       'sealing keys: compare those with what the app holds for the scope');
   } catch (err) {
     // The reconcile sends them after its own call, so one that was refused sent none.
-    await resend().catch((again: unknown) => {
-      console.error('substrat: a moved scope may still hold what was taken back while it was being moved', {
-        ...node, moveId, err: again instanceof Error ? again.message : String(again),
-      });
-    });
-    await notReconciled(deps, node, moveId, err);
+    const stillHeld = await resend().then(() => undefined, (again: unknown) => (again instanceof Error ? again.message : String(again)));
+    await notReconciled(deps, node, moveId, err, stillHeld);
   }
 }

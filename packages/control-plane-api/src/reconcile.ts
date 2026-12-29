@@ -258,8 +258,17 @@ export async function reconcileThenReassert<T extends { switchedOff?: SwitchedOf
 /** What `resendConnectionRevocations` asks the deployment serving the scope. */
 export type ConnectionRevocationClient = Pick<VerticalClient, 'connectorGrants' | 'connectorRevoke' | 'connectorGrant' | 'connectorEntityGrant'>;
 
-/** How many removals one reconcile sends. More than that fail it, so it leaves no receipt and the next one goes on. */
+/**
+ * How many removals one `resendConnectionRevocations` sends, all its rounds together. More than that fail it, so a
+ * reconcile leaves no receipt and the next one goes on. A move whose reconcile failed calls it once more: 200 at most.
+ */
 export const CONNECTION_REVOCATIONS_MAX = 100;
+
+/** How often it looks at the copy: the first time, and again after each time it delivered a key given again. */
+const RESEND_ROUNDS = 3;
+
+/** The waits before a key given again is delivered a second and a third time. */
+const REGIVE_RETRY_MS: readonly number[] = [100, 400];
 
 /**
  * Take off the scope's serving copy each connection key the directory holds a removal of on this scope and has
@@ -269,9 +278,11 @@ export const CONNECTION_REVOCATIONS_MAX = 100;
  * Nothing is asked of the deployment when nothing was taken back, and only keys the copy still holds are sent. A
  * deployment built before either route is left as it is: `revokeFromConnection` refuses a removal it cannot take.
  *
- * A key given again after the removals were read may have reached the copy before its removal did. A grant is
- * recorded before it is delivered, so the record is read once more after the last removal, and whatever is live
- * there by then is delivered again.
+ * The copy is read first and the record after it, so a key given again by then is not taken off. One given again
+ * later may have reached the copy before its removal did. A grant is recorded before it is delivered, so the record
+ * is read once more after the last removal, also when one failed, and whatever is live there by then is delivered
+ * again, and tried again: no later reconcile lifts the mark a removal left. That key may have been taken back once
+ * more while it was delivered, so then the copy is looked at again.
  */
 export async function resendConnectionRevocations(
   admin: Pick<HostAdmin, 'listConnectionGrants'>,
@@ -280,28 +291,65 @@ export async function resendConnectionRevocations(
   client: ConnectionRevocationClient,
   max: number = CONNECTION_REVOCATIONS_MAX,
 ): Promise<void> {
-  const takenBack = await admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
-  if (takenBack.length === 0) return;
+  const readTakenBack = () => admin.listConnectionGrants(actor, node.tenantId, { takenBackOn: node.scopeId });
   const keyOf = (g: { connectionId: string; permission: string }) => `${g.connectionId}\n${g.permission}`;
+  let takenBack = await readTakenBack();
+  if (takenBack.length === 0) return;
+  let left = max;
   try {
-    const held = new Set((await client.connectorGrants(node)).map(keyOf));
-    const owed = takenBack.filter((t) => held.has(keyOf(t)));
-    const sent = new Set<string>();
-    for (const g of owed.slice(0, max)) {
-      await client.connectorRevoke({ ...node, connectionId: g.connectionId, permission: g.permission } as Parameters<ConnectionRevocationClient['connectorRevoke']>[0]);
-      sent.add(keyOf(g));
+    for (let round = 1; round <= RESEND_ROUNDS; round += 1) {
+      const held = new Set((await client.connectorGrants(node)).map(keyOf));
+      if (!takenBack.some((t) => held.has(keyOf(t)))) return;
+      takenBack = await readTakenBack();
+      const owed = takenBack.filter((t) => held.has(keyOf(t)));
+      if (owed.length === 0) return;
+      const sent = new Set<string>();
+      let failed: { err: unknown } | undefined;
+      try {
+        for (const g of owed.slice(0, left)) {
+          sent.add(keyOf(g)); // before the call: one that failed may have landed
+          await client.connectorRevoke({ ...node, connectionId: g.connectionId, permission: g.permission } as Parameters<ConnectionRevocationClient['connectorRevoke']>[0]);
+        }
+      } catch (err) {
+        failed = { err };
+      }
+      left -= sent.size;
+      const again = await deliverGivenAgain(admin, actor, node, client, (g) => sent.has(keyOf(g)));
+      if (failed) throw failed.err;
+      if (owed.length > sent.size) {
+        throw new ControlPlaneError(503, `${owed.length - sent.size} more connection grants taken back on scope ${node.scopeId} are still held there; the next reconcile takes them off`);
+      }
+      if (!again) return;
     }
-    if (sent.size === 0) return;
-    for (const g of await admin.listConnectionGrants(actor, node.tenantId)) {
-      if (!sent.has(keyOf(g)) || (g.scopeId !== null && g.scopeId !== node.scopeId)) continue;
-      const again = { ...node, connectionId: g.connectionId, permission: g.permission, ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}) } as Parameters<ConnectionRevocationClient['connectorGrant']>[0];
-      await (g.entity ? client.connectorEntityGrant({ ...again, entity: g.entity }) : client.connectorGrant(again));
-    }
-    if (owed.length > sent.size) {
-      throw new ControlPlaneError(503, `${owed.length - sent.size} more connection grants taken back on scope ${node.scopeId} are still held there; the next reconcile takes them off`);
-    }
+    throw new ControlPlaneError(503, `connection grants on scope ${node.scopeId} were given again each time they were taken off; the next reconcile compares them once more`);
   } catch (e) {
     if (e instanceof ControlPlaneError && (e.status === 501 || isRouteMiss(e))) return;
     throw e;
   }
+}
+
+/** Deliver the live connection grants on the scope that `which` names, each tried again when it fails. Whether there was one. */
+async function deliverGivenAgain(
+  admin: Pick<HostAdmin, 'listConnectionGrants'>,
+  actor: PlatformActorId,
+  node: { tenantId: TenantId; scopeId: ScopeId },
+  client: ConnectionRevocationClient,
+  which: (g: { connectionId: string; permission: string }) => boolean,
+): Promise<boolean> {
+  const live = (await admin.listConnectionGrants(actor, node.tenantId))
+    .filter((g) => which(g) && (g.scopeId === null || g.scopeId === node.scopeId));
+  for (const g of live) {
+    const grant = { ...node, connectionId: g.connectionId, permission: g.permission, ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}) } as Parameters<ConnectionRevocationClient['connectorGrant']>[0];
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await (g.entity ? client.connectorEntityGrant({ ...grant, entity: g.entity }) : client.connectorGrant(grant));
+        break;
+      } catch (err) {
+        const wait = REGIVE_RETRY_MS[attempt];
+        if (wait === undefined || (err instanceof ControlPlaneError && err.status > 0 && err.status < 500)) throw err;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+  return live.length > 0;
 }

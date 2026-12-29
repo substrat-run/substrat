@@ -9346,13 +9346,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return restored;
   };
 
-  /** When a request stops reconciling the scopes it moves: one budget for all of them, started by the first. */
-  const movedReconcileUntil = new WeakMap<ReqCtx, number>();
+  /** The milliseconds a request has left to reconcile the scopes it moves: each reconcile takes off what it used. */
+  const movedReconcileLeft = new WeakMap<ReqCtx, number>();
   /** Reconcile a scope whose route just moved, in the copy it now runs in (`reconcileMovedScope`). Never throws. */
-  const reconcileMoved = (c: ReqCtx, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> => {
-    const until = movedReconcileUntil.get(c) ?? Date.now() + (options.movedReconcileMs ?? MOVED_RECONCILE_MS);
-    movedReconcileUntil.set(c, until);
-    return reconcileMovedScope({ admin: c.var.admin, actor: c.get('actor'), deploymentFor: (s) => deploymentForScope(c, s) }, node, moveId, until - Date.now());
+  const reconcileMoved = async (c: ReqCtx, node: { tenantId: TenantId; scopeId: ScopeId }, moveId: string): Promise<void> => {
+    const left = () => movedReconcileLeft.get(c) ?? options.movedReconcileMs ?? MOVED_RECONCILE_MS;
+    const began = Date.now();
+    await reconcileMovedScope({ admin: c.var.admin, actor: c.get('actor'), deploymentFor: (s) => deploymentForScope(c, s) }, node, moveId, left());
+    movedReconcileLeft.set(c, left() - (Date.now() - began));
   };
 
   /** The script a scope's requests reach: its serving pin, else its bound version's own script. */
