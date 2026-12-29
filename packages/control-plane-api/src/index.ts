@@ -339,7 +339,8 @@ export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
 export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
-export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
+export { MOVED_RECONCILE_MS } from './moved-scope-reconcile.js';
+export { CONNECTION_REVOCATIONS_MAX, reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, resendConnectionRevocations, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export {
@@ -969,7 +970,7 @@ export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions, WebhookTarget } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';

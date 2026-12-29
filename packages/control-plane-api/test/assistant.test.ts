@@ -501,10 +501,10 @@ describe('the assistant’s reads', () => {
     },
     connection_health: {
       input: {},
-      answer: { ...pageWith(full(connectionHealthEntry)), summary: { total: 1, healthy: 1, extra: '<extra>' }, deadLetters: [{ provider: 'fortnox', count: 2, capped: false, extra: '<extra>' }], deadLettersSince: '<since>', asOf: '<asOf>' },
+      answer: { ...pageWith(full(connectionHealthEntry)), summary: { total: 1, healthy: 1, extra: '<extra>' }, deadLetters: [{ provider: 'fortnox', count: 2, capped: false, extra: '<extra>' }], deadLettersSince: '<since>', asOf: '<asOf>', syncFailingTruncated: true },
       fields: [
-        'tenantId', 'vertical', 'provider', 'status', 'health', 'lastOkAt', 'lastErrorAt', 'expiresAt', 'expiryWarning', 'lastError',
-        'summary.total', 'summary.healthy', 'deadLetters.provider', 'deadLetters.count', 'deadLetters.capped', 'deadLettersSince',
+        'tenantId', 'vertical', 'provider', 'status', 'health', 'lastOkAt', 'lastErrorAt', 'expiresAt', 'expiryWarning', 'lastError', 'syncFailingSince',
+        'summary.total', 'summary.healthy', 'deadLetters.provider', 'deadLetters.count', 'deadLetters.capped', 'deadLettersSince', 'syncFailingTruncated',
       ],
     },
     platform_request_backlog: {

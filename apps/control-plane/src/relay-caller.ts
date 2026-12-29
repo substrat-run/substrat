@@ -65,13 +65,33 @@ export function relayGatewayRequest(request: Request): Request | Response {
 }
 
 /**
+ * An address as a limit counts it: IPv4 as it is (an IPv4-mapped IPv6 address folded into it), IPv6 by its /64, which one
+ * holder has whole. The same rule as its twin `addressKey` in `apps/tcp-bridge/src/admission.ts`, which is bundled with
+ * no dependency and shares none: change both.
+ */
+function addressKey(address: string): string {
+  const a = address.replace(/^\[|\]$/g, '').replace(/%.*$/, '').toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (mapped) return mapped[1]!;
+  if (!a.includes(':')) return a;
+  const [head = '', tail] = a.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups
+    .slice(0, 4)
+    .map((g) => (parseInt(g, 16) || 0).toString(16))
+    .join(':')}::/64`;
+}
+
+/**
  * The key a webhook call is counted under: a relayed call by the tenant the gateway proved, any other by the address the
- * edge gave it.
+ * edge gave it (`addressKey`).
  */
 export function webhookSourceKey(request: Request): string {
   const proven = relayCallerOf(request);
   if (proven) return `tenant:${proven.tenantId}`;
-  return `ip:${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+  return `ip:${addressKey(request.headers.get('cf-connecting-ip') ?? 'unknown')}`;
 }
 
 /** The caller the gateway proved for this request, or `undefined` for one off the public origin. */

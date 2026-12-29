@@ -15,7 +15,8 @@ import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type 
  * Routing (per request; the coordinator is stateless):
  *   - `/api/auth/*` → the OIDC relying party (login/callback/logout) + `/session`
  *   - `/api/*`      → the control-plane router, behind `sessionPlatformAuth` — a
- *                     request with no rostered staff session is refused
+ *                     request with no rostered staff session is refused, and a method and path no
+ *                     route owns is a 404 problem document
  *   - everything else → the console SPA (assets binding, SPA fallback)
  *
  * The module-less `ScopeDO` is bound only because `CloudflareScopeHost.provisionScope`
@@ -6822,10 +6823,10 @@ async function reconcileOneScope(
 export async function reconcileReachedScope(
   admin: Parameters<typeof reconcileThenReassert>[0],
   node: { tenantId: TenantId; scopeId: ScopeId },
-  client: Pick<VerticalClient, 'reconcileInstance'>,
+  client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
 ): Promise<'unsupported' | ReconcileOutcome> {
-  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, (carry) =>
+  const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
     reconcileOrUnsupported(() =>
       client.reconcileInstance({
         ...node,
@@ -10779,13 +10780,14 @@ export default {
     // sweep's latency, never replaces it.
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
-      if (!WEBHOOK_ADMISSION.admitSource(webhookSourceKey(c.req.raw), Date.now())) return refuseStatus(429, 'too many requests');
+      const place = WEBHOOK_ADMISSION.enterSource(webhookSourceKey(c.req.raw), c.req.param('connectionId'), Date.now());
+      if (!place) return refuseStatus(429, 'too many requests');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
         // The body is read by the ingress, after the connection's own limit and the directory: an id it
         // refuses costs no read.
         const body = () => readConnectorWebhookBody(c.req.raw);
-        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION, place });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
           c.executionCtx.waitUntil(
@@ -11223,6 +11225,11 @@ export default {
     // the reach its edge-health read uses (#1705 PR 3), not one each.
     const apiHost = hostFor(env);
     app.route('/api', createControlPlaneApi(controlPlaneApiOptionsFor(env, apiHost)));
+
+    // Last under /api: a method and path no route above owns is a 404 problem document. Without
+    // this it reaches the assets below, whose SPA fallback answers 200 with the console's page
+    // (Hono never calls a mounted app's `notFound`).
+    app.all('/api/*', (c) => refuse('not_found', `no such route: ${c.req.method} ${c.req.path}`));
 
     // The console SPA for everything else; the assets binding does the SPA fallback.
     if (env.ASSETS) {

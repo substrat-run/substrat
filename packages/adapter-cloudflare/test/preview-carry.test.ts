@@ -3933,4 +3933,69 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       });
     });
   });
+
+  describe('a promote a later promote overtakes while it moves an install', () => {
+    /** An app of its own on the real namespaces: v1's script, and the serving script the installs are moved onto. */
+    const raced = async (name: string) => {
+      const app = `${name}-vert`;
+      const stable = stableDeploymentRefFor(app);
+      hostOf.set(stable, hostFor('v3'));
+      await dir.admin.registerVertical(staff, { slug: app, name, source: 'cli', ownerTenant: t });
+      const ids: string[] = [];
+      for (const label of ['1.0.0', '1.1.0', '1.2.0']) {
+        const id = ulid();
+        const manifest = {
+          version: label, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+          bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          digests: { manifest: `m-${label}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+        };
+        await dir.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: app, version: label, manifestDigest: `m-${label}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `${app}-${id.toLowerCase()}`, manifestJson: JSON.stringify(manifest),
+        }));
+        hostOf.set(`${app}-${id.toLowerCase()}`, hostFor('v1'));
+        ids.push(id);
+      }
+      const plane = createControlPlaneApi({
+        ...apiOptions,
+        resolveVerticalVersion: async (s, id) => (s === app && ids.includes(id) ? clientFor(`${app}-${id.toLowerCase()}`) : undefined),
+      });
+      const install = async (body: string) => {
+        const sid = scopeId.parse(ulid());
+        await dir.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: app });
+        await dir.admin.activateScope(staff, t, sid);
+        await dir.admin.bindScopeVersion(staff, t, sid, ids[0]!);
+        await hostFor('v1').restoreScopeLocal(sid, notes(body));
+        return sid;
+      };
+      const promote = (id: string) => plane.request(`/verticals/${app}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: id }) });
+      return { app, stable, a: ids[1]!, b: ids[2]!, install, promote };
+    };
+
+    it('leaves both kinds of install to the later one, with their data, and names them', async () => {
+      const w = await raced('overtaken');
+      const legacy = await w.install('legacy');
+      const routed = await w.install('v1 copy');
+      await dir.admin.setScopeServingRef(staff, t, routed, w.stable);
+      await hostOf.get(w.stable)!.restoreScopeLocal(routed, notes('routed'));
+      let later: Response | undefined;
+      hooks.restored = async (_ref, sid) => {
+        if (sid !== legacy) return;
+        delete hooks.restored;
+        later = await w.promote(w.b);
+      };
+      const res = await w.promote(w.a);
+      expect(later?.status, await later?.clone().text()).toBe(200);
+      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({
+        versionId: w.b,
+        installsNotMoved: [{ scopeId: legacy, overtaken: true }, { scopeId: routed, overtaken: true }],
+      });
+      for (const [sid, body] of [[legacy, 'legacy'], [routed, 'routed']] as const) {
+        expect(await dir.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: w.stable, verticalVersionId: w.b });
+        expect(bodiesIn(await hostOf.get(w.stable)!.exportScopeLocal(sid))).toEqual([body]);
+      }
+    });
+  });
 });

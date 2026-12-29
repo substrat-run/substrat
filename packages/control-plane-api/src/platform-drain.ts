@@ -1449,7 +1449,7 @@ async function provisionScopeBeside(
     patchBindings: deps.patchScriptBindings,
   });
   // #1674: a re-drain reuses the sibling's id, so this can re-seat a wiped, switched-off scope.
-  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, (carry) =>
+  await reconcileThenReassert(admin, actor, { tenantId: input.tenantId, scopeId: input.scopeId }, vertical, (carry) =>
     vertical.provisionInstance({
       tenantId: input.tenantId,
       scopeId: input.scopeId,
@@ -2415,7 +2415,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
       const ownerEmail = payload.instance.ownerEmail;
       let provisioned;
       try {
-        provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, (carry) =>
+        provisioned = await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
           vertical.provisionInstance({
             tenantId,
             scopeId,
@@ -2820,7 +2820,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
         : [];
       // A refusal from the vertical is transient (`pending`), as is anything else thrown here.
       step = 'reconciling its instance';
-      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, (carry) =>
+      await reconcileThenReassert(admin, actor, { tenantId, scopeId }, vertical, (carry) =>
         vertical.reconcileInstance({
           tenantId,
           scopeId,

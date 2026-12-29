@@ -1919,7 +1919,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   ): Promise<
     | {
         safetyCopiesSkipped?: { scopeId: string; reason: string }[];
-        installsNotMoved?: { scopeId: string; reason: string }[];
+        installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[];
         heldInstalls?: { suspended: number; archived: number; otherTeams: number };
       }
     | undefined
