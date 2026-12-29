@@ -1907,7 +1907,9 @@ export {
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
+  ORPHAN_ATTACHMENT_PASS_EVERY_MS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
+  ORPHAN_ATTACHMENT_SWEEP_EVERY_MS,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   visitOrphanAttachmentScope,
