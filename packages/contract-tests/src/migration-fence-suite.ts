@@ -9,7 +9,7 @@
  * `fenceUndeclaredMod` and `fenceDeclaredMod`, which every scope in the kit carries.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId, type ScopeDump } from '@substrat-run/contracts';
+import { DUMP_OBJECT_KINDS, platformActorId, principalId, scopeId, tenantId, type ScopeDump } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import {
@@ -88,6 +88,9 @@ export function migrationFenceContractSuite(adapterName: string, makeFixture: ()
         name: m.table,
         ddl: `CREATE TABLE ${m.table} (id TEXT PRIMARY KEY, body TEXT NOT NULL)`,
         columns: ['id', 'body'],
+        // Says it looked for views, as every table of an export does: one table not saying it leaves the dump unsaid.
+        objects: [],
+        objectKinds: [...DUMP_OBJECT_KINDS],
         rows: [
           ['n1', 'first'],
           ['n2', 'second'],
@@ -149,6 +152,8 @@ export function migrationFenceContractSuite(adapterName: string, makeFixture: ()
         name: FENCE_WIDE.table,
         ddl: fenceWideDdl,
         columns: FENCE_WIDE_COLUMNS,
+        objects: [],
+        objectKinds: [...DUMP_OBJECT_KINDS],
         rows: [FENCE_WIDE_COLUMNS.map((c) => `${c}-value`)],
       } as (typeof tables)[number]);
       await host.restoreScope(staff, t, s, { ...dump, tables });
@@ -169,7 +174,7 @@ export function migrationFenceContractSuite(adapterName: string, makeFixture: ()
     const beforeTheReplace = async (s: ReturnType<typeof scopeId.parse>, m: typeof FENCE_REUSED_RIGHT | typeof FENCE_REUSED_WRONG, bFirst: boolean) => {
       const dump = await host.admin.exportScope(staff, t, s);
       const table = (suffix: string, rows: string[][]) =>
-        ({ name: `${m.prefix}_${suffix}`, ddl: `CREATE TABLE ${m.prefix}_${suffix} (id TEXT, x TEXT)`, columns: ['id', 'x'], rows }) as (typeof dump.tables)[number];
+        ({ name: `${m.prefix}_${suffix}`, ddl: `CREATE TABLE ${m.prefix}_${suffix} (id TEXT, x TEXT)`, columns: ['id', 'x'], objects: [], objectKinds: [...DUMP_OBJECT_KINDS], rows }) as (typeof dump.tables)[number];
       const a = table('a', [
         ['1', 'p'],
         ['2', 'q'],

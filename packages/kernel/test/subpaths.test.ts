@@ -79,8 +79,10 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the seventeen', () => {
-    expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
+  it('the kernel has the two the platform entry reaches and the alarm rule, contracts the seventeen', () => {
+    // `./alarm`: the rule an object's alarm is set by, imported by the adapter's objects. The platform entry does
+    // not reach it today; held to importing nothing all the same, so it may be bundled wherever an alarm is set.
+    expect(KERNEL.map(([path]) => path).sort()).toEqual(['./alarm', './invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
     expect([...TEST_ONLY, ...NOT_IN_ENTRY].filter((path) => !all.includes(path))).toEqual([]);

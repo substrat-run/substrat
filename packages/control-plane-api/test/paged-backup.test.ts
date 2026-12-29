@@ -52,6 +52,7 @@ describe('paged scope backups (#2839)', () => {
     name: 'customers',
     ddl: 'CREATE TABLE customers (id TEXT)',
     columns: ['id'],
+    objects: [],
     rows: [['c1']],
   };
   const pageSecret = JSON.stringify({ secret: 'page-personal-data' });
