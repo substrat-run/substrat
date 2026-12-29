@@ -563,6 +563,7 @@ import {
   rotateMailInAddress,
 } from '@substrat-run/connector-mail-in';
 import { DIGEST_MARK_KEY, failureDigestWatermark, sendFailureDigest, type DigestMark, type DigestMarkStore } from './failure-alerts.js';
+import { calledFailureFacts } from './failure-facts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
 import { fileBuilderMemoryAlert, readBuilderStatuses } from './builder-memory-alert.js';
@@ -10613,7 +10614,7 @@ export default {
         } catch (err) {
           // Verified but the reconcile failed (provider hiccup, a vertical deployment out
           // of reach): 500 so the provider retries; the poll floor covers what push drops.
-          console.error(`[${tag}] reconcile failed`, err);
+          console.error(`[${tag}] reconcile failed`, calledFailureFacts(ref['connectionId'], err));
           // By status, not `internal`: the sentence is ours and fixed, and the provider's
           // retry reads the status alone, so the body keeps saying what it always said.
           return refuseStatus(500, 'reconcile failed');
@@ -10642,8 +10643,10 @@ export default {
           c.executionCtx.waitUntil(
             ingress
               .run()
-              .then((report) => console.log(JSON.stringify({ connectorWebhook: 'ran', ...report })))
-              .catch((err) => console.error('[connector-webhook] the delivery did not run', err)),
+              // The scopes that failed, not why: an app's connector writes that text.
+              .then(({ failed, ...report }) =>
+                console.log(JSON.stringify({ connectorWebhook: 'ran', connectionId: c.req.param('connectionId'), ...report, failed: failed.map((f) => f.scopeId) })))
+              .catch((err) => console.error('[connector-webhook] the delivery did not run', calledFailureFacts(c.req.param('connectionId'), err))),
           );
         }
         return connectorWebhookResponse(ingress);
