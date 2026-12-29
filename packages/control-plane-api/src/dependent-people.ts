@@ -13,6 +13,7 @@ import { peopleOfManifestJson, shredStatusNoteOf, type DependentErasure, type De
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { followBinding, whileNotMoving, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /** A page of versions read while judging a scope whose serving script names no version. */
@@ -163,11 +164,14 @@ export async function dependentsOf(
 
 /**
  * Ask the deployment that serves a dependent scope to erase a person there. A scope the directory
- * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so.
+ * no longer has, or that no deployment serves, is not reached: it stays owed, and the reason says so. So does one
+ * that is being moved (`whileNotMoving`): nothing was erased there, and the next try asks where it then runs.
  */
 export function erasePersonAtScope(deps: {
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch'>;
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'bumpScopeErasureEpoch' | ScopeMarks>;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   deploymentOf: (scope: Scope) => Promise<Pick<VerticalClient, 'erasePerson'> | undefined>;
 }): (owed: Pick<OwedDependentErasure, 'tenantId' | 'scopeId'>, principal: string) => Promise<unknown> {
   return async ({ tenantId, scopeId }, principal) => {
@@ -175,7 +179,10 @@ export function erasePersonAtScope(deps: {
     if (!scope) throw new Error(`scope ${scopeId} is not in the directory`);
     const deployment = await deps.deploymentOf(scope);
     if (!deployment) throw new Error(`no deployment serves scope ${scopeId}`);
-    const outcome = await deployment.erasePerson({ tenantId, scopeId, principal }).catch((err: unknown) => {
+    const at = followBinding(deps, scope, deployment, deps.deploymentOf);
+    const outcome = await whileNotMoving(deps, scope.tenantId, scope.id, async (mark) =>
+      (await at(mark)).erasePerson({ tenantId, scopeId, principal }),
+    ).catch((err: unknown) => {
       // A deployment with no door (501: its version wires none; 404: pushed before the route existed) is told apart
       // from one that is down, by a mark at the head of the reason the ledger keeps (`ownDataWaitOf`). Every 404 is a
       // missing door, a problem document or not: the door's word that it holds no one under the id is its 200 with

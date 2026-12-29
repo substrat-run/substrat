@@ -4837,6 +4837,7 @@ function socialRelayDepsFor(env: Env, relay: SocialRelayOptions): ScopeReconcile
         provisioner: provisionHostnameFor(env),
       }),
     deploymentOf: async (scope) => (await scopeDeployment(ladder, SWEEP_ACTOR, scope))?.client,
+    delivery: { admin, actor: SWEEP_ACTOR },
   };
 }
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeSignIn } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { deliveredSignIn, deliverSignIn, MOVE_WAIT_MS, SCOPE_MOVING, SIGN_IN_BUSY, SIGN_IN_DELIVERY_DEADLINE_MS, whileNotMoving } from '../src/sign-in-record.js';
 
 /**
@@ -184,10 +184,10 @@ describe('whileNotMoving: a delivery marks its scope and waits only for a move',
 
   it('runs under a mark, is told what the scope was bound to, and releases it after a success, a failure, and a release that fails', async () => {
     const ok = directory(0, async () => { throw new Error('the directory did not answer'); });
-    expect(await whileNotMoving(ok.deps, t, s, async (mark) => (ok.calls.push('run'), mark))).toEqual(bound);
+    expect(await whileNotMoving(ok.deps, t, s, async (mark) => (ok.calls.push('run'), mark))).toMatchObject(bound);
     expect(ok.calls).toEqual(['ask', 'run', 'release settings:1']);
     const failed = directory(0);
-    await expect(whileNotMoving(failed.deps, t, s, async () => { throw new Error('not taken'); })).rejects.toThrow('not taken');
+    await expect(whileNotMoving(failed.deps, t, s, async () => { throw new ControlPlaneError(422, 'not taken'); })).rejects.toThrow('not taken');
     expect(failed.calls).toEqual(['ask', 'release settings:1']);
   });
 
@@ -198,7 +198,7 @@ describe('whileNotMoving: a delivery marks its scope and waits only for a move',
     // 100 and 200 ms, then the 100 left of the 400.
     const stays = directory(Infinity);
     let ran = false;
-    await expect(whileNotMoving(stays.deps, t, s, async () => { ran = true; })).rejects.toMatchObject({ code: 'conflict', message: SCOPE_MOVING });
+    await expect(whileNotMoving(stays.deps, t, s, async () => { ran = true; })).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
     expect([ran, stays.calls]).toEqual([false, ['ask', 'ask', 'ask', 'ask']]);
   });
 

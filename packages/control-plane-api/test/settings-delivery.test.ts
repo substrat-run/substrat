@@ -1,0 +1,275 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { platformActorId, scopeId, tenantId, type Scope } from '@substrat-run/contracts';
+import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, erasePersonAtScope, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { settleAppMachineClient, type AppMachineClientDeps } from '../src/app-machine-client.js';
+import { unlistManagedTenant, type ManagedSignInDeps } from '../src/managed-sign-in.js';
+import { registerManagedSignIn } from '../src/platform-drain.js';
+import { deliverSettings, SCOPE_MOVING, SIGN_IN_DELIVERY_DEADLINE_MS, UNDER_MARK_MS, whileNotMoving } from '../src/sign-in-record.js';
+import { lex } from '../../../tools/bare-regexp.mjs';
+
+/**
+ * Every delivery to an app, and every change to its people, runs while the app is not being moved, and goes to the
+ * script it runs on then (`whileNotMoving`, `deliverSettings`).
+ */
+const actor = platformActorId.parse(ulid());
+const newTenant = () => tenantId.parse(ulid());
+const newScope = () => scopeId.parse(ulid());
+
+/** A directory that marks scopes: those in `moving` are given no mark, and what each is bound to is `v2` after a move. */
+function directory() {
+  const moving = new Set<string>();
+  const moved = new Set<string>();
+  const open = new Set<string>();
+  const marks: string[] = [];
+  return {
+    moving, moved, open, marks,
+    admin: {
+      markScopeSettings: async (_a: unknown, _t: unknown, s: string) => {
+        if (moving.has(s)) return null;
+        const mark = `settings:${ulid()}`;
+        open.add(mark);
+        marks.push(s);
+        return { mark, versionId: moved.has(s) ? 'v2' : null, servingRef: null };
+      },
+      releaseScopeSettings: async (_a: unknown, _t: unknown, _s: unknown, mark: string) => void open.delete(mark),
+    } as unknown as Pick<HostAdmin, 'markScopeSettings' | 'releaseScopeSettings'>,
+  };
+}
+
+describe('every call that writes to an app goes through the one door', () => {
+  const WRITES = new Set(['configureInstance', 'inviteMember', 'changeMemberRole', 'removeMember', 'takeBackRoleSeat', 'transferOwner', 'mintOwnerClaim', 'erasePerson']);
+  const DOORS = new Set(['deliverSettings', 'whileNotMoving', 'auditedMemberChange']);
+  /** Clients of the control plane's own HTTP routes: the route they reach is the one that marks. */
+  const OVER_HTTP = ['tenant-plane.ts', 'person-install.ts'];
+
+  /** `file:line: name` of every write in `source` that is not inside the brackets of a door's call. */
+  function pastTheDoor(name: string, source: string): string[] {
+    const tokens = lex(source) as { kind: string; text: string; line: number }[];
+    const found: string[] = [];
+    const open: boolean[] = [];
+    tokens.forEach(({ kind, text, line }, i) => {
+      if (kind === 'punct' && text === '(') open.push(tokens[i - 1]?.kind === 'word' && DOORS.has(tokens[i - 1]!.text));
+      else if (kind === 'punct' && text === ')') open.pop();
+      else if (kind === 'word' && WRITES.has(text) && tokens[i + 1]?.text === '(' && ['.', '?.'].includes(tokens[i - 1]?.text ?? '') && !open.includes(true)) {
+        found.push(`${name}:${line}: ${text}`);
+      }
+    });
+    expect(open).toEqual([]);
+    return found;
+  }
+
+  // This package's own source: `apps/control-plane` delivers only through it.
+  it('and one that does not is named', () => {
+    const src = join(__dirname, '../src');
+    const files = readdirSync(src).filter((f) => f.endsWith('.ts') && !f.includes('.generated.') && !OVER_HTTP.includes(f));
+    expect(files.flatMap((f) => pastTheDoor(f, readFileSync(join(src, f), 'utf8')))).toEqual([]);
+    expect(pastTheDoor('a.ts', 'await client.configureInstance({});\nawait whileNotMoving(d, t, s, () => client.removeMember({}));')).toEqual(['a.ts:1: configureInstance']);
+  });
+});
+
+describe('deliverSettings', () => {
+  const [t, s] = [newTenant(), newScope()];
+  const entries = [{ key: 'GREETING', value: 'hi' }];
+
+  it('takes no mark to ask what an instance enforces, one to deliver, and one to remove', async () => {
+    const d = directory();
+    const deps = { admin: d.admin, actor, moveWaitMs: 0 };
+    const seen: number[] = [];
+    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms));
+    expect(d.marks).toEqual([]);
+    await deliverSettings(deps, t, s, entries, async (ms) => seen.push(ms));
+    await deliverSettings(deps, t, s, [], async (ms) => seen.push(ms), { removes: true });
+    expect([d.marks.length, d.open.size]).toEqual([2, 0]);
+    expect(seen).toEqual([SIGN_IN_DELIVERY_DEADLINE_MS, SIGN_IN_DELIVERY_DEADLINE_MS, SIGN_IN_DELIVERY_DEADLINE_MS]);
+  });
+
+  it('keeps the mark of a call that timed out, which may still be carried out, and releases one the app refused', async () => {
+    for (const [status, left] of [[504, 1], [0, 1], [500, 1], [422, 0], [501, 0]] as const) {
+      const d = directory();
+      await expect(deliverSettings({ admin: d.admin, actor }, t, s, entries, async () => { throw new ControlPlaneError(status, 'no'); })).rejects.toMatchObject({ status });
+      expect([status, d.open.size]).toEqual([status, left]);
+    }
+  });
+
+  it('under a mark already held takes no second one, even once a move waits, and stays inside its time', async () => {
+    const d = directory();
+    const deps = { admin: d.admin, actor, moveWaitMs: 0 };
+    let ms = 0;
+    await whileNotMoving(deps, t, s, async (under) => {
+      d.moving.add(s);
+      expect(under!.until - Date.now()).toBeLessThanOrEqual(UNDER_MARK_MS);
+      await deliverSettings({ ...deps, under: { ...under!, until: Date.now() + 1_000 } }, t, s, entries, async (deadline) => { ms = deadline; });
+      await expect(deliverSettings({ ...deps, under: { ...under!, until: Date.now() } }, t, s, entries, async () => { ms = -1; })).rejects.toMatchObject({ status: 503 });
+    });
+    expect(d.marks).toHaveLength(1);
+    expect(ms).toBeGreaterThan(0);
+    expect(ms).toBeLessThanOrEqual(1_000);
+  });
+});
+
+describe('the routes, while an app is being moved', () => {
+  const staff = platformActorId.parse(ulid());
+  const headers = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const [t, s] = [newTenant(), newScope()];
+  const d = directory();
+  let dir: string;
+  let host: SqliteScopeHost;
+  let plane: ReturnType<typeof createControlPlaneApi>;
+  const calls: string[] = [];
+  const running = (at: string) => ({
+    configureInstance: async () => { calls.push(`${at} configure`); return { enforces: [] }; },
+    transferOwner: async () => { calls.push(`${at} transfer`); return { outcome: 'transferred', fromRevoked: true }; },
+    takeBackRoleSeat: async (b: { principal: string; roleKey: string }) => { calls.push(`${at} take-back`); return { principal: b.principal, roleKey: b.roleKey }; },
+    mintOwnerClaim: async () => { calls.push(`${at} claim`); return { claimUrl: 'https://todo.acme.test/claim' }; },
+  }) as unknown as VerticalClient;
+  const [before, after] = [running('old'), running('new')];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-settings-delivery-'));
+    host = new SqliteScopeHost({ dir });
+    Object.assign(host.admin, d.admin);
+    plane = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVertical: async () => (d.moved.has(s) ? after : before),
+      settingsMoveWaitMs: 300,
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindHostname(staff, { hostname: 'todo.acme.test', tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    d.moving.clear();
+    d.moved.clear();
+    calls.length = 0;
+  });
+
+  const post = (path: string, body: unknown = {}) =>
+    plane.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const [from, to] = [ulid(), ulid()];
+  const ROUTES: [string, string, unknown][] = [
+    ['configure', 'configure', { entries: [{ key: 'GREETING', value: 'hi' }] }],
+    ['owner-transfer', 'transfer', { from, to }],
+    ['role-seats/take-back', 'take-back', { principal: from, roleKey: 'member' }],
+    ['owner-claim', 'claim', {}],
+  ];
+
+  it.each(ROUTES)('%s waits for the move and goes to the script the app runs on then', async (path, name, body) => {
+    d.moving.add(s);
+    const done = post(path, body);
+    setTimeout(() => { d.moved.add(s); d.moving.delete(s); }, 50);
+    expect((await done).status).toBeLessThan(300);
+    expect(calls).toEqual([`new ${name}`]);
+  });
+
+  it.each(ROUTES)('%s is refused with a 409 when the move goes on, and the app was not asked', async (path, _name, body) => {
+    d.moving.add(s);
+    const refused = await post(path, body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ detail: SCOPE_MOVING });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('a person erased from an app that is being moved', () => {
+  it('is not erased and not counted, stays owed for a reason that passes, and the next try goes where the app runs then', async () => {
+    const d = directory();
+    const [t, s] = [newTenant(), newScope()];
+    const calls: string[] = [];
+    const erase = erasePersonAtScope({
+      admin: {
+        ...d.admin,
+        getScopeRecord: async () => ({ id: s, tenantId: t, verticalVersionId: d.moved.has(s) ? 'v2' : null, servingRef: null }) as unknown as Scope,
+        bumpScopeErasureEpoch: async () => void calls.push('epoch'),
+      } as unknown as Parameters<typeof erasePersonAtScope>[0]['admin'],
+      actor,
+      moveWaitMs: 0,
+      deploymentOf: async (scope) => ({ erasePerson: async () => void calls.push(`erased at ${scope.verticalVersionId}`) }) as unknown as VerticalClient,
+    });
+    d.moving.add(s);
+    // Not `door-missing`: that waits for another version of the app.
+    await expect(erase({ tenantId: t, scopeId: s }, 'p')).rejects.toThrow(new RegExp(`^${SCOPE_MOVING}`));
+    expect(calls).toEqual([]);
+    d.moving.clear();
+    d.moved.add(s);
+    await erase({ tenantId: t, scopeId: s }, 'p');
+    expect(calls).toEqual(['erased at v2', 'epoch']);
+  });
+});
+
+describe('a secret made for an app', () => {
+  it('is not made while the app is being moved, at an issuer or by a rotation, so the one it holds stays good', async () => {
+    const d = directory();
+    const [t, app, issuer] = [newTenant(), newScope(), newScope()];
+    d.moving.add(app);
+    const made: string[] = [];
+    const client = {
+      ensureManagedClient: async () => (made.push('managed'), { clientId: 'c', clientSecret: 'x' }),
+      ensureMachineClient: async () => (made.push('machine'), { clientId: 'm', scopes: ['a:read'], withheld: [] }),
+      configureInstance: async () => ({ enforces: [] }),
+    } as unknown as VerticalClient;
+    await expect(registerManagedSignIn(
+      { host: { admin: d.admin as HostAdmin }, actor, moveWaitMs: 0 },
+      { issuer: 'https://auth.acme.test', tenantId: t, scopeId: issuer, client, clientAt: async () => client },
+      { tenantId: t, scopeId: app, hostname: 'todo.acme.test', name: 'Todo', verticalAt: async () => client },
+    )).rejects.toMatchObject({ status: 409 });
+
+    const scopes = new Map([app, issuer].map((id) => [id as string, {
+      id, tenantId: t, status: 'active', name: 'Todo', vertical: id === app ? 'todo' : 'auth-server', verticalVersionId: 'v1', servingRef: null, parentScopeId: null,
+    } as unknown as Scope]));
+    const deps = {
+      admin: {
+        ...d.admin,
+        getTenant: async () => ({ id: t, status: 'active' }),
+        listVerticals: async () => [{ slug: 'auth-server', provides: ['oidc-issuer'] }],
+        resolveHostname: async () => ({ tenantId: t, scopeId: issuer, verticalSlug: 'auth-server' }),
+        getScopeRecord: async (_a: unknown, _t: unknown, id: string) => scopes.get(id),
+        scopeSignIn: async () => ({ issuer: 'https://auth.acme.test', clientId: 'c' }),
+        verticalServing: async () => null,
+        versionManifest: async () => JSON.stringify({ issuerScopes: ['a:read'], registry: { issuerScopes: ['a:read'] } }),
+      },
+      actor,
+      moveWaitMs: 0,
+      resolveVerticalForScope: async () => client,
+    } as unknown as AppMachineClientDeps;
+    await expect(settleAppMachineClient(deps, t, app, { rotate: true })).rejects.toMatchObject({ status: 409, message: SCOPE_MOVING });
+    expect(made).toEqual([]);
+    // A settle that has nothing to deliver asks the issuer as before, and marks nothing.
+    const marked = d.marks.length;
+    expect(await settleAppMachineClient(deps, t, app)).toMatchObject({ status: 'ensured', delivered: false });
+    expect([made, d.marks.length - marked]).toEqual([['machine'], 0]);
+  });
+});
+
+describe('a tenant taken off its manager’s auth servers', () => {
+  it('is told to every one that is not being moved, and the one that is is named for the retry', async () => {
+    const d = directory();
+    const [manager, t] = [newTenant(), newTenant()];
+    const issuers = [newScope(), newScope(), newScope()];
+    d.moving.add(issuers[0]!);
+    const told: string[] = [];
+    const deps = {
+      admin: {
+        ...d.admin,
+        getTenant: async () => ({ id: t, provisionedByTenant: manager }),
+        listVerticals: async () => [{ slug: 'auth-server', provides: ['oidc-issuer'] }],
+        listScopes: async () => issuers.map((id) => ({ id, tenantId: manager, verticalVersionId: null, servingRef: null })),
+      },
+      actor,
+      moveWaitMs: 0,
+      resolveVerticalForScope: async (scope: Scope) => ({ configureInstance: async () => void told.push(scope.id) }) as unknown as VerticalClient,
+    } as unknown as ManagedSignInDeps;
+    await expect(unlistManagedTenant(deps, t)).rejects.toMatchObject({ failed: [{ issuerScopeId: issuers[0], reason: SCOPE_MOVING }] });
+    expect(told).toEqual(issuers.slice(1));
+  });
+});

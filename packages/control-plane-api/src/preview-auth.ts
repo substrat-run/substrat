@@ -13,6 +13,7 @@ import {
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { deliverSettings, followBinding, whileNotMoving, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -94,8 +95,10 @@ const MAX_PARENT_CALLBACKS = 32;
 const MAX_ATTEMPTS = 3;
 
 export interface PreviewAuthDeps {
-  admin: Pick<HostAdmin, 'listScopes' | 'listVerticals' | 'listHostnames' | 'getScopeRecord' | 'archiveScope' | 'resolveHostname'>;
+  admin: Pick<HostAdmin, 'listScopes' | 'listVerticals' | 'listHostnames' | 'getScopeRecord' | 'archiveScope' | 'resolveHostname' | ScopeMarks>;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   /** The deployment serving an ISSUER scope — where its `/internal/preview-client` and `/internal/configure` live. */
   issuerClient(scope: Scope): Promise<VerticalClient | undefined>;
   /** Re-run an issuer call that failed transiently, as a delivery to the preview is. Default: once. */
@@ -253,13 +256,20 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
       () => null,
       (e: unknown) => reasonOf(e),
     );
-  /** Deliver a scope's whole set of MCP endpoints, under that scope's own key, at this issuer. */
-  const registerMcp = (scopeId: ScopeId, hosts: readonly string[]) =>
+  const issuerAt = followBinding(deps, claim.scope, claim.client, (scope) => deps.issuerClient(scope));
+  /**
+   * Deliver a scope's whole set of MCP endpoints, under that scope's own key, at this issuer: every hostname it
+   * answers on (`activeHosts`), read once the issuer is marked, or none. Answers the hostnames delivered.
+   */
+  const registerMcp = (scopeId: ScopeId, which: 'active' | 'none') =>
     (deps.retry ?? ((fn) => fn()))(() =>
-      claim.client.configureInstance({
-        tenantId: input.tenantId,
-        scopeId: claim.scope.id,
-        entries: [previewResourcesEntry(scopeId, hosts.map((h) => mcpResourceOf(`https://${h}`)))],
+      whileNotMoving(deps, input.tenantId, claim.scope.id, async (under) => {
+        const hosts = which === 'none' ? [] : await activeHosts(scopeId);
+        if (scopeId === input.previewId && which === 'active') registeredHosts = hosts;
+        const entries = [previewResourcesEntry(scopeId, hosts.map((h) => mcpResourceOf(`https://${h}`)))];
+        await deliverSettings({ ...deps, under }, input.tenantId, claim.scope.id, entries, async (deadlineMs, mark) =>
+          (await issuerAt(mark)).configureInstance({ tenantId: input.tenantId, scopeId: claim.scope.id, entries }, { deadlineMs }));
+        return hosts;
       }),
     );
   /**
@@ -309,8 +319,8 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
     }
     for (const holder of holders) {
       if (!(await liveSibling(holder))) continue;
-      await registerMcp(holder, await activeHosts(holder));
-      if (!(await liveSibling(holder))) await registerMcp(holder, []);
+      await registerMcp(holder, 'active');
+      if (!(await liveSibling(holder))) await registerMcp(holder, 'none');
     }
   };
   const reapedMeanwhile = async (): Promise<PreviewAuth> => {
@@ -329,7 +339,7 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
             return false;
           },
         );
-      const cleared = await step("clearing this preview's MCP registration", () => registerMcp(input.previewId, []));
+      const cleared = await step("clearing this preview's MCP registration", () => registerMcp(input.previewId, 'none'));
       await step('handing back the MCP registration of the newer preview that holds its hostname', handBack);
       if (cleared) await step("deleting this push's client", () => claim.client.retirePreviewClients(address));
       else failed.push("its client was kept, so it does not outlive the registration that failed to clear");
@@ -396,14 +406,11 @@ export async function wirePreviewAuth(deps: PreviewAuthDeps, input: WirePreviewA
 
     // Delivered and bound: the issuer signs this preview in now, so it may mint for the
     // preview's MCP endpoints too. A repeat (a retry below, every later push) writes nothing.
-    const mcp = await activeHosts(input.previewId)
-      .then(async (hosts) => {
-        registeredHosts = hosts;
-        await registerMcp(input.previewId, hosts);
-        return hosts.length > 0
+    const mcp = await registerMcp(input.previewId, 'active')
+      .then((hosts) =>
+        hosts.length > 0
           ? ` MCP: ${hosts.map((h) => mcpResourceOf(`https://${h}`)).join(', ')} registered there too, and un-registered by the same reap.`
-          : ` MCP: the preview answers on no active hostname yet, so no endpoint of it is registered there.`;
-      })
+          : ` MCP: the preview answers on no active hostname yet, so no endpoint of it is registered there.`)
       .catch(
         (e: unknown) =>
           ` MCP: the preview's endpoint could not be registered there (${reasonOf(e)}), so an MCP client ` +
@@ -461,11 +468,13 @@ export async function retireAllPreviewClients(
   for (const scope of await tenantIssuers(deps, tenantId)) {
     const client = await deps.issuerClient(scope);
     if (!client) throw new ControlPlaneError(502, `the auth server ${scope.id} could not be reached to delete preview ${previewScopeId}'s clients`);
-    await client
-      .configureInstance({ tenantId, scopeId: scope.id, entries: [previewResourcesEntry(previewScopeId, [])] })
-      .catch((e: unknown) => {
-        if (!predates(e)) throw e;
-      });
+    const at = followBinding(deps, scope, client, (now) => deps.issuerClient(now));
+    const entries = [previewResourcesEntry(previewScopeId, [])];
+    await deliverSettings(deps, tenantId, scope.id, entries, async (deadlineMs, mark) =>
+      (await at(mark)).configureInstance({ tenantId, scopeId: scope.id, entries }, { deadlineMs }),
+    ).catch((e: unknown) => {
+      if (!predates(e)) throw e;
+    });
     try {
       deleted.push(...(await client.retirePreviewClients({ tenantId, scopeId: scope.id, previewScopeId })).deleted);
     } catch (e) {

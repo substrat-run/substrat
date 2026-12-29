@@ -8,6 +8,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { deliverSettings, followBinding, type ScopeMarks } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -56,8 +57,10 @@ import type { VerticalClient } from './vertical-client.js';
  */
 
 export interface ManagedSignInDeps {
-  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listScopes' | 'listVerticals' | 'getScopeRecord'>;
+  admin: Pick<ScopeHost['admin'], 'getTenant' | 'listScopes' | 'listVerticals' | 'getScopeRecord' | ScopeMarks>;
   actor: PlatformActorId;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
   /** The deployment serving a scope, or undefined when none is bound. */
   resolveVerticalForScope: (scope: Scope) => Promise<VerticalClient | undefined>;
 }
@@ -115,6 +118,13 @@ async function issuersFor(deps: ManagedSignInDeps, tenantId: TenantId, reaped?: 
   return { manager, issuers };
 }
 
+/** Deliver to one auth-server, where it runs now. */
+function tellIssuer(deps: ManagedSignInDeps, scope: Scope, client: VerticalClient, entries: { key: string; value: string }[]): Promise<void> {
+  const at = followBinding(deps, scope, client, deps.resolveVerticalForScope);
+  return deliverSettings(deps, scope.tenantId, scope.id, entries, async (deadlineMs, mark) =>
+    (await at(mark)).configureInstance({ tenantId: scope.tenantId, scopeId: scope.id, entries }, { deadlineMs }));
+}
+
 async function eachIssuer(
   deps: ManagedSignInDeps,
   tenantId: TenantId,
@@ -154,11 +164,7 @@ async function eachIssuer(
  */
 export function unlistManagedTenant(deps: ManagedSignInDeps, tenantId: TenantId): Promise<ManagedSignInOutcome> {
   return eachIssuer(deps, tenantId, async ({ scope, client }) => {
-    await client.configureInstance({
-      tenantId: scope.tenantId,
-      scopeId: scope.id,
-      entries: [{ key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' }],
-    });
+    await tellIssuer(deps, scope, client, [{ key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' }]);
     return [];
   });
 }
@@ -196,14 +202,10 @@ export function removeManagedSignIn(
       // The tenant's own, deployed before the verb, holds no plugin's client, and its set of places
       // is the dashboard's: clearing it would unlist the tenant's other apps.
       if (scope.tenantId === tenantId) return [];
-      await client.configureInstance({
-        tenantId: scope.tenantId,
-        scopeId: scope.id,
-        entries: [
-          { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${scopeId}`, value: '' },
-          { key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' },
-        ],
-      });
+      await tellIssuer(deps, scope, client, [
+        { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${scopeId}`, value: '' },
+        { key: `${PLACES_CONFIG_PREFIX}${tenantId}`, value: '' },
+      ]);
       return [];
     }
   }, { scopeId, commit });

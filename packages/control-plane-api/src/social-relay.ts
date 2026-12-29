@@ -9,10 +9,13 @@ import {
   socialRelayProviders,
   z,
   type SocialRelayDelivery,
+  type ScopeId,
   type SocialRelayProvider,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type { CustomHostnameProvisioner, FetchFn } from './custom-hostnames.js';
+import { boundAs, deliverSettings, type MarkDeps } from './sign-in-record.js';
 
 /**
  * Platform-provided social sign-in (#1544): the reconciler that keeps one Auth Server install's
@@ -285,16 +288,26 @@ export async function relayHostnames(
   return out;
 }
 
+/** An install as the directory names it: what it is, and what it is bound to (`boundAs`). */
+export interface RelayScope {
+  vertical: string | null;
+  verticalVersionId?: string | null;
+  servingRef?: string | null;
+}
+
 /** What reconciling one install by its ids needs: the directory, and a way to reach its deployment. */
-export interface ScopeReconcileDeps<S extends { vertical: string | null }> {
+export interface ScopeReconcileDeps<S extends RelayScope> {
   relay: SocialRelayOptions;
   getScope(tenantId: string, scopeId: string): Promise<S | null | undefined>;
   /** The hostnames a callback may be registered on — `relayHostnames` over the install's rows. */
   activeHostnames(scopeId: string): Promise<string[]>;
   /** The install's running deployment, or undefined when it has none to deliver to. */
   deploymentOf(scope: S): Promise<
-    { configureInstance(input: { tenantId: string; scopeId: string; entries: { key: string; value: string }[] }): Promise<unknown> } | undefined
+    | { configureInstance(input: { tenantId: string; scopeId: string; entries: { key: string; value: string }[] }, options?: { deadlineMs?: number }): Promise<unknown> }
+    | undefined
   >;
+  /** What marks the install while a delivery to it is under way (`deliverSettings`). */
+  delivery: MarkDeps;
 }
 
 /**
@@ -302,7 +315,7 @@ export interface ScopeReconcileDeps<S extends { vertical: string | null }> {
  * install the relay is not for (unknown, not an Auth Server, or nothing deployed to deliver to);
  * a relay or delivery failure does throw, so the caller can report it.
  */
-export async function reconcileScopeSocialRelay<S extends { vertical: string | null }>(
+export async function reconcileScopeSocialRelay<S extends RelayScope>(
   deps: ScopeReconcileDeps<S>,
   tenantId: string,
   scopeId: string,
@@ -317,7 +330,14 @@ export async function reconcileScopeSocialRelay<S extends { vertical: string | n
     tenantId,
     scopeId,
     hostnames: await deps.activeHostnames(scopeId),
-    configure: async (entries) => { await deployment.configureInstance({ tenantId, scopeId, entries }); },
+    // The ids are the directory's: it found the scope by them. One mark per delivery, never around the round: the relay's own lease and generation order the rounds.
+    configure: (entries) =>
+      deliverSettings(deps.delivery, tenantId as TenantId, scopeId as ScopeId, entries, async (deadlineMs, mark) => {
+        const now = boundAs(mark, scope) ? scope : await deps.getScope(tenantId, scopeId);
+        const at = now === scope ? deployment : now && (await deps.deploymentOf(now));
+        if (!at) throw new ControlPlaneError(503, `scope ${scopeId} has no deployment to deliver to`);
+        await at.configureInstance({ tenantId, scopeId, entries }, { deadlineMs });
+      }),
     ...(opts.rotate === undefined ? {} : { rotate: opts.rotate }),
   });
 }
@@ -333,7 +353,7 @@ export async function reconcileScopeSocialRelay<S extends { vertical: string | n
  * — or for one whose delivery shows the secret it holds is one the relay rotated past
  * (`SOCIAL_RELAY_SECRET_STALE`), which signs nobody in, so replacing it is the heal (#3275).
  */
-export async function selfReconcileSocialRelay<S extends { vertical: string | null }>(
+export async function selfReconcileSocialRelay<S extends RelayScope>(
   deps: ScopeReconcileDeps<S>,
   request: { tenantId: string; scopeId: string; hasClient: boolean },
 ): Promise<{ ok: true; outcome: SocialRelayOutcome } | { ok: false; code: 'not_found' | 'forbidden'; detail: string }> {
