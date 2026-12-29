@@ -36,8 +36,8 @@ This is a teaching subset. The live `ScopeHost` also has a per-tenant relational
 store (`provisionTenantStore` / `openTenantStore`), scope import/restore/snapshot
 (`importScope`, `restoreScope`, `snapshotScope`), connector methods, and a scheduler seam
 (`getSystemScope` opens a stub whose authority is a module on a timer, and
-`registeredSchedules` / `runDueSchedules` let the app's scope sweeper
-run its [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
+`registeredSchedules` / `runDueSchedules` let a sweep
+run an app's [recurring work](/concepts/modules#recurring-work-schedules)), resumable job
 runs (`registerJob`, `startJobRun`, `runDueJobs`, shown in [Attachments](/concepts/attachments)),
 scope stores (`getScopeStore`, see [Scope stores](/concepts/scope-stores)),
 and child scopes under a parent (`getChildScope`, see
@@ -139,9 +139,10 @@ interface InvokeOptions {
 }
 ```
 
-These are the four that change what a call does or answers. The rest of the bag carries ids for the
-trace and reports what the call did (its events, log lines and started runs), and `mountOperations`
-fills it in.
+These four carry a request's preconditions and what is answered about them. The rest of the bag is
+the platform's: ids for the trace, reports of what the call did (events, log lines, started runs,
+delivery outcomes) and a mark on a queued call from another app. `mountOperations` fills in what its
+routes need.
 
 One bag rather than a parameter per concern, because `ifMatch` and `idempotencyKey` are **one
 precondition pass at one point in the invoke** — before the guards, inside the transaction.
@@ -207,7 +208,7 @@ This is the core of the context. It also carries `relink`, the archive and trash
 (`archive`, `unarchive`, `trash`, `restore`, `entityState`, `pageTrashed`, `searchTrashed`),
 `grantedEntities`, `attachments` and `jobs`; the pages on
 [archive and trash](/concepts/archive-and-trash), [attachments](/concepts/attachments) and
-[permissions](/concepts/permissions) describe them. Others belong to one feature each:
+[permissions](/concepts/permissions) describe them. The others belong to one feature each:
 
 | Member | What it is for |
 |---|---|
@@ -216,6 +217,8 @@ This is the core of the context. It also carries `relink`, the archive and trash
 | `requireKey` · `releaseKey` | a second key on part of a scope, below |
 | `storeProof` | the single-use proof a [scope store](/concepts/scope-stores#calling-it) call needs |
 | `sourceItems` | links to [files that stay at the customer's storage](/concepts/files-at-source) |
+| `pageContinuation` | seals the cursor of a list `pageVisible` filters row by row, so it names no row the caller cannot see |
+| `noteTransition` | a [lifecycle](/concepts/lifecycle) move for the request's log line; `assertTransition` calls it for you |
 | `scheduleDue` | when a schedule declared `due: 'event'` [next has work](/book/11-the-two-clocks#work-due-by-event-runs-from-the-scope-s-own-alarm) |
 
 - **`sql`** queries the scope's own database — synchronously, because the data is local
