@@ -304,8 +304,8 @@ export function TenantDetail({ api, tenant, scopes, entitlements, retention = nu
           }}
         >
           <strong>Marked for deletion.</strong> Every scope fails closed now, but nothing is destroyed yet —
-          <strong> Un-delete</strong> restores the tenant. After the retention window (or <strong>Reap now</strong>)
-          all scope data and the tenant's identities, roles, entitlements, and orgs are permanently erased; the tenant
+          <strong> Un-delete</strong> restores the tenant. When the tenant is reaped (by <strong>Reap now</strong>, or by the retention
+          window where one is set) all scope data and the tenant's identities, roles, entitlements, and orgs are permanently erased; the tenant
           row and audit log survive as a tombstone.
           {tenant.deletingAt && (
             <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>
@@ -563,7 +563,7 @@ export function TenantDetail({ api, tenant, scopes, entitlements, retention = nu
                 void run(
                   () => api.setTenantStatus(tenant.id, 'deleting'),
                   'Deletion started',
-                  'Reversible during the grace window',
+                  'Reversible until it is reaped',
                 );
               }
             : undefined
@@ -576,8 +576,8 @@ export function TenantDetail({ api, tenant, scopes, entitlements, retention = nu
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
             This marks the tenant for deletion. Every scope <strong>fails closed</strong> immediately, but{' '}
-            <strong>no data is reclaimed yet</strong> — you can <strong>Un-delete</strong> to restore it. After the
-            retention window (or a staff <strong>Reap now</strong>) every scope's storage is wiped and the tenant's
+            <strong>no data is reclaimed yet</strong> — you can <strong>Un-delete</strong> to restore it. When the
+            tenant is reaped (by a staff <strong>Reap now</strong>, or by the retention window where one is set) every scope's storage is wiped and the tenant's
             identities, roles, entitlements, and orgs are <strong>permanently destroyed</strong>. The tenant row and
             audit log are kept as a tombstone.
           </p>
@@ -620,7 +620,7 @@ export function TenantDetail({ api, tenant, scopes, entitlements, retention = nu
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            <strong>Irreversible.</strong> This skips the grace window and destroys the tenant now: every scope's
+            <strong>Irreversible.</strong> This destroys the tenant now: every scope's
             storage is wiped and its identities, roles, entitlements, and orgs are deleted. The tenant row and admin
             log survive as a tombstone (the slug stays burned). <strong>There is no restore.</strong>
           </p>
