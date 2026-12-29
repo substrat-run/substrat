@@ -21,13 +21,14 @@
  *   its receivers, what is carried for it, and its next wake.
  *
  * The compare reads values as the runtime hands them over, not through SQL's `quote()`, which ends a text
- * at its first NUL character and would call two different texts equal.
+ * at its first NUL character and would call two different texts equal. The runtime hands a whole number
+ * beyond 2^53 over rounded, at both ends alike, so no compare can see it changed: one refuses the copy.
  */
 import { DurableObject } from 'cloudflare:workers';
 import { BrokerStore, PEER_RECEIVER, type BrokerSql } from '@substrat-run/kernel';
 import { SUPERVISOR_MARKER_TABLE } from './scope-facets.js';
 import { BROKER_ATTEMPT_KEY } from './broker-facet-seam.js';
-import { BROKER_FAILED_PASSES_KEY } from './delivery-broker-do.js';
+import { BROKER_FAILED_PASSES_KEY, brokerMoveViewOf } from './delivery-broker-do.js';
 
 /** One receiver as a broker built from this version has it: what decides which rows it is owed, and in which order. */
 export interface BrokerReceiverView {
@@ -37,7 +38,7 @@ export interface BrokerReceiverView {
   readonly ordered: boolean;
 }
 
-/** What a broker opened over an end's rows would be: asked of the class itself (`moveView`). */
+/** What a broker opened over an end's rows would be: asked of the class itself (`brokerMoveViewOf`). */
 export interface BrokerMoveView {
   readonly receivers: readonly BrokerReceiverView[];
   readonly carried: { readonly relay: boolean; readonly telemetry: boolean; readonly counts: boolean; readonly deliveryEvents: boolean };
@@ -120,6 +121,9 @@ const SCHEMA = 'broker_schema';
 const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const sizeOf = (row: readonly SqlStorageValue[]) => row.reduce<number>((n, v) => n + (typeof v === 'string' ? v.length : 8), 0);
 
+/** A whole number the runtime may have rounded on its way out of the database. */
+const inexact = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v);
+
 /** `BrokerSql` over an object's or a facet's own storage. */
 const brokerSqlOver = (storage: DurableObjectStorage): BrokerSql => ({
   run: (q, ...params) => void storage.sql.exec(q, ...params),
@@ -162,7 +166,10 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
 
   #counters(): { name: string; seq: number }[] {
     if (this.#all(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`).length === 0) return [];
-    return this.#all(`SELECT name, seq FROM sqlite_sequence WHERE name LIKE 'broker\\_%' ESCAPE '\\' ORDER BY name`);
+    const counters = this.#all<{ name: string; seq: number }>(`SELECT name, seq FROM sqlite_sequence WHERE name LIKE 'broker\\_%' ESCAPE '\\' ORDER BY name`);
+    const beyond = counters.find((c) => inexact(c.seq));
+    if (beyond) throw new BrokerMoveRefused([`the numbering of ${beyond.name} is beyond 2^53, which a copy would round`]);
+    return counters;
   }
 
   async facts(): Promise<BrokerFacts> {
@@ -180,7 +187,7 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
       }
       tables.push({ name, rows, bytes, digest });
     }
-    const keys = await this.storage.list({ limit: 100 });
+    const keys = await this.storage.list();
     const strangers = this.#all<{ name: string }>(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'broker\\_%' ESCAPE '\\'
          AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name <> ? ORDER BY name`,
@@ -216,9 +223,7 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
       this.storage.transactionSync(() => {
         // The object's class refuses storage a supervisor served, and this end may be exactly that.
         this.storage.sql.exec(`DROP TABLE IF EXISTS ${SUPERVISOR_MARKER_TABLE}`);
-        const opened = this.opts.open() as { moveView?(): BrokerMoveView };
-        if (typeof opened.moveView !== 'function') throw new Error('broker move: this broker class cannot say what it would be');
-        view = opened.moveView();
+        view = brokerMoveViewOf(this.opts.open());
         throw undo;
       });
     } catch (err) {
@@ -246,7 +251,8 @@ export class BrokerEnd implements BrokerSource, BrokerTarget {
       const found = [...cursor.raw()][0];
       if (found === undefined) break;
       const [rowid, ...row] = found;
-      if (row.some((v) => v instanceof ArrayBuffer)) throw new Error(`broker move: ${from.table} holds a blob, which no broker table does`);
+      if (row.some((v) => v instanceof ArrayBuffer)) throw new BrokerMoveRefused([`${from.table} holds a blob, which no broker table does`]);
+      if (found.some(inexact)) throw new BrokerMoveRefused([`${from.table} holds a whole number beyond 2^53, which a copy would round`]);
       const weight = sizeOf(row);
       if (rows.length > 0 && size + weight > bytes) {
         more = true;
