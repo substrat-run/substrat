@@ -2633,6 +2633,45 @@ export const ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL =
   "this provider's dispatch opens the tenant's connection, which is production's, and an environment never uses the tenant's";
 
 /**
+ * The failure an emptied delivery settles with when its connector cannot read it (#37). A subject
+ * erasure empties a routed event's payload to `null` and leaves the delivery pending; a connector that
+ * reads only the envelope goes on. One that parses the payload fails, and that parse fails identically
+ * on every later attempt, so it is final at the first. The text is fixed, and names nothing the failure
+ * said: the settle keeps no text on an emptied delivery anyway (the kernel's `SETTLE_LAST_ERROR_SQL`).
+ */
+export const EMPTIED_DELIVERY_UNREAD = 'the connector could not go on without the event payload — not retried';
+
+/**
+ * The issues a Zod parse failed with: off a Zod error, or out of a connector call's answered failure,
+ * whose text is the thrown error's message, which for a Zod error is its issues as JSON. Unreadable or
+ * truncated text reads as none.
+ */
+function zodIssuesOf(e: unknown): ReadonlyArray<{ path?: unknown }> | undefined {
+  if (typeof e !== 'object' || e === null) return undefined;
+  const { name, issues, message } = e as { name?: unknown; issues?: unknown; message?: unknown };
+  if (name === 'ZodError') return Array.isArray(issues) ? issues : undefined;
+  if (name !== 'ConnectorCallFailed' || typeof message !== 'string') return undefined;
+  try {
+    const read: unknown = JSON.parse(message);
+    return Array.isArray(read) && read.every((i) => typeof i === 'object' && i !== null && 'path' in i) ? read : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An emptied delivery whose connector failed parsing the emptied payload itself: every issue at the
+ * root (`path: []`), which is what a schema handed `null` answers. An issue with a path is something else
+ * failing to parse (a stored credential, a provider's answer) and keeps the usual retry.
+ */
+function emptiedDeliveryUnread(event: ConnectorDispatchPayload['event'], e: unknown): boolean {
+  const emptied = event.payload === null && event.subjectId !== undefined && event.piiClass !== 'none';
+  if (!emptied) return false;
+  const issues = zodIssuesOf(e);
+  return issues !== undefined && issues.length > 0 && issues.every((i) => Array.isArray(i.path) && i.path.length === 0);
+}
+
+/**
  * The `connector:<provider>` platform-request handler (#574 phase 3) — the outbound half
  * of the platform-run connector pass. A CP-less vertical's host routed one connector
  * delivery here as an intent; this executes it with platform authority: open the tenant's
@@ -2647,22 +2686,6 @@ export const ENVIRONMENT_FIRST_PARTY_DISPATCH_REFUSAL =
  * drained scope's is terminal: intents ride the scope's own spine table, so the drained
  * scope is the proven origin and a mismatched payload can only be a forgery or a bug.
  */
-/**
- * The failure an emptied delivery settles with when its connector cannot read it (#37). A subject
- * erasure empties a routed event's payload to `null` and leaves the delivery pending; a connector that
- * reads only the envelope goes on. One that parses the payload throws, and that parse fails identically
- * on every later attempt, so it is final at the first. The text is fixed, and names nothing the throw
- * said: the settle keeps no text on an emptied delivery anyway (the kernel's `SETTLE_LAST_ERROR_SQL`).
- */
-export const EMPTIED_DELIVERY_UNREAD = 'the connector could not go on without the event payload — not retried';
-
-/** An emptied delivery whose connector threw a parse error: a Zod error, read by shape. */
-function emptiedDeliveryUnread(event: ConnectorDispatchPayload['event'], e: unknown): boolean {
-  const emptied = event.payload === null && event.subjectId !== undefined && event.piiClass !== 'none';
-  if (!emptied || typeof e !== 'object' || e === null) return false;
-  return (e as { name?: unknown }).name === 'ZodError' && Array.isArray((e as { issues?: unknown }).issues);
-}
-
 export function connectorDispatchHandler(deps: ConnectorDispatchDeps): PlatformRequestHandler {
   return async (ctx, request) => {
     const payload = connectorDispatchPayload.parse(request.payload);
