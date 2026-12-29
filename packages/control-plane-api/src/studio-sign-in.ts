@@ -1,6 +1,7 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { followBinding, type ScopeMark } from './sign-in-record.js';
 import type { VerticalClient } from './vertical-client.js';
 
 /**
@@ -81,6 +82,8 @@ export interface ScopeIssuer {
   tenantId: TenantId;
   scopeId: ScopeId;
   client: VerticalClient;
+  /** Its deployment as a delivery to it finds it under a mark (`followBinding`). */
+  clientAt: (mark: ScopeMark | null) => Promise<VerticalClient>;
 }
 
 /**
@@ -116,7 +119,8 @@ export async function scopeIssuerOf(
   }
   const client = await deps.resolveVerticalForScope(issuerScope);
   if (!client) throw new ControlPlaneError(503, `the auth-server scope ${scopeId} signs in at has no deployment bound`);
-  return { issuer: `https://${hostname}`, tenantId: issuerScope.tenantId, scopeId: issuerScope.id, client };
+  const clientAt = followBinding(deps, issuerScope, client, deps.resolveVerticalForScope);
+  return { issuer: `https://${hostname}`, tenantId: issuerScope.tenantId, scopeId: issuerScope.id, client, clientAt };
 }
 
 /**

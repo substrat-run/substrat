@@ -720,6 +720,7 @@ export {
   SETTLE_GRACE_MS,
   UNRECORDED_OUTCOME_LOG,
 } from './audited-change.js';
+export { UNDER_MARK_MS } from './sign-in-record.js';
 export type { AuditedChange, AuditedChangeSpec, AuditedRow, SettleAdmin, SettleOptions, SettleResult } from './audited-change.js';
 export {
   createCustomHostnameProvisioner,

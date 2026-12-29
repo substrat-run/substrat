@@ -32,8 +32,11 @@ import { registerPlatformDeliveryBroker } from '../../src/delivery-broker-platfo
 import {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  type BrokerSupervisorMoves,
   type DeliveryBrokerSupervisorEnv,
 } from '../../src/delivery-broker-supervisor-do.js';
+import { MovableBroker, type BrokerForm, type BrokerMoveTiming } from '../../src/broker-mover.js';
+import type { BrokerMoveAsked } from '../../src/broker-move.js';
 import { SubstratDeliveryBrokerDO } from '../../src/supplied-delivery-broker.js';
 import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
@@ -49,6 +52,7 @@ export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
   SCRATCH: DurableObjectNamespace;
   RELAY_BROKER: DurableObjectNamespace;
   TWO_FORM_BROKER: DurableObjectNamespace;
+  MOVING_BROKER: DurableObjectNamespace;
 }
 
 const supervisorOptions = {
@@ -115,6 +119,87 @@ export class TwoFormBrokerDO extends SubstratDeliveryBrokerDO {
       brokerSlot[brokerKey] = chooser;
     }
   }
+}
+
+/** How long a move may take, per broker name, where a test says other than this. */
+export function moveTimings(): Map<string, BrokerMoveTiming> {
+  const g = globalThis as unknown as Record<symbol, Map<string, BrokerMoveTiming> | undefined>;
+  return (g[Symbol.for('broker-facets.move-timings')] ??= new Map());
+}
+const MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 10_000, retryMs: 50 };
+
+/** Where a test holds a broker still: a hand-off that has entered it, or a page the facet has answered with. Oldest first. */
+export interface Hold { reached: boolean; open: boolean; fails?: string }
+type HoldPoint = 'handOff' | 'page' | 'finish';
+export function holdsAt(name: string, point: HoldPoint): Hold[] {
+  const g = globalThis as unknown as Record<symbol, Map<string, Hold[]> | undefined>;
+  const all = (g[Symbol.for('broker-facets.holds')] ??= new Map());
+  const at = `${name} ${point}`;
+  return all.get(at) ?? all.set(at, []).get(at)!;
+}
+/** Polled: a promise of the test's request is not the object's to wait for. */
+async function held(name: string, point: HoldPoint): Promise<void> {
+  const hold = holdsAt(name, point).find((h) => !h.reached);
+  if (!hold) return;
+  hold.reached = true;
+  while (!hold.open) await new Promise((resolve) => setTimeout(resolve, 5));
+  if (hold.fails) throw new Error(hold.fails);
+}
+type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: unknown[]): Promise<unknown> };
+class HeldSupervisor extends Supervisor {
+  static moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
+    const end = (Supervisor as unknown as BrokerSupervisorMoves).moveEnd(ctx, env, attempt);
+    const page = async (...args: Parameters<typeof end.page>) => {
+      const answered = await end.page(...args);
+      await held(ctx.id.name!, 'page');
+      return answered;
+    };
+    const finish = async (...args: Parameters<typeof end.finish>) => {
+      await held(ctx.id.name!, 'finish');
+      return end.finish(...args);
+    };
+    return new Proxy(end, {
+      get: (t, k) => (k === 'page' ? page : k === 'finish' ? finish : (...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
+    });
+  }
+}
+
+/**
+ * The supplied broker class over both forms, as `TwoFormBrokerDO`, with step B's doors to ask for a move
+ * and read it, which the platform's class does not forward yet.
+ */
+export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
+  readonly #mover: MovableBroker | undefined;
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    const name = ctx.id.name ?? '';
+    const kept = brokerSlot[brokerKey];
+    let opened: object | undefined;
+    brokerSlot[brokerKey] = () => class extends (objectFormOnly as () => ObjectForm)() {
+      override async handOff(...args: unknown[]): Promise<unknown> {
+        await held(name, 'handOff');
+        return super.handOff(...args);
+      }
+    };
+    if (!beforeStepA().has(name)) {
+      registerSupervisedDeliveryBroker(HeldSupervisor, { keepObjectBrokers: true, moveTiming: moveTimings().get(name) ?? MOVE_TIMING });
+    }
+    const make = brokerSlot[brokerKey] as () => new (c: DurableObjectState, e: unknown) => object;
+    brokerSlot[brokerKey] = () => function (c: DurableObjectState, e: unknown) { return (opened = new (make())(c, e)); };
+    try {
+      super(ctx, {
+        ...env,
+        SCOPE: env.FAKE_SCOPE,
+        SCOPE_SUPERVISED: env.FAKE_SUPERVISED_SCOPE,
+        CONTROL_PLANE_URL: FIXTURE_CONTROL_PLANE_URL,
+        PLATFORM_SECRET: FIXTURE_SECRET,
+      });
+    } finally {
+      brokerSlot[brokerKey] = kept;
+    }
+    this.#mover = opened instanceof MovableBroker ? opened : undefined;
+  }
+  async askMove(to: BrokerForm, asked: BrokerMoveAsked) { return this.#mover!.askMove(to, asked); }
+  async moveState() { return this.#mover!.moveState(); }
 }
 
 /** What the observed supervisor's recorders received. The suite and the objects share one isolate. */

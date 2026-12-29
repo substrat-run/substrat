@@ -352,6 +352,22 @@ describe('a masked dump of engine and spine tables', () => {
     expect(signatures!.rows[0]![1]).toBe(partyLabel);
   });
 
+  it('reads a label as an address only up to an address’s length', async () => {
+    const [out] = await maskDump(
+      [
+        {
+          name: 'parties', ddl: '', columns: ['email', 'party_label'],
+          rows: [['anna@example.com', 'anna@example.com'], [null, `anna@${'a.'.repeat(16_000)}se`]],
+        },
+      ],
+      await createPseudonymizer('salt-a'),
+    );
+    const [[email, ordinary], [, long]] = out!.rows as [string, string][];
+    expect(ordinary).toBe(email);
+    expect(email).not.toBe('anna@example.com');
+    expect(long).toMatch(/^[A-Z]\S+ [A-Z]\S+$/);
+  });
+
   it('pseudonymizes the same label where the spine payload quotes it', async () => {
     const [requests, , outbox] = await maskedEngineDump();
     const payload = JSON.parse(outbox!.rows[0]![2] as string) as {

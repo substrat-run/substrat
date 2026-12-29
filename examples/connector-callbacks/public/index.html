@@ -28,7 +28,7 @@
 
   <div class="card">
     <h2>1. Store the webhook connection</h2>
-    <p>Type a signing secret of your own (16 characters or more). The page sends it once and keeps nothing; you sign calls with it.</p>
+    <p>Type a signing secret of your own (16 characters or more). The page sends it once and keeps nothing; you sign calls with it. The platform binds the connection on its next connector pass: wait for that before the first call.</p>
     <div class="row"><input id="secret" type="password" autocomplete="off" placeholder="your own signing secret" /><button data-call="hook">Store connection</button></div>
     <pre id="out-hook"></pre>
   </div>
@@ -61,7 +61,7 @@
     hook: async () => {
       const a = await call('POST', '/api/callbacks/hook', { signingSecret: $('secret').value });
       $('secret').value = '';
-      return a.status === 200 && a.json ? 'Stored and bound. The connection id is ' + a.json.connectionId + ' (the address to call is /connectors/webhooks/<that id> on the control plane).' : 'Not stored (' + a.status + '): ' + said(a);
+      return a.status === 200 && a.json ? 'Stored. The connection id is ' + a.json.connectionId + ' (the address to call is /connectors/webhooks/<that id> on the control plane). A new connection is bound on the platform\'s next connector pass, and a call sent before that lands nothing.' : 'Not stored (' + a.status + '): ' + said(a);
     },
     read: async () => {
       const a = await call('GET', '/api/deliveries');

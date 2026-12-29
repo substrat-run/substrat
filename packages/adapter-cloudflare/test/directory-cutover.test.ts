@@ -1943,6 +1943,29 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await holds()).toEqual([{ tainted: 1 }]);
   });
 
+  it('keeps a scope’s delivery lock in a cut-over tenant’s own object, and gives a move none just after a flip', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const marks = (at: DurableObjectStub) => runInDurableObject(at, (_i, state) =>
+      state.storage.sql.exec(`SELECT token FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray().length);
+    // A delivery marked before the flip stays on the side the flip leaves, where the object cannot see it.
+    expect(await directory.markScopeSettings(t, world.scope)).toMatchObject({ mark: expect.stringMatching(/^settings:/) });
+    await flip(directory, t, 'on');
+    expect([await marks(tenantObject(t)), await marks(directory)]).toEqual([0, 1]);
+    expect(await directory.markScopeMove(t, world.scope)).toEqual({ refused: 'delivering' });
+    await pastSignInWindow(directory, t);
+
+    const settings = await directory.markScopeSettings(t, world.scope) as { mark: string };
+    expect(await marks(tenantObject(t))).toBe(1);
+    expect(await directory.markScopeMove(t, world.scope)).toEqual({ refused: 'delivering' });
+    await directory.releaseScopeMark(t, world.scope, settings.mark);
+    const move = await directory.markScopeMove(t, world.scope) as { mark: string };
+    expect(move).toEqual({ mark: expect.stringMatching(/^move:/) });
+    expect(await directory.markScopeSettings(t, world.scope)).toEqual({ refused: 'moving' });
+    await directory.releaseScopeMark(t, world.scope, move.mark);
+    expect(await marks(tenantObject(t))).toBe(0);
+  });
+
   it('writes nothing for a delivery into a version a cut-over tenant’s scope does not serve, and holds nobody back (#4134)', async () => {
     const { directory, world } = await verified();
     const t = world.t;

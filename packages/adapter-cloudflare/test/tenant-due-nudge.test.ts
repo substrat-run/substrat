@@ -173,3 +173,38 @@ describe('the tenant due nudge (K-69 safety net)', () => {
     expect(fourth.report.failed).toBe(0);
   });
 });
+
+describe('an alarm standing well past is none to the object', () => {
+  it.each(['gone', 'standing 40 s past'] as const)('the check calls the object unarmed and the re-check arms it (alarm %s)', async (alarm) => {
+    const ns = env.TENANT_DUE_NUDGE_FLEET;
+    const t = ulid();
+    await plant(ns, t, [{ unit: 'later-past', nextAt: Date.now() + H }], null);
+    // One left standing past, where the runtime will not fire it, read as such until the object sets one.
+    let undo = () => {};
+    if (alarm !== 'gone') {
+      await runInDurableObject(objectOf(ns, t), (_i, state) => {
+        const methods = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+        const realGet = methods['getAlarm']!.bind(state.storage);
+        const realSet = methods['setAlarm']!.bind(state.storage);
+        let set = false;
+        methods['getAlarm'] = (...a: unknown[]) => (set ? realGet(...a) : Promise.resolve(Date.now() - 40_000));
+        methods['setAlarm'] = (...a: unknown[]) => {
+          set = true;
+          return realSet(...a);
+        };
+        undo = () => {
+          delete methods['getAlarm'];
+          delete methods['setAlarm'];
+        };
+      });
+    }
+    try {
+      const work = objectOf(ns, t) as unknown as TenantDueWorkDo;
+      expect((await work.ensure(t, [])).unarmed).toBe(true);
+      expect((await work.recheck(t)).outcome).toBe('armed');
+      expect((await stateOf(ns, t)).alarm).toBeGreaterThan(Date.now());
+    } finally {
+      undo();
+    }
+  });
+});

@@ -33,20 +33,25 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Branch, ChangeAction, Launch, Live, OpenChanges, PaneStatus, Tab } from '../types'
+import type { Branch, ChangeAction, Launch, Live, OpenChanges, PaneStatus, Tab, TargetRead } from '../types'
 import {
   approveArgs,
   changesIn,
   cwdFor,
   digestIn,
   planArgs,
+  loginDefaultIn,
   promoteArgs,
+  promoteWords,
   promoteRefusalIn,
   refusalFor,
   renameReviewArgs,
   reviewUploadIn,
   slugIn,
   substratCalls,
+  targetArgs,
+  targetOf,
+  targetText,
   waitingPromoteIn,
 } from './approvals-parse'
 import {
@@ -82,7 +87,7 @@ const DASHBOARD = 'https://app.substrat.net'
 
 // Change a tag when its value's fields change: it declines what an earlier version stored.
 const plan = atom({ plugin: 'substrat', key: 'plan' } as const, null, { shape: 'plan-1' })
-const promote = atom({ plugin: 'substrat', key: 'promote' } as const, null, { shape: 'promote-1' })
+const promote = atom({ plugin: 'substrat', key: 'promote' } as const, null, { shape: 'promote-2' })
 const review = atom({ plugin: 'substrat', key: 'review' } as const, null, { shape: 'review-1' })
 const changes = atom({ plugin: 'substrat', key: 'changes' } as const, null, { shape: 'changes-1' })
 const tab = atom({ plugin: 'substrat', key: 'tab' } as const, 'overview', { shape: 'tab-1' })
@@ -208,6 +213,39 @@ async function approvePlan($: Engine) {
  * the `--json` answers gives the same one.
  */
 let lastLauncher: readonly string[] = ['npx', '--yes', '@substrat-run/cli@latest']
+/**
+ * Where the agent's last call to the CLI acted, when that was read for certain. The pane's own
+ * runs go there, so what it shows and what it runs come from the control plane the agent was
+ * working against, not from the login's default.
+ */
+let lastTarget: { readonly target: TargetRead; readonly cwd: string } | undefined
+/** Where the pane's last read of its own acted, for the footer: the person sees which plane the lists come from. */
+let reading: TargetRead | undefined
+
+/** What an unrelated run could not decide: no call named a control plane and no login says which is current. */
+const NO_TARGET: TargetRead = { kind: 'unknown', why: 'no control plane is named, and the stored login does not say which is current' }
+
+/**
+ * Where the pane's own runs act: the last call's target, else the active stored login's control
+ * plane (`login --list --json`, local, no network). Unknown when neither says.
+ */
+async function paneTarget($: Engine, launcher: readonly string[], cwd: string): Promise<TargetRead> {
+  // Only the last call's answer, and only in the directory it was made in: a login or another folder since
+  // makes it a guess, and the login is asked again.
+  if (lastTarget?.cwd === cwd && lastTarget.target.kind === 'known') return lastTarget.target
+  try {
+    const r = await $.process.run([...launcher, 'login', '--list', '--json'], { cwd, timeoutMs: RUN_MS })
+    return (r.exitCode === 0 ? loginDefaultIn(r.stdout) : undefined) ?? NO_TARGET
+  } catch {
+    return NO_TARGET
+  }
+}
+
+/** How the pane starts a run of its own in `cwd`, with the target it acts on. */
+async function paneLaunch($: Engine, cwd?: string): Promise<Launch> {
+  const dir = cwd ?? (await $.session.cwd())
+  return { launcher: lastLauncher, cwd: dir, target: await paneTarget($, lastLauncher, dir) }
+}
 
 /** Counts `checkChanges` starts, so an answer that arrives after a newer refresh began is dropped. */
 let changesGeneration = 0
@@ -232,10 +270,12 @@ async function refresh($: Engine, opts: { fetch?: boolean } = {}) {
   if (refreshing) return refreshing
   refreshing = (async () => {
     const cwd = await $.session.cwd()
-    const launch = { launcher: lastLauncher, cwd }
+    const launch = await paneLaunch($, cwd)
     if (opts.fetch) await fetchOrigin($, cwd)
     await Promise.all([checkStatus($, launch), checkChanges($, launch), checkBranches($, cwd), checkFiles($, cwd)])
     await checkLive($, launch)
+    // Together with the time: the footer says where the lists on screen were read from, not where the last run began.
+    reading = launch.target
     await update($, refreshedAt, () => new Date().toISOString())
   })().finally(() => {
     refreshing = null
@@ -246,7 +286,7 @@ async function refresh($: Engine, opts: { fetch?: boolean } = {}) {
 /** Runs `substrat dashboard <path>`: its stdout, or why it gave nothing. */
 async function dashboardRead($: Engine, launch: Launch, path: string): Promise<{ stdout: string } | { problem: string }> {
   try {
-    const r = await $.process.run([...launch.launcher, 'dashboard', path], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    const r = await $.process.run([...launch.launcher, 'dashboard', path, ...targetArgs(launch.target)], { cwd: launch.cwd, timeoutMs: RUN_MS })
     return r.exitCode === 0 ? { stdout: r.stdout } : { problem: dashboardProblem(outputOf(r)) }
   } catch (err) {
     return { problem: dashboardProblem(String(err)) }
@@ -307,7 +347,7 @@ const EMPTY_LIVE: Live = { apps: [], appId: null, traffic: null, people: null, s
 
 /** The live read alone, for a tab that needs it now rather than at the next minute. */
 async function readLiveNow($: Engine) {
-  await checkLive($, { launcher: lastLauncher, cwd: await $.session.cwd() })
+  await checkLive($, await paneLaunch($))
 }
 
 async function showTab($: Engine, id: Tab) {
@@ -347,7 +387,7 @@ async function fetchOrigin($: Engine, cwd: string) {
 async function checkStatus($: Engine, launch: Launch) {
   let read_: PaneStatus | undefined
   try {
-    const r = await $.process.run([...launch.launcher, 'status', '--json'], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    const r = await $.process.run([...launch.launcher, 'status', '--json', ...targetArgs(launch.target)], { cwd: launch.cwd, timeoutMs: RUN_MS })
     read_ = r.exitCode === 0 ? statusIn(r.stdout) : undefined
   } catch {
     // No CLI, no network or no vertical here.
@@ -365,7 +405,7 @@ async function checkChanges($: Engine, launch: Launch) {
   const generation = ++changesGeneration
   let open: OpenChanges | undefined
   try {
-    const r = await $.process.run([...launch.launcher, 'changes', '--json'], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    const r = await $.process.run([...launch.launcher, 'changes', '--json', ...targetArgs(launch.target)], { cwd: launch.cwd, timeoutMs: RUN_MS })
     open = r.exitCode === 0 ? changesIn(r.stdout) : undefined
   } catch {
     // No CLI, no network or no vertical here: nothing is shown.
@@ -439,8 +479,8 @@ async function checkWaitingPromote($: Engine, launch: Launch) {
 /** The review one `promote --review-only` run answers, or undefined when it does not answer one. */
 async function readReview($: Engine, launch: Launch, args: string[]) {
   try {
-    const r = await $.process.run([...launch.launcher, ...args], { cwd: launch.cwd, timeoutMs: RUN_MS })
-    return r.exitCode === 0 ? waitingPromoteIn(r.stdout) : undefined
+    const r = await $.process.run([...launch.launcher, ...args, ...targetArgs(launch.target)], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    return r.exitCode === 0 ? waitingPromoteIn(r.stdout, launch.target ?? NO_TARGET) : undefined
   } catch {
     // No CLI, no network or no vertical here: nothing is shown.
     return undefined
@@ -464,7 +504,7 @@ async function inVertical($: Engine) {
 async function checkAtStart($: Engine) {
   if (!(await inVertical($))) return
   try {
-    await checkWaitingPromote($, { launcher: lastLauncher, cwd: await $.session.cwd() })
+    await checkWaitingPromote($, await paneLaunch($))
   } catch {
     // Quiet.
   }
@@ -472,7 +512,7 @@ async function checkAtStart($: Engine) {
 
 async function acknowledge($: Engine) {
   const p = await read($, promote)
-  if (!p) return
+  if (!p || p.target.kind !== 'known') return
   await update($, promote, cur => (cur === null ? null : { ...cur, status: RUNNING }))
   const args = promoteArgs(p)
   try {
@@ -487,12 +527,13 @@ async function acknowledge($: Engine) {
       return
     }
     // Prod moved since the diffs were read: the refusal prints the new review. Show that one.
-    const again = promoteRefusalIn({ launcher: p.launch.launcher, args }, outputOf(r))
+    const again = promoteRefusalIn({ launcher: p.launch.launcher, args, sole: true }, outputOf(r))
+    // The refusal reads the line this run made, so it names the control plane that line named.
     await update($, promote, cur =>
       cur === null
         ? null
         : again
-          ? { ...again, launch: cur.launch, status: failed('What prod serves changed since this was shown. This is the review as it stands now.') }
+          ? { ...again, target: p.target, launch: cur.launch, status: failed('What prod serves changed since this was shown. This is the review as it stands now.') }
           : { ...cur, status: failed(outputOf(r)) },
     )
   } catch (err) {
@@ -506,10 +547,19 @@ async function acknowledge($: Engine) {
  */
 async function startReview($: Engine) {
   if ((await read($, review))?.status.kind === 'running') return
+  const launch = await paneLaunch($)
+  if (launch.target?.kind !== 'known') {
+    await update($, review, () => ({
+      id: null,
+      state: null,
+      status: failed(`The pane does not know which control plane to upload to (${targetText(launch.target ?? NO_TARGET)}). Run \`substrat review upload --base origin/main --cp <control plane>\` by hand.`),
+    }))
+    return
+  }
   await update($, review, () => ({ id: null, state: null, status: RUNNING }))
   try {
-    const r = await $.process.run([...lastLauncher, 'review', 'upload', '--base', 'origin/main', '--json'], {
-      cwd: await $.session.cwd(),
+    const r = await $.process.run([...launch.launcher, 'review', 'upload', '--base', 'origin/main', '--json', ...targetArgs(launch.target)], {
+      cwd: launch.cwd,
       timeoutMs: RUN_MS,
     })
     const stored = r.exitCode === 0 ? reviewUploadIn(r.stdout) : undefined
@@ -683,9 +733,13 @@ export const register: Register = (on, options) => {
     if (ran.deny !== undefined) return ran
     await showPlans()
     for (const call of calls) {
-      const launch = { launcher: call.launcher, cwd: cwdFor(sessionCwd, call.cd) }
+      // Where the call acted, when the command is that one call and says so (`targetOf`).
+      const target = targetOf(call, ran.text ?? '')
+      const launch: Launch = { launcher: call.launcher, cwd: cwdFor(sessionCwd, call.cd), target }
+      // A call that named nothing, or a login that changed which plane is current, ends what was remembered.
+      lastTarget = target.kind === 'known' && call.args[0] !== 'login' && call.args[0] !== 'logout' ? { target, cwd: launch.cwd } : undefined
       const renamed = renameReviewArgs(call, ran.text ?? '')
-      const refusal = renamed ? await readReview($, launch, renamed) : promoteRefusalIn(call, ran.text ?? '')
+      const refusal = renamed ? (target.kind === 'known' ? await readReview($, launch, renamed) : undefined) : promoteRefusalIn(call, ran.text ?? '')
       if (!refusal) continue
       await update($, promote, () => ({ ...refusal, launch, status: IDLE }))
       await update($, tab, () => 'overview' as const)
@@ -731,7 +785,8 @@ export const register: Register = (on, options) => {
         <Button key="refresh" label="Refresh" onPress={() => void refresh($, { fetch: true })} />
       </Box>
     )
-    const footer = <Text dimColor>{at ? `Read ${at.slice(11, 16)} UTC · refreshes every minute while open` : 'Not read yet: press Refresh.'}</Text>
+    const plane = reading === undefined ? '' : ` · from ${reading.kind === 'known' ? targetText(reading) : 'a control plane the pane could not name'}`
+    const footer = <Text dimColor>{at ? `Read ${at.slice(11, 16)} UTC${plane} · refreshes every minute while open` : 'Not read yet: press Refresh.'}</Text>
 
     // ── Approvals: the design gate and the promote, wherever they are shown. ──
     const promoteBlock = q !== null && (
@@ -745,6 +800,9 @@ export const register: Register = (on, options) => {
             served, is not listed below. Update @substrat-run/cli to read the whole review.
           </Text>
         )}
+        <Text>
+          Runs against: {q.target.kind === 'known' ? targetText(q.target) : 'not known'}
+        </Text>
         {q.acks.length === 0 ? (
           !q.mayMissChanges && <Text>Nothing in this promote needs acknowledging. Promoting runs it as shown below.</Text>
         ) : (
@@ -757,6 +815,14 @@ export const register: Register = (on, options) => {
         {q.status.kind === 'failed' && <Text color="error">{q.status.message}</Text>}
         {q.status.kind === 'running' ? (
           <Text dimColor>Promoting…</Text>
+        ) : q.target.kind !== 'known' ? (
+          <Box flexDirection="column" gap={1}>
+            <Text color="error">
+              The pane cannot tell which control plane this promote was asked of ({q.target.why}), so it offers no button. Run it yourself, with
+              the control plane named: {promoteWords(q).join(' ')} --cp &lt;control plane&gt;
+            </Text>
+            <Button key="promote-dismiss" label="Not now" onPress={() => void update($, promote, () => null)} />
+          </Box>
         ) : (
           <Box gap={1}>
             <Button

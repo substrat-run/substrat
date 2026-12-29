@@ -1235,6 +1235,38 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
+    const held = { holds: async () => true };
+    const slug = `used-${ulid().toLowerCase()}`;
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
+    const run = (result: PlatformRequest['result']) =>
+      handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, intent('provision-sibling', { payload: { slug, name: 'Used', owner }, result }));
+    const used = ulid();
+
+    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+
+    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
+    const first = await run(null);
+    expect(first).toMatchObject({ status: 'done' });
+    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
+  });
+
+  it.each(['provisioning', 'active'] as const)("refuses the id of another app's scope (%s), and changes nothing", async (status) => {
+    const taken = scopeId.parse(ulid());
+    const slug = `taken-${taken.toLowerCase()}`;
+    await host.provisionScope(staff, { tenantId: t, scopeId: taken, slug, vertical: 'other-vert' });
+    if (status === 'active') await host.admin.activateScope(staff, t, taken);
+    const before = await host.admin.getScopeRecord(staff, t, taken);
+    const resolveVerticalForScope = vi.fn(async () => fakeVertical);
+    const handler = provisionSiblingHandler({ host, actor: staff, resolveVerticalForScope });
+    const req = intent('provision-sibling', { payload: { slug, name: 'Taken', owner }, result: { scopeId: taken } });
+
+    expect(await handler({ tenantId: t, scopeId: parent, vertical: 'demo-vert' }, req)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(resolveVerticalForScope).not.toHaveBeenCalled();
+    expect(await host.admin.getScopeRecord(staff, t, taken)).toEqual(before);
+  });
+
   it('provisions + activates the sibling under the parent tenant, seating the owner', async () => {
     const handler = provisionSiblingHandler({
       host,
@@ -1336,10 +1368,10 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-drain-child-'));
-    // A typed surface with no module: `home` holds `record` children.
+    // A typed surface with no module: `home` holds `record` and `note` children.
     host = new SqliteScopeHost({
       dir,
-      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record'] }, { name: 'record', modules: [] }] },
+      permissions: { modules: [], scopeTypes: [{ name: 'home', modules: [], children: ['record', 'note'] }, { name: 'record', modules: [] }, { name: 'note', modules: [] }] },
     });
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
     await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: 'demo-vert' });
@@ -1364,6 +1396,50 @@ describe('provisionChildHandler — provisions a child of the drained scope (#29
     const fromChild = fakeTransport([sibling]);
     await drainScopePlatformRequests(fromChild.client, { ...drainCtx(), scopeId: child }, handlers());
     expect(fromChild.settled[0]).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/provisioned by its parent, through provision-child/) });
+  });
+
+  it('refuses a used scope id, and asks nothing about one this pass mints', async () => {
+    const held = { holds: async () => true };
+    const slug = `used-${ulid().toLowerCase()}`;
+    const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope: async () => fakeVertical, scopeBackups: held });
+    const run = (result: PlatformRequest['result']) =>
+      handler(drainCtx(), intent('provision-child', { payload: { scopeType: 'record', slug, name: 'Used', owner }, result }));
+    const used = ulid();
+
+    expect(await run({ scopeId: used })).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, t, scopeId.parse(used))).toBeUndefined();
+
+    // A first pass mints its id, and a retry finds its row: both are done, whatever the store holds.
+    const first = await run(null);
+    expect(first).toMatchObject({ status: 'done' });
+    expect(await run(first.result as PlatformRequest['result'])).toMatchObject({ status: 'done' });
+  });
+
+  it.each([
+    ["another app's scope", { vertical: 'other-vert' }],
+    ['a scope of the app with no parent', { vertical: 'demo-vert' }],
+    ["another parent's child", { vertical: 'demo-vert', child: 'under another' }],
+    ['a child of another type', { vertical: 'demo-vert', child: 'of another type' }],
+  ])('refuses the id of %s, and changes nothing', async (_what, row: { vertical: string; child?: 'under another' | 'of another type' }) => {
+    const taken = scopeId.parse(ulid());
+    const slug = `taken-${taken.toLowerCase()}`;
+    let link = {};
+    if (row.child === 'of another type') link = { parentScopeId: parent, scopeType: 'note' };
+    if (row.child === 'under another') {
+      const other = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: other, vertical: 'demo-vert' });
+      await host.admin.activateScope(staff, t, other);
+      link = { parentScopeId: other, scopeType: 'record' };
+    }
+    await host.provisionScope(staff, { tenantId: t, scopeId: taken, slug, vertical: row.vertical, ...link });
+    const before = await host.admin.getScopeRecord(staff, t, taken);
+    const resolveVerticalForScope = vi.fn(async () => fakeVertical);
+    const handler = provisionChildHandler({ host, actor: staff, resolveVerticalForScope });
+    const req = intent('provision-child', { payload: { scopeType: 'record', slug, name: 'Taken', owner }, result: { scopeId: taken } });
+
+    expect(await handler(drainCtx(), req)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(resolveVerticalForScope).not.toHaveBeenCalled();
+    expect(await host.admin.getScopeRecord(staff, t, taken)).toEqual(before);
   });
 
   it('settles a link the host refuses failed at once, attributed to the platform, creating nothing', async () => {
@@ -1533,6 +1609,36 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('settles a create under a scope id with held copies and no row, and not a retry that finds its row', async () => {
+    const newTenant = ulid();
+    const newScope = ulid();
+    const request = intent('provision-tenant', { payload: payloadFor(newTenant, newScope) });
+    const held = { ...deps(), scopeBackups: { holds: async () => true } };
+
+    expect(await provisionTenantHandler(held)(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(await host.admin.getScopeRecord(staff, tenantId.parse(newTenant), scopeId.parse(newScope))).toBeUndefined();
+
+    expect(await provisionTenantHandler(deps())(ctx, request)).toMatchObject({ status: 'done' });
+    expect(await provisionTenantHandler(held)(ctx, request)).toMatchObject({ status: 'done' });
+  });
+
+  it("settles a create under the id of another app's scope, and changes nothing", async () => {
+    const managed = tenantId.parse(ulid());
+    await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload: { ...payloadFor(managed, ulid()), entitlements: [] } }));
+    const taken = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: managed, scopeId: taken, slug: 'second', vertical: 'other-vert' });
+    const before = await host.admin.getScopeRecord(staff, managed, taken);
+    const grants = await host.admin.listEntitlements(staff, managed);
+    const resolveVerticalForScope = vi.fn(async () => fakeVertical);
+    const p = payloadFor(managed, taken);
+    const request = intent('provision-tenant', { payload: { ...p, instance: { ...p.instance, slug: 'second' } } });
+
+    expect(await provisionTenantHandler({ ...deps(), resolveVerticalForScope })(ctx, request)).toMatchObject({ status: 'failed', failure: { code: 'conflict' } });
+    expect(resolveVerticalForScope).not.toHaveBeenCalled();
+    expect(await host.admin.listEntitlements(staff, managed)).toEqual(grants);
+    expect(await host.admin.getScopeRecord(staff, managed, taken)).toEqual(before);
   });
 
   it('creates the tenant + first scope of the PAYLOAD vertical, grants + projects, delivers config, activates', async () => {
@@ -2139,6 +2245,42 @@ describe("provisionTenantHandler — a managed tenant signs in at the manager's 
         ],
       },
     ]);
+  });
+
+  it('marks each instance it delivers to, and only once the directory holds its scope', async () => {
+    fresh();
+    const marked: string[] = [];
+    const released: string[] = [];
+    // As the hosted directory answers: a scope it does not hold cannot be marked.
+    const admin = new Proxy(host.admin, {
+      get(target, name) {
+        if (name === 'markScopeSettings') {
+          return async (actor: typeof staff, tenant: TenantId, scope: ScopeId) => {
+            const row = await target.getScopeRecord(actor, tenant, scope);
+            if (!row) throw Object.assign(new Error(`no scope ${scope}`), { code: 'not_found' });
+            marked.push(scope);
+            return { mark: `m${marked.length}`, versionId: row.verticalVersionId ?? null, servingRef: row.servingRef ?? null };
+          };
+        }
+        if (name === 'releaseScopeSettings') return async (_a: unknown, _t: unknown, scope: string) => void released.push(scope);
+        const value = Reflect.get(target, name, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const markingHost = new Proxy(host, {
+      get(target, name) {
+        if (name === 'admin') return admin;
+        const value = Reflect.get(target, name, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const p = { ...payloadFor(ulid(), ulid()), config: { 'app:theme': 'dark' } };
+    const outcome = await provisionTenantHandler({ ...deps(), host: markingHost })(ctx, intent('provision-tenant', { payload: p }));
+    expect(outcome).toMatchObject({ status: 'done' });
+    // The new scope for its config, then for its sign-in, and the manager's issuer for the client's addresses.
+    const app = p.instance.scopeId;
+    expect(marked).toEqual([app, app, issuerScope]);
+    expect(released).toEqual(marked);
   });
 
   type Payload = ReturnType<typeof payloadFor>;

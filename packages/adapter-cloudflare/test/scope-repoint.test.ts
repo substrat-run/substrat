@@ -1,17 +1,20 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { platformActorId, scopeId, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage } from '@substrat-run/contracts';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { scopeRepointContractSuite } from '@substrat-run/contract-tests';
 import {
+  AUDITED_CALL_DEADLINE_MS,
   ControlPlaneError,
   createControlPlaneApi,
   drainScopePlatformRequests,
   DEV_ACTOR_HEADER,
+  UNDER_MARK_MS,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
+import { SCOPE_MARK_MS } from '../src/directory-tenant-sign-in.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -481,5 +484,58 @@ describe("the ScopeDO's importDump keeps capability rows in their scope (#1686)"
     await host.snapshotScopeLocal(self, snap);
     expect(capsIn(await host.exportScopeLocal(snap))).toEqual(none);
     expect(capsIn(await host.exportScopeLocal(self))).toEqual(held('d'));
+  });
+});
+
+describe('a delivery to an app and a move of it, in the directory the host runs on', () => {
+  it('the delivery marks the scope while it is sent and frees it after, and is refused while a move has the scope', async () => {
+    // A mark outlives whatever is done under it, with time left for a call given up here and still carried out there.
+    expect(SCOPE_MARK_MS - Math.max(UNDER_MARK_MS, AUDITED_CALL_DEADLINE_MS)).toBeGreaterThanOrEqual(20_000);
+
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox });
+    const staff = platformActorId.parse(ulid());
+    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    type Marked = { mark: string } | { refused: string };
+    const move = (verb: 'markScopeMove' | 'releaseScopeMark', ...rest: string[]) =>
+      runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (dir) =>
+        (dir as unknown as Record<string, (...args: string[]) => Marked>)[verb]!(t, s, ...rest));
+    const during: Marked[] = [];
+    let answer: ControlPlaneError | null = null;
+    const plane = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      resolveVertical: async () => ({ configureInstance: async () => {
+        during.push(await move('markScopeMove'));
+        if (answer) throw answer;
+      } }) as unknown as VerticalClient,
+      settingsMoveWaitMs: 0,
+    });
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+    const configure = () => plane.request(`/tenants/${t}/scopes/${s}/configure`, {
+      method: 'POST',
+      headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' },
+      body: JSON.stringify({ entries: [{ key: 'GREETING', value: 'hi' }] }),
+    });
+
+    expect((await configure()).status).toBe(200);
+    expect(during).toEqual([{ refused: 'delivering' }]);
+    const taken = await move('markScopeMove') as { mark: string };
+    expect(taken.mark).toMatch(/^move:/);
+    expect((await configure()).status).toBe(409);
+    expect(during).toHaveLength(1);
+    await move('releaseScopeMark', taken.mark);
+    expect((await configure()).status).toBe(200);
+
+    // The app's refusal frees the scope. A call without an answer may still be carried out: no move meanwhile.
+    answer = new ControlPlaneError(422, 'not a setting of this app');
+    expect((await configure()).status).toBe(422);
+    const again = await move('markScopeMove') as { mark: string };
+    expect(again.mark).toMatch(/^move:/);
+    await move('releaseScopeMark', again.mark);
+    answer = new ControlPlaneError(504, 'the app did not answer configure within 45 s');
+    expect((await configure()).status).toBe(504);
+    expect(await move('markScopeMove')).toEqual({ refused: 'delivering' });
+    await host.close();
   });
 });

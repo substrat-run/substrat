@@ -14,6 +14,8 @@
  *   - the one case that flips: an object broker whose tables are all empty (a relay-only broker after its
  *     prune window: it never wrote a mark, the one table that is never pruned) wakes as the supervisor,
  *     and nothing is delivered again;
+ *   - but not one whose delivery events were ever numbered: the counter outlives the rows, and the lake
+ *     keys on it, so that broker stays an object;
  *   - the rows the choice reads per construction do not grow with what the broker holds.
  *
  * `beforeStepA` (the fixture's) names the objects constructed as the release before step A constructed
@@ -195,6 +197,22 @@ describe('a broker in an app that runs both scope classes takes one form per obj
     expect(await until(() => live(t), (c) => c.delivered === 1)).toEqual({ delivered: 1 });
     expect(drainsOf(t)).toHaveLength(2);
     expect(await brokerTables(t)).toEqual(tables);
+  });
+
+  it('keeps an object broker an object when its rows are gone and its delivery-event counter is not', async () => {
+    const t = ulid();
+    beforeStepA().add(nameOf(t));
+    await brokerOf(t).deadLetters(); // constructed as the object form, with its tables
+    // As the prunes leave it: every row gone, and the counter of the events it once numbered.
+    await runInDurableObject(e.TWO_FORM_BROKER.get(e.TWO_FORM_BROKER.idFromName(nameOf(t))), (_instance, state) => {
+      state.storage.sql.exec(`INSERT INTO sqlite_sequence (name, seq) VALUES ('broker_delivery_events', 7)`);
+    });
+    expect(Object.values(await brokerTables(t)).every((n) => n === 0)).toBe(true);
+
+    beforeStepA().delete(nameOf(t));
+    await reconstruct(t);
+    expect(await brokerOf(t).deadLetters()).toEqual([]);
+    expect(await supervised(t)).toBe(false);
   });
 
   it('reads as many rows to choose a form whatever the broker holds', async () => {

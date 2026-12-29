@@ -131,16 +131,28 @@ it('refuses a copy whose append-only table lost a row under its horizon while it
   ).rejects.toThrow(/vertical_version_migrations lost 1 row\(s\) while this copy was read/);
 });
 
-it('stores a copy whose admin log lost a row to a prune while it was read, without that row', async () => {
+it('stores a copy whose admin log lost a row to a prune while it was read, without that row, and counts what is left', async () => {
   const { dir, stub } = await seeded();
   const pages = await copy(
     dir,
     'on',
-    () => runInDurableObject(stub, (_i, state) => void state.storage.sql.exec(`DELETE FROM _substrat_admin_log WHERE id = 'adm-3'`)),
+    async () => {
+      await runInDurableObject(stub, (_i, state) => void state.storage.sql.exec(`DELETE FROM _substrat_admin_log WHERE id = 'adm-3'`));
+      // Above the horizon: not in the copy, so not in the count it is held to.
+      await addTenant(dir, 'late');
+    },
     1,
   );
   const merged = mergeDumpPages(pages.map((p) => p.tables));
   expect(merged.find((t) => t.name === '_substrat_admin_log')!.rows).toHaveLength(5);
+  // Each by-reference table is counted once, when it has been read to its end.
+  expect(pages.flatMap((p) => p.referenceRemaining ?? []).sort((a, b) => a.table.localeCompare(b.table))).toEqual([
+    { table: '_substrat_access_log', rows: 6 },
+    { table: '_substrat_admin_log', rows: 5 },
+    { table: '_substrat_ops_failures', rows: 0 },
+    { table: '_substrat_sweep_runs', rows: 0 },
+    { table: 'vertical_version_migrations', rows: 6 },
+  ]);
 });
 
 it('verify: copies as before, and reports what a by-reference copy would have held instead', async () => {

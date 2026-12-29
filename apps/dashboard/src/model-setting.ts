@@ -1,4 +1,4 @@
-import { substratError } from '@substrat-run/contracts';
+import { countOf, substratError } from '@substrat-run/contracts';
 import { selectableModel } from '@substrat-run/model-providers';
 
 /**
@@ -23,5 +23,23 @@ export function refuseUnlistedModels(
     // A semantic refusal, so no `errors` list: with one, the problem's detail becomes the generic
     // parse sentence, and this one names the setting the person has to change.
     throw substratError('validation_failed', `${entry.key} must be a listed model`);
+  }
+}
+
+/**
+ * The refusal for a `kind: 'count'` environment setting (#2773): a new value is a whole number from 0, or
+ * empty (no value). Whatever reads the setting takes a malformed value as the strictest reading (an app's
+ * sign-up limit reads it as 0, admitting nobody), so this is the door that tells the person at the moment
+ * they type it, rather than leaving them an install that admits nobody. A count is never a secret.
+ */
+export function refuseMalformedCounts(
+  entries: readonly { key: string; value: string; secret?: boolean }[],
+  countKeys: ReadonlySet<string>,
+): void {
+  for (const entry of entries) {
+    if (!countKeys.has(entry.key)) continue;
+    if (entry.secret || (entry.value !== '' && countOf(entry.value) === null)) {
+      throw substratError('validation_failed', `${entry.key} must be a whole number from 0 (0 admits nobody), or empty for no limit`);
+    }
   }
 }

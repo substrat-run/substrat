@@ -18,7 +18,7 @@
  * in the load's admin row, so a source that was already short shows. Kernel objects (`_substrat_*`)
  * are `repairDerivedObjects`' to keep, and not judged.
  */
-import { dumpObjectsPlan, namesSpineTable, substratError, type DumpObjectRow, type DumpObjectsPlan, type ReplayableTable } from '@substrat-run/contracts';
+import { dumpObjectsPlan, isPlatformDumpTable, namesSpineTable, substratError, type DumpObjectRow, type DumpObjectsPlan, type EmptyCells, type ReplayableTable, type ScopeId } from '@substrat-run/contracts';
 import { compareSchemaObjects, type SchemaFinding } from './schema-objects.js';
 import { blankSqlComments, executableSqlStatements } from './sql-statements.js';
 
@@ -40,6 +40,30 @@ export interface AcceptSchemaLoss {
   readonly reason: string;
 }
 
+/** A person's word to load a copy's empty cells as NULL, and the columns it was used on. Recorded with the load in the admin log. */
+export interface AcceptedEmptyCells {
+  readonly reason: string;
+  readonly cells: readonly EmptyCells[];
+}
+
+/** What a restore may carry beside its dump (`ScopeHost.restoreScope`). */
+export interface RestoreScopeOptions {
+  readonly sourceScopeId?: ScopeId;
+  readonly acceptSchemaLoss?: AcceptSchemaLoss;
+  readonly acceptEmptyCells?: AcceptedEmptyCells;
+  /**
+   * The tables, indexes, triggers and views the scope holds where it is served, read before the load.
+   * For a scope another deployment serves: this host's copy is a placeholder, so what the load would
+   * leave the scope without is judged by these. Absent, the host reads its own.
+   */
+  readonly servingObjects?: readonly DumpObjectRow[];
+  /**
+   * `loadedFrom` says what the caller was handed, and is recorded on the restore's admin row beside
+   * whether the tables are a masked copy's (`isMaskedDump`).
+   */
+  readonly loadedFrom?: 'file' | 'held-backup';
+}
+
 /** A virtual table and the shadow tables SQLite keeps for it: rows a load rebuilds or names (`unreadableIndexes`). */
 function virtualTableNames(rows: readonly DumpObjectRow[]): Set<string> {
   const names = new Set<string>();
@@ -50,6 +74,16 @@ function virtualTableNames(rows: readonly DumpObjectRow[]): Set<string> {
   }
   return names;
 }
+
+/** What `before` holds that `after` does not, a virtual table's own apart. */
+function goneBetween(before: readonly DumpObjectRow[], after: readonly DumpObjectRow[]): SchemaFinding[] {
+  const virtual = virtualTableNames(before);
+  return compareSchemaObjects(before, after).missing.filter((f) => !virtual.has(f.kind === 'table' ? f.name.toLowerCase() : f.table.toLowerCase()));
+}
+
+/** `LoadSchemaRecord.lacking`, from two reads of one scope around a load: for a deployment whose build answers no record. */
+export const schemaObjectsGone = (before: readonly DumpObjectRow[], after: readonly DumpObjectRow[]): string[] =>
+  goneBetween(before, after).map((f) => `${f.kind} ${f.name}`);
 
 const NAME = '("(?:[^"]|"")+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*)';
 const VIEW_MADE = new RegExp(`^\\s*create\\s+view\\s+(?:if\\s+not\\s+exists\\s+)?(?:main\\.)?${NAME}`, 'i');
@@ -71,7 +105,7 @@ export function viewsMadeBy(migrations: readonly string[]): string[] {
 }
 
 export function loadSchemaLoss(input: {
-  /** `SCHEMA_OBJECTS_QUERY` over the scope, read before the load drops anything. */
+  /** `SCHEMA_OBJECTS_QUERY` over the scope the load replaces, read before anything is dropped (`servingObjects` where another deployment serves it). */
   readonly before: readonly DumpObjectRow[];
   /** The dump's tables the load replays. */
   readonly tables: readonly ReplayableTable[];
@@ -85,12 +119,9 @@ export function loadSchemaLoss(input: {
     ...input.tables.filter((t) => !namesSpineTable(t.name)).map((t) => ({ type: 'table', name: t.name, tbl_name: t.name, sql: t.ddl })),
     ...input.plan.replay.map((o) => ({ type: o.type, name: o.name, tbl_name: o.type === 'view' ? o.name : o.table, sql: o.ddl })),
   ];
-  const virtual = virtualTableNames(input.before);
-  const lacking = compareSchemaObjects(input.before, after).missing.filter(
-    (f) => !virtual.has(f.kind === 'table' ? f.name.toLowerCase() : f.table.toLowerCase()),
-  );
-  const unknown = input.tables.filter((t) => t.objects === undefined && !namesSpineTable(t.name)).map((t) => t.name);
-  const hasModuleTable = input.tables.some((t) => !namesSpineTable(t.name));
+  const lacking = goneBetween(input.before, after);
+  const unknown = input.tables.filter((t) => t.objects === undefined && !isPlatformDumpTable(t.name)).map((t) => t.name);
+  const hasModuleTable = input.tables.some((t) => !isPlatformDumpTable(t.name));
   const unknownViews = input.plan.viewsKnown || !hasModuleTable ? [] : [...(input.viewsMade ?? [])];
   const named = new Map(input.tables.flatMap((t) => (t.objects ?? []).map((o) => [o.name, o] as const)));
   const skippedAs = input.plan.skipped.map((name) => {
@@ -176,12 +207,13 @@ export const UPLOADED_FILE_REASON = "the file does not carry the app's indexes, 
  * carries none of the app's indexes, triggers and views: no module table says which kinds it looked
  * for (`objectKinds`), and it names nothing a load cannot put back. Such a file is what every export
  * wrote before objects were carried, and what a masked export writes, so it loads as it always did,
- * and the admin row and the answer name what was not put back (`lacking`). Asked only at those two
+ * and the admin row and the answer name what was not put back (`lacking`), where the scope could be
+ * read before the load. Asked only at those two
  * upload doors, after the staff gate: a move, a promote copy, a fork and a rollback are still judged
  * by the guard alone. Answers nothing for any other file, which the guard judges as it is.
  */
 export function uploadedFileAccept(tables: readonly ReplayableTable[]): AcceptSchemaLoss | undefined {
-  const modules = tables.filter((t) => !namesSpineTable(t.name));
+  const modules = tables.filter((t) => !isPlatformDumpTable(t.name));
   if (modules.length === 0 || modules.some((t) => t.objectKinds !== undefined) || dumpObjectsPlan(tables).skipped.length > 0) return undefined;
   return { reason: UPLOADED_FILE_REASON };
 }

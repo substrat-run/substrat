@@ -87,6 +87,10 @@ describe('a moved scope is reconciled at its new script', () => {
   let api: ReturnType<typeof createControlPlaneApi>;
   /** How long a move waits for its reconcile: the default, but in the one test about it. */
   let waitMs: number | undefined;
+  /** How long a change to an app's people waits for its move: the default, but where it is refused. */
+  let lockWaitMs: number | undefined;
+  /** Told as a request comes to that lock. */
+  let lockAsked = () => {};
 
   /** What runs as one request reaches a script, by route: before the app sees it, or once it has answered. */
   type Step = (path: string, ref: string, s: ScopeId | undefined) => Promise<void>;
@@ -197,6 +201,7 @@ describe('a moved scope is reconciled at its new script', () => {
       platformBaseDomains: ['global.substrat.run'],
       provisionRetryDelaysMs: [1],
       get movedReconcileMs() { return waitMs; },
+      get settingsMoveWaitMs() { lockAsked(); return lockWaitMs; },
       resolveVerticalVersion: async (_slug: string, id: string) => clientFor(scriptOf(id)),
       resolveVerticalRef: async (ref: string) => clientFor(ref),
     });
@@ -799,6 +804,51 @@ describe('a moved scope is reconciled at its new script', () => {
         const res = await door.ask(at);
         expect(res.ok, await res.clone().text()).toBe(true);
         expect(askedAt(at, door)).toEqual([pushed, live]);
+      });
+      expect(await door.held(TO, at)).toBe(false);
+    });
+
+    /** The scope taken by its move, as a mover takes it in the directory: a change to its people waits meanwhile. */
+    const takenByMove = async (at: Placed) => {
+      const inDirectory = <T,>(run: (plane: { markScopeMove(t: string, s: string): { mark: string }; releaseScopeMark(t: string, s: string, mark: string): unknown }) => T) =>
+        runInDurableObject(env.PC_CONTROL_PLANE.get(env.PC_CONTROL_PLANE.idFromName('control-plane')), (plane) => run(plane as never));
+      const { mark } = await inDirectory((plane) => plane.markScopeMove(at.t, at.s));
+      expect(mark).toMatch(/^move:/);
+      return () => inDirectory((plane) => { plane.releaseScopeMark(at.t, at.s, mark); });
+    };
+    /** The removals that are a change to the app's people (`changePeople`): the lock is outside, the removal inside. */
+    const locked = doors.filter(([name]) => !['an entity grant revoked', 'a capability revoked'].includes(name));
+
+    it.each(locked)('%s while the move has the scope is refused: nothing is sent, and the move goes through', async (_name, door) => {
+      const at = await place();
+      const move = await heldMove(at);
+      const release = await takenByMove(at);
+      const epoch = await dir.admin.scopeErasureEpoch(staff, at.t, at.s);
+      lockWaitMs = 0;
+      await cleared(async () => {
+        expect((await door.ask(at)).status).toBe(409);
+        expect(askedAt(at, door)).toEqual([]);
+      }).finally(() => { lockWaitMs = undefined; });
+      // Raised, the number would refuse the move that is under way.
+      expect(await dir.admin.scopeErasureEpoch(staff, at.t, at.s)).toBe(epoch);
+      expect((await move.finish()).status).toBe(200);
+      await release();
+    });
+
+    it.each(locked)('%s that waited for the move is sent once, to the new script', async (_name, door) => {
+      const at = await place();
+      const move = await heldMove(at);
+      const release = await takenByMove(at);
+      // The route has read the scope by then, in the script it is leaving, and asks for the lock next.
+      const reachedLock = new Promise<void>((done) => { lockAsked = done; });
+      await cleared(async () => {
+        const asked = door.ask(at);
+        await reachedLock;
+        expect((await move.finish()).status).toBe(200);
+        await release();
+        const res = await asked;
+        expect(res.ok, await res.clone().text()).toBe(true);
+        expect(askedAt(at, door)).toEqual([live]);
       });
       expect(await door.held(TO, at)).toBe(false);
     });

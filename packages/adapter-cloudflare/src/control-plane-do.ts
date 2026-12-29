@@ -713,7 +713,7 @@ import {
   sameSignIn,
   signInElsewhereIn,
   signInFlipUntil,
-  signInHoldOfIn,
+  markSettingsIn, markMoveIn, releaseMarkIn, type MoveMarked, type SettingsMarked, signInHoldOfIn,
   signInRecordOfIn,
   undetached,
   type RecordedSignIn,
@@ -4398,7 +4398,9 @@ export class ControlPlaneDO extends DurableObject {
    * read live up to the rowid each held at the first page, which is most of what the snapshot
    * wrote; with `'verify'` they are copied as before and the last page reports what a by-reference
    * read would have held (`referenceCheck`). The first page also returns the directory's PITR
-   * bookmark at the copy's instant (`bookmark`), whatever the mode.
+   * bookmark at the copy's instant (`bookmark`), whatever the mode. Under `on`, a page that reads a
+   * by-reference table to its end says how many rows are left under its horizon (`referenceRemaining`),
+   * which the copy's taker holds what it was handed to.
    */
   async exportDumpPage(
     cursor: string | null,
@@ -4427,6 +4429,7 @@ export class ControlPlaneDO extends DurableObject {
       .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE ord >= ? ORDER BY ord`, at.ord)
       .toArray() as unknown as CopiedTableDef[]);
     const tables: ScopeDumpTable[] = [];
+    const remaining: { table: string; rows: number }[] = [];
     let bytes = 0;
     let next: string | null = null;
     for (const def of defs) {
@@ -4456,8 +4459,13 @@ export class ControlPlaneDO extends DurableObject {
         }
         if (full || read.length < DIRECTORY_READ_BATCH) break;
       }
-      // Read to its end: an append-only table must still hold every row it held at the copy's instant.
-      if (live && !full && def.reference === 'append-only') this.assertReferenceComplete(def);
+      // Read to its end, in this turn: what the table still holds of the rows it held at the copy's instant. An
+      // append-only table must hold them all; a log table's count goes to the copy's taker, which has every page.
+      if (live && !full) {
+        const rowsNow = this.referenceRemaining(def);
+        if (def.reference === 'append-only') this.assertReferenceComplete(def, rowsNow);
+        remaining.push({ table: name, rows: rowsNow });
+      }
       tables.push({ name, ddl, columns, rows });
       if (full) {
         next = JSON.stringify({ copyId: at.copyId, ord, after: last } satisfies DirectoryDumpCursor);
@@ -4479,6 +4487,7 @@ export class ControlPlaneDO extends DurableObject {
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
       ...(referenceTables ? { referenceTables } : {}),
+      ...(remaining.length ? { referenceRemaining: remaining } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
   }
@@ -4512,11 +4521,16 @@ export class ControlPlaneDO extends DurableObject {
     }
   }
 
-  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
-  private assertReferenceComplete(def: CopiedTableDef): void {
+  /** The rows a by-reference table holds now under its horizon: one count, a row read for each of them. */
+  private referenceRemaining(def: CopiedTableDef): number {
     const { n } = this.sql
       .exec(`SELECT count(*) AS n FROM ${quoteIdent(def.name)} WHERE rowid <= ? AND (${directoryDumpWhere(def.name)})`, Number(def.horizon))
       .one() as { n: number };
+    return Number(n);
+  }
+
+  /** #3325: an append-only table read by reference lost no row under its horizon while it was read. */
+  private assertReferenceComplete(def: CopiedTableDef, n: number): void {
     if (n !== Number(def.row_count)) {
       throw substratError(
         'conflict',
@@ -8540,6 +8554,33 @@ export class ControlPlaneDO extends DurableObject {
       return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'signInAbandon', scopeId, hold })).then(() => undefined);
     }
     abandonSignInIn(this.sql, tenantId, scopeId, hold, Date.now());
+  }
+
+  /**
+   * The scope's delivery lock (`directory-tenant-sign-in.ts`): mark a settings delivery as under way, until
+   * `releaseScopeMark` or `SCOPE_MARK_MS`. Any number at once, none while the scope is being moved. Answers
+   * what the scope was bound to in the same call. No admin row: it changes nothing the directory records.
+   * K-68 step 3e (#4133): in the tenant's own object, for a tenant whose scopes are cut over.
+   */
+  markScopeSettings(tenantId: string, scopeId: string): SettingsMarked | Promise<SettingsMarked> {
+    if (this.scopesCutOver(tenantId)) return this.scopeStep(tenantId, () => this.scopeFirst<SettingsMarked>(tenantId, { kind: 'settingsMark', scopeId }));
+    return this.ctx.storage.transactionSync(() => markSettingsIn(this.sql, tenantId, scopeId, Date.now()));
+  }
+
+  /** The lock's other side: mark the scope as being moved, refused while a delivery or another move is under way. */
+  markScopeMove(tenantId: string, scopeId: string): MoveMarked | Promise<MoveMarked> {
+    const flippedAt = cutoverFlagIn(this.sql, tenantId)?.changedAt ?? null;
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<MoveMarked>(tenantId, { kind: 'moveMark', scopeId, flippedAt }));
+    }
+    return this.ctx.storage.transactionSync(() => markMoveIn(this.sql, tenantId, scopeId, Date.now(), flippedAt));
+  }
+
+  releaseScopeMark(tenantId: string, scopeId: string, mark: string): void | Promise<void> {
+    if (this.scopesCutOver(tenantId)) {
+      return this.scopeStep(tenantId, () => this.scopeFirst<null>(tenantId, { kind: 'markRelease', scopeId, mark })).then(() => undefined);
+    }
+    releaseMarkIn(this.sql, tenantId, scopeId, mark);
   }
 
   /**

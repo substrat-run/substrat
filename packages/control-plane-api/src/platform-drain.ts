@@ -96,7 +96,7 @@ import { attributeFailure, terminalFailureNote } from './failure-attribution.js'
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
-import { deliverSignIn } from './sign-in-record.js';
+import { deliverSettings, followBinding, whileNotMoving, type ScopeMark } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
 import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
 import { runningVersionOf } from './platform-scope-stores.js';
@@ -105,6 +105,7 @@ import { modelBackstopAt, modelBackstopRequestId } from './model-reconcile.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 import type { ClientScope } from './platform-wire.js';
+import { SCOPE_ID_USED_REASON, scopeIdUsedBefore, scopeIdUsedRefusal, type ScopeBackupStore } from './backups.js';
 
 /**
  * The platform-intent drain engine (Phase B2 of docs/architecture/platform-intents.md). A vertical
@@ -1288,6 +1289,8 @@ export interface ProvisionSiblingDeps {
    * not per scope), so this usually resolves existing handles and no-ops the patch.
    */
   patchScriptBindings?: PatchScriptBindingsFn;
+  /** The held scope copies, read so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 export interface ProvisionSiblingInput {
@@ -1297,6 +1300,8 @@ export interface ProvisionSiblingInput {
   slug: string;
   name: string;
   owner: string;
+  /** The id was minted by this call, so no scope had it before and nothing is asked. */
+  minted?: boolean;
 }
 
 export type ProvisionSiblingResult =
@@ -1305,9 +1310,14 @@ export type ProvisionSiblingResult =
       ok: false;
       status: number;
       error: string;
-      /** #2995: the host's own refusal of a parent link, before it wrote anything. Settles the intent `failed`. */
+      /** A refusal made before anything was written (#2995: the host's own, of a parent link). Settles the intent `failed`. */
       refusal?: PlatformRequestFailure;
+      /** The problem `reason` of a refusal that names its own. */
+      reason?: typeof SCOPE_ID_USED_REASON;
     };
+
+/** How a create under a used scope id is classified: settled, since no retry changes it. */
+const SCOPE_ID_USED_FAILURE = { origin: 'platform', code: 'conflict', permission: null } as const;
 
 /** #2995: a child's input: the sibling's, plus the type the parent's type declares as a child. */
 export interface ProvisionChildInput extends ProvisionSiblingInput {
@@ -1363,6 +1373,24 @@ async function provisionScopeBeside(
   // #2993 part 3: a sibling is a scope of its parent's type. Named only when that is not 'home', so
   // a sibling of an untyped scope is provisioned exactly as before. #2995: a child is of its own type.
   const siblingType = child ? { scopeType: child.scopeType } : parent.scopeType === undefined ? {} : { scopeType: parent.scopeType };
+  const named = {
+    tenantId: input.tenantId,
+    scopeId: input.scopeId,
+    slug: input.slug,
+    vertical: parent.vertical,
+    ...siblingType,
+    ...(child ? { parentScopeId: input.parentScopeId } : {}),
+  };
+  // A scope is never made beside or under itself.
+  if (!input.minted && (input.scopeId === input.parentScopeId || (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, named)))) {
+    return {
+      ok: false,
+      status: 409,
+      error: scopeIdUsedRefusal(input.scopeId),
+      refusal: SCOPE_ID_USED_FAILURE,
+      reason: SCOPE_ID_USED_REASON,
+    };
+  }
   try {
     await host.provisionScope(actor, {
       tenantId: input.tenantId,
@@ -1453,10 +1481,11 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
     if (!parsed.success) return malformedPayload('provision-sibling', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     // The sibling's own input, checked before `provisionSiblingScope` writes its row, by the rules
     // that write applies: one it would refuse settles here and leaves no row behind.
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1470,6 +1499,7 @@ export function provisionSiblingHandler(deps: ProvisionSiblingDeps): PlatformReq
         slug: payload.slug,
         name: payload.name,
         owner: payload.owner,
+        minted,
       });
       return r.ok
         ? { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } }
@@ -1498,8 +1528,9 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
     if (!parsed.success) return malformedPayload('provision-child', parsed.error);
     const payload = parsed.data;
     const prior = request.result;
+    let minted = false;
     const checked = checkedBeforeWrites(() => {
-      const scopeId = provisionedScopeIdOf(prior, ulid);
+      const scopeId = provisionedScopeIdOf(prior, () => ((minted = true), ulid()));
       resolveScopeRecord({ tenantId: ctx.tenantId, scopeId, slug: payload.slug, name: payload.name });
       return scopeId;
     });
@@ -1533,6 +1564,7 @@ export function provisionChildHandler(deps: ProvisionSiblingDeps): PlatformReque
         name: payload.name,
         owner: payload.owner,
         scopeType: payload.scopeType,
+        minted,
       });
       if (r.ok) return { status: 'done', result: { scopeId, ...deliveryPathOf(ctx) } };
       return { status: 'failed', result: { scopeId }, error: r.error, ...(r.refusal ? { failure: r.refusal } : {}) };
@@ -2068,6 +2100,8 @@ export interface ManagedTenantDeps {
    * test), `provision-tenant` binds no hostname, as before.
    */
   hostnameDomain?: string;
+  /** The held scope copies, which `provision-tenant` reads so that a scope id is used once. */
+  scopeBackups?: Pick<ScopeBackupStore, 'holds'>;
 }
 
 /** The delivered-config key a vertical reads its sign-in from (`@substrat-run/vertical-auth`'s `AUTH_CONFIG_KEY`). */
@@ -2076,6 +2110,8 @@ const AUTH_CONFIG_KEY = 'substrat:auth';
 /** What binding a default hostname and registering a sign-in need of the platform. */
 export type InstallSignInDeps = Pick<ManagedTenantDeps, 'actor' | 'hostnameDomain'> & {
   host: Pick<ScopeHost, 'admin'>;
+  /** `MOVE_WAIT_MS` unless given (`whileNotMoving`). */
+  moveWaitMs?: number;
 };
 
 /** A managed tenant's sign-in issuer (#3202, D-72), resolved and checked before any write. */
@@ -2086,6 +2122,8 @@ export interface ManagedSignIn {
   tenantId: TenantId;
   scopeId: ScopeId;
   client: VerticalClient;
+  /** Its deployment as a delivery to it finds it under a mark (`followBinding`). */
+  clientAt: (mark: ScopeMark | null) => Promise<VerticalClient>;
 }
 
 /** The refusal for an issuer that is not one of the manager's own team auth-servers. Names nothing it found. */
@@ -2144,8 +2182,9 @@ async function resolveManagedSignIn(
   if (!issuerVertical?.provides?.includes('oidc-issuer')) return NOT_A_TEAM_ISSUER;
   const record = await deps.host.admin.getScopeRecord(deps.actor, target.tenantId, target.scopeId);
   const client = record ? await deps.resolveVerticalForScope(record) : undefined;
-  if (!client) return NOT_A_TEAM_ISSUER;
-  return { issuer: `https://${url.hostname}`, tenantId: target.tenantId, scopeId: target.scopeId, client };
+  if (!record || !client) return NOT_A_TEAM_ISSUER;
+  const clientAt = followBinding({ admin: deps.host.admin, actor: deps.actor }, record, client, deps.resolveVerticalForScope);
+  return { issuer: `https://${url.hostname}`, tenantId: target.tenantId, scopeId: target.scopeId, client, clientAt };
 }
 
 /**
@@ -2317,9 +2356,14 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     // #2556: from here every write and call concerns the tenant being provisioned and the
     // payload vertical's deployment, neither of them the manager's, so a throw's text is withheld
     // from the manager's journal: it learns the step, and staff read the text under the reference.
-    let step = 'granting its entitlements';
+    let step = 'checking its scope id';
     let hostname: string | null = null;
     try {
+      // A scope id is used once, and this one is the payload's.
+      if (await scopeIdUsedBefore(admin, deps.scopeBackups, actor, { tenantId, scopeId, slug: payload.instance.slug, vertical: payload.instance.vertical })) {
+        return { status: 'failed', result: { tenantId, scopeId }, error: scopeIdUsedRefusal(scopeId), failure: SCOPE_ID_USED_FAILURE };
+      }
+      step = 'granting its entitlements';
       // Granted BEFORE provisionInstance so the #310 projection carries them on day one.
       for (const grant of payload.entitlements) {
         await admin.grantEntitlement(actor, tenantId, grant.key, { plan: grant.plan });
@@ -2351,6 +2395,8 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
           error: `no deployment is bound for app '${payload.instance.vertical}'`,
         };
       }
+      // A repeated request finds an instance that may have been moved since: a delivery follows it.
+      const verticalAt = followBinding({ admin, actor }, created!, vertical, deps.resolveVerticalForScope);
       step = 'collecting its stores';
       const entitlements = await admin.listEntitlements(actor, tenantId);
       // #301: a NEW tenant's first install is exactly the minting path — the stores are
@@ -2407,8 +2453,8 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
         step = `configuring its '${payload.instance.vertical}' instance`;
         try {
           const entries = Object.entries(payload.config).map(([key, value]) => ({ key, value }));
-          await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, tenantId, scopeId, entries,
-            (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries }, { deadlineMs }));
+          await deliverSettings({ admin: deps.host.admin, actor: deps.actor }, tenantId, scopeId, entries,
+            async (deadlineMs, mark) => (await verticalAt(mark)).configureInstance({ tenantId, scopeId, entries }, { deadlineMs: deadlineMs() }));
         } catch (e) {
           // 501 = the vertical has no live-config support — authored but not delivered,
           // the same tolerance the settings route extends. Anything else is transient.
@@ -2438,7 +2484,7 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
           scopeId,
           hostname,
           name: payload.tenant.name,
-          vertical,
+          verticalAt,
         });
         if (registered === 'unconfigurable') {
           return {
@@ -2489,50 +2535,57 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
 export async function registerManagedSignIn(
   deps: InstallSignInDeps,
   signIn: ManagedSignIn,
-  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; vertical: VerticalClient; beside?: boolean },
+  app: { tenantId: TenantId; scopeId: ScopeId; hostname: string; name: string; verticalAt: (mark: ScopeMark | null) => Promise<VerticalClient>; beside?: boolean },
 ): Promise<{ clientId: string } | 'unconfigurable'> {
-  const client = await signIn.client.ensureManagedClient({
-    tenantId: signIn.tenantId,
-    scopeId: signIn.scopeId,
-    appTenantId: app.tenantId,
-    appScopeId: app.scopeId,
-    hostname: app.hostname,
-    clientName: app.name,
-    ...(app.beside ? { place: app.name } : {}),
-  });
-  const delivered = [
-    { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: client.clientId, clientSecret: client.clientSecret }) },
-    { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
-  ];
-  try {
-    await deliverSignIn({ admin: deps.host.admin, actor: deps.actor }, app.tenantId, app.scopeId, delivered,
-      (deadlineMs) => app.vertical.configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs }));
-  } catch (e) {
-    // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
-    // settles failed. The client just ensured would then be listed by nothing and removed by
-    // nothing short of a reap, so it goes now; if that fails too, the tenant's reap removes it.
-    if (e instanceof ControlPlaneError && e.status === 501) {
-      await signIn.client
-        .removeManagedClient({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, appTenantId: app.tenantId, appScopeId: app.scopeId })
-        .catch(() => undefined);
-      return 'unconfigurable';
+  const delivery = { admin: deps.host.admin, actor: deps.actor, moveWaitMs: deps.moveWaitMs };
+  // The app is marked before its issuer is asked: a repeated ensure ends the secret the app holds, so an app being
+  // moved is refused with its sign-in still good.
+  const client = await whileNotMoving(delivery, app.tenantId, app.scopeId, async (under) => {
+    const ensured = await signIn.client.ensureManagedClient({
+      tenantId: signIn.tenantId,
+      scopeId: signIn.scopeId,
+      appTenantId: app.tenantId,
+      appScopeId: app.scopeId,
+      hostname: app.hostname,
+      clientName: app.name,
+      ...(app.beside ? { place: app.name } : {}),
+    });
+    const delivered = [
+      { key: AUTH_CONFIG_KEY, value: JSON.stringify({ mode: 'oidc', issuer: signIn.issuer, clientId: ensured.clientId, clientSecret: ensured.clientSecret }) },
+      { key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
+    ];
+    try {
+      await deliverSettings({ ...delivery, under }, app.tenantId, app.scopeId, delivered, async (deadlineMs, mark) =>
+        (await app.verticalAt(mark)).configureInstance({ tenantId: app.tenantId, scopeId: app.scopeId, entries: delivered }, { deadlineMs: deadlineMs() }));
+    } catch (e) {
+      // 501 = a deployment with no live configuration: no retry gives it a sign-in, and the request
+      // settles failed. The client just ensured would then be listed by nothing and removed by
+      // nothing short of a reap, so it goes now; if that fails too, the tenant's reap removes it.
+      if (e instanceof ControlPlaneError && e.status === 501) {
+        await signIn.client
+          .removeManagedClient({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, appTenantId: app.tenantId, appScopeId: app.scopeId })
+          .catch(() => undefined);
+        return 'unconfigurable' as const;
+      }
+      throw e;
     }
-    throw e;
-  }
+    return ensured;
+  });
+  if (client === 'unconfigurable') return client;
   const place = placeRegistration.parse({ appScopeId: app.scopeId, clientId: client.clientId, hostname: app.hostname, name: app.name });
-  // Every hostname the scope actively answers on, as the dashboard's redirects pass sends them.
-  const bound = await deps.host.admin.listHostnames(deps.actor, { scopeId: app.scopeId, status: 'active' });
-  // The primary first, so the cap the issuer accepts never drops the one the client was registered for.
-  const others = [...new Set(bound.map((h) => h.hostname.toLowerCase()))].filter((h) => h !== app.hostname).sort();
-  const hostnames = [app.hostname, ...others].slice(0, MAX_CLIENT_REDIRECT_HOSTNAMES);
-  const redirects = clientRedirects.parse({ clientId: client.clientId, hostnames });
-  await signIn.client.configureInstance({
-    tenantId: signIn.tenantId,
-    scopeId: signIn.scopeId,
-    entries: [
+  await whileNotMoving(delivery, signIn.tenantId, signIn.scopeId, async (under) => {
+    // Every hostname the scope actively answers on, as the dashboard's redirects pass sends them.
+    const bound = await deps.host.admin.listHostnames(deps.actor, { scopeId: app.scopeId, status: 'active' });
+    // The primary first, so the cap the issuer accepts never drops the one the client was registered for.
+    const others = [...new Set(bound.map((h) => h.hostname.toLowerCase()))].filter((h) => h !== app.hostname).sort();
+    const hostnames = [app.hostname, ...others].slice(0, MAX_CLIENT_REDIRECT_HOSTNAMES);
+    const redirects = clientRedirects.parse({ clientId: client.clientId, hostnames });
+    const entries = [
       { key: `${CLIENT_REDIRECTS_CONFIG_PREFIX}${app.scopeId}`, value: JSON.stringify(redirects) },
       ...(app.beside ? [] : [{ key: `${PLACES_CONFIG_PREFIX}${app.tenantId}`, value: JSON.stringify([place]) }]),
-    ],
+    ];
+    await deliverSettings({ ...delivery, under }, signIn.tenantId, signIn.scopeId, entries, async (deadlineMs, mark) =>
+      (await signIn.clientAt(mark)).configureInstance({ tenantId: signIn.tenantId, scopeId: signIn.scopeId, entries }, { deadlineMs: deadlineMs() }));
   });
   return { clientId: client.clientId };
 }
