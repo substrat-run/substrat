@@ -1,13 +1,17 @@
 /**
- * A request to a copy of a scope that is no longer the one served (`SCOPE_MOVED_HEADER`): the router asks the
- * directory for the route again and, where another script now serves the scope, sends the request once more.
+ * A request to a copy of a scope that is no longer the one served (a 409 carrying `SCOPE_MOVED_HEADER`): the router
+ * asks the directory for the route again and, where another script now serves the scope, sends the request once
+ * more. Where the directory's answer it already holds names that other script, it is sent there without a read.
  *
  * Nothing of the request ran where the header was set, so sending it again repeats nothing. It is sent again
  * only with the body it came with: a request with no body, or with a declared length the router kept in memory
  * whole (at most {@link SCOPE_MOVED_RESEND_MAX_BYTES}); a longer or unsized body is never sent twice, and its
  * caller is told to try again. Where the directory names the same script, or does not answer, the refusal is
  * passed on with `Retry-After`, and for {@link SCOPE_MOVED_HOLD_MS} the router does not ask again for that
- * route, so an app that always sets the header cannot make it read the directory on every request.
+ * route. A request is read for and sent again at most once; requests refused at the same moment, before the
+ * first read has come back, each read the directory once, and only after that read does the hold or the held
+ * answer stand. A peer call that is not sent again, or is refused so again, is `unavailable`: nothing ran, and
+ * it passes in seconds.
  */
 
 import { lengthOf } from './response-size.js';
