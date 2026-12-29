@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { DEV_ACTOR_HEADER, PREVIEW_CONNECTIONS_REFUSAL } from '@substrat-run/control-plane-api';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
@@ -35,8 +35,10 @@ describe('previews and forks cannot send email or change connections (#2005)', (
   const scopes = {} as Record<'install' | (typeof shapes)[number], ScopeId>;
   const sent: unknown[] = [];
 
-  const call = (path: string, body: object, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) =>
-    worker.fetch(
+  /** One request, with what the worker left to `waitUntil` finished too: a stored credential's follow-ups run there. */
+  const call = async (path: string, body: object, headers: Record<string, string> = { 'x-substrat-platform': SECRET }) => {
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
       new Request(`https://cp.test${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },
@@ -49,7 +51,11 @@ describe('previews and forks cannot send email or change connections (#2005)', (
         // The Workers binding answers the send's body directly.
         EMAIL: { send: async (m: unknown) => (sent.push(m), { delivered: [], queued: [], permanent_bounces: [] }) },
       } as never,
+      ctx,
     );
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
   // The worker's own box (vitest.config.ts binds the key), so this reader opens what the
   // relay sealed.
   const hostFor = () =>
@@ -122,7 +128,7 @@ describe('previews and forks cannot send email or change connections (#2005)', (
       const [stored] = await connections();
       await setSweepFailing(hostFor(), stored!, { count: 3, at: new Date().toISOString(), notBefore: new Date(Date.now() + 3_600_000).toISOString(), against: 'x' });
       expect((await call('/internal/connections/upsert', upsert(scopes.install, 'INSTALL'))).status).toBe(200);
-      await vi.waitFor(async () => expect((await readSweepMarker(hostFor(), stored!)).marker?.failing).toBeUndefined());
+      expect((await readSweepMarker(hostFor(), stored!)).marker?.failing).toBeUndefined();
     });
 
     for (const shape of shapes) {

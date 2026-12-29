@@ -26,7 +26,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ConnectionNotRenewed, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -338,7 +339,8 @@ export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
 export { environmentPeerCap, installPeerCap, namedEnvironmentOf, reconcileEnvironmentScope } from './environment-reconcile.js';
 export type { EnvironmentReconcileDeps, EnvironmentScopeReconcileDeps } from './environment-reconcile.js';
 export type { EnvironmentOwnReconcileDeps, EnvironmentOwnReconcileResult, EnvironmentOwnReconcileSkip } from './environment-own-reconcile.js';
-export { reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
+export { MOVED_RECONCILE_MS } from './moved-scope-reconcile.js';
+export { CONNECTION_REVOCATIONS_MAX, reconcileOutcomeOf, reconcilePayloadFor, reconcileThenReassert, resendConnectionRevocations, reviewedEntityGrants, switchCarryFor, type SwitchCarry } from './reconcile.js';
 export type { ReconcilePayload, ReconcileGatherAdmin } from './reconcile.js';
 // K-69: the on-wake provision reconcile's handler, and the progress count staff read.
 export {
@@ -842,7 +844,7 @@ export {
   type ModelReconcilePassReport,
   type WorkersAiGroup,
 } from './model-reconcile.js';
-export { MODEL_RECONCILIATION_MAX_DAYS, costAnomaliesOf } from './api.js';
+export { MODEL_RECONCILIATION_MAX_DAYS, MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS, costAnomaliesOf } from './api.js';
 // #1923: the one sanctioned reading of a line's `outputFields` — tenant- and app-scoped, aggregate only.
 export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-coverage-tally.js';
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
@@ -968,7 +970,7 @@ export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
@@ -1081,6 +1083,7 @@ export {
   completeConnectorOAuthRound,
   refreshConnectorOAuth,
   startConnectorOAuthRound,
+  connectorOAuthLapsed,
   CONNECTOR_OAUTH_LAPSED_REASON,
   type ConnectorOAuthCompleteDeps,
   type ConnectorOAuthFetch,

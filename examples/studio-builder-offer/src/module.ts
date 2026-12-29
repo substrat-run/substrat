@@ -12,11 +12,19 @@ import { builderContracts, builderEntities, builderOperations } from '../spec/mo
 export const BUILDER_PERM = {
   manage: permissionKey.parse('builders:manage'),
   read: permissionKey.parse('builders:read'),
+  shelf: permissionKey.parse('shelf:read'),
   answer: permissionKey.parse('studio:answer'),
 };
 
 /** A subject starting with this makes the fixture's answer throw (see `studio/may-build`). */
 export const FAILING_SUB_PREFIX = 'fail-';
+
+/** What `shelf/list` answers, everywhere and always. */
+const SHELF = [
+  { id: 'cup', name: 'Cup', count: 12 },
+  { id: 'plate', name: 'Plate', count: 8 },
+  { id: 'spoon', name: 'Spoon', count: 30 },
+];
 
 /** Append-only and ordered: once a version has shipped, add a new one, never edit it. */
 const migrations: SqlMigration[] = [
@@ -41,6 +49,7 @@ const manifest = moduleManifest.parse({
     permissions: {
       'builders:manage': 'Let a login build in the studio for this app’s scopes, or stop it',
       'builders:read': 'See which logins may build',
+      'shelf:read': 'See the things on the shelf',
       // The platform's, as this module's system principal: no person's role may carry it.
       'studio:answer': { description: 'Answer the platform when it asks whether a login may build', holder: 'system' },
     },
@@ -98,6 +107,11 @@ const bound = operationsFor(builderOperations)({
       added_at: string;
     }[];
     return { builders };
+  },
+
+  'shelf/list': async (ctx) => {
+    assertAllowed(await ctx.check(BUILDER_PERM.shelf));
+    return { things: SHELF };
   },
 
   'studio/may-build': async (ctx, input) => {

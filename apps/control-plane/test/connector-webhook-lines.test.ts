@@ -1,12 +1,13 @@
 /**
- * What the control plane logs, and files for staff, when an app's own webhook delivery fails after the
- * provider was answered (#4806): the connection, and none of the error's own words, whether the run throws
- * or reports it.
+ * What the control plane logs, and files for staff, when a call to an app's own webhook fails (#4806): the
+ * connection, and none of the error's or the provider's own words, on every path; and that a call that does not verify adds no
+ * access-log row while its connection is held.
  */
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { CONNECTOR_WEBHOOK_ROUTE, connectionId, platformActorId, scopeId, tenantId, verticalConnectorBindingKey } from '@substrat-run/contracts';
+import { PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { secretBoxFor } from '../src/secret-box.js';
 import worker from '../src/worker.js';
@@ -38,9 +39,9 @@ beforeAll(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-/** One signed delivery through the worker's own route, answered and run to its end; every line it logged. */
-async function deliver(call: () => Promise<unknown>): Promise<unknown[][]> {
-  const body = JSON.stringify({ n: ulid() });
+/** One delivery through the worker's own route, answered and run to its end; every line it logged. Signed and answered 200 unless `sent` says otherwise. */
+async function deliver(call: () => Promise<unknown>, sent: { status?: number; init?: RequestInit; from?: string } = {}): Promise<unknown[][]> {
+  const body = JSON.stringify({ n: ulid(), said: PLANTED });
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const signature = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(body)))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -48,11 +49,11 @@ async function deliver(call: () => Promise<unknown>): Promise<unknown[][]> {
   for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
   const ctx = createExecutionContext();
   const res = await worker.fetch(
-    new Request(`https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', conn)}`, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}` } }),
+    new Request(`https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', conn)}`, { method: 'POST', body, headers: { 'x-hub-signature-256': `sha256=${signature}`, ...(sent.from ? { 'cf-connecting-ip': sent.from } : {}) }, ...sent.init }),
     { ...env, CONNECTOR_WEBHOOKS: 'on', CONNECTOR_CALLS: { call } } as never,
     ctx,
   );
-  expect(res.status).toBe(200);
+  expect(res.status).toBe(sent.status ?? 200);
   await waitOnExecutionContext(ctx);
   return lines;
 }
@@ -65,23 +66,71 @@ const staffsRow = async (facts: string) => {
 /** A logged value as the log shows it: an error's message and stack are not its JSON. */
 const shown = (lines: unknown[][]) => lines.flat().map((v) => (v instanceof Error ? `${v.message} ${v.stack}` : typeof v === 'string' ? v : JSON.stringify(v))).join('\n');
 
+const nothing = async () => ({ status: 200, body: { ok: true, result: { scopes: [], more: false }, state: [], uses: [] } });
+const answers = (body: object) => async () => ({ status: 200, body });
+const says = PLANTED.join(', ');
+const ran = (landed: number, failed: string) => JSON.stringify({ connectorWebhook: 'ran', connectionId: conn, landed, failed: [failed] });
+
 it('names the connection of a delivery whose run threw, by the failure\'s class', async () => {
-  // Verified against the declaration; the read the run starts with then fails.
-  const read = CloudflareScopeHost.prototype.versionConnectors;
-  let reads = 0;
-  vi.spyOn(CloudflareScopeHost.prototype, 'versionConnectors').mockImplementation(function (this: CloudflareScopeHost, ...args) {
-    reads += 1;
-    return reads === 1 ? read.apply(this, args) : Promise.reject(new Error(`no row for ${PLANTED.join(', ')}`));
-  });
-  const lines = await deliver(async () => ({ status: 200, body: {} }));
+  // The route holds the connection for a minute, so the next read of what it declares is the run's.
+  await deliver(nothing, { status: 404, init: { headers: {} } });
+  vi.spyOn(CloudflareScopeHost.prototype, 'versionConnectors').mockRejectedValue(new Error(`no row for ${says}`));
+  const lines = await deliver(nothing);
   expect(lines).toContainEqual(['[connector-webhook] the delivery did not run', { connectionId: conn, status: null, type: 'Error', code: null }]);
   for (const word of PLANTED) expect(shown(lines)).not.toContain(word);
   expect(await staffsRow('status none, type Error, code none')).toHaveLength(1);
 });
 
-it("names the connection and the scopes of a delivery the app's connector failed", async () => {
-  const lines = await deliver(async () => ({ status: 200, body: { ok: false, refused: false, error: `could not read ${PLANTED.join(', ')}`, uses: [] } }));
+/** Every other way a call fails, with the provider's text in its body and in whatever fails; and staff's row of one that ran. */
+it.each<[string, { call?: () => Promise<unknown>; status?: number; init?: () => RequestInit; line: unknown[]; row?: string }]>([
+  ['a call that is not signed', { status: 404, init: () => ({ headers: { 'x-github-event': says } }), line: [`[connector-webhook] ${conn}: no X-Hub-Signature-256 signature`] }],
+  ['a call with a wrong signature', { status: 404, init: () => ({ headers: { 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` } }), line: [`[connector-webhook] ${conn}: the signature does not match the body`] }],
+  [
+    'a body that breaks off',
+    {
+      status: 500,
+      init: () => ({ body: new ReadableStream({ pull: (c) => c.error(new Error(`broke off at ${says}`)) }) }),
+      line: ['[connector-webhook] failed before the answer', { connectionId: conn, status: null, type: 'Error', code: null }],
+    },
+  ],
+  ["the app's connector failed", { call: answers({ ok: false, refused: false, error: says, uses: [] }), line: [ran(0, '*')], row: 'status none, type app_failed, code none' }],
+  ["the app's connector refused", { call: answers({ ok: false, refused: true, status: 422, error: says, uses: [] }), line: [ran(0, '*')], row: 'status 422, type app_refused, code none' }],
+  ['the app answered a server error', { call: async () => ({ status: 503, body: says }), line: [ran(0, '*')], row: 'status 503, type app_unanswered, code none' }],
+  ['the call into the app threw', { call: async () => { throw new Error(says); }, line: [ran(0, '*')], row: 'status none, type app_unanswered, code none' }],
+  ['the app answered something unreadable', { call: answers({ ok: true, result: { said: says }, state: [], uses: [] }), line: [ran(0, '*')], row: 'status none, type app_answer_unreadable, code none' }],
+  ['the landing failed', { call: answers({ ok: true, result: { scopes: [{ scopeId: s, land: [{ said: PLANTED }] }], more: false }, state: [], uses: [] }), line: [ran(0, s)], row: `scope ${s}: status none, type Error, code none` }],
+])('logs and files none of the provider\'s words: %s', async (_what, { call, status, init, line, row }) => {
+  vi.spyOn(CloudflareScopeHost.prototype, 'getConnectorScope').mockRejectedValue(new Error(`could not land ${says}`));
+  const lines = await deliver(call ?? nothing, { ...(status ? { status } : {}), ...(init ? { init: init() } : {}) });
+  expect(lines).toContainEqual(line);
   for (const word of PLANTED) expect(shown(lines)).not.toContain(word);
-  expect(lines.map(([line]) => line)).toContain(JSON.stringify({ connectorWebhook: 'ran', connectionId: conn, landed: 0, failed: ['*'] }));
-  expect(await staffsRow('status none, type app_failed, code none')).toHaveLength(1);
+  if (row) expect(await staffsRow(row)).toHaveLength(1);
+});
+
+it('adds no access-log row for a call that does not verify, while its connection is held', async () => {
+  const h = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const count = async () => (await h.admin.accessLog(staff, { actor: PLATFORM_SWEEP_ACTOR })).length;
+  await deliver(nothing);
+  const before = await count();
+  await deliver(nothing, { status: 404, init: { headers: {} } });
+  expect(await count()).toBe(before);
+});
+
+it('holds one address to its places, an IPv6 one by its /64, gives back that of a signed call, and writes no line for a call over them', async () => {
+  await deliver(nothing, { from: '2001:db8:1:2::1' });
+  const lines: unknown[][] = [];
+  for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
+  // A malformed id asks the directory nothing, so the 120 places are cheap to use up.
+  const call = async (ip: string) => {
+    const ctx = createExecutionContext();
+    const url = `https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', 'nope')}`;
+    const res = await worker.fetch(new Request(url, { method: 'POST', headers: { 'cf-connecting-ip': ip } }), { ...env, CONNECTOR_WEBHOOKS: 'on' } as never, ctx);
+    await waitOnExecutionContext(ctx);
+    return res.status;
+  };
+  const statuses: number[] = [];
+  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute + 1; n++) statuses.push(await call(`2001:db8:1:2:${n % 2 ? 'aaaa' : 'bbbb'}::1`));
+  expect([new Set(statuses.slice(0, -1)), statuses.at(-1)]).toEqual([new Set([404]), 429]);
+  expect(lines).toHaveLength(WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute);
+  expect(await call('2001:db8:1:3::1')).toBe(404);
 });

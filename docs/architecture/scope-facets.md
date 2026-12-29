@@ -499,7 +499,10 @@ finishes and a rollback is the way back, and `withdrawn: false` once it has fini
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
-and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
+and undone, also after the app is taken out of the setting, the natural way to stop. Registering is also
+refused (409) while a release of a version without the supervisor class goes into the earlier major the
+scope lives on: that release holds the major from before its judgement until its record is written, and
+it is refused in turn, with nothing uploaded, while a scope of that major is being registered. A rollback needs only
 the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
 (a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
 rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
@@ -1130,7 +1133,9 @@ and every broker runs as it did. The local suite is `packages/adapter-cloudflare
   the broker is observed by (below), what it binds is the other constant (`SUBSTRAT_BROKER_CARRIED`),
   and the id ends with it, `<release>:broker:<name>:<carried>`, so it cannot differ in that either.
 - **What reaches out** goes through a handle made per call (`BrokerPlatformHandle`): a scope's intent
-  or event state, a scope's witness, the control plane's drain and lake ship. The `SCOPE` namespace, the
+  or event state, a scope's witness, the control plane's drain and lake ship, and a queued peer call's
+  delivery (D-90), which the supervisor runs whole, as the object form's broker does: the facet names the
+  call, and never reads it, says what became of it or settles it. The `SCOPE` namespace, the
   control plane's origin and the platform secret stay in the supervisor. A scope is reachable only once a
   handoff from it has passed through the supervisor, which records it in its own table: the `SCOPE`
   namespace holds every tenant's scopes, and a scope id alone does not say whose it is. A failed ask

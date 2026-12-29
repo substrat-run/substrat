@@ -49,6 +49,10 @@ describe('the key a webhook call is counted under', () => {
     const served = relayGatewayRequest(post({ 'x-substrat-relay-caller': caller(TENANT_A), 'cf-connecting-ip': 'chosen' })) as Request;
     expect(webhookSourceKey(served)).toBe(`tenant:${TENANT_A}`);
     expect(webhookSourceKey(post({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('ip:203.0.113.9');
+    const of = (ip: string) => webhookSourceKey(post({ 'cf-connecting-ip': ip }));
+    expect(of('2001:db8:1:2:aaaa::1')).toBe(of('2001:DB8:1:2:0:0:0:2')); // one /64, however it is written
+    expect(of('2001:db8:1:2::1')).not.toBe(of('2001:db8:1:3::1'));
+    expect(of('::ffff:203.0.113.9')).toBe(of('203.0.113.9'));
     expect(webhookSourceKey(post({}))).toBe('ip:unknown');
     expect(webhookSourceKey(post({ 'cf-connecting-ip': 'tenant:' + TENANT_A }))).not.toBe(`tenant:${TENANT_A}`); // the two kinds of key never meet
   });

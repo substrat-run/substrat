@@ -1528,7 +1528,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; noCopy?: { installs: number; teams: number; counted?: { installs: number; teams: number } }; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean; intact?: boolean }[]; heldInstalls?: { suspended: number; archived: number; otherTeams: number } }>;
 
   /**
    * This team's public reads per app and host (D-86)
@@ -1613,6 +1613,13 @@ export interface DashboardClient {
    * `GET /platform-usage` — `dashboard/read-platform-usage`
    */
   readPlatformUsage(input: { days?: number }): Promise<{ since: string; until: string; readAt: string; state: string; readDays: number; totalDays: number; lastReadAt: string | null; wouldCostUsd: string; liveWouldCostUsd: string; previewWouldCostUsd: string; chargedUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string }; apps: ({ vertical: string | null; kind: string; wouldCostUsd: string; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } })[]; days: ({ day: string; read: boolean; wouldCostUsd: string | null; liveWouldCostUsd: string | null; previewWouldCostUsd: string | null; quantities: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } | null; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } | null; byApp: ({ vertical: string | null; kind: string; wouldCostUsd: string; wouldCostByDimension?: { rowsWritten: string; rowsRead: string; storage: string; requests: string; cpu: string; doRequests: string; duration: string; containerMemory?: string; containerCpu?: string; containerDisk?: string; containerEgress?: string; scheduledWakes?: string } })[] })[]; truncated: boolean; scheduledWakesCounted?: boolean }>;
+
+  /**
+   * Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only
+   *
+   * `POST /integrations/connections/{connectionId}/reconnect` — `dashboard/reconnect-connection`
+   */
+  reconnectConnection(input: { connectionId: string; returnPath: string }): Promise<{ url: string }>;
 
   /**
    * Read this team's card from Stripe now, for a return from the card page (owner or admin)
@@ -2577,6 +2584,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/metered-usage", "GET", undefined, undefined),
     readPlatformUsage: (input: Args) =>
       send("/platform-usage", "GET", undefined, input),
+    reconnectConnection: (input: Args) =>
+      send(`/integrations/connections/${encodeURIComponent(String(input.connectionId))}/reconnect`, "POST", omit(input, ["connectionId"]), undefined),
     refreshBillingCard: () =>
       send("/billing/card/refresh", "POST", undefined, undefined),
     removeApp: (input: Args) =>

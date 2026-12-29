@@ -168,6 +168,13 @@ export interface ConnectStateClaim {
    * stores anything as a scope's own. A mailed link (`linkId`) is always the tenant's.
    */
   owner?: 'scope';
+  /**
+   * #4806: the one connection this round may end in: it renews that connection, for the account it
+   * already holds, and stores nothing otherwise. Set by the dashboard's reconnect of an app-defined
+   * connector's lapsed sign-in (`connector-oauth-reconnect.ts`), whose round is the tenant's and never
+   * a mailed link's.
+   */
+  renews?: string;
   /** Epoch ms. */
   exp: number;
 }
@@ -288,6 +295,9 @@ export async function verifyConnectState(
     // (which is the tenant's by construction), is a claim no mint wrote: refused, never read as the
     // tenant's round it would otherwise look like.
     if (claim.owner !== undefined && (claim.owner !== 'scope' || claim.linkId !== undefined)) return null;
+    // A renewal whose target is malformed would read as a round that may make a connection, so it is
+    // refused, never downgraded; so is one carrying what no renewal is minted with.
+    if (claim.renews !== undefined && (typeof claim.renews !== 'string' || !claim.renews || claim.owner !== undefined || claim.linkId !== undefined)) return null;
     return claim;
   } catch {
     return null;
