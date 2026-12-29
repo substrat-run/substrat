@@ -558,7 +558,7 @@ import {
   revokeMailInAddress,
   rotateMailInAddress,
 } from '@substrat-run/connector-mail-in';
-import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
+import { DIGEST_MARK_KEY, failureDigestWatermark, sendFailureDigest, type DigestMark, type DigestMarkStore } from './failure-alerts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileScriptDriftAlert } from './script-drift-alert.js';
 import { fileBuilderMemoryAlert, readBuilderStatuses } from './builder-memory-alert.js';
@@ -1004,6 +1004,17 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
   }
 
+  /** #1416: where the last failure digest that went stopped reading, beside the pass's claim. */
+  async failureDigestMark(): Promise<DigestMark | null> {
+    return (await this.ctx.storage.get<DigestMark>(DIGEST_MARK_KEY)) ?? null;
+  }
+
+  /** Never moved back: of two passes that overlapped, the one that read later is the one to go on from. */
+  async keepFailureDigestMark(mark: DigestMark): Promise<void> {
+    const held = await this.ctx.storage.get<DigestMark>(DIGEST_MARK_KEY);
+    if (!held || mark.at > held.at) await this.ctx.storage.put(DIGEST_MARK_KEY, mark);
+  }
+
   /** #3540 (c): today's `LAKE_PASS_NET=on` behind set, in the scheduled pass's instance (`lake-behind.ts`). */
   async readLakeBehind(): Promise<LakeBehindState> {
     return lakeBehindToday(await this.ctx.storage.get<LakeBehindState>(LAKE_BEHIND_KEY), Date.now());
@@ -1023,6 +1034,12 @@ meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: Plat
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
   const ns = env.PLATFORM_DRAIN_KICK;
   return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as ScheduledPassClaims) : undefined;
+}
+
+/** Where the failure digest keeps its mark: the object that holds the pass's claim, where it is bound. */
+function digestMarksFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): DigestMarkStore | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as DigestMarkStore) : undefined;
 }
 
 /** The answers of a drain object that has the kick stored, as against one out of reach or not asked. */
@@ -8556,9 +8573,8 @@ export default {
     // so is every other host the pass builds from this `env`. A pass killed before it ends leaves the
     // copy `passEnvOf`'s keeper holds, and a later pass writes its row.
     await host.admin.summarizeAccess?.(SWEEP_ACTOR);
-    // #1416 — the failure digest's "since the previous pass", read BEFORE the sweep: a drained batch this
-    // pass lands carries its vertical's own pass time, and read afterwards it would pose as the previous
-    // pass and hide failures nobody mailed. Skipped entirely when nobody has opted in.
+    // #1416 — where the failure digest starts when no digest has left a mark: the previous pass's own
+    // row, read BEFORE the sweep writes this pass's. Skipped entirely when nobody has opted in.
     let digestSince = env.STAFF_ALERT_EMAIL
       ? await failureDigestWatermark({ admin: host.admin, actor: SWEEP_ACTOR, passStartedAt: new Date() })
       : undefined;
@@ -8582,6 +8598,7 @@ export default {
                 from: senderFor(env, 'Substrat alerts'),
                 recipients: env.STAFF_ALERT_EMAIL,
                 since: digestSince,
+                marks: digestMarksFor(env),
                 reportErrors: [],
                 consoleUrl: env.PLATFORM_CP_URL,
               }),
@@ -9188,6 +9205,7 @@ export default {
           from: senderFor(env, 'Substrat alerts'),
           recipients: env.STAFF_ALERT_EMAIL,
           since: digestSince,
+          marks: digestMarksFor(env),
           reportErrors: report.errors,
           consoleUrl: env.PLATFORM_CP_URL,
         });
