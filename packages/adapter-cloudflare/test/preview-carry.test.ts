@@ -96,6 +96,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       name: 'pv_notes',
       ddl: 'CREATE TABLE pv_notes (id TEXT PRIMARY KEY, body TEXT)',
       columns: ['id', 'body'],
+      objects: [],
       rows: bodies.map((b, i) => [`n${i}`, b]),
     },
   ];

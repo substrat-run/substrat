@@ -1,5 +1,41 @@
 # @substrat-run/control-plane-api
 
+## 0.308.0
+
+### Minor Changes
+
+- b3ce7d0: A push token can no longer release a private app without the copies of other teams' installs: only a signed-in person acknowledges those (`--no-copy`). A release that changes the database says how many suspended and archived installs it did not copy. Other teams' active installs of a private app are copied before it too, are named in numbers only, and go without a copy only when acknowledged in those counts.
+- 0a1a47f: A dump carries the scope's views, filed under the first module table it carries, and says which kinds of object it looked for (`objectKinds`). A load drops every view before the tables and makes the dump's views again after everything else, refusing one that does not read; with `acceptSchemaLoss` it leaves such a view out and its admin row names it. A dump in which any module table does not say it looked for views is refused when the app's migrations its journal names make a view, unless a person passes `acceptSchemaLoss`. A move into a facet carries views, and refuses a view that does not read before it copies. A captured copy refuses a view made or dropped while it reads. The signed door holds a restore's `acceptSchemaLoss` to the signed body. `substrat scope restore` from a `.sqlite` says it looked for views only when the file holds one.
+- 688053b: A removed setting is now removed from the running app too. `/internal/configure` takes `remove`, a list of app setting names, and answers the ones it removed through the new `onUnconfigure` hook (the worker door wires it to the identity directory's new `removeScopeConfig`); a `substrat:` entry is never removed this way. The control plane's configure route passes `remove` on and answers `removed`, only what the app confirmed, and `TenantPlane.unconfigureInstance` is the dashboard's call. Removing a named environment's own setting takes it off the environment's running app as well: a key it carries from production gets production's value (`fromProduction`), any other key is removed, and the answer says `removedFromApp`. A repeated removal asks the app again; a serve or a save reads the settings again after its delivery and takes off one removed meanwhile, and a removal hands back a value set meanwhile.
+- a0ed486: A scope whose lake its broker owns can ask the control plane, over its app's door, for the outbox prune its alarm is about to run, and deletes under a grant that lasts that run alone. A push records whether a version's scopes ask.
+- 0a1a47f: A load (a restore, an import, a copy or a move) checks the dump before anything is dropped. A dump with no word about a module table's indexes and triggers, or one naming an index or trigger a load cannot put back, is refused with the names. A copy for trying (a fork, a preview, a snapshot) goes ahead past a trigger that writes, which a load does not put back, and names it: a fork in its answer and its import's admin row, a snapshot in its answer, a preview in its notes. A restore into a live primary scope and a dashboard import still refuse that. A file a person uploads (a dashboard import, or `POST /tenants/:t/scopes/:s/restore`) that names none of the app's indexes, triggers and views, as every export before they were carried and every masked one, loads as it did before, and the load's answer names what was not put back; an app on an older build cannot name them, and the dashboard says that it cannot. The admin row records the reason, and names them for a scope this host holds itself. Platform staff can load any governed restore anyway, a held backup's restore among them, with `acceptSchemaLoss: { reason }`, which the admin row records; a tenant's credential asking for it is refused with 403. A load's admin row names what the host that wrote it held of the scope that the dump does not. An app's object read for an older export pages by rowid, has a deadline, and throws on any failure but a refusal of the query.
+- 544152c: A staff read of counts from the log store, `GET /observability/log-counts`: a fixed list of counts (the read-signals lines, requests to the live feed's path by script, the deploy-build lines, the calls up to the platform by family), read in parts of at most a day. A part that fails is named and the rest are still read; a count that could not be read is null with its cause, never zero.
+- ef9bc49: Signals for reads are on by default (K-78). The control plane's `VERTICAL_READ_SIGNALS` now selects every app when it is unset, and `off` turns them off for every app at its next upload; `all` and a list of app IDs keep their meaning, and a value it cannot read still selects none. `readSignalsApps` reads it so, and `READ_SIGNALS_OFF` names the stop value. `substrat serve` serves every app with signals on unless started with `SUBSTRAT_READ_SIGNALS=off`. A platform worker's own scopes are still not bound, the node host's `readSignals` stays off by default, and a page still asks on its interval for every read no open socket has confirmed. Takes effect at each app's next upload.
+
+### Patch Changes
+
+- 0a1a47f: A copy of a scope carries bytes, infinite numbers and integers past 2^53: exports, backups, forks, moves and pulled files write them tagged, and a restore reads them back. An app built with an older kernel refuses such a copy and is named as the reason: push it again. A small integer in a column with no type may come back as a real, as before. A table whose INTEGER PRIMARY KEY is past 2^53 is refused by name. A masked export hands no bytes over. A restore refuses a file holding a value no column can hold, and changes nothing.
+- b3ce7d0: An app that was suspended or archived while its database was changed by a release is copied before it is active again. A copy that fails refuses the unsuspend or unarchive unless `acknowledge.withoutCopy` is given, and an archived app that no longer holds its data stays archived. Where nobody can say whether it does (the app refuses, is too old to say, does not answer, or has no deployment), it is unarchived only with `acknowledge.unverified`, and the audit row records why. A refusal lists every acknowledgement it asks for in `acknowledge`. The answer and the audit row name the copy. A subject's erasure from such an app copies it first and goes on if that fails. The read of a subject's data copies it first too, and is refused, to be tried again, if that fails; once a deletion has begun on its stores no copy is tried, and the audit row says so.
+- 0a1a47f: A promote's audit row names the safety copies it took, and its answer and `substrat promote` name the indexes and triggers a restore of a backup does not put back. A backup a restore would refuse does not count as a safety copy, and is not kept.
+- 0a1a47f: A masked dump carries none of the app's indexes, triggers and views, and says so by naming none. A dump from an app whose export predates carried objects gets them read back from the scope.
+- 99006fc: A staged load that has taken no part for 10 minutes, and that no move or rollback holds, may be replaced by a new load of the scope; a part, commit or discard of the replaced one is refused. A refused load names when the held one last took a part and from when it may be replaced.
+- 639a92a: A scope's calls to the control plane that nobody waits on are bounded at about a minute, by a timer cleared when the call ends: the wake's kick and the platform drain kick no longer hang on a control plane that never answers.
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [8be06d9]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [0a1a47f]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+  - @substrat-run/control-plane-client@0.32.0
+
 ## 0.307.0
 
 ### Minor Changes

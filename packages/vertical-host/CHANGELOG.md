@@ -1,5 +1,31 @@
 # @substrat-run/vertical-host
 
+## 0.308.0
+
+### Minor Changes
+
+- 0a1a47f: A dump carries the scope's views, filed under the first module table it carries, and says which kinds of object it looked for (`objectKinds`). A load drops every view before the tables and makes the dump's views again after everything else, refusing one that does not read; with `acceptSchemaLoss` it leaves such a view out and its admin row names it. A dump in which any module table does not say it looked for views is refused when the app's migrations its journal names make a view, unless a person passes `acceptSchemaLoss`. A move into a facet carries views, and refuses a view that does not read before it copies. A captured copy refuses a view made or dropped while it reads. The signed door holds a restore's `acceptSchemaLoss` to the signed body. `substrat scope restore` from a `.sqlite` says it looked for views only when the file holds one.
+- 688053b: A removed setting is now removed from the running app too. `/internal/configure` takes `remove`, a list of app setting names, and answers the ones it removed through the new `onUnconfigure` hook (the worker door wires it to the identity directory's new `removeScopeConfig`); a `substrat:` entry is never removed this way. The control plane's configure route passes `remove` on and answers `removed`, only what the app confirmed, and `TenantPlane.unconfigureInstance` is the dashboard's call. Removing a named environment's own setting takes it off the environment's running app as well: a key it carries from production gets production's value (`fromProduction`), any other key is removed, and the answer says `removedFromApp`. A repeated removal asks the app again; a serve or a save reads the settings again after its delivery and takes off one removed meanwhile, and a removal hands back a value set meanwhile.
+- 0a1a47f: A load (a restore, an import, a copy or a move) checks the dump before anything is dropped. A dump with no word about a module table's indexes and triggers, or one naming an index or trigger a load cannot put back, is refused with the names. A copy for trying (a fork, a preview, a snapshot) goes ahead past a trigger that writes, which a load does not put back, and names it: a fork in its answer and its import's admin row, a snapshot in its answer, a preview in its notes. A restore into a live primary scope and a dashboard import still refuse that. A file a person uploads (a dashboard import, or `POST /tenants/:t/scopes/:s/restore`) that names none of the app's indexes, triggers and views, as every export before they were carried and every masked one, loads as it did before, and the load's answer names what was not put back; an app on an older build cannot name them, and the dashboard says that it cannot. The admin row records the reason, and names them for a scope this host holds itself. Platform staff can load any governed restore anyway, a held backup's restore among them, with `acceptSchemaLoss: { reason }`, which the admin row records; a tenant's credential asking for it is refused with 403. A load's admin row names what the host that wrote it held of the scope that the dump does not. An app's object read for an older export pages by rowid, has a deadline, and throws on any failure but a refusal of the query.
+
+### Patch Changes
+
+- 0a1a47f: A copy of a scope carries bytes, infinite numbers and integers past 2^53: exports, backups, forks, moves and pulled files write them tagged, and a restore reads them back. An app built with an older kernel refuses such a copy and is named as the reason: push it again. A small integer in a column with no type may come back as a real, as before. A table whose INTEGER PRIMARY KEY is past 2^53 is refused by name. A masked export hands no bytes over. A restore refuses a file holding a value no column can hold, and changes nothing.
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [688053b]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [8be06d9]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+  - @substrat-run/vertical-auth@0.58.0
+
 ## 0.307.0
 
 ### Minor Changes

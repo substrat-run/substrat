@@ -1,3 +1,4 @@
+import { armAlarmNoLaterThan, noAlarmStanding, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
@@ -139,10 +140,31 @@ export interface TenantDueRecheck {
   earliestAt: number | null;
 }
 
+/**
+ * What `state()` reads of one object, for a staff read: the rows it holds by kind, which of them are past their
+ * time, the oldest time, and the one alarm stored. Times and counts only: no unit, no tenant, no payload.
+ */
+export interface TenantDueState {
+  /** Rows held. */
+  rows: number;
+  /** Rows whose time is before the read. */
+  pastDue: number;
+  /** The earliest row's time (ms since the epoch), null when nothing is held. */
+  oldestDueAt: number | null;
+  /** Per kind held: its rows, those past their time, and its earliest time. */
+  byKind: Partial<Record<TenantDueKind, { rows: number; pastDue: number; oldestDueAt: number }>>;
+  /** The alarm the object has stored (ms since the epoch), null when none is set. It may lie in the past. */
+  alarmAt: number | null;
+  /** The clock the object read these against. */
+  readAt: number;
+}
+
 /** The RPC surface a `defineTenantDueWorkDO` class exposes over its stub. */
 export interface TenantDueWorkDo {
   ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck>;
   recheck(tenantId: string): Promise<TenantDueRecheck>;
+  /** A plain read: sets, moves and deletes no alarm and no row, and runs nothing. */
+  state(): Promise<TenantDueState>;
 }
 
 /** The one object per tenant: `ns.get(ns.idFromName(tenantDueWorkName(tenantId)))`. */
@@ -367,7 +389,7 @@ export function defineTenantDueWorkDO<Env>(
           overdue: 0,
           heldEarliestAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
           heldDueAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
-          unarmed: before.length > 0 && (await this.ctx.storage.getAlarm()) === null,
+          unarmed: before.length > 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now),
         };
         if (items.length === 0) return check;
         for (const item of items) {
@@ -448,7 +470,7 @@ export function defineTenantDueWorkDO<Env>(
               overdue = true;
             }
           }
-          return { dropped, reset: overdue || (await this.ctx.storage.getAlarm()) === null };
+          return { dropped, reset: overdue || noAlarmStanding(await this.ctx.storage.getAlarm(), now) };
         });
         const synced = await this.#sync(tenantId, noteFirst, found.reset);
         if (!synced.acknowledged) {
@@ -470,7 +492,7 @@ export function defineTenantDueWorkDO<Env>(
             overdue = true;
           }
         }
-        const lost = (await this.ctx.storage.getAlarm()) === null;
+        const lost = noAlarmStanding(await this.ctx.storage.getAlarm(), now);
         const armed = await this.#arm(now, overdue || lost);
         const rows = (await this.#rows()).length;
         const outcome: TenantDueRecheck['outcome'] = armed.earliestAt === null ? 'cleared' : overdue || lost ? 'armed' : 'on-time';
@@ -480,7 +502,12 @@ export function defineTenantDueWorkDO<Env>(
       return result.recheck;
     }
 
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       const tenantId = await this.ctx.storage.get<string>(TENANT_KEY);
       if (tenantId === undefined) return;
       const now = Date.now();
@@ -704,10 +731,29 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armRecovery(now: number): Promise<void> {
       await this.ctx.blockConcurrencyWhile(async () => {
-        const current = await this.ctx.storage.getAlarm();
-        const recoveryAt = now + backoffMs(1);
-        if (current === null || current > recoveryAt) await this.ctx.storage.setAlarm(recoveryAt);
+        await armAlarmNoLaterThan(this.ctx.storage, now + backoffMs(1));
       });
+    }
+
+    async state(): Promise<TenantDueState> {
+      const readAt = Date.now();
+      const rows = await this.#rows();
+      const byKind: TenantDueState['byKind'] = {};
+      for (const row of rows) {
+        const held = byKind[row.kind];
+        const past = row.nextAt < readAt ? 1 : 0;
+        byKind[row.kind] = held
+          ? { rows: held.rows + 1, pastDue: held.pastDue + past, oldestDueAt: Math.min(held.oldestDueAt, row.nextAt) }
+          : { rows: 1, pastDue: past, oldestDueAt: row.nextAt };
+      }
+      return {
+        rows: rows.length,
+        pastDue: rows.filter((r) => r.nextAt < readAt).length,
+        oldestDueAt: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)),
+        byKind,
+        alarmAt: await this.ctx.storage.getAlarm(),
+        readAt,
+      };
     }
 
     async #rows(): Promise<TenantDueRow[]> {
@@ -730,8 +776,8 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armFor(now: number, due: number, reset: boolean): Promise<void> {
       const earliest = Math.max(due, now + MIN_GAP_MS);
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
+      if (reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
+      else await armAlarmNoLaterThan(this.ctx.storage, earliest);
     }
 
     /** The caller leaves its tombstone in `NOTED_KEY`, or removes it (`#note` without a note-first pilot). */

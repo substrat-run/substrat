@@ -19,6 +19,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ArchiveScopeOptions,
   ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
@@ -63,6 +64,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  ImportAnswer,
   TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
@@ -889,6 +891,8 @@ export { fencedTables } from './migration-fence.js';
 export { externalContentOf, unreadableIndexes, unreadableIndexLogLine, VIRTUAL_TABLE_SHADOW_SUFFIXES } from './unreadable-index.js';
 export type { UnreadableIndex } from './unreadable-index.js';
 export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
+export { appliedSchemaObjects, compareAppliedSchema, compareSchemaObjects, SCHEMA_OBJECTS_QUERY } from './schema-objects.js';
+export type { AppliedSchemaComparison, AppliedStep, SchemaComparison, SchemaFinding, StepRefused } from './schema-objects.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';
 export type { LostObject, ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
@@ -1458,6 +1462,10 @@ export {
   collectPeers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  judgedBindingsOf,
+  unjudgedAmong,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
@@ -1549,7 +1557,7 @@ export type { HomeClaimFacts } from './home-scope.js';
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingCallerMay, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, JudgedBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -2500,3 +2508,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
+export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
+export type { AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord } from './load-schema-guard.js';

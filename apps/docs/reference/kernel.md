@@ -70,6 +70,9 @@ entry needs have subpaths of their own, each importing nothing at run time:
 |---|---|
 | `@substrat-run/kernel/invocation-line` | `invocationLine` and the line's types (see [Trusting the edges](#trusting-the-edges)) |
 | `@substrat-run/kernel/ulid` | `ulid`, `createUlid`, `ulidCeiling`, `ulidFloor`, `ulidTime` |
+| `@substrat-run/kernel/alarm` | `runAlarm`, `setAlarmAfterRunning`, `alarmAfterRunning`: a next alarm is always set later than the one running |
+
+`./alarm` is not in that entry: the adapter's objects set their alarms through it. It is held to the same rule, so it may be bundled wherever an alarm is set.
 
 ## The other seams
 

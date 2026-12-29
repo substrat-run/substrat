@@ -3521,6 +3521,47 @@ describe('control-plane API', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('holds a deployment that shares the zone to its own hostname domain (#4245)', async () => {
+    const vId = ulid();
+    const own = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `zone-${own.toLowerCase()}`, name: 'Z' });
+    await host.admin.registerVertical(staff, { slug: 'shared-zone', name: 'Z', source: 'cli', ownerTenant: own });
+    await host.admin.publishVersion(staff, {
+      id: vId, verticalSlug: 'shared-zone', version: '1.0.0',
+      manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+    });
+    const prod = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: own, scopeId: prod, vertical: 'shared-zone' });
+    await host.admin.activateScope(staff, own, prod);
+    await host.admin.bindScopeVersion(staff, own, prod, vId);
+    const app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run'],
+      platformHostnameDomain: 'test.substrat.run',
+      verticals: { 'shared-zone': {
+        ...NO_SERVICE_ACCOUNTS,
+        exportScope: async () => [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [] }],
+        restoreScope: async () => ({ tables: 1 }),
+      } as unknown as VerticalClient },
+    });
+    const post = (path: string, body: unknown) => app.request(path, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+    const bind = (hostname: string) => post('/hostnames', { hostname, tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: false });
+
+    const refused = await bind('zone-acme.global.substrat.run');
+    expect(refused.status).toBe(422);
+    expect(await refused.text()).toContain('<label>.global.test.substrat.run');
+    expect(await host.admin.listHostnames(staff, { scopeId: prod })).toEqual([]);
+
+    // A name bound before such binds were refused: a fork takes its label, under the domain that is answered here.
+    await host.admin.bindHostname(staff, {
+      hostname: 'zone-old.global.substrat.run', tenantId: own, scopeId: prod, surface: 'app', region: null, canonical: true,
+    });
+    const fork = await post('/verticals/shared-zone/previews', { tag: 'pr-1', versionId: vId });
+    expect(fork.status, await fork.clone().text()).toBe(201);
+    expect(((await fork.json()) as { hostname: string }).hostname).toBe('zone-old--pr-1.global.test.substrat.run');
+
+    for (const hostname of ['zone-new.global.test.substrat.run', 'zone-custom.example.com']) expect((await bind(hostname)).status).toBe(201);
+  });
+
   // -- the governed pull (preview-and-snapshots.md §6/§8) --------------------
 
   it('exports a scope masked by default; ?full=true is the break-glass', async () => {
@@ -3538,6 +3579,27 @@ describe('control-plane API', () => {
 
     const full = await req(`/tenants/${t1}/scopes/${sE}/export?full=true`);
     expect(((await full.json()) as { masked: boolean }).masked).toBe(false);
+  });
+
+  it('a full export carries bytes and restores them; a masked one hands none of them over', async () => {
+    const sB = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sB });
+    await host.admin.activateScope(staff, t1, sB);
+    const rowsNow = async () => (await host.admin.exportScope(staff, t1, sB)).tables.find((t) => t.name === 'files')?.rows.map(([id, body]) => [id, new Uint8Array(body as ArrayBuffer)]);
+    const dump = await host.admin.exportScope(staff, t1, sB);
+    // With its objects, as a current build exports it, so the restore has nothing to refuse it for.
+    const files = { name: 'files', ddl: 'CREATE TABLE files (id TEXT, body)', columns: ['id', 'body'], objects: [], objectKinds: ['index', 'trigger', 'view'], rows: [['a', new Uint8Array([0, 255])]] };
+    await host.restoreScope(staff, t1, sB, { ...dump, tables: [...dump.tables, files] });
+    const exported = async (query: string) => (await (await req(`/tenants/${t1}/scopes/${sB}/export${query}`)).json()) as { tables: { name: string; rows: unknown }[] };
+    const rowsOf = (d: { tables: { name: string; rows: unknown }[] }) => d.tables.find((t) => t.name === 'files')!.rows;
+    const full = await exported('?full=true');
+    expect(rowsOf(full)).toEqual({ tagged: [['a', { $bytes: 'AP8=' }]] });
+    expect(rowsOf(await exported(''))).toEqual({ tagged: [['a', { $bytes: '' }]] });
+
+    await host.restoreScope(staff, t1, sB, dump);
+    expect(await rowsNow()).toBeUndefined();
+    expect((await json(`/tenants/${t1}/scopes/${sB}/restore`, 'POST', full)).status).toBe(200);
+    expect(await rowsNow()).toEqual([['a', new Uint8Array([0, 255])]]);
   });
 
   it('restores a full dump into an existing scope; unknown scope 404s', async () => {

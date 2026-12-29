@@ -16,11 +16,13 @@ import {
   directoryCopyReferenceTable,
   directoryCopyTableSize,
   directoryDump,
+  jsonTables,
   mergeDumpPages,
   scopeDump,
   scopeDumpChange,
   scopeDumpPageTable,
   scopeDumpTable,
+  strayCell,
   z,
   type DirectoryBackup,
   type DirectoryCopyTableSize,
@@ -244,8 +246,11 @@ export function createR2BackupStore(bucket: unknown, opts: { readBackMaxEntries?
       };
       return {
         async put(stageId, seq, entry) {
+          // The last place to see it: a copy is written with every value it read, or not at all.
+          const lost = strayCell(entry.tables);
+          if (lost) throw new Error(`table "${lost.table}", column "${lost.column}" was read as a value no database column can hold, so the copy is not written`);
           await fileEnd();
-          const body = JSON.stringify(entry);
+          const body = JSON.stringify({ ...entry, tables: jsonTables<ScopeDumpTable>(entry.tables) });
           await r2.put(entryKey(tenantId, scopeId, capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
             // Retention dates every object of a backup by this, entries included. `sha256` is what the

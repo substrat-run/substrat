@@ -84,6 +84,7 @@ export {
   type StripeCallCheckout,
   type StripeCallDeps,
   type StripeCallLanding,
+  type StripeCheckoutRefused,
 } from './call.js';
 
 /**
@@ -965,7 +966,10 @@ export async function handleStripeCallback(
 /**
  * A session this connection opened whose row was never written: Stripe answered the create and the
  * directory write after it failed. Recognised by the connection and scope its metadata names, and
- * only for a scope still bound — anything else on the account is not this connector's to land.
+ * only for a scope still bound — anything else on the account is not this connector's to land. One
+ * that only expired is left alone once its reference is held by another checkout: nothing was paid, and
+ * the vertical was never told of it, so its expiry would read as the other's. One that was paid, or is
+ * settling, lands whoever holds the reference.
  */
 async function adopt(
   conn: Pick<StripeConnection, 'connection' | 'state'>,
@@ -979,6 +983,11 @@ async function adopt(
   const reference = session.metadata['substrat_reference'];
   if (session.metadata['substrat_connection'] !== connectionId || !scopeId || !reference) return null;
   if (!(await bindingOf(conn.state, scopeId))) return null;
+  if (checkoutStatusOf(session) === 'expired') {
+    // No row is written either, or the sweep would find it and land the expiry then.
+    const ref = (await conn.state.get(await referenceKey(scopeId, reference))) as StripeReferenceRow | null | undefined;
+    if (ref?.checkoutId && ref.checkoutId !== checkoutId) return null;
+  }
   const row: StripeCheckoutRow = {
     checkoutId,
     scopeId,

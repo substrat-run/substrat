@@ -116,10 +116,16 @@ describe('Deployments tab — the Update action', () => {
     });
     client.getAppMoveReview.mockResolvedValue({
       review: {
-        versionId: V400, version: '2.0.0', major: 2, digest: 'd', roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
-        permissionDefs: [{ key: 'note:read', description: 'Read notes', system: false }, { key: 'note:sweep', description: 'Sweep notes', system: true }],
-        registry: [{ name: 'entityGrants', rows: ['note:share'] }], outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar)'],
-        publicReadMaxBytes: null, apps: ['todo (calls)'], dependencies: ['dep-on-todo'], contracts: [{ name: 'exports', rows: ['note.created'] }],
+        versionId: V400, version: '2.0.0', major: 2, digest: 'd', ownerGrants: [{ key: 'note:read', description: 'Read notes' }],
+        permissionsMd: [
+          '## 1. Registry', '', '| Key | Description | Declared by | Reserved to a system principal |', '| --- | --- | --- | --- |',
+          '| `note:read` | Read notes | `notes` | — |', '| `note:sweep` | Sweep notes | `notes` | yes |', '',
+          '## 2. Roles', '', '| Role | Permissions |', '| --- | --- |', '| `member` | `note:read`, `note:write` |', '',
+          '## 4. Entity-narrowed grant shapes', '', '| Entity type | Permissions granted per entity |', '| --- | --- |', '| `note` | `note:share` |', '',
+        ].join('\n'),
+        registry: [], outbound: ['files.example.com'],
+        connectors: [{ name: 'Calendar', description: '', asks: [], readable: [], typedHost: false, detail: 'Calendar (acme.calendar)' }],
+        publicReadMaxBytes: null, apps: [{ app: 'todo', people: false }], dependencies: ['dep-on-todo'], contracts: [{ name: 'exports', rows: ['note.created'] }],
         migrations: 2, unreadable: ['offers'],
       },
     });
@@ -129,7 +135,7 @@ describe('Deployments tab — the Update action', () => {
     await settle();
     expect(client.getAppMoveReview).toHaveBeenCalledWith({ scopeId: 'S1' });
     const shown = document.body.textContent ?? '';
-    for (const fact of ['What 2.0.0 asks of this team', 'note:read, note:write', 'files.example.com', 'acme.calendar', 'todo', 'note:share', 'dep-on-todo', 'note.created', 'offers', 'Read notes', 'held by the system']) expect(shown).toContain(fact);
+    for (const fact of ['What 2.0.0 asks of this team', 'note:read, note:write', 'files.example.com', 'acme.calendar', 'todo', 'note:share', 'dep-on-todo', 'note.created', 'offers', 'Read notes', 'Only the platform']) expect(shown).toContain(fact);
     expect(client.moveInstalledAppMajor).not.toHaveBeenCalled();
     await act(async () => buttons(document.body).find((b) => b.textContent === 'Move')!.click());
     await settle();

@@ -14,7 +14,7 @@ import {
 import { ConnectorRefusal, isConnectorRefusal, type FetchLike } from '@substrat-run/kernel';
 import { maskKeys } from './api.js';
 import type { StripeConnection, StripeScopeDoor, StripeState } from './connection.js';
-import { createStripeCheckout, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
+import { StripeCheckoutRefusal, createStripeCheckout, probeStripeConnection, probeStripeSecret, reconcileStripeRecord, stripeCallState, type StripeCallOptions } from './index.js';
 
 /**
  * Stripe over the one call contract (D-73: `connectorScriptCallRequest` → `connectorCallResponse`,
@@ -84,10 +84,12 @@ import { createStripeCheckout, probeStripeConnection, probeStripeSecret, reconci
  * (`ConnectorCallFailed`), with the status and attribution the thrown error had. A `reconcile` answers
  * its failure the same way, and the two outcomes the sweep reports by name (a checkout Stripe no longer
  * has, a row written under another account) as its result, so the pass reads them off the answer rather
- * than off an error's class, which no hop carries. A `checkout` alone still has its throw handed back in
- * process (`rethrow`): the checkout relay tells a refusal the app is shown (`StripeCheckoutRefusal`'s
- * status and words) from a Stripe failure it only logs by the error's class, and an answer carries none.
- * An answered error never carries a Stripe key: its words are masked as the sweep's report is.
+ * than off an error's class, which no hop carries. A `checkout` does the same: a refusal the app is shown
+ * ({@link StripeCheckoutRefusal}'s status and words) is its result, a {@link StripeCheckoutRefused}, and a
+ * Stripe failure the checkout relay only logs is `ok: false`. The platform's end of the call
+ * ({@link stripeCheckoutCalls}) rebuilds the refusal, so the relay tells the two apart as it always did.
+ * An answered error never carries a Stripe key: its words are masked as the sweep's report is, and Stripe's
+ * own words in a refusal where they are read (`StripeApiError`).
  */
 
 /** The bound on a stored connection's probe, and on a candidate's: a person is waiting on a form. */
@@ -104,11 +106,6 @@ export interface StripeCallDeps {
   fetch: FetchLike;
   /** The configuration for a call that carries none. */
   options?: StripeCallOptions;
-  /**
-   * In process only: a `checkout` throws what the connector threw instead of answering `ok: false`.
-   * Every other role answers its failure with the facts the drain reads, whatever this says.
-   */
-  rethrow?: boolean;
   /**
    * In process only: what a `reconcile` is served with, and without which it is refused: this
    * connection's ledger, live, and a door into the one scope the call names.
@@ -263,10 +260,22 @@ async function runCheckoutCall(body: unknown, deps: StripeCallDeps): Promise<Con
     // through the platform's recorded `fetch`.
     return { ok: true, result, state: [], uses: [] };
   } catch (e) {
-    if (deps.rethrow) throw e;
+    // The app's to be told, so it is what the call found out rather than a call that failed (#3377).
+    if (e instanceof StripeCheckoutRefusal) {
+      return { ok: true, result: { refusal: { status: e.status, error: e.message } } satisfies StripeCheckoutRefused, state: [], uses: [] };
+    }
     return { ok: false, refused: isConnectorRefusal(e), error: message(e), uses: [], ...connectorCallFailureOf(e) };
   }
 }
+
+/**
+ * What a `checkout` call answers when the ask is refused (#3377), in place of `connectionCheckoutResult`:
+ * the status the relay answers the app with, and the words it is shown.
+ */
+const stripeCheckoutRefused = z
+  .object({ refusal: z.object({ status: z.union([z.literal(400), z.literal(409), z.literal(503)]), error: z.string().min(1) }).strict() })
+  .strict();
+export type StripeCheckoutRefused = z.infer<typeof stripeCheckoutRefused>;
 
 /** Open the checkout over the connection the call carries, reaching the one scope it names and no other. */
 function checkoutOver(req: StripeCheckoutCall, doors: StripeCallCheckout, fetch: FetchLike, options: StripeCallOptions): Promise<ConnectionCheckoutResult> {
@@ -395,7 +404,8 @@ function carriedLedger(rows: readonly { key: string; value: unknown }[]): {
  * a checkout call through, in process (#3377): the configuration the call carries (the API base, and
  * the origin the webhook endpoint is registered under), and the call served by {@link runStripeCall}
  * with the ledger and the call's one scope's door handed beside it. `options` are what no call
- * carries (a test's clock). What the connector threw reaches the caller as thrown.
+ * carries (a test's clock). An answered refusal is thrown here as the {@link StripeCheckoutRefusal} the
+ * relay answers the app from; a call that failed is returned as it answered.
  */
 export function stripeCheckoutCalls(options: StripeCallOptions): {
   config(): Record<string, string>;
@@ -404,7 +414,12 @@ export function stripeCheckoutCalls(options: StripeCallOptions): {
   const { apiBase, callbackBase, ...rest } = options;
   return {
     config: (): Record<string, string> => ({ ...(apiBase ? { apiBase } : {}), ...(callbackBase ? { callbackBase } : {}) }),
-    serve: (request, io) => runStripeCall(request, { fetch: io.fetch, checkout: { state: io.state, scope: io.scope }, options: rest, rethrow: true }),
+    serve: async (request, io) => {
+      const answer = await runStripeCall(request, { fetch: io.fetch, checkout: { state: io.state, scope: io.scope }, options: rest });
+      const refused = answer.ok ? stripeCheckoutRefused.safeParse(answer.result) : undefined;
+      if (refused?.success) throw new StripeCheckoutRefusal(refused.data.refusal.error, refused.data.refusal.status);
+      return answer;
+    },
   };
 }
 

@@ -356,7 +356,7 @@ export type RetireScopesResult = Out<'retireScopes'>;
 export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
 
 /** D-84 (#3614): the install review of the newer major an app may move to, or null. */
-export type AppMoveReview = NonNullable<Out<'getAppMoveReview'>['review']>;
+export type InstallReview = NonNullable<Out<'getAppMoveReview'>['review']>;
 
 /** One snapshot (test copy) of an app's data — a fork's directory row. */
 export type SnapshotRow = Out<'listAppSnapshots'>[number];

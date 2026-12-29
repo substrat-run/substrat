@@ -1,3 +1,4 @@
+import type { AcceptSchemaLoss } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -7,7 +8,7 @@ import type { SourceReadMintInput } from './source-read.js';
 import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
-import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
@@ -159,6 +160,7 @@ import type {
   DnsRecord,
   HostnameBinding,
   HostnameStatus,
+  PromoteSafetyCopy,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -2348,6 +2350,16 @@ export interface StoredChannelMove {
   readonly at: string;
 }
 
+export interface ArchiveScopeOptions {
+  /**
+   * The contract bindings into the scope and its children that the retire guard read before it judged
+   * them (`judgedBindingsOf`). Given, the archive's own transaction refuses (`conflict`) when a live one
+   * from an install outside them is not in the list: a binding made after the guard read (#4401).
+   * Absent: the archive judges no binding, as for a reap or a copy.
+   */
+  readonly judgedBindings?: readonly JudgedBinding[];
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -3121,6 +3133,9 @@ export interface HostAdmin {
    * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
    * It is no reservation. The promote that follows is judged again, in full. What only the unit that
    * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
+   *
+   * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
+   * are recorded on its admin row as given, so the row names what the data can be restored from.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3128,7 +3143,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -5120,7 +5135,7 @@ export interface HostAdmin {
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
@@ -7237,6 +7252,13 @@ export interface AuditLogFilter {
   order?: 'asc' | 'desc';
 }
 
+/**
+ * What an import answers. `skippedObjects`: a copy (a fork, a preview, a snapshot) is never the only
+ * data, so it goes ahead past an object of the source's it cannot put back, a trigger that writes,
+ * and names each here and in its admin row.
+ */
+export type ImportAnswer = (StoreErasureReplay & { readonly skippedObjects?: readonly string[] }) | { readonly skippedObjects: readonly string[] };
+
 export interface ScopeHost {
   /**
    * The same host, with every admin-log row written through it — by `admin` or by a
@@ -7559,7 +7581,7 @@ export interface ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void>;
+  ): Promise<ImportAnswer | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of
@@ -7582,13 +7604,20 @@ export interface ScopeHost {
    * source never refuses the restore; the result says `storeErasureSourceUnknown`. With nothing
    * re-erased and nothing missing (no store here, or no tombstone that applies) it returns
    * nothing, as a restore always did.
+   *
+   * A dump that does not say which indexes and triggers a module table had, or whether it holds the
+   * views the migrations its journal names make, or that names an object a load cannot put back, is
+   * refused before anything is dropped, naming them (`loadSchemaLoss`).
+   * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
+   * ahead and the admin row records the reason. Every load's admin row names what the scope held
+   * that the dump does not.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void>;
 
   /**

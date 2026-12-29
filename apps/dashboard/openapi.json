@@ -9174,11 +9174,31 @@
                             }
                           },
                           "rows": {
-                            "type": "array",
-                            "items": {
-                              "type": "array",
-                              "items": {}
-                            }
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {}
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "tagged": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "items": {}
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "tagged"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
                           },
                           "objects": {
                             "type": "array",
@@ -9204,6 +9224,12 @@
                                 "ddl"
                               ],
                               "additionalProperties": false
+                            }
+                          },
+                          "objectKinds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
                             }
                           }
                         },
@@ -9250,11 +9276,31 @@
                                   }
                                 },
                                 "rows": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "array",
-                                    "items": {}
-                                  }
+                                  "anyOf": [
+                                    {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "array",
+                                        "items": {}
+                                      }
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "tagged": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "array",
+                                            "items": {}
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "tagged"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ]
                                 },
                                 "objects": {
                                   "type": "array",
@@ -9280,6 +9326,12 @@
                                       "ddl"
                                     ],
                                     "additionalProperties": false
+                                  }
+                                },
+                                "objectKinds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
                                   }
                                 }
                               },
@@ -14784,50 +14836,15 @@
                             "digest": {
                               "type": "string"
                             },
-                            "permissionDefs": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "key": {
-                                    "type": "string"
-                                  },
-                                  "description": {
-                                    "type": "string"
-                                  },
-                                  "system": {
-                                    "type": "boolean"
-                                  }
+                            "permissionsMd": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
                                 },
-                                "required": [
-                                  "key",
-                                  "description",
-                                  "system"
-                                ],
-                                "additionalProperties": false
-                              }
-                            },
-                            "roles": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "key": {
-                                    "type": "string"
-                                  },
-                                  "permissions": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "string"
-                                    }
-                                  }
-                                },
-                                "required": [
-                                  "key",
-                                  "permissions"
-                                ],
-                                "additionalProperties": false
-                              }
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
                             "registry": {
                               "type": "array",
@@ -14854,7 +14871,27 @@
                             "ownerGrants": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "description"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "outbound": {
@@ -14866,7 +14903,42 @@
                             "connectors": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "asks": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "readable": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "typedHost": {
+                                    "type": "boolean"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "description",
+                                  "asks",
+                                  "readable",
+                                  "typedHost",
+                                  "detail"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "publicReadMaxBytes": {
@@ -14882,7 +14954,20 @@
                             "apps": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "object",
+                                "properties": {
+                                  "app": {
+                                    "type": "string"
+                                  },
+                                  "people": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "app",
+                                  "people"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "dependencies": {
@@ -14935,8 +15020,7 @@
                             "version",
                             "major",
                             "digest",
-                            "permissionDefs",
-                            "roles",
+                            "permissionsMd",
                             "registry",
                             "ownerGrants",
                             "outbound",
@@ -22646,6 +22730,300 @@
                   "required": [
                     "entries",
                     "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/teams/{teamId}/install/review": {
+      "get": {
+        "operationId": "dashboard-install-review",
+        "summary": "What a new install of an app would ask of the team: permissions, hosts, connectors, contracts and migrations",
+        "parameters": [
+          {
+            "name": "teamId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verticalSlug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "review": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "versionId": {
+                              "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
+                            },
+                            "major": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "digest": {
+                              "type": "string"
+                            },
+                            "permissionsMd": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "registry": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "rows": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "rows"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "ownerGrants": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "key",
+                                  "description"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "outbound": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "connectors": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "asks": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "readable": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "typedHost": {
+                                    "type": "boolean"
+                                  },
+                                  "detail": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "description",
+                                  "asks",
+                                  "readable",
+                                  "typedHost",
+                                  "detail"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "publicReadMaxBytes": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "apps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "app": {
+                                    "type": "string"
+                                  },
+                                  "people": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "app",
+                                  "people"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "dependencies": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "contracts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "rows": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "rows"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "migrations": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "unreadable": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "versionId",
+                            "version",
+                            "major",
+                            "digest",
+                            "permissionsMd",
+                            "registry",
+                            "ownerGrants",
+                            "outbound",
+                            "connectors",
+                            "publicReadMaxBytes",
+                            "apps",
+                            "dependencies",
+                            "contracts",
+                            "migrations",
+                            "unreadable"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "review"
                   ],
                   "additionalProperties": false
                 }
@@ -33880,11 +34258,30 @@
                           }
                         },
                         "rows": {
-                          "type": "array",
-                          "items": {
-                            "type": "array",
-                            "items": {}
-                          }
+                          "anyOf": [
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "array",
+                                "items": {}
+                              }
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "tagged": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {}
+                                  }
+                                }
+                              },
+                              "required": [
+                                "tagged"
+                              ]
+                            }
+                          ]
                         },
                         "objects": {
                           "type": "array",
@@ -33910,6 +34307,12 @@
                               "ddl"
                             ]
                           }
+                        },
+                        "objectKinds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -33921,7 +34324,6 @@
                     }
                   },
                   "stores": {
-                    "default": [],
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -33954,11 +34356,30 @@
                                 }
                               },
                               "rows": {
-                                "type": "array",
-                                "items": {
-                                  "type": "array",
-                                  "items": {}
-                                }
+                                "anyOf": [
+                                  {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "array",
+                                      "items": {}
+                                    }
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "tagged": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "array",
+                                          "items": {}
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "tagged"
+                                    ]
+                                  }
+                                ]
                               },
                               "objects": {
                                 "type": "array",
@@ -33983,6 +34404,12 @@
                                     "name",
                                     "ddl"
                                   ]
+                                }
+                              },
+                              "objectKinds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
                                 }
                               }
                             },
@@ -34037,6 +34464,12 @@
                     },
                     "safetyCopyId": {
                       "type": "string"
+                    },
+                    "notPutBack": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [

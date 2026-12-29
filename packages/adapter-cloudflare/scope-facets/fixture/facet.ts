@@ -32,11 +32,11 @@ export class ScopeFacet extends Base {
   }
 
   /** Counts each alarm the supervisor forwards, in the facet's own storage, then runs the scope's. */
-  override async alarm(): Promise<void> {
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
     await this.ctx.storage.put('fixture:alarms', ((await this.ctx.storage.get<number>('fixture:alarms')) ?? 0) + 1);
     // `holdAlarms`: the run stays inside the facet until it is let go, so a test can reset the object mid-alarm.
     while ((await this.ctx.storage.get<boolean>('fixture:hold-alarms')) === true) await new Promise((resolve) => setTimeout(resolve, 10));
-    await super.alarm?.();
+    await super.alarm?.(info);
   }
 
   /** While on, every alarm the supervisor forwards waits inside the facet (`alarm`). */

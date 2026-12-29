@@ -5,13 +5,16 @@ import {
   RESERVED_LABEL_SEPARATOR,
   DEFAULT_PLATFORM_BASE_DOMAIN,
   definePermissions,
+  dumpObjectsPlan,
   orgId as orgIdSchema,
+  jsonDump,
   platformActorId,
   scopeId as scopeIdSchema,
   substratError,
   type BindAcknowledgement,
   type ExportBreak,
   type Page,
+  type ParsedHostname,
   type PermissionKey,
   type PlatformActorId,
   type PrincipalId,
@@ -22,7 +25,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, uploadedFileAccept, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
@@ -1359,6 +1362,8 @@ export async function updateApp(
     snapshot?: boolean;
     /** #1756: update even though prod drops an export another app in this tenant imports. */
     acknowledge?: BindAcknowledgement;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<UpdateAppResult> {
@@ -1434,10 +1439,23 @@ export async function updateApp(
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     appHostname,
+    baseDomain: input.baseDomain,
     ...(input.controlPlane ? { controlPlane: input.controlPlane } : {}),
   }).catch(() => {});
 
   return result;
+}
+
+/**
+ * The name an app's further names derive from: its own, except that a platform name outside
+ * `baseDomain` keeps its label and moves under it. TEST shares production's zone, so an app there may
+ * still have a name only production's router answers; a name derived beside it would be refused
+ * (#4245). A custom domain is never moved, and no `baseDomain` moves nothing.
+ */
+function derivedFrom(appHostname: string | null | undefined, baseDomain: string | undefined): ParsedHostname | undefined {
+  const parsed = appHostname ? parseHostname(appHostname) : undefined;
+  if (!parsed || !baseDomain || !isPlatformHost(appHostname!, [DEFAULT_PLATFORM_BASE_DOMAIN]) || isPlatformHost(appHostname!, [baseDomain])) return parsed;
+  return { label: parsed.label, rest: `global.${baseDomain}` };
 }
 
 /**
@@ -1456,6 +1474,8 @@ export async function snapshotApp(
     ttlDays?: number;
     /** The app's bound hostname — the preview URL is derived from its first label. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<{ id: string; expiresAt: string | null; url: string | null }> {
@@ -1505,12 +1525,13 @@ async function bindSnapshotHostname(
     node: DashboardNode;
     appScopeId: ScopeId;
     appHostname?: string | null;
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
   snapId: ScopeId,
 ): Promise<string | null> {
   // The parse is the guard — `includes('.')` passes for `.example.com` and a bare `.`.
-  const parsed = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsed = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsed) return null;
   const hostname = withLabel(
     parsed,
@@ -1652,7 +1673,7 @@ export async function exportAppData(
   if (input.controlPlane) return input.controlPlane.exportScope(input.appScopeId);
   const staff = platformActorId.parse(ulid());
   const dump = await host.admin.exportScope(staff, input.node.tenantId, input.appScopeId);
-  return { ...dump, masked: false };
+  return { ...jsonDump(dump), masked: false };
 }
 
 /**
@@ -1662,7 +1683,13 @@ export async function exportAppData(
  * pre-restore state must survive as a fork the user can back out to (its id is in
  * the returned record and on the activity trail). The restore's own authorization
  * (a team owner's or admin's, #2573) is asked before the fork, so a refused caller
- * leaves no copy and no row behind.
+ * leaves no copy and no row behind, and so does an upload the load would refuse for its schema.
+ *
+ * A file that names none of the app's indexes, triggers and views (every export before they were
+ * carried, and every masked one) loads as it always did, under `uploadedFileAccept`'s reason, and the
+ * load's answer and admin row name what was not put back. Once the copy is made it stays, whatever
+ * happens after: a load that fails then may have replaced the data, so the copy can be the only whole
+ * data left. The row says the restore was tried, and the error names the preview the copy lives on.
  */
 export async function restoreAppData(
   host: ScopeHost,
@@ -1673,36 +1700,74 @@ export async function restoreAppData(
     stores?: ScopeStoreDump[];
     /** The app's bound hostname — gives the safety copy a preview URL. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
   },
-): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string }> {
+): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string; notPutBack?: string[] }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
+  // The load judges the dump alone, with the reason the upload doors set, so an upload it refuses is
+  // refused here, before the copy and the row.
+  const accept = uploadedFileAccept(input.tables);
+  withUploadAdvice(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: input.tables, plan: dumpObjectsPlan(input.tables) }), accept));
   const safety = await snapshotApp(host, {
     node: input.node,
     appScopeId: input.appScopeId,
     ttlDays: RESTORE_SAFETY_TTL_DAYS,
     appHostname: input.appHostname,
+    baseDomain: input.baseDomain,
     controlPlane: input.controlPlane,
   });
-  await scope.invoke('dashboard/restore-app-data', {
-    appScopeId: input.appScopeId,
-    detail: `${input.tables.length} tables; safety copy ${safety.id}`,
-  });
+  const trail = () =>
+    scope.invoke('dashboard/restore-app-data', {
+      appScopeId: input.appScopeId,
+      detail: `${input.tables.length} tables; safety copy ${safety.id}`,
+    });
+  let notPutBack: string[];
+  try {
+    notPutBack = await loadUpload(host, input, accept);
+  } catch (e) {
+    // Whatever failed after the copy may have replaced the data: the row says it was tried, the copy
+    // stays, and the person is told where it is. A row that fails too does not hide the first error.
+    await trail().catch(() => undefined);
+    if (e instanceof Error) e.message = `${e.message.trimEnd()} ${keptAsPreview(safety.id)}`;
+    throw e;
+  }
+  await trail();
+  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id, ...(notPutBack.length > 0 ? { notPutBack } : {}) };
+}
+
+/**
+ * The upload's load: through the control plane, which sets the upload's reason itself, or into this host.
+ * Answers what the app held that the load did not put back, as the load's own record names it (`lacking`).
+ */
+async function loadUpload(
+  host: ScopeHost,
+  input: Parameters<typeof restoreAppData>[1],
+  accept: ReturnType<typeof uploadedFileAccept>,
+): Promise<string[]> {
   if (input.controlPlane) {
-    await input.controlPlane.restoreScope(
+    const answer = await withUploadAdvice(() => input.controlPlane!.restoreScope(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
-    );
+    ));
+    // An app on a build from before the record answers none: what it did not put back cannot be named,
+    // only said. A file whose every module table names its indexes and triggers got those back.
+    if (!answer.schemaRecord && accept) {
+      const named = input.tables.every((t) => t.name.startsWith('_substrat_') || t.objects !== undefined);
+      return [named ? UNNAMED_VIEWS_NOT_PUT_BACK : UNNAMED_NOT_PUT_BACK];
+    }
+    return [...(answer.schemaRecord?.lacking ?? [])];
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
     // is recorded to put back. The control-plane branch above restores through the route that does.
     const staff = platformActorId.parse(ulid());
-    await host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
+    await withUploadAdvice(() => host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
       tenantId: input.node.tenantId,
       scopeId: input.appScopeId,
       // boundary-lint-allow R6
@@ -1714,9 +1779,43 @@ export async function restoreAppData(
       // boundary-lint-end R6
       tables: input.tables,
       stores: input.stores ?? [],
-    }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined);
+    }, input.sourceScopeId || accept ? { ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}), ...(accept ? { acceptSchemaLoss: accept } : {}) } : undefined));
+    // This host answers no record; its restore's admin row holds it.
+    const rows = await host.admin.auditLog(staff, { scopeId: input.appScopeId });
+    const last = rows.filter((r) => r.action === 'restoreScope').at(-1)?.after as { schemaRecord?: { lacking?: string[] } } | null | undefined;
+    return [...(last?.schemaRecord?.lacking ?? [])];
   }
-  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id };
+}
+
+/** What was not put back, said for an app whose build answers no record of it. */
+export const UNNAMED_NOT_PUT_BACK = 'any indexes, triggers and views the app had';
+/** The same, for a file that named every module table's indexes and triggers: only its views can be gone. */
+export const UNNAMED_VIEWS_NOT_PUT_BACK = 'any views the app had';
+
+/** Where the data from before a failed import is, as the Previews tab shows the copy's id. */
+export const keptAsPreview = (id: string): string =>
+  `The data from before the import is kept as preview ${id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id} in the Previews tab.`;
+
+/** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
+export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';
+
+/**
+ * A load's refusal for the upload's schema, with the override it names replaced by what the person
+ * can do instead. Every other failure passes as it came.
+ */
+function withUploadAdvice<T>(load: () => T): T {
+  const advise = (e: unknown): never => {
+    if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
+      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+    }
+    throw e;
+  };
+  try {
+    const out = load();
+    return (out instanceof Promise ? out.catch(advise) : out) as T;
+  } catch (e) {
+    return advise(e);
+  }
 }
 
 /** Long enough to notice a bad restore; short enough that safety copies self-reap. */
@@ -1815,10 +1914,12 @@ export async function reconcileSurfaceHostnames(
     verticalSlug: string;
     /** The app's default hostname (`acme.global.substrat.run`) — the base for surface mints. */
     appHostname: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<void> {
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) return;
   const surfaces = await declaredSurfacesFor({ host, controlPlane: input.controlPlane }, input.verticalSlug);
   if (surfaces.length < 2) return; // nothing beyond the primary to bind
@@ -2044,6 +2145,8 @@ export async function addAppHostname(
     customDomain?: string;
     /** The app's default hostname — the label source for a platform mint. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     /**
      * The deployment's own platform zones, read from `PLATFORM_BASE_DOMAINS` by the
      * caller (`parsePlatformBaseDomains`). Widens the custom-domain refusal below;
@@ -2109,7 +2212,7 @@ export async function addAppHostname(
   // Platform mint. The app's default label carries the tenant suffix already
   // (`crm-sesamy`), so the surface rides between label and domain; the scope tail is
   // the collision belt, same ladder as the default hostname's.
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) {
     throw new Error('the app has no platform hostname to derive a surface hostname from');
   }
