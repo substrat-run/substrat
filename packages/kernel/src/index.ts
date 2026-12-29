@@ -19,6 +19,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ArchiveScopeOptions,
   ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
@@ -63,6 +64,7 @@ export type {
   FleetScopeFilter,
   FleetScopePage,
   ScopeHost,
+  ImportAnswer,
   TenantFilter,
   ScopeListing,
   UnreadableScopeRow,
@@ -121,6 +123,9 @@ export {
   assertRowLimit,
   assertRowOffset,
   type TelemetryPruneReport,
+  type MailFailureTextReport,
+  MAIL_FAILURE_WITHHELD,
+  clearMailFailureText,
 } from './retention.js';
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
@@ -203,6 +208,14 @@ export { ConnectorRefusal, isConnectorRefusal } from './connection-context.js';
 export { CREDENTIAL_WATCH_MIN_LENGTH, CredentialBindingRefusal, credentialBoundFetch, type CredentialBindingViolation, type CredentialBoundFetchOptions } from './credential-bound-fetch.js';
 export {
   CLEARED_EMAIL_MARKER,
+  SETTLED_MAIL_INDEX_DDL,
+  clearSettledMail,
+  MAIL_PERSON_DAYS,
+  settledMailWithoutPerson,
+  settledMailAnswer,
+  storedMailMode,
+  type SettledMailAnswer,
+  type StoredMailMode,
   clearSettledEmailIn,
   clearSettledIntentIn,
   clearedEmailPayload,
@@ -312,6 +325,7 @@ export {
   executorOutcomeOf,
   parseValidationRecords,
   EMITTED_REPORT_CAP,
+  SHIPPED_ACCESS_IDS_MAX,
 } from './scope-host.js';
 export {
   noteTransitionInto,
@@ -844,6 +858,9 @@ export {
   CANCELLED_JOB_NOTE,
   DELIVERY_ERROR_REDACTION_SQL,
   intentPayloadCarriesSubject,
+  SETTLE_RESULT_SQL,
+  redactSubjectIntentsIn,
+  SETTLE_LAST_ERROR_SQL,
   PLATFORM_REQUEST_REDACTION_SQL,
   platformRequestRedactionParams,
   platformRequestRedactionQuery,
@@ -889,6 +906,8 @@ export { fencedTables } from './migration-fence.js';
 export { externalContentOf, unreadableIndexes, unreadableIndexLogLine, VIRTUAL_TABLE_SHADOW_SUFFIXES } from './unreadable-index.js';
 export type { UnreadableIndex } from './unreadable-index.js';
 export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
+export { appliedSchemaObjects, compareAppliedSchema, compareSchemaObjects, SCHEMA_OBJECTS_QUERY } from './schema-objects.js';
+export type { AppliedSchemaComparison, AppliedStep, SchemaComparison, SchemaFinding, StepRefused } from './schema-objects.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';
 export type { LostObject, ReplayDatabase, ReplayModule, ReplayOutcome } from './migration-replay.js';
@@ -907,6 +926,7 @@ export {
   assertFindingRuleExpiry,
   createFindingRule,
   findingOfOpsFailure,
+  OPS_FAILURE_HELD_SQL,
   findingOfSweepRun,
   pruneFindings,
   listFindingRules,
@@ -1458,6 +1478,10 @@ export {
   collectPeers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  judgedBindingsOf,
+  unjudgedAmong,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
@@ -1549,7 +1573,7 @@ export type { HomeClaimFacts } from './home-scope.js';
 export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
 export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingCallerMay, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, JudgedBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerSeatCap, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1982,6 +2006,7 @@ export type {
   OrphanAttachmentSweepOptions,
   OrphanAttachmentSweepReport,
   OrphanAttachmentOwner,
+  OrphanRefusalReason,
 } from './platform-sweep.js';
 // #1653: which scopes are the real install, and which version runs on them — shared so
 // every receipt writer and the sweep answer both questions the same way.
@@ -2500,3 +2525,5 @@ export {
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,
 } from './storage-prune-on-wake.js';
+export { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, uploadedFileAccept, viewsMadeBy, withViewsLeftOut } from './load-schema-guard.js';
+export type { AcceptSchemaLoss, LoadSchemaLoss, LoadSchemaRecord } from './load-schema-guard.js';

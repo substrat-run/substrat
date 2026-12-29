@@ -43,6 +43,7 @@ import {
   promoteArgs,
   promoteRefusalIn,
   refusalFor,
+  renameReviewArgs,
   reviewUploadIn,
   slugIn,
   substratCalls,
@@ -431,12 +432,18 @@ async function checkFiles($: Engine, cwd: string) {
  */
 async function checkWaitingPromote($: Engine, launch: Launch) {
   if ((await read($, promote)) !== null) return
+  const waiting = await readReview($, launch, ['promote', '--review-only', '--json'])
+  if (waiting) await update($, promote, cur => cur ?? { ...waiting, launch, status: IDLE })
+}
+
+/** The review one `promote --review-only` run answers, or undefined when it does not answer one. */
+async function readReview($: Engine, launch: Launch, args: string[]) {
   try {
-    const r = await $.process.run([...launch.launcher, 'promote', '--review-only', '--json'], { cwd: launch.cwd, timeoutMs: RUN_MS })
-    const waiting = r.exitCode === 0 ? waitingPromoteIn(r.stdout) : undefined
-    if (waiting) await update($, promote, cur => cur ?? { ...waiting, launch, status: IDLE })
+    const r = await $.process.run([...launch.launcher, ...args], { cwd: launch.cwd, timeoutMs: RUN_MS })
+    return r.exitCode === 0 ? waitingPromoteIn(r.stdout) : undefined
   } catch {
-    // No CLI, no network or no vertical here: nothing is shown, as before.
+    // No CLI, no network or no vertical here: nothing is shown.
+    return undefined
   }
 }
 
@@ -676,9 +683,10 @@ export const register: Register = (on, options) => {
     if (ran.deny !== undefined) return ran
     await showPlans()
     for (const call of calls) {
-      const refusal = promoteRefusalIn(call, ran.text ?? '')
-      if (!refusal) continue
       const launch = { launcher: call.launcher, cwd: cwdFor(sessionCwd, call.cd) }
+      const renamed = renameReviewArgs(call, ran.text ?? '')
+      const refusal = renamed ? await readReview($, launch, renamed) : promoteRefusalIn(call, ran.text ?? '')
+      if (!refusal) continue
       await update($, promote, () => ({ ...refusal, launch, status: IDLE }))
       await update($, tab, () => 'overview' as const)
       void $.ui.open({ id: PANE, title: TITLE })

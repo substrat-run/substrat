@@ -1,11 +1,11 @@
 import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
-import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId, type ConnectorCallResponse } from '@substrat-run/contracts';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock } from '@substrat-run/connector-planima';
-import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommerce';
+import { WOOCOMMERCE_CONNECTION_GRANTS, WooCommerceMock } from '@substrat-run/connector-woocommerce';
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
 import { STRIPE_CALLBACK_ROUTE, STRIPE_CONNECTION_GRANTS } from '@substrat-run/connector-stripe';
@@ -22,6 +22,7 @@ import {
   stripeBillingCardDoors,
   scopeOwnable,
 } from '../src/connectors.js';
+import { inProcessPrepare } from '../src/connector-scripts.js';
 import { drainOwnConnectionKind, environmentPeerCallsFor, ownConnectionKind } from '../src/worker.js';
 import { sendAsTenant, TenantMailRefusal } from '../src/tenant-mail.js';
 
@@ -413,6 +414,40 @@ describe('connector registry', () => {
     expect(opened).toEqual([]);
   });
 
+  it.each([['its door', ENV], ['a contract call', { ...ENV, CONNECTOR_CHECKOUT_CALL: 'stripe' }]])(
+    'shows the app a refused Stripe checkout in the connector’s words, and only that Stripe failed when it did, through %s (#3377)',
+    async (_, env) => {
+      const id = connectionId.parse('01JZ0000000000000000000031');
+      const t = tenantId.parse('01JZ0000000000000000000032');
+      const scope = scopeId.parse('01JZ0000000000000000000033');
+      const state = new Map<string, unknown>([[`stripe:binding:${scope}`, { scopeId: scope, tenantId: t, vertical: 'shop', operation: 'shop/record-payment', permission: 'payment:record', boundAt: '2026-11-15T10:00:00.000Z' }]]);
+      const host = {
+        admin: {
+          getConnectorState: async (_id: string, key: string) => state.get(key),
+          listConnectorState: async () => [],
+          putConnectorState: async (_id: string, key: string, value: unknown) => void state.set(key, value),
+          swapConnectorState: async (_id: string, key: string, _expected: unknown, value: unknown) => (state.set(key, value), true),
+          recordConnectionUse: async () => undefined,
+          openConnection: async () => ({ id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: { secretKey: 'sk_test_51Fixture', account: 'acct_1Fixture:test' } }),
+        },
+      } as unknown as ScopeHost;
+      const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+      const ask = (currency: string) =>
+        ({ tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency, lines: [{ name: 'Mug', quantity: 1, unitAmount: '100' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' }) as never;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { type: 'api_error', message: 'internal detail' } }), { status: 500 }));
+      onTestFinished(() => {
+        logged.mockRestore();
+        vi.unstubAllGlobals();
+      });
+      const checkout = paymentCheckoutsFor(env)['stripe']!;
+      await expect(checkout(host, row, scope, ask('ISK'))).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/does not charge in it/) });
+      expect(logged).not.toHaveBeenCalled();
+      await expect(checkout(host, row, scope, ask('SEK'))).rejects.toMatchObject({ status: 503, message: 'Stripe did not answer the checkout; ask again in a moment' });
+      expect(logged).toHaveBeenCalledWith('stripe-checkout: failed', expect.objectContaining({ error: expect.stringMatching(/internal detail/) }));
+    },
+  );
+
   it("refuses a team's card setup and portal through an unbound billing install before opening the connection (D-88)", async () => {
     const id = connectionId.parse('01JZ0000000000000000000034');
     const t = tenantId.parse('01JZ0000000000000000000035');
@@ -428,10 +463,89 @@ describe('connector registry', () => {
     expect(opened).toEqual([]);
   });
 
+  it("prepares a WooCommerce key over the call contract, refusing in the relay's own terms (#3377)", async () => {
+    const prepare = connectionInspectorsFor({})['woocommerce']!.prepareCandidate!;
+    const mock = new WooCommerceMock({ consumerKey: 'made-up-key', consumerSecret: 'made-up-secret' });
+    vi.stubGlobal('fetch', mock.fetch);
+    try {
+      const prepared = await prepare(mock.secret, undefined);
+      expect(prepared).toEqual({ secret: { ...mock.secret, store: 'shop.example.com' } });
+      await expect(prepare(mock.secret, prepared.secret)).resolves.toEqual(prepared);
+      const refusals: [Record<string, string>, Record<string, string> | undefined, number, RegExp][] = [
+        [{ ...mock.secret, consumerSecret: 'made-up-wrong' }, undefined, 422, /^WooCommerce GET .* failed \(401/],
+        [mock.secret, { ...prepared.secret, store: 'other.example.com' }, 422, /^this key reads the store at shop\.example\.com, and this connection is for other\.example\.com/],
+        [{ ...mock.secret, storeUrl: 'https://gone.example.com' }, undefined, 503, /^the store did not say which store it is, so nothing was stored; try again/],
+      ];
+      for (const [candidate, previous, status, words] of refusals) {
+        const refused = await prepare(candidate, previous).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('made-up');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("prepares a Shopify credential over the call contract, refusing in the relay's own terms (#3377)", async () => {
+    const prepare = connectionInspectorsFor({})['shopify']!.prepareCandidate!;
+    const mock = new ShopifyMock({ clientSecret: 'made-up-secret' });
+    vi.stubGlobal('fetch', mock.fetch);
+    try {
+      const prepared = await prepare({ ...mock.secret, shop: 'acme' }, undefined);
+      expect(prepared).toEqual({ secret: { ...mock.secret, shop: 'acme.myshopify.com' } });
+      const refusals: [Record<string, string>, Record<string, string> | undefined, number, RegExp][] = [
+        [{ ...mock.secret, clientSecret: 'made-up-wrong' }, undefined, 422, /^Shopify refused to mint a token \(/],
+        [mock.secret, { ...mock.secret, shop: 'other.myshopify.com' }, 422, /^this app reads the shop acme\.myshopify\.com, and this connection is for other\.myshopify\.com/],
+      ];
+      for (const [candidate, previous, status, words] of refusals) {
+        const refused = await prepare(candidate, previous).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('made-up');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each<[string, ConnectorCallResponse, string]>([
+    ['a failure', { ok: false, refused: false, error: 'it broke', uses: [] }, 'ConnectorCallFailed'],
+    ['state written', { ok: true, result: { secret: { key: 'made-up' } }, state: [{ key: 'k', value: 'made-up' }], uses: [] }, 'Error'],
+    ['an answer that is no preparation', { ok: true, result: { secret: { key: ['made-up'] } }, state: [], uses: [] }, 'Error'],
+  ])("takes %s from a preparation as the platform's own fault, not a refusal, quoting no credential (#3377)", async (_, answer, name) => {
+    const prepare = inProcessPrepare({ provider: 'woocommerce', guard: (fetch) => fetch, serve: async () => answer });
+    const fault = await prepare({ key: 'made-up' }, undefined).then(() => undefined, (e: Error) => e);
+    expect(fault).toMatchObject({ name });
+    expect(String(fault)).not.toContain('made-up');
+  });
+
   it("judges a Stripe key before the relay stores it, refusing in the relay's own terms (#3189)", async () => {
     // A publishable key is refused before any call to Stripe, so this needs no network.
     const prepare = connectionInspectorsFor(ENV)['stripe']!.prepareCandidate!;
     await expect(prepare({ secretKey: 'pk_test_51Mock000000000000' }, undefined)).rejects.toMatchObject({ name: 'ConnectionRelayError', status: 422 });
+  });
+
+  it("judges a replacement Stripe key by the stored account alone: the stored key never enters the step (#3377)", async () => {
+    const { prepareCandidate } = connectionInspectorsFor({ STRIPE_API_BASE: 'https://stripe.test' })['stripe']!;
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => (asked.push(String(input)), Response.json({ id: 'acct_1Same', object: 'account' })));
+    try {
+      const secretKey = 'rk_live_51MadeUpNew00000';
+      const stored = (account?: string) => ({ secretKey: 'rk_live_51MadeUpOld00000', ...(account ? { account } : {}) });
+      // Served only because the platform left the stored key out: the connector refuses a call that carries it.
+      await expect(prepareCandidate!({ secretKey }, stored('acct_1Same:live'))).resolves.toEqual({ secret: { secretKey, account: 'acct_1Same:live' } });
+      const refusals: [string | undefined, RegExp][] = [
+        ['acct_1Other:live', /^this key belongs to another Stripe account \(acct_1Same\) than the one this connection is for \(acct_1Other\)/],
+        [undefined, /^this connection's current key was stored without the Stripe account it belongs to/],
+      ];
+      for (const [account, words] of refusals) {
+        const refused = await prepareCandidate!({ secretKey }, stored(account)).then(() => undefined, (e: Error) => e);
+        expect(refused).toMatchObject({ name: 'ConnectionRelayError', status: 422, message: expect.stringMatching(words) });
+        expect(String(refused)).not.toContain('MadeUp');
+      }
+      expect([...new Set(asked)]).toEqual(['https://stripe.test/v1/account']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses an owner's own Microsoft 365 pair it will not store as a 422, without quoting it (#3281)", async () => {
@@ -450,6 +564,40 @@ describe('connector registry', () => {
     expect(err).toMatchObject({ name: 'ConnectionRelayError', status: 422 });
     expect(err!.message).toContain('encrypted');
     expect(err!.message).not.toContain('QUJDRA');
+  });
+
+  it("prepares a Microsoft 365 certificate over the call contract, asking the deployment's own sign-in host about a waiting one (#3377)", async () => {
+    const { prepareCandidate, prepareOffline } = connectionInspectorsFor({ MICROSOFT365_LOGIN_BASE: 'https://login.m365.test' })['microsoft365']!;
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => (asked.push(String(input)), Response.json({ access_token: 'made-up-token' })));
+    try {
+      const candidate = { tenantId: 'contoso', clientId: 'c', senders: 'a@acme.example', signInWith: 'certificate' };
+      const made = await prepareCandidate!(candidate, undefined);
+      expect(asked).toEqual([]);
+      expect(made.expiresAt).toBe(made.secret['certificateNotAfter']);
+      // Asked for a new certificate, a successor waits beside the current one; accepted at sign-in, the next save promotes it.
+      const waiting = await prepareOffline!({ ...candidate, rotateCertificate: 'yes' }, made.secret);
+      const promoted = await prepareCandidate!(candidate, waiting.secret);
+      expect(asked).toEqual(['https://login.m365.test/contoso/oauth2/v2.0/token']);
+      expect(promoted.secret['privateKey']).toBe(waiting.secret['nextPrivateKey']);
+      expect(promoted.secret).not.toHaveProperty('nextPrivateKey');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("holds a preparation's egress to the candidate, and to the stored credential beside it only where its connector signs in with that", async () => {
+    const watched: unknown[] = [];
+    const spec = {
+      provider: 'microsoft365',
+      guard: ((fetch, at) => (watched.push(at.secret), fetch)) as Parameters<typeof inProcessPrepare>[0]['guard'],
+      serve: async (): Promise<ConnectorCallResponse> => ({ ok: true, result: { secret: {} }, state: [], uses: [] }),
+    };
+    const candidate = { clientSecret: 'made-up-new' };
+    const previous = { clientSecret: 'made-up-old', nextPrivateKey: 'made-up-key' };
+    await inProcessPrepare({ ...spec, guardsStored: true })(candidate, previous);
+    await inProcessPrepare(spec)(candidate, previous);
+    expect(watched).toEqual([{ clientSecret: 'made-up-new', nextPrivateKey: 'made-up-key' }, candidate]);
   });
 
   it('makes a Microsoft 365 keypair for an environment answered from recordings without asking Microsoft, and keeps it on a save (D-93 Q4)', async () => {

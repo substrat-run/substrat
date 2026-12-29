@@ -1,5 +1,26 @@
 # @substrat-run/vertical-auth
 
+## 0.58.0
+
+### Minor Changes
+
+- 688053b: A removed setting is now removed from the running app too. `/internal/configure` takes `remove`, a list of app setting names, and answers the ones it removed through the new `onUnconfigure` hook (the worker door wires it to the identity directory's new `removeScopeConfig`); a `substrat:` entry is never removed this way. The control plane's configure route passes `remove` on and answers `removed`, only what the app confirmed, and `TenantPlane.unconfigureInstance` is the dashboard's call. Removing a named environment's own setting takes it off the environment's running app as well: a key it carries from production gets production's value (`fromProduction`), any other key is removed, and the answer says `removedFromApp`. A repeated removal asks the app again; a serve or a save reads the settings again after its delivery and takes off one removed meanwhile, and a removal hands back a value set meanwhile.
+
+### Patch Changes
+
+- Updated dependencies [0a1a47f]
+- Updated dependencies [b3ce7d0]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [92a68ef]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [a0ed486]
+- Updated dependencies [0a1a47f]
+- Updated dependencies [8be06d9]
+- Updated dependencies [239ba7f]
+- Updated dependencies [0a1a47f]
+  - @substrat-run/contracts@0.296.0
+  - @substrat-run/kernel@0.308.0
+
 ## 0.57.1
 
 ### Patch Changes

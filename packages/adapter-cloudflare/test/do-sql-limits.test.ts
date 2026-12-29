@@ -557,6 +557,7 @@ describe('a dump with a table over the column cap (#1811)', () => {
     name,
     ddl: `CREATE TABLE ${name} (${names(n).join(', ')})`,
     columns: names(n),
+    objects: [],
     rows,
   });
   interface Importer {

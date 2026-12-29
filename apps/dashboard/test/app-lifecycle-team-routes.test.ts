@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, scopeId, tenantId } from '@substrat-run/contracts';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, problemDetail, problemForStatus, scopeId, substratError, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { installReviewDigest, installReviewFactsOf } from '@substrat-run/control-plane-api';
@@ -45,6 +45,7 @@ let planeCalls: string[];
 let restoreBodies: unknown[];
 let reviewOfVersion = 'v2';
 let reviewOutage = false;
+let reviewRefusal: { status: number; body: unknown } | null = null;
 let adoptBodies: unknown[];
 let env: Record<string, unknown>;
 const store = { binding: 'GRAPH', driver: 'counter', tables: [{
@@ -72,6 +73,10 @@ beforeAll(async () => {
       appScopeId: appScope[i]!, verticalSlug: 'acme/widgets', name: `App ${i}`,
     });
   }
+  const outsiderScope = (await host.admin.listScopes(staff)).find((s) => s.tenantId === team[1] && s.id !== appScope[1])!.id;
+  const outsider = principalId.parse(ulid());
+  await host.admin.assignRole(staff, { principalId: outsider, roleKey: 'admin', node: { tenantId: team[1], scopeId: null } });
+  await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'outsider', principal: outsider, tenantId: team[1], scopeId: outsiderScope });
   planeCalls = [];
   restoreBodies = [];
   adoptBodies = [];
@@ -104,6 +109,7 @@ beforeAll(async () => {
       // D-84 (#3614): the plane's install review, made by its own functions over a stored manifest.
       if (path.endsWith('/install-review')) {
         if (reviewOutage) return new Response('down', { status: 503 });
+        if (reviewRefusal) return Response.json(reviewRefusal.body, { status: reviewRefusal.status });
         const manifestJson = JSON.stringify({
           registry: { permissions: [], roles: [{ key: 'member', permissions: ['note:read', 'note:write'], source: 'vertical' }] },
           ownerGrants: ['note:read'], outbound: ['files.example.com'], calls: ['todo'], dependencies: [{ app: 'todo' }],
@@ -245,9 +251,11 @@ it('shows the install review of the newer major, and only when it is the review 
   expect(await shown.json()).toEqual({
     review: {
       version: '2.0.0', major: 2, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
-      roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
-      outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar) — asks for URL'], publicReadMaxBytes: null, apps: ['todo (calls)'], migrations: 0,
-      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [], permissionDefs: [],
+      // The permission half is `PERMISSIONS.md`'s own table (`review-permissions.test.ts`).
+      permissionsMd: expect.stringContaining('| `member` | `note:read`, `note:write` |'),  ownerGrants: [{ key: 'note:read', description: null }],
+      outbound: ['files.example.com'], connectors: [{ name: 'Calendar', description: 'd', asks: ['URL'], readable: [], typedHost: false, detail: 'Calendar (acme.calendar) — asks for URL' }], publicReadMaxBytes: null,
+      apps: [{ app: 'todo', people: false }], migrations: 0,
+      versionId: 'v2', registry: [], dependencies: expect.any(Array), contracts: [], unreadable: [],
     },
   });
   // A review of another version is not shown as this one's.
@@ -277,6 +285,36 @@ it('refuses a move without a review, one on another version or digest, and one w
   expect(problemDetail(await none.json())).toContain('cannot be read');
   reviewOfVersion = 'v2';
   expect(planeCalls.filter((c) => c.includes('/adopt-major')).length).toBe(before);
+});
+
+it('gives the install form its review to a member of the team alone (#3614)', async () => {
+  const review = (cookie: string | null) => app.request(`/api/teams/${team[0]}/install/review?verticalSlug=acme%2Fwidgets`, {
+    headers: cookie === null ? {} : { cookie },
+  }, env, { waitUntil: () => undefined, passThroughOnException: () => undefined });
+  const asked = () => planeCalls.filter((c) => c.endsWith('/install-review'));
+
+  expect((await review(null)).status).toBe(401);
+  // An admin of the other team, with that team in the cookie or this one named in it.
+  for (const cookieTeam of [team[1], team[0]]) {
+    expect((await review(`sb_session=outsider; sb_team=${cookieTeam}`)).status).toBe(404);
+  }
+  expect(asked()).toEqual([]);
+
+  const member = await review(`sb_session=member; sb_team=${team[1]}`);
+  expect(member.status, await member.clone().text()).toBe(200);
+  expect(asked()).toEqual([`GET /tenants/${team[0]}/install-review`]);
+
+  // The plane's two refusals, in the bodies it sends them: nothing to review is an empty answer, and an
+  // app the team may not read, which the plane answers as it does an unknown one, stays a 404.
+  try {
+    reviewRefusal = { status: 409, body: problemForStatus(409, 'no version an install would bind yet') };
+    const unserved = await review(`sb_session=member; sb_team=${team[1]}`);
+    expect(await unserved.json()).toEqual({ review: null });
+    reviewRefusal = { status: 404, body: toProblem(substratError('not_found', 'not found')) };
+    expect((await review(`sb_session=member; sb_team=${team[1]}`)).status).toBe(404);
+  } finally {
+    reviewRefusal = null;
+  }
 });
 
 // An outage of the plane's review read is an outage, not "no review": it is not told as an empty answer.

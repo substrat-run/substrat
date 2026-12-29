@@ -192,7 +192,7 @@ export {
   type StoreMoveJobs,
   type StoreMoveJobSpec,
 } from './store-move-job.js';
-export { sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
+export { problemReasonOf, sweepScopeAttachments, type AttachmentSweepReach } from './attachment-sweep.js';
 export {
   ARCHIVE_SCRIPT_APPS_PER_PASS, ARCHIVE_SCRIPT_DELETES_PER_PASS, ARCHIVE_SCRIPT_GRACE_DAYS, ARCHIVE_SCRIPT_KEEP_PROMOTED, ARCHIVE_SCRIPT_PASS_SUBREQUESTS, ARCHIVE_SCRIPT_RETRY_DAYS,
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
@@ -350,6 +350,7 @@ export {
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   type InstallReconcileDeps,
+  type OwnedReconcileDeps,
   type ProvisionReconcileIntentDeps,
 } from './provision-reconcile-intent.js';
 export { oldSpellingRefusal, oldSpellingWarning, readOldSpellings, type OldSpellingsReading } from './old-spellings.js';
@@ -364,10 +365,16 @@ export {
 } from './reconcile-warmup.js';
 export {
   tenantDueEvidenceRange,
+  tenantDueObjectsOf,
   TENANT_DUE_EVIDENCE_MAX_DAYS,
+  TENANT_DUE_OBJECTS_MAX,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReader,
   type TenantDueEvidenceReading,
+  type DirectoryArmedWorkReader,
+  type DirectoryArmedWorkReading,
+  type TenantDueObjectReading,
+  type TenantDueObjectsReader,
 } from './tenant-due-evidence.js';
 export { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 export { oncePerIntent, type ClaimIntent, type IntentClaim } from './once-per-intent.js';

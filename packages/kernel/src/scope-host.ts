@@ -1,3 +1,4 @@
+import type { AcceptSchemaLoss } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -7,7 +8,7 @@ import type { SourceReadMintInput } from './source-read.js';
 import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
-import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { ContractBindingTo, ContractBindingsOfTarget, JudgedBinding } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { ScriptHolds } from './script-holds.js';
@@ -159,6 +160,7 @@ import type {
   DnsRecord,
   HostnameBinding,
   HostnameStatus,
+  PromoteSafetyCopy,
   PromotionAcknowledgement,
   BindAcknowledgement,
   StoredVersionInput,
@@ -276,6 +278,7 @@ import type {
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
+import type { StoredMailMode } from './email-intent.js';
 import type { TelemetryPruneReport } from './retention.js';
 import type { LiveReadSurface, LiveUpgradeRequest } from './live-read.js';
 import type { ReadTable } from './read-signals.js';
@@ -1265,6 +1268,12 @@ export interface InvokeOptions {
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
 export const EMITTED_REPORT_CAP = 20;
+
+/**
+ * The most ids one `HostAdmin.deleteShippedAccessLog` call takes (K-24). A sweep whose access-log
+ * batch is larger deletes its shipment in slices of this size.
+ */
+export const SHIPPED_ACCESS_IDS_MAX = 500;
 
 /** One event an operation emitted, as `onEmitted` reports it (#1746). */
 export interface EmittedEvent {
@@ -2348,6 +2357,16 @@ export interface StoredChannelMove {
   readonly at: string;
 }
 
+export interface ArchiveScopeOptions {
+  /**
+   * The contract bindings into the scope and its children that the retire guard read before it judged
+   * them (`judgedBindingsOf`). Given, the archive's own transaction refuses (`conflict`) when a live one
+   * from an install outside them is not in the list: a binding made after the guard read (#4401).
+   * Absent: the archive judges no binding, as for a reap or a copy.
+   */
+  readonly judgedBindings?: readonly JudgedBinding[];
+}
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -3121,6 +3140,9 @@ export interface HostAdmin {
    * copies the data a promote is about to migrate, so a version that would be refused costs no copy.
    * It is no reservation. The promote that follows is judged again, in full. What only the unit that
    * moves the channel reads (a listing or a promote that lands meanwhile) is judged there alone.
+   *
+   * **`safetyCopies` (K-79)** are the copies the caller took of the installs this promote migrates. They
+   * are recorded on its admin row as given, so the row names what the data can be restored from.
    */
   promoteVersion(
     actor: PlatformActorId,
@@ -3128,7 +3150,7 @@ export interface HostAdmin {
     channel: ChannelName,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean },
+    options?: { unlistedOnly?: boolean; servesMajors?: boolean; earlierMajor?: number; judgeOnly?: boolean; safetyCopies?: readonly PromoteSafetyCopy[] },
   ): Promise<void>;
   /**
    * Which installed consumers promoting `versionId` to `channel` would break (#1705 PR 3): the
@@ -5120,7 +5142,7 @@ export interface HostAdmin {
    * `archivedFromStatus` (#1524), so a scope abandoned while still provisioning, which never
    * held data, is not metered for storage.
    */
-  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void>;
+  archiveScope(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, opts?: ArchiveScopeOptions): Promise<void>;
   /**
    * archived → active. A RESTORE, never a flag flip (control-plane.md §4.2):
    * §9's meter can only charge on "active scope" if un-archiving is a deliberate,
@@ -5991,7 +6013,7 @@ export interface HostAdmin {
    * telemetry, not evidence. Optional so a host that predates it degrades the sweep's phase
    * to `null`.
    */
-  pruneTelemetry?(actor: PlatformActorId, limit: number): Promise<TelemetryPruneReport>;
+  pruneTelemetry?(actor: PlatformActorId, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
   /**
    * The stored storage gauge (#1524): record the scheduled pass's attempts to read scope
    * database sizes. Each attempt replaces the scope's attempt row (what the pass picks due
@@ -6455,6 +6477,31 @@ export interface HostAdmin {
    * now one the operator opts out of rather than one the platform imposes.
    */
   pruneAccessLog(actor: PlatformActorId, limit: number): Promise<number>;
+
+  /**
+   * Delete the access rows of one shipment, by their ids, which the sink has just confirmed
+   * it holds: the stamp and the prune of one shipment as one write, so a row is written once
+   * when it leaves instead of twice (stamped, then deleted). Returns how many rows left.
+   *
+   * By id: a row is removed only once its own shipment is confirmed, so a row not among
+   * `ids`, whatever its id, is left for its own shipment. A row already drained is not
+   * deleted either. At most `SHIPPED_ACCESS_IDS_MAX` ids; more, none, or one that is not a string is refused
+   * (`validation_failed`) before anything is deleted.
+   *
+   * **Called only AFTER the sink confirms the write**, as `markAccessLogDrained` is. A pass
+   * that dies between the confirmation and this call leaves the rows undrained, and the next
+   * pass ships them again — the same outcome as dying before the stamp.
+   *
+   * The admin log records it as before: a `drainAccessLog` entry (`drained`, `upToId` — the
+   * batch's last id — and `drainedAt`) and a `pruneAccessLog` entry (`pruned`), in the same
+   * transaction as the delete, and neither when nothing left. Rows stamped by an earlier
+   * release are left to `pruneAccessLog`.
+   */
+  deleteShippedAccessLog(
+    actor: PlatformActorId,
+    ids: readonly string[],
+    drainedAt: string,
+  ): Promise<number>;
 
   /**
    * K-70 (tenants × time data leaves the objects): reconcile which directory data sets capture
@@ -7114,6 +7161,13 @@ export interface OpsFailureInput {
    * writer keeps one only at the start of this text (`withUpstreamReference`; `referenceInText`).
    */
   detail?: string | null;
+  /**
+   * Write nothing, and count nothing on the issue, when the ledger already holds a row with this one's
+   * operation, stage, code, scope, app and version (`OPS_FAILURE_HELD_SQL`). Judged inside the write, so
+   * callers that meet leave one row between them, which a read and then a write does not. The row's retention
+   * ends it. Only for a row with no tenant: ignored on any other.
+   */
+  once?: boolean;
 }
 
 /** How long a recorded copy move owns its pending entries before a sweep may settle them (#1722). */
@@ -7236,6 +7290,13 @@ export interface AuditLogFilter {
    */
   order?: 'asc' | 'desc';
 }
+
+/**
+ * What an import answers. `skippedObjects`: a copy (a fork, a preview, a snapshot) is never the only
+ * data, so it goes ahead past an object of the source's it cannot put back, a trigger that writes,
+ * and names each here and in its admin row.
+ */
+export type ImportAnswer = (StoreErasureReplay & { readonly skippedObjects?: readonly string[] }) | { readonly skippedObjects: readonly string[] };
 
 export interface ScopeHost {
   /**
@@ -7559,7 +7620,7 @@ export interface ScopeHost {
     actor: PlatformActorId,
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
-  ): Promise<StoreErasureReplay | void>;
+  ): Promise<ImportAnswer | void>;
 
   /**
    * Load a `ScopeDump` into an EXISTING scope in place — the restore/backout half of
@@ -7582,13 +7643,20 @@ export interface ScopeHost {
    * source never refuses the restore; the result says `storeErasureSourceUnknown`. With nothing
    * re-erased and nothing missing (no store here, or no tombstone that applies) it returns
    * nothing, as a restore always did.
+   *
+   * A dump that does not say which indexes and triggers a module table had, or whether it holds the
+   * views the migrations its journal names make, or that names an object a load cannot put back, is
+   * refused before anything is dropped, naming them (`loadSchemaLoss`).
+   * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
+   * ahead and the admin row records the reason. Every load's admin row names what the scope held
+   * that the dump does not.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
   ): Promise<StoreErasureReplay | void>;
 
   /**

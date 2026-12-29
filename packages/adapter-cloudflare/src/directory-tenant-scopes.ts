@@ -40,6 +40,9 @@ import {
   type SwitchSql,
   environmentPinnedNameIn,
   environmentPreviewOfScopeIn,
+  unjudgedBindingCallers,
+  unjudgedBindingRefusal,
+  type JudgedBinding,
 } from '@substrat-run/kernel';
 import type { ControlPlaneDO, ScopeRow } from './control-plane-do.js';
 import { confirmCopyMoveIn } from './directory-tenant-copies.js';
@@ -381,12 +384,31 @@ export function transitionScopeIn(store: ScopeStore, tenantId: string, scopeId: 
 }
 
 /**
+ * #4401: the refusal of a family archive whose guard did not see every contract binding into the family
+ * (`unjudgedBindingCallers`), or null. `sql` is the store holding the bindings; it is judged in the same
+ * synchronous turn, or the same exclusive step, as the archive it precedes.
+ */
+export function unjudgedArchiveIn(
+  sql: SqlStorage, tenantId: string, scopeId: string, from: readonly string[], judged: readonly JudgedBinding[],
+): { ok: false; code: ErrorCode; message: string } | null {
+  const family = [scopeId, ...childScopeIdsIn(sql, tenantId, scopeId, from)];
+  const unjudged = unjudgedBindingCallers(kernelSqlOf(sql), tenantId, family, judged);
+  return unjudged.length === 0 ? null : { ok: false, code: 'conflict', message: unjudgedBindingRefusal(unjudged) };
+}
+
+/**
  * #2995 (K-64): archive a scope and its children in `from` in one unit. The parent is judged as any
  * transition is; a child already archived or reaped is left as it is. A refused parent archives none.
  */
-export function archiveScopeFamilyIn(store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], action: string, at: string): FamilyArchiveOutcome {
+export function archiveScopeFamilyIn(
+  store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], action: string, at: string,
+  /** `unjudgedArchiveIn`'s list, given only where `store` holds the bindings. */
+  judgedBindings?: readonly JudgedBinding[],
+): FamilyArchiveOutcome {
   const judged = judgeTransitionIn(store.sql, tenantId, scopeId, from, 'archived', action);
   if (!judged.ok) return judged;
+  const unjudged = judgedBindings ? unjudgedArchiveIn(store.sql, tenantId, scopeId, from, judgedBindings) : null;
+  if (unjudged) return unjudged;
   const children = (store.sql
     .exec(
       `SELECT scope_id, status, vertical FROM scopes WHERE tenant_id = ? AND parent_scope_id = ? AND status IN (${from.map(() => '?').join(', ')})
@@ -799,7 +821,8 @@ export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
-  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string } & OwnedOnWire)
+  // `judged` (#4401): sent where the object holds the bindings; one that predates it archives as before.
+  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string; judged?: JudgedBinding[] } & OwnedOnWire)
   // `judgeEnvironment` (D-83): this object holds the tenant's environments, so an expiry on a named
   // environment's preview is refused in this unit, answered as `environment:<name>`.
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null; judgeEnvironment?: boolean }
@@ -858,7 +881,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'transition':
       return transitionScopeIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.to, op.action, op.at);
     case 'archiveFamily':
-      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at);
+      return archiveScopeFamilyIn({ ...store, ...ownedOf(op) }, tenantId, op.scopeId, op.from, op.action, op.at, op.judged);
     case 'expiresAt': {
       const pinned = op.judgeEnvironment ? environmentPinnedNameIn(kernelSqlOf(store.sql), tenantId, op.scopeId, op.expiresAt) : null;
       if (pinned !== null) return `environment:${pinned}`;

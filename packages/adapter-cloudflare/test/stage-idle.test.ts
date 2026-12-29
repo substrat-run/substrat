@@ -15,7 +15,7 @@ import { warmControlPlane } from './do-warmup.js';
 const secretBox = webCryptoSecretBox('test-key', new Uint8Array(32).fill(7));
 
 /** `rows` of the notes table, as one page's fragment. */
-const page = (rows: string[][]): ScopeDumpTable => ({ name: 'si_notes', ddl: 'CREATE TABLE si_notes (id TEXT, body TEXT)', columns: ['id', 'body'], rows });
+const page = (rows: string[][]): ScopeDumpTable => ({ name: 'si_notes', ddl: 'CREATE TABLE si_notes (id TEXT, body TEXT)', columns: ['id', 'body'], objects: [], rows });
 const rowsFor = (tag: string, from: number, n: number) => Array.from({ length: n }, (_, i) => [`${tag}${from + i}`, `${tag} body ${from + i}`]);
 
 const TOUCHED = 'substrat:stage-touched';

@@ -97,6 +97,7 @@ import {
 } from './delivery-broker-platform.js';
 import { servingScopeStub } from './scope-facet-move.js';
 import { servedBySupervisor } from './scope-facets.js';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** What the inert broker bundle is: modules as text, and the export `defineDeliveryBrokerFacet` produced. */
 export interface BrokerFacetCode {
@@ -624,9 +625,7 @@ export function defineDeliveryBrokerSupervisorDO(
 
     /** Arm no later than `prearmMs` from now, and wait until that is durable. */
     async #preArm(): Promise<void> {
-      const at = Date.now() + prearmMs;
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      await armAlarmNoLaterThan(this.ctx.storage, Date.now() + prearmMs);
       await this.ctx.storage.sync();
     }
 
@@ -641,13 +640,13 @@ export function defineDeliveryBrokerSupervisorDO(
       const target = this.#wantAt();
       const current = await this.ctx.storage.getAlarm();
       if (this.#inflight > 0) {
-        if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
+        if (target !== null && (current === null || target < current)) await setAlarmAfterRunning(this.ctx.storage, target);
         return;
       }
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {
-        await this.ctx.storage.setAlarm(target);
+        await setAlarmAfterRunning(this.ctx.storage, target);
       }
     }
 
@@ -676,7 +675,12 @@ export function defineDeliveryBrokerSupervisorDO(
       }
     }
 
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       if (this.#fenced !== null || this.#pins === null) return;
       const pins = this.#pins;
       this.#inflight += 1;

@@ -821,7 +821,7 @@ meridian demo were refused at 84 and 77 MB, and the control plane's TEST deploy 
 4.6 brought them to 36, 47 and 44 MB. A worker grown near the limit joins its `WORKERS` table. A row with
 `scriptBudgetMB` also holds the script's own text, which workerd keeps for the isolate's life and
 Node 24's heap does not count: the control plane's deploys minified, and one character above U+00FF
-doubles what it takes, so write `\uXXXX` in a regular expression there (#4442)),
+doubles what it takes, so write `\uXXXX` in a regular expression there (#4442). The control plane's budgets sit a few MB above its value, not at the refusal limit, because its growth was steady and no single change; it also prints how many zod schemas its module scope leaves alive, which is not judged. Raising either budget takes a line beside it saying what the growth bought),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only

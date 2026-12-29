@@ -108,7 +108,7 @@ describe('scope store door (pure adapter, #2209)', () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
     const dest = scopeId.parse(ulid());
-    const probe = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], rows: [['x']] };
+    const probe = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], rows: [['x']] };
 
     // The dump is taken by an unpinned host on the same directory, which also reads back after.
     let reader = open();

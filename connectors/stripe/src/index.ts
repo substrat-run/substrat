@@ -84,6 +84,7 @@ export {
   type StripeCallCheckout,
   type StripeCallDeps,
   type StripeCallLanding,
+  type StripeCheckoutRefused,
 } from './call.js';
 
 /**
@@ -965,7 +966,10 @@ export async function handleStripeCallback(
 /**
  * A session this connection opened whose row was never written: Stripe answered the create and the
  * directory write after it failed. Recognised by the connection and scope its metadata names, and
- * only for a scope still bound — anything else on the account is not this connector's to land.
+ * only for a scope still bound — anything else on the account is not this connector's to land. One
+ * that only expired is left alone once its reference is held by another checkout: nothing was paid, and
+ * the vertical was never told of it, so its expiry would read as the other's. One that was paid, or is
+ * settling, lands whoever holds the reference.
  */
 async function adopt(
   conn: Pick<StripeConnection, 'connection' | 'state'>,
@@ -979,6 +983,11 @@ async function adopt(
   const reference = session.metadata['substrat_reference'];
   if (session.metadata['substrat_connection'] !== connectionId || !scopeId || !reference) return null;
   if (!(await bindingOf(conn.state, scopeId))) return null;
+  if (checkoutStatusOf(session) === 'expired') {
+    // No row is written either, or the sweep would find it and land the expiry then.
+    const ref = (await conn.state.get(await referenceKey(scopeId, reference))) as StripeReferenceRow | null | undefined;
+    if (ref?.checkoutId && ref.checkoutId !== checkoutId) return null;
+  }
   const row: StripeCheckoutRow = {
     checkoutId,
     scopeId,
@@ -1095,7 +1104,8 @@ async function probeWith(conn: StripeCredential, options: StripeCallOptions): Pr
  * before the key is stored, on every way a key reaches a connection. It pins the key to the account
  * and mode Stripe names for it, stored with the key as `account`, whatever the paste carried.
  *
- * On a replacement (`previous` is the live connection's credential) it refuses, before anything is
+ * On a replacement (`previous` is the account the live connection's credential was pinned to, and never
+ * its key) it refuses, before anything is
  * stored, a key for another account or the same account's other mode: nothing the connection keeps
  * is true of that one. Since #3211 the platform keys a Stripe connection on the account its probe
  * names, so `previous` is the same account's credential and this holds trivially — except for a
@@ -1108,7 +1118,7 @@ async function probeWith(conn: StripeCredential, options: StripeCallOptions): Pr
  */
 export function prepareStripeCandidate(
   options: StripeConnectorOptions,
-): (candidate: Record<string, string>, previous: Record<string, string> | undefined) => Promise<{ secret: Record<string, string> }> {
+): (candidate: Record<string, string>, previous: { account?: string } | undefined) => Promise<{ secret: Record<string, string> }> {
   return async (candidate, previous) => {
     const parsed = stripeSecret.safeParse(candidate);
     if (!parsed.success) throw new StripeKeyRefusal(`invalid Stripe credential: ${parsed.error.issues.map((i) => i.message).join(', ')}`, 422);
@@ -1123,7 +1133,7 @@ export function prepareStripeCandidate(
     }
     const account = stripeAccountRef(id, api.live());
     if (previous !== undefined) {
-      const pinned = stripeSecret.safeParse(previous).data?.account;
+      const pinned = stripeSecret.shape.account.safeParse(previous.account).data;
       const [pinnedId, pinnedMode] = pinned?.split(':') ?? [];
       const [, mode] = account.split(':');
       const asNew = 'connect it as a new connection: disconnect Stripe, then connect again with this key';

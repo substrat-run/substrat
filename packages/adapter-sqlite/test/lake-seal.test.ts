@@ -1,6 +1,6 @@
 /**
  * #3464 on the pure host: the lake's seal on a host with no wrapping key, a host holding another one,
- * and rows from before the switch. Three hosts over one directory, as a self-host restarted without
+ * and rows from before the lake was sealed. Three hosts over one directory, as a self-host restarted without
  * its key and then with it would be.
  */
 import { mkdtempSync, rmSync } from 'node:fs';

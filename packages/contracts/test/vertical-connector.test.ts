@@ -16,6 +16,9 @@ import {
   connectorCallResponse,
   connectorCallTarget,
   connectorCallState,
+  connectorPrepareCall,
+  connectorPrepareResult,
+  connectorScriptCallBody,
   connectorScriptCallRequest,
   isConnectionLevelConnectorRole,
   connectorSendResult,
@@ -413,6 +416,23 @@ describe('first-party connector scripts (docs/rfc/connector-scripts.md)', () => 
       expect(parsed.success).toBe(false);
       expect(parsed.error?.issues[0]).toMatchObject({ path: ['connection', 'provider'], message: 'the connection is for scrive, not stripe' });
     }
+  });
+
+  it("keeps a prepare (#3377) out of what the router sends a script, since its answer carries a credential", () => {
+    const prepare = { role: 'prepare', provider: 'woocommerce', candidate: { consumerSecret: 'made-up-secret' }, previous: { consumerSecret: 'made-up-held' } };
+    expect(connectorPrepareCall.parse(prepare)).toEqual(prepare);
+    expect(connectorPrepareCall.safeParse({ ...prepare, connection: {} }).success).toBe(false);
+    expect(connectorScriptCallRequest.safeParse(prepare).success).toBe(false);
+    const refused = (() => { try { return connectorScriptCallBody(prepare); } catch (e) { return e as Error; } })();
+    expect(refused).toBeInstanceOf(Error);
+    expect(String(refused)).not.toContain('made-up');
+  });
+
+  it("reads a prepare's answer as a credential to store or a refusal, never both", () => {
+    const secret = { consumerSecret: 'made-up-secret' };
+    const refusal = { status: 422, error: 'the store refused the key' };
+    for (const answer of [{ secret }, { secret, expiresAt: null }, { refusal }]) expect(connectorPrepareResult.parse(answer)).toEqual(answer);
+    for (const answer of [{ secret, refusal }, { refusal: { ...refusal, status: 500 } }, null]) expect(connectorPrepareResult.safeParse(answer).success).toBe(false);
   });
 
   it('carries a per-call config on a whole-connection sweep (#3377), only on a first-party call', () => {

@@ -38,6 +38,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
   let stub: ScopeStub;
   let employerRef = principalId.parse(ulid());
   let employeeRef = dataSubjectId.parse(ulid());
+  let principal = principalId.parse(ulid());
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'substrat-scrive-withdraw-'));
@@ -69,7 +70,7 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     });
     registerScrive(host, { baseUrl: BASE, retry: { baseDelayMs: 0 } });
 
-    const principal = principalId.parse(ulid());
+    principal = principalId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'acme', name: 'Acme' });
     for (const key of ['protocol', 'hr']) await host.admin.grantEntitlement(staff, t, key);
     await host.provisionScope(staff, { tenantId: t, scopeId: s, jurisdiction: 'eu', vertical: 'meridian' });
@@ -172,6 +173,25 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     const { entries } = await activity();
     expect(entries[0]!.status).toBe('withdrawn — protocol voided');
     expect(entries[0]!.facts).toContainEqual({ label: 'At Scrive', value: 'document cancelled' });
+  });
+
+  it('a void delivered without its payload still cancels at Scrive', async () => {
+    // `protocol.voided` names who voided, so erasing that person empties the payload of a delivery
+    // still retrying. The withdrawal reads the instance from the envelope instead.
+    const { instanceId, docId } = await issue();
+    scrive.failOn.cancel = 503;
+    await voidIt(instanceId);
+    await host.drainDue(t, s);
+    expect(scrive.documents.get(docId!)!.status).toBe('pending');
+    const receipt = await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(principal));
+    expect(receipt.eventsRedacted).toBe(1);
+    delete scrive.failOn.cancel;
+    const after = await host.drainDue(t, s);
+
+    expect(after.retrying).toBe(0);
+    expect(scrive.documents.get(docId!)!.status).toBe('canceled');
+    expect((await dispatchState(instanceId))?.withdrawn?.by).toBe('protocol.voided');
+    expect(await host.executorDeadLetters(t, s)).toEqual([]);
   });
 
   it('a new request after cancelSignatureRequests goes out as a new document', async () => {

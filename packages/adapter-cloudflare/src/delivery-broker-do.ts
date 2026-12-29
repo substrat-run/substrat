@@ -109,6 +109,7 @@ import {
   type BrokerPlatformHandle,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
+import { armAlarmNoLaterThan, runAlarm } from '@substrat-run/kernel/alarm';
 
 /**
  * How long the broker waits before its next pass after one that threw, doubling with each pass in a row
@@ -484,7 +485,12 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       return settled;
     }
 
-    async alarm(): Promise<void> {
+    /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+    async alarm(info?: AlarmInvocationInfo): Promise<void> {
+      await runAlarm(this.ctx.storage, info, () => this.#alarm());
+    }
+
+    async #alarm(): Promise<void> {
       await this.runPass();
     }
 
@@ -572,8 +578,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       // covers all held work, and the next one would meet what threw. Kept in memory: after an eviction
       // one handoff may arm early, once.
       const at = Math.max(next, notBefore ?? 0, this.failedPassRetryAt);
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      await armAlarmNoLaterThan(this.ctx.storage, at);
     }
 
     /** The instant the broker next needs waking for, from its own rows, or null when nothing is held. */

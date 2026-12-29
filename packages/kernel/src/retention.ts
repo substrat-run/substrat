@@ -1,3 +1,7 @@
+import { CONNECT_LINK_SEND_KIND, SEND_EMAIL_KIND } from '@substrat-run/contracts';
+import { MAIL_PERSON_DAYS, type StoredMailMode } from './email-intent.js';
+import { intentIdOfFailureMessage, platformIntentFailureMessage } from './subject-redaction.js';
+import type { SwitchSql } from './system-switch.js';
 import { substratError } from '@substrat-run/contracts';
 
 /**
@@ -68,6 +72,68 @@ export interface TelemetryPruneReport {
   opsFailures: number;
   issues: number;
   sweepRuns: number;
+  /** What the call did with the text of old mail failures. Absent when it was not asked to look. */
+  mailFailures?: MailFailureTextReport;
+}
+
+/** Figures alone: how many failure records hold a sender's text about a mail, and since when. */
+export interface MailFailureTextReport {
+  mode: StoredMailMode;
+  records: number;
+  oldest: string | null;
+  more: boolean;
+}
+
+/** The operations a mail intent's failure is filed under (`intentFailure`, the platform's drain). */
+const MAIL_FAILURE_OPERATIONS = [SEND_EMAIL_KIND, CONNECT_LINK_SEND_KIND].map((kind) => `intent.${kind}`);
+
+/** What a mail's failure record says instead of the sender's answer. Its code, stage and time stand beside it. */
+export const MAIL_FAILURE_WITHHELD = `the sender's answer is on the request in its scope for ${MAIL_PERSON_DAYS} days`;
+
+/**
+ * The sender's text in the platform's own failure records about a mail, once `MAIL_PERSON_DAYS` old: count it
+ * or replace it. Only the mode `clear` replaces. The id of the request stays in the record, which is how an
+ * erasure finds it. It reads each older failure record by time, so a caller asks once a day, not every pass,
+ * and one call replaces at most `limit` records in each of the two tables.
+ *
+ * TO BE REMOVED from 1 August 2027. It is only for records filed before the drain stopped writing the sender's
+ * text (`MAIL_FAILURE_WITHHELD`), and the last of those goes with `ISSUE_RETENTION_DAYS`. Remove with it: its
+ * report (`MailFailureTextReport`, `TelemetryPruneReport.mailFailures`), the third argument of `pruneTelemetry`,
+ * `isMailFailurePass` in the sweep, and `failureRecords` in the control plane's line. `MAIL_FAILURE_WITHHELD` stays.
+ */
+export function clearMailFailureText(
+  db: SwitchSql,
+  input: { now: string; mode: StoredMailMode; limit: number },
+): MailFailureTextReport {
+  // `+`: the read goes by age; the tenant index would walk every record that names no tenant.
+  const rows = [
+    { table: '_substrat_ops_failures', message: 'message', at: 'at', own: '+tenant_id IS NULL' },
+    { table: '_substrat_issues', message: 'last_message', at: 'last_seen', own: `last_owner_kind = 'platform'` },
+  ].map((t) => ({
+    ...t,
+    found: db.all(
+      `SELECT rowid AS row, ${t.message} AS message, ${t.at} AS at FROM ${t.table}
+        WHERE ${t.at} < ? AND operation IN (?, ?) AND ${t.own} AND instr(${t.message}, ?) = 0 ORDER BY ${t.at} LIMIT ?`,
+      new Date(Date.parse(input.now) - MAIL_PERSON_DAYS * 86_400_000).toISOString(),
+      ...MAIL_FAILURE_OPERATIONS,
+      MAIL_FAILURE_WITHHELD,
+      input.limit,
+    ),
+  }));
+  const report: MailFailureTextReport = { mode: input.mode, records: 0, oldest: null, more: false };
+  for (const t of rows) {
+    report.records += t.found.length;
+    report.more ||= t.found.length === input.limit;
+    const first = t.found[0]?.at;
+    if (typeof first === 'string' && (report.oldest === null || first < report.oldest)) report.oldest = first;
+    if (input.mode !== 'clear') continue;
+    for (const { row, message } of t.found) {
+      const intent = intentIdOfFailureMessage(String(message));
+      const text = intent === null ? MAIL_FAILURE_WITHHELD : platformIntentFailureMessage(intent, `failed: ${MAIL_FAILURE_WITHHELD}`);
+      db.run(`UPDATE ${t.table} SET ${t.message} = ? WHERE rowid = ?`, text, row as number);
+    }
+  }
+  return report;
 }
 
 /**
@@ -118,7 +184,7 @@ export function telemetryRetentionStatements(
   limit: number,
   /** A predicate that narrows one table's rows (`boundedRetentionDelete`'s `only`). */
   only: (table: string) => string | undefined = () => undefined,
-): { table: keyof TelemetryPruneReport; sql: string; params: [string, number] }[] {
+): { table: Exclude<keyof TelemetryPruneReport, 'mailFailures'>; sql: string; params: [string, number] }[] {
   const horizon = (days: number) => new Date(nowMs - days * 86_400_000).toISOString();
   const bounded = (table: string, column: string) => boundedRetentionDelete(table, column, only(table));
   return [

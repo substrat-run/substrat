@@ -1,3 +1,4 @@
+import { noAlarmStanding } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import type { PlatformSweepReport } from '@substrat-run/kernel';
 
@@ -106,11 +107,12 @@ export function definePlatformSweeperDO<Env>(
 
     /**
      * Arm the loop if it is not armed. Idempotent: an already-set alarm is left
-     * exactly where it is, so this is safe to call on every request.
+     * exactly where it is, unless it stands well past, so this is safe to call on every request.
      */
     async ensureArmed(): Promise<{ armed: boolean; alarmAt: number }> {
       const existing = await this.ctx.storage.getAlarm();
-      if (existing !== null) return { armed: false, alarmAt: existing };
+      // One standing well past will not fire (`noAlarmStanding`): armed again, as no alarm.
+      if (existing !== null && !noAlarmStanding(existing)) return { armed: false, alarmAt: existing };
       const alarmAt = Date.now() + config.intervalMs;
       await this.ctx.storage.setAlarm(alarmAt);
       return { armed: true, alarmAt };

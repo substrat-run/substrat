@@ -51,6 +51,14 @@ describe('navPath', () => {
     expect(navPath('tenants', undefined, search).url).toBe('/tenants?actor=staff-1');
   });
 
+  it('a failure opened by its reference or its row, as the staff failure mail links to it', () => {
+    for (const detail of ['0f3k9c2m7q1z8x4v', 'row/01JZ0000000000000000000000']) {
+      expect(navPath('failures', detail, '').url).toBe(`/failures/${detail}`);
+      expect(parseNav(`/failures/${detail}`, '')).toEqual({ view: 'failures', failure: detail });
+    }
+    expect(parseNav('/failures', '')).toEqual({ view: 'failures' });
+  });
+
   it('omits the detail segment when there is none', () => {
     expect(navPath('verticals', undefined, '').path).toBe('/verticals');
   });

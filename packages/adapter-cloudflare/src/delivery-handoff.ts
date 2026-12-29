@@ -102,6 +102,19 @@ export function mergeHandoff(fresh: HandoffState | null, next: HandoffState): Ha
 }
 
 /**
+ * Does `stored` (read just now) already say what `next` says, so that writing it would change nothing?
+ * Never for a state that names a retry: a pending handoff is always stored. Marks that are absent (ask
+ * the broker) are told from marks that are empty (it holds none).
+ */
+export function handoffUnchanged(stored: HandoffState | null, next: HandoffState): boolean {
+  if (!stored || next.due !== undefined) return false;
+  const fields = new Set([...Object.keys(stored), ...Object.keys(next)] as (keyof HandoffState)[]);
+  return [...fields].every((field) =>
+    field === 'marks' ? !!stored.marks === !!next.marks && sameMarks(stored.marks, next.marks) : stored[field] === next[field],
+  );
+}
+
+/**
  * A5 (#3471): the delivery mode the control plane last told this scope (`wake.broker` on its
  * wake's answer), in storage KV under its own key, so a mode change never races the marks a handoff
  * merges. Absent: off, and nothing is handed off.

@@ -87,12 +87,12 @@ it is on the record rather than reviewed.
 
 What the platform hands back differs by capability, and the difference is worth naming:
 
-- **A relay, for a capability that rides a credential.** Email is the reference: the app POSTs
-  to `POST /internal/email/send` on the control plane — the one worker holding an outbound-mail
-  credential — which sends on its behalf and re-checks the grant on every call. The app holds
+- **A send on your behalf, for a capability that rides a credential.** Email is the reference: an
+  operation asks with `requestEmail`, and the control plane, the one worker holding an
+  outbound-mail credential, sends the mail and re-checks the grant on every send. The app holds
   no outbound credential and reaches no third party directly.
 - **A real runtime binding, for models.** `substrat.usesModels` is the one request answered with a
-  binding instead of a relay: the uploader appends `{ type: 'ai', name: 'AI' }` to the script's
+  binding instead: the uploader appends `{ type: 'ai', name: 'AI' }` to the script's
   bindings *after* the allowlist check has run on the declared set, so an app still cannot
   declare `ai` for itself — it can only be handed one. It takes **both** halves to appear: the
   platform willing to bind at all (a fleet kill-switch), and *this version* having asked. An
@@ -452,6 +452,10 @@ environment-wide runbook — one tenant's rewind is a clean, self-contained blas
   the old script is **deleted once the move is confirmed**: it is not a backout. To keep a way
   back, take a snapshot or backup of the scope first and restore from that. An old copy that
   took a write after the move read it is kept for review instead of deleted.
+
+A restore that is refused has changed nothing, and the refusal names what in the backup it would not
+load: a table and a column, an index, or a statement. There is no option to load the rest of such a
+backup: restore an earlier or a later one.
 
 ## The whole shape
 

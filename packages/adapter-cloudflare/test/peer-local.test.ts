@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   errorCodeOf,
   importBatch,
@@ -14,9 +14,10 @@ import {
   scopeId,
   tenantId,
 } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, ulidTime } from '@substrat-run/kernel';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod, scheduleMod, testOperations } from '@substrat-run/contract-tests';
-import { switchCarryFor } from '@substrat-run/control-plane-api';
+import { AUDITED_CALL_DEADLINE_MS, switchCarryFor } from '@substrat-run/control-plane-api';
+import { UNFENCED_OFF_SETTLED_MS } from '../src/host.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 import { armRewind, holdsStub, landRewind, restartNow, TEST_HOLD_SNAPSHOT_MS } from './pitr-emulation.js';
@@ -1402,7 +1403,7 @@ describe('#2045 — overlapping switch calls end with the record and the scope a
         expect(rows.map((r) => r.after)).toContainEqual(
           expect.objectContaining({ phase: 'applied', unfenced: true, reassertOwed: true }),
         );
-        // Its mark stays, so the sweep keeps reconciling the scope until it is moved under a fence.
+        // Its mark stays, so the sweep reconciles the scope again.
         expect(await receipt()).toBeNull();
         // An ON on the old build is refused before anything is recorded or moved.
         seen.length = 0;
@@ -1423,6 +1424,38 @@ describe('#2045 — overlapping switch calls end with the record and the scope a
         expect([await k.recorded(), await k.scope()]).toEqual(['on', 'on']);
       });
 
+      it('an OFF re-asserted on a deployment from before the fence settles its mark once no older call can land, and the next version still gets the fence', async () => {
+        const { platform, node, kinds, setLegacy, seen, receipt } = await setup({ legacy: true });
+        const k = kinds[kind];
+        await k.switch('off');
+        // An older ON that passed the preflight before a rollback may still be on its way: the scope stays due.
+        await platform.admin.reassertSystemSwitches(staff, node);
+        expect(await receipt()).toBeNull();
+        const rows = () => platform.admin.auditLog(staff, { tenantId: node.tenantId, scopeId: node.scopeId, action: 'markScopeProvisioned', order: 'desc', limit: 1 });
+        // The row says no receipt was kept, and which was withheld.
+        expect((await rows())[0]!.after).toEqual({ versionId: null, withheldVersionId: 'v-receipt', withheldFor: 'switch-owed' });
+        // A switch call's three requests, each to its deadline, and twice that again as margin.
+        expect(UNFENCED_OFF_SETTLED_MS).toBeGreaterThanOrEqual(3 * (3 * AUDITED_CALL_DEADLINE_MS));
+        // From a fresh id, not the clock: the mint never goes back, and an earlier case moved it on.
+        vi.useFakeTimers({ toFake: ['Date'], now: ulidTime(ulid()) + UNFENCED_OFF_SETTLED_MS + 1_000 });
+        try {
+          await platform.admin.reassertSystemSwitches(staff, node);
+          expect(await receipt()).toBe('v-receipt');
+          expect((await rows())[0]!.after).toEqual({ versionId: 'v-receipt' });
+          expect([await k.recorded(), await k.scope()]).toEqual(['off', 'off']);
+          // The next version has the fence. Its reconcile re-asserts the OFF with no mark to ask for it, and
+          // the scope then refuses an older call's ON.
+          setLegacy(false);
+          seen.length = 0;
+          await platform.admin.reassertSystemSwitches(staff, node);
+          expect(seen).toContain(`${k.move}:off`);
+          expect(await k.stale('on')).toMatchObject({ superseded: true, changed: false });
+          expect([await k.recorded(), await k.scope()]).toEqual(['off', 'off']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it('a rollback between the preflight and the move: refused, no compensating move, the record kept and owed (Codex r3)', async () => {
         const { platform, node, kinds, gates, setLegacy, settle, seen, receipt } = await setup();
         const k = kinds[kind];
@@ -1437,7 +1470,7 @@ describe('#2045 — overlapping switch calls end with the record and the scope a
         expect(seen.filter((m) => m.startsWith(k.move))).toEqual([`${k.move}:off`]); // nothing put back
         expect([await k.recorded(), await k.scope()]).toEqual(['off', 'off']);
         expect(await receipt()).toBeNull();
-        // A re-assert on the old build moves the OFF again, unfenced, and the mark stays until the redeploy.
+        // A re-assert on the old build moves the OFF again, unfenced, and the mark stays: the call is too young.
         await platform.admin.reassertSystemSwitches(staff, node);
         expect(await receipt()).toBeNull();
         setLegacy(false);
