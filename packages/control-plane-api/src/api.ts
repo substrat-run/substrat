@@ -164,6 +164,11 @@ import {
   sweepRunKind,
   sweepRunOutcome,
   scopeDump,
+  isMarkedDump,
+  isMaskedDump,
+  MASKED_BACKUP_REFUSAL,
+  MASKED_DUMP_MARKER,
+  MASKED_RESTORE_REFUSAL,
   mergeDumpPages,
   dataSubjectId as dataSubjectIdSchema,
   scopeId as scopeIdSchema,
@@ -295,8 +300,9 @@ import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddres
 import { sourceBindingModeChange } from '@substrat-run/contracts';
 import { listSourceBindingFolders, readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
-import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost, JudgedBinding } from '@substrat-run/kernel';
-import { uploadedFileAccept } from '@substrat-run/kernel';
+import type { AcceptSchemaLoss, AuditLogFilter, CopyRestoreFence, CrossVerticalOptions, HostAdmin, JudgedBinding, LoadMarker, LoadSchemaRecord, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
+import type { DumpObjectRow } from '@substrat-run/contracts';
+import { schemaObjectsGone, uploadedFileAccept } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, DEPENDENT_ERASURE_PASS_MAX, holdDependents, nextOwedErasureAt, OWED_ERASURE_ALERT_MS, owedErasureClaimUntil, payerOf, previewScopeSlug, reachDependents, type DependentScope, type DirectoryLakeSink, type DirectoryLakeWindows, type DueOwedErasure } from '@substrat-run/kernel';
 import { FORKED_FROM_ACTIONS, forkNotesOf, forkedFromOfRows, forkedFromsOfRows, forksReaching } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, ulidTime, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, shreddedSubjectsOf, storesFencedRefusal, subjectRedactionRows, erasureFailureClass, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -385,9 +391,10 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, servingObjectsOf, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -484,7 +491,7 @@ import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { PLAN_CHANGED, judgePlan, planIsWhole, retirePlanBody, retirePlanOf, type RetirePlan } from './retire-plan.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
-import { maskDump, maskRecords } from './mask.js';
+import { maskConnections, maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, notSearchedOf, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, subjectReadPageCount, type SubjectNotSearched, type SubjectReadPage } from '@substrat-run/contracts';
@@ -683,6 +690,7 @@ import type {
   ScopeBackupStoreEntries,
   ScopeBackupWriter,
   ScopeDumpHeader,
+  StoredScopeBackup,
 } from './backups.js';
 import { CopyReadBackOverBudget, CopyUnverified, DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
@@ -8794,7 +8802,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     if (plan.carried === null) return 'not known';
     const names = [...plan.skipped, ...unreadableIndexes.map((u) => u.name)];
-    return names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+    const named = names.length > LEFT_OUT_NAMED ? [...names.slice(0, LEFT_OUT_NAMED), `and ${names.length - LEFT_OUT_NAMED} more`] : names;
+    // A build that names its indexes and triggers and says nothing of views, where the platform could not read them.
+    return plan.viewsKnown ? named : [...named, 'any views the app has'];
   };
 
   /**
@@ -13346,13 +13356,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
    * last.
    */
   const backupStage = (writer: ScopeBackupWriter, sealer: SubjectSealer) => {
-    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, ScopeDumpObject[] | undefined>(), holdsData: false });
+    const none = (stageId: string) => ({ stageId, entries: 0, tables: new Map<string, Pick<ScopeDumpTable, 'objects' | 'objectKinds'> | undefined>(), holdsData: false });
     let last = none('');
-    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[] }[]) => {
+    const took = (stageId: string, seq: number, tables: readonly { name: string; rows: readonly unknown[]; objects?: ScopeDumpObject[]; objectKinds?: ScopeDumpTable['objectKinds'] }[]) => {
       if (stageId !== last.stageId) last = none(stageId);
       last.entries = Math.max(last.entries, seq + 1);
-      // A table's indexes and triggers ride with its first page.
-      for (const t of tables) last.tables.set(t.name, last.tables.get(t.name) ?? t.objects);
+      // A table's indexes, triggers and views, and which of them were looked for, ride with its first page.
+      for (const t of tables) {
+        last.tables.set(t.name, last.tables.get(t.name) ?? (t.objects ? { objects: t.objects, ...(t.objectKinds ? { objectKinds: t.objectKinds } : {}) } : undefined));
+      }
       last.holdsData ||= holdsScopeData(tables);
     };
     return {
@@ -13374,7 +13386,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       /** Whether any row written says the scope holds state (`SPINE_DATA_TABLES`, or a module table's). */
       holdsData: () => last.holdsData,
       /** What a restore of the copy does with the app's own indexes and triggers. Throws where it would refuse the copy for one. */
-      objects: () => dumpObjectsPlan([...last.tables].map(([name, objects]) => ({ name, ddl: '', ...(objects ? { objects } : {}) }))),
+      objects: () => dumpObjectsPlan([...last.tables].map(([name, held]) => ({ name, ddl: '', ...held }))),
       /** The scope's own stage as written: what a job that finishes the backup commits. */
       scopeStage: () => ({ stageId: last.stageId, entries: last.entries, tables: last.tables.size }),
       discard: () => writer.discard(last.stageId),
@@ -16018,7 +16030,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           ref: s.ref,
           createdAt: s.createdAt,
         })),
-        connections: mask ? await maskRecords(connections, mask) : connections,
+        connections: mask ? await maskConnections(connections, mask) : connections,
         adminLog,
         data: data.map((dump) => jsonDump(dump)),
       };
@@ -16043,31 +16055,69 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // a vertical deployment, the same dump is then loaded THERE — the bytes the router
   // actually serves. (Yes, that stores the dump twice in delegated mode; the
   // placeholder copy is the price of one canonical audited path, same as export.)
-  /** #1869: the optional re-point hint a restore body may carry beside the dump. */
+  /**
+   * What a restore body may carry beside the dump: #1869's re-point hint, an export's own word that it is
+   * masked, and a person's way past the schema guard (`loadSchemaLoss`) in an emergency, whose reason
+   * goes in the admin row.
+   */
   const restoreSourceHint = z.object({
     sourceScopeId: scopeIdSchema.optional(),
-    /** A person's way past the schema guard (`loadSchemaLoss`) in an emergency: the reason goes in the admin row. */
+    masked: z.unknown().optional(),
     acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
+    /** Platform staff's word to load the copy's empty cells as NULL (`emptyCellJudge`): the reason goes in the admin row. */
+    acceptEmptyCells: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
   });
 
-  /** The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it. */
-  const hostSchemaRecord = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<{ schemaRecord?: unknown }> => {
-    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
-    const after = rows[0]?.after as { schemaRecord?: unknown } | null | undefined;
-    return after?.schemaRecord ? { schemaRecord: after.schemaRecord } : {};
-  };
-  const ACCEPT_SCHEMA_LOSS_STAFF = 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
-  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
-  const heldBackupRestoreBody = z.object({ sourceScopeId: scopeIdSchema.optional(), acceptSchemaLoss: restoreSourceHint.shape.acceptSchemaLoss }).strict();
-  const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" } }, each optional';
   /**
-   * The source a held backup's restore names, and a person's word past the schema guard, or why its
+   * Whether a held backup is of a masked copy, judged by the mark alone: a backup of a live app
+   * may hold dead seats. Every entry is read, so one in parts is judged before any is staged.
+   */
+  const heldBackupIsMasked = async (held: StoredScopeBackup): Promise<boolean> => {
+    for (let index = 0; index < held.entries; index++) {
+      if (isMarkedDump((await held.entry(index)).tables)) return true;
+    }
+    return false;
+  };
+
+  /**
+   * The schema record this host's last restore of `scopeId` wrote in its admin row, as a load's answer carries it.
+   * For a scope a deployment serves, what is gone is read there after the load, against `before`: a build that
+   * answers no record may not put back what the file names either. Unread on either side, no record is answered,
+   * so nobody is told that nothing is gone.
+   */
+  const hostSchemaRecord = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    vertical?: VerticalClient,
+    before?: readonly DumpObjectRow[],
+  ): Promise<{ schemaRecord?: unknown }> => {
+    const now = vertical && before ? await servingObjectsOf(vertical, scopeId) : undefined;
+    if (vertical && !(before && now)) return {};
+    const rows = await c.var.admin.auditLog(c.get('actor'), { tenantId, scopeId, action: 'restoreScope', order: 'desc', limit: 1 });
+    const recorded = (rows[0]?.after as { schemaRecord?: LoadSchemaRecord } | null | undefined)?.schemaRecord;
+    if (!before || !now) return recorded ? { schemaRecord: recorded } : {};
+    const lacking = schemaObjectsGone(before, now);
+    if (!recorded && lacking.length === 0) return {};
+    return { schemaRecord: { ...(recorded ?? { unknown: [], skipped: [], unknownViews: [] }), lacking } };
+  };
+  /** Either word past what a restore refuses is platform staff's alone, on every route that takes one. */
+  const staffWordRefusal = (c: Context<{ Variables: Vars }>, said: { acceptSchemaLoss?: unknown; acceptEmptyCells?: unknown }): string | null => {
+    if (staffCaller(c)) return null;
+    if (said.acceptSchemaLoss) return 'only platform staff can load a file past what it cannot put back (acceptSchemaLoss)';
+    return said.acceptEmptyCells ? 'only platform staff can load a file with cells that hold no value (acceptEmptyCells)' : null;
+  };
+  /** D-69 (#2854): the body a held backup's restore may carry, the scope the backup was taken of. */
+  const heldBackupRestoreBody = restoreSourceHint.omit({ masked: true }).strict();
+  const HELD_BACKUP_BODY = 'a backup restore takes no body, or { "sourceScopeId": "<scope>", "acceptSchemaLoss": { "reason": "<why>" }, "acceptEmptyCells": { "reason": "<why>" } }, each optional';
+  /**
+   * The source a held backup's restore names, and a person's word past what it refuses, or why its
    * body is refused. No body names neither. A restore whose stores a job stages is finished by a later
    * call to this route, and that call's body is the one the load reads, so it carries the word again.
    */
   const heldBackupSourceOf = async (
     c: Context<{ Variables: Vars }>,
-  ): Promise<{ sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss } | { refused: string }> => {
+  ): Promise<z.infer<typeof heldBackupRestoreBody> | { refused: string }> => {
     const text = await c.req.text();
     if (text.trim() === '') return {};
     let raw: unknown;
@@ -16078,10 +16128,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const parsed = heldBackupRestoreBody.safeParse(raw);
     if (!parsed.success) return { refused: HELD_BACKUP_BODY };
-    return {
-      ...(parsed.data.sourceScopeId === undefined ? {} : { sourceScopeId: parsed.data.sourceScopeId }),
-      ...(parsed.data.acceptSchemaLoss === undefined ? {} : { acceptSchemaLoss: parsed.data.acceptSchemaLoss }),
-    };
+    return parsed.data;
   };
 
   app.post('/tenants/:tenantId/scopes/:scopeId/restore', async (c) => {
@@ -16105,17 +16152,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #1869: where the uploaded file says it came from, when the caller had to set the dump's
     // own `scopeId` to something else. A hint for the grant re-point ONLY: the dump's
     // `tenantId`/`scopeId` below still choose the keys that open its sealed payloads.
-    const { sourceScopeId: sourceHint, acceptSchemaLoss: asked } = restoreSourceHint.parse(raw);
-    if (asked && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
+    const said = restoreSourceHint.parse(raw);
+    // A tenant's own credential reaches this route for an app's import, and that is no person's word.
+    const notStaff = staffWordRefusal(c, said);
+    if (notStaff) return refuse(c, 'forbidden', notStaff);
+    const { sourceScopeId: sourceHint, masked, acceptEmptyCells } = said;
     // An uploaded file that names none of the app's schema loads as it always did, and says what was
     // not put back (`uploadedFileAccept`). Staff's own reason wins. Set here, after the gate, and only
     // at this door: a move, a promote copy, a fork and a rollback are judged by the guard alone.
-    const acceptSchemaLoss = asked ?? uploadedFileAccept(dump.tables);
+    const acceptSchemaLoss = said.acceptSchemaLoss ?? uploadedFileAccept(dump.tables);
     // A backup with no tables is not a scope dump — name that plainly rather than letting
     // the empty replay reach the checker and surface as a bare `internal error` (#321).
     if (dump.tables.length === 0) {
       return refuseStatus(c, 422, 'restore refused: the backup has no tables — not a scope dump');
     }
+    // A file from before the mark may only say so itself. It gets the mark here, so a copy it is
+    // loaded into, and every backup of that copy, is known too.
+    const carried = masked === true && !isMarkedDump(dump.tables) ? [...dump.tables, MASKED_DUMP_MARKER] : dump.tables;
+    // A masked copy loads into a preview or a snapshot copy, never over a live app's data.
+    if (isPrimaryScope(scope) && isMaskedDump(carried, masked)) return refuseStatus(c, 422, MASKED_RESTORE_REFUSAL);
     // #2207: the dump's stores against the destination's declaration, before anything is written.
     if (options.platformScopeStores) {
       try {
@@ -16136,8 +16191,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // keyed by (scope, subject), so a copy of scope A landing in scope B — a backout onto
       // a different scope, a world loaded sideways — must be opened with A's keys. Using
       // the destination's would find no key, null every payload, and call it a restore.
-      const tables = await openDump(dump.tables, sealerFor(c, tenantIdSchema.parse(dump.tenantId), scopeIdSchema.parse(dump.scopeId)));
-      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint, ...(acceptSchemaLoss ? { acceptSchemaLoss } : {}) }));
+      const emptyCells = emptyCellJudge(acceptEmptyCells);
+      const tables = emptyCells.take(await openDump(carried, sealerFor(c, tenantIdSchema.parse(dump.tenantId), scopeIdSchema.parse(dump.scopeId))));
+      return c.json(await loadIntoScope(c, scope, { header: dump, tables, sourceHint, loadedFrom: 'file', emptyCells, ...(acceptSchemaLoss ? { acceptSchemaLoss } : {}) }));
     } catch (e) {
       return restoreFailed(c, scope, e);
     }
@@ -16163,7 +16219,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!store) return refuseStatus(c, 501, 'no backup target configured');
     const named = await heldBackupSourceOf(c);
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
-    if (named.acceptSchemaLoss && !staffCaller(c)) return refuse(c, 'forbidden', ACCEPT_SCHEMA_LOSS_STAFF);
+    const notStaff = staffWordRefusal(c, named);
+    if (notStaff) return refuse(c, 'forbidden', notStaff);
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     const fenced = await refuseStoresFenced(c, scope);
@@ -16184,6 +16241,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await store.get({ tenantId, scopeId: sourceScopeId, capturedAt });
     if (!held) return refuse(c, 'not_found', `no backup for scope ${sourceScopeId} at ${capturedAt}`);
     const { header } = held;
+    // A copy loaded from a masked file can be backed up, and that backup is masked too. Asked only of
+    // another scope's backup: a live scope takes no masked load, so its own is never one, and putting
+    // it back reads no entry beyond the load's.
+    if (isPrimaryScope(scope) && sourceScopeId !== scopeId) {
+      try {
+        if (await heldBackupIsMasked(held)) return refuseStatus(c, 422, MASKED_BACKUP_REFUSAL);
+      } catch (e) {
+        return restoreFailed(c, scope, e);
+      }
+    }
     // A backup taken since D-69 holds its stores as store pages; one taken before, inline in its header.
     const pagedStores: RestoreStore[] = held.storeEntries.map((entry) => ({
       binding: entry.binding,
@@ -16250,7 +16317,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           return started;
         }
       : undefined;
+    const emptyCells = emptyCellJudge(named.acceptEmptyCells);
     const jobInput = {
+      emptyCells,
       ...(staged ? { staged } : {}),
       ...(handOff ? { handOff } : {}),
       ...(named.acceptSchemaLoss ? { acceptSchemaLoss: named.acceptSchemaLoss } : {}),
@@ -16272,8 +16341,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         if (tables.length === 0) {
           return refuseStatus(c, 422, 'restore refused: the backup has no tables — not a scope dump');
         }
-        const opened = await openDump(mergeDumpPages([tables]), sealer);
-        return await answer(() => loadIntoScope(c, scope, { header, tables: opened, pagedStores, ...jobInput }));
+        const opened = emptyCells.take(await openDump(mergeDumpPages([tables]), sealer));
+        return await answer(() => loadIntoScope(c, scope, { header, tables: opened, pagedStores, loadedFrom: 'held-backup', ...jobInput }));
       }
       // The host judges the roles the backup seats or defines before anything is replaced (#2555), and
       // records the tables it restores. So it is handed every table's schema and the role tables' rows,
@@ -16287,11 +16356,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             const entry = await held.entry(index);
             let staged: { staged: boolean } | 'predates';
             if (entry.kind === 'page') {
-              const tables = await openDump(entry.tables, sealer);
+              const tables = emptyCells.take(await openDump(entry.tables, sealer));
               judged.page(tables);
               staged = await retryTransient(() => vertical.stageScopePage(scopeId, stageId, index, tables));
             } else {
-              const tables = await openDump(entry.tables, sealer);
+              const tables = emptyCells.take(await openDump(entry.tables, sealer));
               judged.changes(tables);
               staged = await retryTransient(() => vertical.stageScopeChanges(scopeId, stageId, index, tables));
             }
@@ -16305,7 +16374,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         }
         return { dump: { stageId }, tables: judged.tables() };
       };
-      return await answer(() => loadIntoScope(c, scope, { header, tables: [], stage, pagedStores, ...jobInput }));
+      return await answer(() => loadIntoScope(c, scope, { header, tables: [], stage, pagedStores, loadedFrom: 'held-backup', ...jobInput }));
     } catch (e) {
       return restoreFailed(c, scope, e);
     }
@@ -16329,7 +16398,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       tables: ScopeDumpTable[];
       stage?: (vertical: VerticalClient) => Promise<{ dump: StagedDump; tables: ScopeDumpTable[] }>;
       sourceHint?: ScopeId;
+      /** What the route was handed, for the restore's admin row. */
+      loadedFrom: 'file' | 'held-backup';
       acceptSchemaLoss?: AcceptSchemaLoss;
+      /** Has judged `tables`, or judges what `stage` reads: read once the tables are in hand. */
+      emptyCells: EmptyCellJudge;
       /** A backup's stores held as store pages (D-69). Inline ones are the header's `stores`. */
       pagedStores?: readonly RestoreStore[];
       /** The stores already staged at the scope by a job (D-69, #2854): committed here, not moved again. */
@@ -16399,9 +16472,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const tables = staged?.tables ?? input.tables;
       const landing = { ...header, tables, stores: platform ? [] : header.stores };
       const accept = input.acceptSchemaLoss ? { acceptSchemaLoss: input.acceptSchemaLoss } : {};
+      // This host's copy of a scope a deployment serves is a placeholder: what the load leaves the scope
+      // without is judged, refused and recorded by what the deployment holds now.
+      const servingObjects = vertical ? await servingObjectsOf(vertical, scopeId) : undefined;
+      const emptied = input.emptyCells.accepted();
       const hostReplay = await c.var.host.restoreScope(
         actor, tenantId, scopeId, landing,
-        sourceHint || input.acceptSchemaLoss ? { ...(sourceHint ? { sourceScopeId: sourceHint } : {}), ...accept } : undefined,
+        {
+          loadedFrom: input.loadedFrom,
+          ...(sourceHint ? { sourceScopeId: sourceHint } : {}),
+          ...accept,
+          ...(emptied ? { acceptEmptyCells: emptied } : {}),
+          ...(servingObjects ? { servingObjects } : {}),
+        },
       );
       // #1742: the recorded OFF positions ride the restore, so the deployment switches them
       // off in the replay's own event — its own sweeper cannot land in between.
@@ -16452,11 +16535,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return {
         restored: scopeId,
         tables: tables.length,
+        ...(emptied?.cells.length ? { emptyCells: emptied.cells } : {}),
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
-        // What the load recorded of the schema (what was not put back among it): the deployment's, or with
-        // none, this host's own, which its restore's admin row holds.
-        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : !vertical ? await hostSchemaRecord(c, tenantId, scopeId) : {}),
+        // What the load recorded of the schema (what was not put back among it): the deployment's own, or
+        // where its build answers none, this host's.
+        ...(restored?.schemaRecord ? { schemaRecord: restored.schemaRecord } : await hostSchemaRecord(c, tenantId, scopeId, vertical, servingObjects)),
         ...storeReplayFields(replays),
       };
     } catch (e) {

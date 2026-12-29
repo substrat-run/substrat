@@ -701,7 +701,7 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({ safetyCopies: [{ ...backup, leftOut: ['notes_upper'] }, { ...backup, leftOut: [] }, { ...backup, leftOut: 'not known' }] }).map((l) => l.split('2027-01-10')[1])).toEqual([
       '. A restore of it does not put back: notes_upper',
       '',
-      ". It names none of the app's own indexes and triggers, so a restore puts none back",
+      '. It does not say which indexes, triggers and views the app has, so a restore puts none back',
     ]);
     expect(safetyCopyLines({})).toEqual([]);
   });

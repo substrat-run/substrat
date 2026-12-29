@@ -285,6 +285,10 @@ export interface RestoreBody {
   stores?: StoreDump[];
   /** A person's word to load a dump that does not say which indexes, triggers and views it had; the admin row records the reason. */
   acceptSchemaLoss?: { reason: string };
+  /** Platform staff's word to load the cells the dump has no value for as NULL; the admin row records the reason and the columns. */
+  acceptEmptyCells?: { reason: string };
+  /** A dump file's own word on whether it is masked, sent as the file has it. */
+  masked?: unknown;
 }
 
 export interface ScopeRecord {

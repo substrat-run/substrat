@@ -297,6 +297,23 @@ export function scopeStoreContractSuite(
       expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
     });
 
+    // The scope's tables load before its stores, so the stores are judged before either.
+    it('a restore whose store holds a value no column can writes nothing', async () => {
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const dump = await host.admin.exportScope(staff, tenant, scopeB);
+      await store.invoke('increment', { by: 1 });
+      const now = Number(await store.invoke('read'));
+      const stores = dump.stores.map((one) => ({ ...one, tables: one.tables.map((t) => ({ ...t, rows: [...t.rows, [null, {}]] })) }));
+      const refusal = await host.restoreScope(staff, tenant, scopeB, { ...dump, tables: [...dump.tables, PROBE_TABLE], stores }).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(errorCodeOf(refusal)).toBe('conflict');
+      expect((refusal as Error).message).toMatch(/scope store 'GRAPH': .*a value no database column can hold/);
+      expect(await store.invoke('read')).toBe(now);
+      expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
+    });
+
     // L8: a store of another driver would be handed to this driver's import, and a destination
     // with no vertical has no store object to load into. Both refuse before any write.
     it('a restore whose store is of another driver writes nothing', async () => {

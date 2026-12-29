@@ -1354,6 +1354,17 @@ The pull crosses the platform's trust boundary on purpose, so the server side is
   recognise is not touched, so the file stays personal data — ids and numbers pass through
   too, which is what keeps the copy debuggable. `--full` is the explicit break-glass for
   full fidelity, and the CLI prints a treat-as-production warning.
+- **What is not in it** — stored idempotency results and job records; errors, a queued request's
+  result, link labels and file names are emptied, and so is every cell holding bytes. A copy loaded from the file runs a repeated
+  client call again and has no jobs. Event and request payloads keep every field whose name is
+  not recognized. A masked file is for looking, not for putting back.
+- **Ids are kept as they are** — the platform's ids, table names and the ids inside references
+  (`type:id`). An app that uses an address as an id shows it in a masked file.
+- **Not restorable over a live app** — the file carries a `substrat_masked_copy` table saying what
+  it is. Restoring it over a live app is refused and nothing changes: ask support, who can see what
+  can be restored. It loads into a preview, a named environment or a local world. An install in
+  another deployment of the platform (a test plane's app) is a live app there too, so a masked
+  file goes into a preview of it.
 - **Audited** — every pull writes an access-log entry against your actor.
 - **Jurisdiction-checked** — a scope pinned tighter than `global` is refused: pulling would
   move its data outside the pin.

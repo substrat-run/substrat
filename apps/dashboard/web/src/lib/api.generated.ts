@@ -1689,7 +1689,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/restore` — `dashboard/restore-installed-app`
    */
-  restoreInstalledApp(input: { tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; scopeId: string; sourceScopeId?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; notPutBack?: string[] }>;
+  restoreInstalledApp(input: { tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; stores?: ({ binding: string; driver: string; tables: ({ name: string; ddl: string; columns: string[]; rows: unknown[][] | { tagged: unknown[][] }; objects?: { type: string; name: string; ddl: string }[]; objectKinds?: string[] })[]; kind?: never })[]; scopeId: string; sourceScopeId?: unknown; masked?: unknown }): Promise<{ restored: string; tables: number; safetyCopyId: string; notPutBack?: string[] }>;
 
   /**
    * Finish the install of an app stuck provisioning, in place (409 unless it is)

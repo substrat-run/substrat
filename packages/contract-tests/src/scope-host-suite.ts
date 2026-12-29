@@ -63,6 +63,7 @@ import {
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   MAIL_IN_PROVIDER,
+  MASKED_DUMP_MARKER,
 } from '@substrat-run/contracts';
 import {
   INERT_SCOPE_REASON,
@@ -5395,6 +5396,22 @@ export function scopeHostContractSuite(
           offset: 0,
         });
         expect(child.rows).toHaveLength(1);
+      });
+
+      it('a masked export’s mark loads into a copy and leaves with the copy’s own export', async () => {
+        const markScope = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t1, scopeId: markScope, jurisdiction: 'eu', vertical: 'connector-vertical' });
+        await host.admin.activateScope(staff, t1, markScope);
+        const copy = await host.snapshotScope(staff, t1, markScope, {});
+        const dump = await host.admin.exportScope(staff, t1, markScope);
+        await host.restoreScope(staff, t1, copy, { ...dump, tables: [...dump.tables, MASKED_DUMP_MARKER] });
+        const held = (await host.admin.exportScope(staff, t1, copy)).tables.find((x) => x.name === MASKED_DUMP_MARKER.name);
+        expect(held?.rows).toEqual([[1]]);
+        const restores = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(restores.at(-1)!.after).toMatchObject({ masked: true });
+        await host.restoreScope(staff, t1, copy, dump, { loadedFrom: 'held-backup' });
+        const again = await host.admin.auditLog(staff, { scopeId: copy, action: 'restoreScope' });
+        expect(again.map((row) => row.after)).toContainEqual(expect.objectContaining({ loadedFrom: 'held-backup', masked: false }));
       });
 
       it('re-points scope-level grants at the destination scope, so restored roles still resolve', async () => {

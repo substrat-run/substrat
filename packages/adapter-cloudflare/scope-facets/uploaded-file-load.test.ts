@@ -86,9 +86,9 @@ describe('a file of every age through the real restore route', () => {
     const { bucket, objects: held } = fakeBucket();
     const api = createControlPlaneApi({ host: cp, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { [slug]: client }, scopeBackups: createR2BackupStore(bucket as never) } as never);
     await cp.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
-    const scope = async (stmts: string[]) => {
+    const scope = async (stmts: string[], forkedFrom?: string) => {
       const s = scopeId.parse(ulid());
-      await cp.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug } as never);
+      await cp.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(forkedFrom ? { forkedFrom } : {}) } as never);
       await cp.admin.activateScope(staff, t, s);
       await app.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
       await runInDurableObject(NS.get(NS.idFromName(s)), async (_i, state) => { for (const q of stmts) state.storage.sql.exec(q); });
@@ -133,7 +133,7 @@ describe('a file of every age through the real restore route', () => {
     });
   }
   for (const oldExport of [false, true]) {
-    it(`today's export of a healthy app, full and masked, same and new scope (older app: ${oldExport}): no reason, all there`, async () => {
+    it(`today's export of a healthy app, full into the same and a new scope, masked into a copy (older app: ${oldExport}): no reason, all there`, async () => {
       const w = await world([...TABLES, ...INDEXES, ...VIEW], { oldExport });
       const files = [await w.exported(true), await w.exported(false)];
       expect(JSON.stringify(files[1]!.tables.map(({ rows: _, ...x }) => x))).not.toContain('CREATE UNIQUE INDEX');
@@ -142,7 +142,10 @@ describe('a file of every age through the real restore route', () => {
       expect(full, JSON.stringify(full)).toMatchObject({ status: 200 });
       expect(full.body.schemaRecord?.reason).toBeUndefined();
       expect(await w.objects()).toEqual(['zz_code', 'zz_n', 'zz_open']);
-      const masked = await w.restore(files[1]);
+      // A masked file does not go back over the app itself.
+      expect(await w.restore(files[1])).toMatchObject({ status: 422 });
+      const copy = await w.scope([...TABLES, ...INDEXES, ...VIEW], w.s);
+      const masked = await w.restore(files[1], copy);
       expect(masked, JSON.stringify(masked)).toMatchObject({ status: 200 });
       expect(zz(masked).join()).toBe('index zz_n,unique index zz_code,view zz_open');
       const n = await w.scope([]);

@@ -1,4 +1,4 @@
-import type { AcceptSchemaLoss } from './load-schema-guard.js';
+import type { RestoreScopeOptions } from './load-schema-guard.js';
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
@@ -7611,14 +7611,18 @@ export interface ScopeHost {
    * refused before anything is dropped, naming them (`loadSchemaLoss`).
    * `opts.acceptSchemaLoss` is a person's way past it in an emergency, never a default: the load goes
    * ahead and the admin row records the reason. Every load's admin row names what the scope held
-   * that the dump does not.
+   * that the dump does not; for a scope another deployment serves, that is read from
+   * `opts.servingObjects`, since this host's own copy is not what is being replaced.
+   *
+   * `opts.acceptEmptyCells` changes nothing in the load: the caller has already made those cells NULL, on a
+   * person's word, and the admin row records the reason and the columns. A dump still holding one is refused.
    */
   restoreScope(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId; acceptSchemaLoss?: AcceptSchemaLoss },
+    opts?: RestoreScopeOptions,
   ): Promise<StoreErasureReplay | void>;
 
   /**

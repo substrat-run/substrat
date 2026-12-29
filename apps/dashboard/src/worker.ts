@@ -3551,13 +3551,13 @@ async function subjectAccessIn(ctx: TeamContext, appScopeId: string, subjectId: 
 }
 
 /** The helper checks restore permission before its safety copy and data replacement. */
-async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown) {
+async function restoreInstalledAppIn(ctx: TeamContext, appScopeId: string, tables: ScopeDumpTable[], stores: ScopeStoreDump[], sourceScopeId: unknown, masked: unknown) {
   const { c, host, node } = ctx;
   const { appRow } = await teamAppTarget(ctx, appScopeId);
   // The uploaded file's source id is provenance for grant re-pointing, never the target.
   const fileScope = scopeId.safeParse(sourceScopeId);
   return restoreAppData(host, {
-    node, appScopeId: scopeId.parse(appRow.app_scope_id), tables, stores,
+    node, appScopeId: scopeId.parse(appRow.app_scope_id), tables, stores, masked,
     ...(fileScope.success ? { sourceScopeId: fileScope.data } : {}),
     appHostname: appRow.hostname,
     ...ownBaseDomain(c.env),
@@ -8058,7 +8058,7 @@ const routeHandlers = {
   'dashboard/export-installed-app': async (ctx, { scopeId: app }) => exportInstalledAppIn(ctx, app),
   'dashboard/subject-access': async (ctx, { scopeId: app, subjectId, reference, requesterVerified }) =>
     subjectAccessIn(ctx, app, subjectId, { reference, requesterVerified }),
-  'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId),
+  'dashboard/restore-installed-app': async (ctx, { scopeId: app, tables, stores, sourceScopeId, masked }) => restoreInstalledAppIn(ctx, app, tables, stores, sourceScopeId, masked),
   'dashboard/app-peers': async (ctx, { scopeId: app }) => appPeersIn(ctx, app),
   'dashboard/switch-app-peer': async (ctx, { scopeId: app, vertical, to, reason }) => switchAppPeerIn(ctx, app, { vertical, to, reason }),
   'dashboard/set-app-peer-binding': async (ctx, { scopeId: app, vertical, targetScopeId }) => setAppPeerBindingIn(ctx, app, vertical, targetScopeId),

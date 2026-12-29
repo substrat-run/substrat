@@ -4913,6 +4913,15 @@ const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpO
 };
 
 /**
+ * What a scope holds in the deployment serving it, for the record of a restore into it. Undefined where it
+ * cannot be read: a scope that answers no query is one a person may be restoring, so it stops nothing.
+ */
+export async function servingObjectsOf(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId): Promise<DumpObjectRow[] | undefined> {
+  const rows = await readDumpObjects(client, scopeId).catch(() => 'cannot-say' as const);
+  return rows === 'cannot-say' ? undefined : rows;
+}
+
+/**
  * A page from an app whose own export predates carried objects (#2820) names no module table's
  * indexes or triggers. Such an app still answers the read-only query, so the platform reads them
  * from the scope and files them under their tables. A stage compares every page it takes, so one

@@ -469,14 +469,17 @@ Usage:
                                               take one scope off a connection: the connection,
                                               its other bindings and what landed all stay
   substrat connection bindings <id>          read the connection's configured landing targets
-  substrat scope restore <scopeId> --file <backup> [--accept-schema-loss <reason>]
+  substrat scope restore <scopeId> --file <backup> [--accept-schema-loss <reason>] [--accept-empty-cells <reason>]
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
                                               adapter-sqlite scope file, or a .dump.json);
                                               --accept-schema-loss (platform staff only)
                                               loads one the platform refuses for its
                                               indexes, triggers or views, and the admin
-                                              log records the reason
+                                              log records the reason;
+                                              --accept-empty-cells (platform staff only)
+                                              loads the cells it has no value for as NULL,
+                                              recorded too
   substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old
@@ -1792,7 +1795,7 @@ async function cmdScope(): Promise<void> {
   const scope = argv[2];
   const usage =
     'usage: substrat scope pull <scopeId> [--full] [--out <dir>] [--tenant <id-or-slug>]\n' +
-    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--accept-schema-loss <reason>] [--tenant <id-or-slug>]\n' +
+    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--accept-schema-loss <reason>] [--accept-empty-cells <reason>] [--tenant <id-or-slug>]\n' +
     '       substrat scope status <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope seats <scopeId> [--role <key>] [--json] [--tenant <id-or-slug>]\n' +
     '       substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held] [--tenant <id-or-slug>]\n' +
@@ -1937,7 +1940,16 @@ async function cmdScope(): Promise<void> {
       console.error('--accept-schema-loss takes the reason the admin log records');
       process.exit(1);
     }
-    await restoreScope({ controlPlaneUrl, header, tenantId, scopeId: scope, file, ...(reason === undefined ? {} : { acceptSchemaLoss: { reason } }) });
+    const emptyReason = flag('accept-empty-cells');
+    if (emptyReason !== undefined && emptyReason.trim() === '') {
+      console.error('--accept-empty-cells takes the reason the admin log records');
+      process.exit(1);
+    }
+    await restoreScope({
+      controlPlaneUrl, header, tenantId, scopeId: scope, file,
+      ...(reason === undefined ? {} : { acceptSchemaLoss: { reason } }),
+      ...(emptyReason === undefined ? {} : { acceptEmptyCells: { reason: emptyReason } }),
+    });
     return;
   }
   await pullScope({

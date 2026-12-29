@@ -284,7 +284,7 @@ export function withoutCopyCommand(
 }
 
 const leftOutWords = (leftOut: string[] | 'not known' | undefined): string =>
-  leftOut === 'not known' ? '. It names none of the app\'s own indexes and triggers, so a restore puts none back'
+  leftOut === 'not known' ? '. It does not say which indexes, triggers and views the app has, so a restore puts none back'
   : leftOut?.length ? `. A restore of it does not put back: ${leftOut.join(', ')}`
   : '';
 

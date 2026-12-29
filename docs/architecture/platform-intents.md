@@ -685,7 +685,8 @@ A payload is whatever the app wrote, and some hold a message or a token. So ever
 person goes through one allowlist by kind, `packages/contracts/src/platform-request-view.ts`: a kind names the payload
 and result fields that show, a kind not named there shows none, and `_substratHidden` stands beside what is left when
 something was left out. The row's own columns always show: kind, state, times, attempts, who asked and the error. A mail
-shows its addresses, never its subject, text or links, pending or settled. A connector delivery shows its event's
+shows its addresses, never its subject, text or links, pending or settled; a masked export is the one place
+where the addresses are fakes. A connector delivery shows its event's
 envelope; the content is in the event's own history.
 
 | Door | What it does |
@@ -693,7 +694,7 @@ envelope; the content is in the event's own history.
 | `GET …/intents` | The view above |
 | The table browser | The same, for the journal's rows. The working tables of a copy in progress are refused |
 | The SQL console | A statement over the journal may name neither `payload` nor `result`, nor select `*` |
-| An export, masked | The same view, for every kind |
+| An export, masked | The same view, for every kind, then the masking pass: a mail's addresses get the fakes they have elsewhere in the file (the two mail kinds, by row) |
 | A full export, and a backup read over HTTP | A message kind (`send-email`, `connect-link-send`, `deliver-logout`) is reduced and the rest is whole. A reduced row fails its kind's parse, so a restored one is refused, never sent |
 | The delivery broker's dead letters and queue | An intent's row is reduced the same way; an event's is the app's own data |
 
