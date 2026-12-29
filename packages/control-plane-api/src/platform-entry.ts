@@ -99,6 +99,13 @@ export {
   PLATFORM_SWEEPER_MODULE,
 };
 
+/**
+ * The name of the identity store's module, which a later release puts in front of a bundle that binds the
+ * store. Named one release before any upload carries it: a script read back by a release that does not know
+ * the name would count the module as the app's own, and its bytes as not the admitted ones.
+ */
+export const PLATFORM_IDENTITY_MODULE = 'substrat-platform-identity.js';
+
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
 export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_ENTRY_MODULE,
@@ -107,7 +114,34 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_ROUTES_MODULE,
   PLATFORM_FACET_EGRESS_MODULE,
+  PLATFORM_IDENTITY_MODULE,
 ]);
+
+/** A module's name as a path from the script root, lower-cased: `./x.js`, `a/../X.js` and `x.js` are one name. */
+const modulePathOf = (name: string): string => {
+  const path: string[] = [];
+  for (const part of name.replaceAll('\\', '/').split('/')) {
+    if (part === '..') path.pop();
+    else if (part !== '' && part !== '.') path.push(part);
+  }
+  return path.join('/').toLowerCase();
+};
+
+/** The first of these names that is reserved for a module the platform adds, however it is spelled. */
+export const reservedModuleName = (names: Iterable<string>): string | undefined => {
+  for (const name of names) if (PLATFORM_MODULES.has(modulePathOf(name))) return name;
+  return undefined;
+};
+
+/**
+ * A module of the app's own under a reserved name, in a bundle read back from its script. The uploader adds
+ * its modules under the exact names and only where the platform's entry wraps the bundle, so a reserved name
+ * spelled another way is the app's own, and so is any reserved name in a bundle the entry does not wrap.
+ */
+export const ownReservedModule = (bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined => {
+  const wrapped = platformEntrySkipReason(bundle) === undefined;
+  return bundle.modules.find((m) => reservedModuleName([m.name]) !== undefined && !(wrapped && PLATFORM_MODULES.has(m.name)))?.name;
+};
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
@@ -143,6 +177,10 @@ export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<
 /**
  * Why a bundle is uploaded without the platform's entry, or `undefined` when it gets one.
  * Exported for the upload's own tests and for anyone asking why a script is not wrapped.
+ *
+ * Asked again of every bundle read back from its script, where the answer must be the one its upload got:
+ * `ownReservedModule` takes the platform's modules in a bundle this skips for the app's own. A change that
+ * skips a bundle wrapped before it stops every stored version of that shape from being uploaded again.
  */
 export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined {
   if (bundle.entry === PLATFORM_ENTRY_MODULE) {

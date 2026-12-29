@@ -164,11 +164,15 @@ describe('the app restore and rewind routes', () => {
     expect(await restoredRows()).toHaveLength(1);
   });
 
-  it('a file naming a trigger that writes is refused, with no data-restored row and no safety copy', async () => {
-    const trigger = { type: 'trigger', name: 't_w', ddl: 'CREATE TRIGGER t_w AFTER INSERT ON t BEGIN INSERT INTO t VALUES (1); END' };
+  it.each([
+    ['a trigger that writes', { type: 'trigger', name: 't_w', ddl: 'CREATE TRIGGER t_w AFTER INSERT ON t BEGIN INSERT INTO t VALUES (1); END' }],
+    ['a trigger on a view', { type: 'view trigger', name: 't_w', ddl: 'CREATE TRIGGER t_w INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES (1); END' }],
+  ])('a file naming %s is refused in plain words, with no data-restored row and no safety copy', async (_, trigger) => {
     const res = await upload({ tables: [{ name: 't', ddl: 'CREATE TABLE t (x)', columns: ['x'], rows: [], objects: [trigger], objectKinds: ['index', 'trigger', 'view'] }] });
     expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(await res.text()).toContain('t_w');
+    expect(problemDetail(await res.json())).toBe(
+      `load refused: the file names ${trigger.type} t_w, which a load cannot put back. The app was not changed. Ask support, who can load it with a written reason.`,
+    );
     expect(planeCalls.filter((p) => p.endsWith('/snapshots') || p.endsWith('/restore'))).toEqual([]);
     expect(await restoredRows()).toHaveLength(0);
   });
@@ -184,6 +188,15 @@ describe('the app restore and rewind routes', () => {
       expect(planeCalls.filter((p) => p.startsWith('DELETE '))).toEqual([]);
       expect(await restoredRows()).toHaveLength(i + 1);
     }
+  });
+
+  it('a file with cells that hold no value is refused in plain words, naming the column and not the staff override', async () => {
+    // The platform's own words (`emptyCellJudge`).
+    const refusal = 'this copy has cells with no value: table "t", column "x" (1). Nothing was loaded. Platform staff can load it anyway with acceptEmptyCells and a reason, which the admin log records: those cells are then NULL.';
+    restoreAnswer = problem(409, refusal);
+    const said = problemDetail(await (await upload({})).json());
+    expect(said).toContain('the file has cells with no value: table "t", column "x" (1). The app was not changed. Ask support, who can load it with a written reason.');
+    expect(said).not.toMatch(/acceptEmptyCells|this copy/);
   });
 
   it('an answer with no record says only views may be gone when every module table named its objects', async () => {

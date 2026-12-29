@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/worker.ts", "src/provision.ts", "src/module.ts", "spec/model.ts"]
+  "include": ["src/worker.generated.ts", "src/provision.ts", "src/module.ts", "spec/model.ts"]
 }

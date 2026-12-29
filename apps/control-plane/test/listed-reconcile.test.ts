@@ -390,8 +390,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
   const owner = principalId.parse(ulid());
 
   /** A hosted scope the deployment has provisioned, optionally switched off, then wiped. */
-  const wipedScope = async (tenant: TenantId, switchedOff: boolean, id = scopeId.parse(ulid())) => {
-    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: VERT });
+  const wipedScope = async (tenant: TenantId, switchedOff: boolean, id = scopeId.parse(ulid()), slug?: string) => {
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, slug, vertical: VERT });
     await host.admin.activateScope(staff, tenant, id);
     seat(id);
     if (switchedOff) {
@@ -509,19 +509,25 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       await host.provisionScope(staff, { tenantId: t, scopeId: parent, vertical: VERT });
       await host.admin.activateScope(staff, t, parent);
     });
+    /** The pass that minted a sibling stored the slug its request names. */
+    const slugOf = (sibling: ScopeId) => `sib-${sibling.toLowerCase()}`;
+    const wipedSibling = (switchedOff: boolean) => {
+      const id = scopeId.parse(ulid());
+      return wipedScope(t, switchedOff, id, slugOf(id));
+    };
     const drain = (sibling: ScopeId) =>
       provisionSiblingHandler(deps(host))(
         { tenantId: t, scopeId: parent, vertical: VERT },
-        drainIntent('provision-sibling', { slug: `sib-${sibling.slice(-8).toLowerCase()}`, name: 'Sibling', owner }, { scopeId: sibling }),
+        drainIntent('provision-sibling', { slug: slugOf(sibling), name: 'Sibling', owner }, { scopeId: sibling }),
       );
     it('a switched-off sibling whose storage was wiped comes back OFF', async () => {
-      const s = await wipedScope(t, true);
+      const s = await wipedSibling(true);
       expect((await drain(s)).status).toBe('done');
       expect(atReturn.get(s)).toBe('off'); // #1742
       expect(store.get(s)).toBe('off');
     });
     it('twin: with no record, the sibling comes back on', async () => {
-      const s = await wipedScope(t, false);
+      const s = await wipedSibling(false);
       expect((await drain(s)).status).toBe('done');
       expect(store.get(s)).toBe('on');
     });

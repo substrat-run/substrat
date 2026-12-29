@@ -563,6 +563,39 @@ slots straight in, alongside `forked_from`, `forked_at`, and a read-only flag fo
 - **Preview URLs are not public** — they run unadmitted code against real-shaped data, so they
   are gated to builder/tenant/staff and marked non-canonical.
 
+### A masked copy does not go back over a live app
+
+The sweep judges column names, so it names the platform columns it treats apart: tuple,
+idempotency and switch subjects (a `type:id` reference), outbox and job-run `subject_id`, and
+`_substrat_table_owners.table_name` (`PLATFORM_COLUMNS` in `mask.ts`). Those are kept, so seats
+and links still hold in the copy. **Ids are kept as they are**, a module's own included: the same
+id stands in `object`, `entity_id` and the module's own column, so an app that uses an address as
+an id shows it in a masked file.
+
+A masked export adds a `substrat_masked_copy` table (not a `_substrat_` name, which a host that
+does not build it refuses). It travels with the tables, so a `.sqlite` file and an older client
+carry it, and a copy it is loaded into keeps it. Both doors that replace data from a file (`POST
+…/scopes/:scopeId/restore` and the dashboard's import) refuse it when the target is a live app's
+scope, a new empty one included, before anything is written. A preview, a fork and a named
+environment (which is a preview's scope) take it, and so does a local world, which opens the pulled
+`.sqlite` with `adapter-sqlite` and goes through neither door.
+
+What makes a file masked, in order: the table; else the file's own word (`masked` in a restore's
+body, which adds the table as it loads); else, for a file written before both, every seat and link
+subject reading `[masked]`. So the full export of a live app that still holds a dead seat from
+such a file goes back.
+
+A backup taken of a copy that was loaded from a masked file is masked too, so `POST
+…/backups/:capturedAt/restore` refuses another scope's backup of that kind over a live app, reading
+every entry before anything is staged. That door judges by the table alone. A scope's own backup is
+not asked: a live scope takes no masked load, so it goes back with no entry read twice.
+
+"Live" is the scope record: not a preview (`kind`), not forked (`forkedFrom`). No field says that a
+whole deployment of the platform is not production, so an install on a test plane is a live app
+there.
+
+The `restoreScope` admin row records `loadedFrom` (`file` or `held-backup`) and `masked`.
+
 ### What `--masked` reaches, and what it cannot (#1369)
 
 Worth stating plainly, because the sentence a team wants to say after a masked pull is
@@ -577,6 +610,18 @@ Worth stating plainly, because the sentence a team wants to say after a masked p
   (`<role>_label`) now reads as PII, on the module's own row and wherever a fat event
   payload quotes it as `parties[].label` inside `_substrat_outbox.payload` or a
   `_substrat_platform_requests` intent.
+- **What a masked dump does not carry.** The stored idempotency results, job runs and their
+  step results, and the record of replayed imports arrive as empty tables. A queued platform
+  request's `result` and `last_error`, a delivery's `error`, a capability's `label` and an
+  attachment's `filename` are emptied; an issuer's own request journal is treated as the
+  platform's. A cell holding bytes is empty, whatever its column is called. So a copy loaded from
+  the file runs a repeated client call
+  again (it has no memory of the key), and has no job history and no run to continue. A masked
+  file is for looking, not for putting back.
+- **The tenant export** (`GET /tenants/:tenantId/export`, staff) masks each scope the same way,
+  and writes `[masked]` for a connection's label, account reference and last error.
+- **Payloads are masked by key name.** An event's or a platform request's payload keeps every
+  field whose key the heuristic does not recognise.
 - **A published module's documented intent is not a guarantee.** engine-protocol calls a party
   label "a display name for the role, never PII"; a human types into the box, nothing
   enforces the docstring, and the masker must therefore read the box. Any published module adding

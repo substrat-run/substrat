@@ -391,8 +391,9 @@ describe("the supervisor's alarm whose own settle throws", () => {
     const wanted = Date.now() + 5_000;
     await setWant(stub, wanted);
     let ran = 0;
-    // Every read inside the run answers the time being run, as the runtime may, until the run sets an alarm, which a read
-    // then shows: the settles inside the run only bring the alarm earlier, so the run's closing settle sets the next one.
+    // Every read inside the run answers the time being run until the run sets an alarm, which a read then shows. The
+    // runtime never answers so by itself (inside a handler the time being run reads as none); the stand-in holds that
+    // the settles inside the run only bring the alarm earlier, so the run's closing settle sets the next one.
     const outcome = await runAlarm(stub, false, () => false, (state) => {
       const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
       const realGet = storage['getAlarm']!;
