@@ -91,7 +91,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
 import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
-import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
+import { bindingsIntoFamily, installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
 import { staffOnlyConfigKeyOf } from './issuer-config.js';
@@ -1618,9 +1618,11 @@ export function archiveScopeHandler(deps: ArchiveScopeDeps): PlatformRequestHand
     if (target.vertical !== ctx.vertical) {
       return { status: 'failed', error: `scope ${payload.scopeId} runs '${target.vertical ?? 'none'}', not '${ctx.vertical}'` };
     }
+    // Read before the guard judges, so a bind made after it is refused by the archive itself (#4401).
+    const judgedBindings = await bindingsIntoFamily({ admin, actor: deps.actor }, target);
     const bound = installBoundRefusal(await retireBlockersOf({ admin, actor: deps.actor }, target));
     if (bound) return { status: 'failed', error: bound };
-    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId);
+    await admin.archiveScope(deps.actor, ctx.tenantId, payload.scopeId, { judgedBindings });
     return { status: 'done', result: { archived: payload.scopeId, ...deliveryPathOf(ctx) } };
   };
 }

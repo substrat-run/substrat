@@ -1,7 +1,7 @@
 import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
 import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
 import { PLANIMA_CONNECTION_GRANTS, PLANIMA_RATE_WINDOW_KEY, PlanimaMock } from '@substrat-run/connector-planima';
@@ -412,6 +412,40 @@ describe('connector registry', () => {
     await expect(checkout(host, row, scope, request)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/nowhere to land/) });
     expect(opened).toEqual([]);
   });
+
+  it.each([['its door', ENV], ['a contract call', { ...ENV, CONNECTOR_CHECKOUT_CALL: 'stripe' }]])(
+    'shows the app a refused Stripe checkout in the connector’s words, and only that Stripe failed when it did, through %s (#3377)',
+    async (_, env) => {
+      const id = connectionId.parse('01JZ0000000000000000000031');
+      const t = tenantId.parse('01JZ0000000000000000000032');
+      const scope = scopeId.parse('01JZ0000000000000000000033');
+      const state = new Map<string, unknown>([[`stripe:binding:${scope}`, { scopeId: scope, tenantId: t, vertical: 'shop', operation: 'shop/record-payment', permission: 'payment:record', boundAt: '2026-11-15T10:00:00.000Z' }]]);
+      const host = {
+        admin: {
+          getConnectorState: async (_id: string, key: string) => state.get(key),
+          listConnectorState: async () => [],
+          putConnectorState: async (_id: string, key: string, value: unknown) => void state.set(key, value),
+          swapConnectorState: async (_id: string, key: string, _expected: unknown, value: unknown) => (state.set(key, value), true),
+          recordConnectionUse: async () => undefined,
+          openConnection: async () => ({ id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: { secretKey: 'sk_test_51Fixture', account: 'acct_1Fixture:test' } }),
+        },
+      } as unknown as ScopeHost;
+      const row = { id, tenantId: t, vertical: 'shop', provider: 'stripe', externalAccountRef: null, ownerScopeId: null } as never;
+      const ask = (currency: string) =>
+        ({ tenantId: t, scopeId: scope, provider: 'stripe', reference: 'order-1', currency, lines: [{ name: 'Mug', quantity: 1, unitAmount: '100' }], successUrl: 'https://shop.example.com/paid', cancelUrl: 'https://shop.example.com/cart' }) as never;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { type: 'api_error', message: 'internal detail' } }), { status: 500 }));
+      onTestFinished(() => {
+        logged.mockRestore();
+        vi.unstubAllGlobals();
+      });
+      const checkout = paymentCheckoutsFor(env)['stripe']!;
+      await expect(checkout(host, row, scope, ask('ISK'))).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/does not charge in it/) });
+      expect(logged).not.toHaveBeenCalled();
+      await expect(checkout(host, row, scope, ask('SEK'))).rejects.toMatchObject({ status: 503, message: 'Stripe did not answer the checkout; ask again in a moment' });
+      expect(logged).toHaveBeenCalledWith('stripe-checkout: failed', expect.objectContaining({ error: expect.stringMatching(/internal detail/) }));
+    },
+  );
 
   it("refuses a team's card setup and portal through an unbound billing install before opening the connection (D-88)", async () => {
     const id = connectionId.parse('01JZ0000000000000000000034');

@@ -1320,6 +1320,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobRunOf',
   'jobSystemKeysOf',
   'judgeReadAnswers',
+  'judgedBindingsOf',
   'kernelJobFor',
   'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
@@ -2103,6 +2104,9 @@ export const INDEX_VALUE_EXPORTS = [
   'undrainedEventsOf',
   'undrainedOffsetOf',
   'undrainedReadOf',
+  'unjudgedAmong',
+  'unjudgedBindingCallers',
+  'unjudgedBindingRefusal',
   'unknownOutcomeOf',
   'unknownRoleError',
   'unknownScopeRefusal',

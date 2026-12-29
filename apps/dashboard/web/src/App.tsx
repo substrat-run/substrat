@@ -3,8 +3,8 @@ import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
-import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type InstallReview, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_INSTALL_REVIEW, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
@@ -382,6 +382,13 @@ export function App() {
     [currentTeamId],
   );
 
+  // D-84 (#3614): what an install of somebody else's app asks of the team, for the Configure step.
+  const loadInstallReview = useCallback(
+    (verticalSlug: string): Promise<InstallReview | null> =>
+      DEV_MOCK || !currentTeamId ? Promise.resolve(DEV_MOCK ? MOCK_INSTALL_REVIEW : null) : teamApi(currentTeamId).installReview({ verticalSlug }).then((r) => r.review),
+    [currentTeamId],
+  );
+
   // ⌘K Ask (#2283): offered only where this deployment writes AI text, asked once per team.
   const [aiOffered, setAiOffered] = useState(false);
   useEffect(() => {
@@ -642,7 +649,7 @@ export function App() {
   const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
-    async (app: AppRow, opts?: { exportOffered: boolean }): Promise<'export-first' | undefined> => {
+    async (app: AppRow, opts?: { exportOffered: boolean; stay?: boolean }): Promise<'export-first' | undefined> => {
       // Guard the double-click: ignore a second delete while one is already in flight.
       if (deletingRef.current) return;
       deletingRef.current = true;
@@ -652,12 +659,13 @@ export function App() {
           const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
           await reloadApps();
           if (why !== undefined) {
-            go('/apps');
+            if (!opts?.stay) go('/apps');
             setDataKept({ app, why });
             return;
           }
         }
-        go('/apps');
+        // #3614: a plugin deleted from its host's page leaves the reader there.
+        if (!opts?.stay) go('/apps');
         setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
       } catch (e) {
         // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
@@ -665,7 +673,7 @@ export function App() {
         // Already gone (e.g. a slipped double-submit) is the state we wanted, not an error.
         if (isApiError(e) && e.status === 404) {
           await reloadApps();
-          go('/apps');
+          if (!opts?.stay) go('/apps');
         } else {
           setToast({ status: 'danger', title: 'Delete failed', detail: e instanceof Error ? e.message : String(e) });
         }
@@ -1221,6 +1229,7 @@ export function App() {
           loadModelCatalog={loadModelCatalog}
           loadPeopleChoices={loadPeopleChoices}
           loadContractChoices={loadContractChoices}
+          loadInstallReview={loadInstallReview}
           preselect={new URLSearchParams(window.location.search).get('app')}
         />
       ) : route.section === 'apps' && openApp ? (
@@ -1235,6 +1244,8 @@ export function App() {
           onDeleted={(opts) => deleteApp(openApp, opts)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}
+          apps={apps}
+          onDeletePlugin={(plugin, opts) => deleteApp(plugin, { exportOffered: opts?.exportOffered ?? false, stay: true })}
           canRestore={isTeamAdmin}
           canManageApp={canManageApp}
           ownedVertical={ownedVerticalOf(openApp, deployments)}

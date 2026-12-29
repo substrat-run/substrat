@@ -103,6 +103,8 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
   'listTenantModelUsageMeter',
+  // The staff read of the alarm and what it waits on (a plain read).
+  'armedWork',
 ] as const;
 
 export type ControlPlaneRpcMethod = (typeof CONTROL_PLANE_RPC_METHODS)[number];

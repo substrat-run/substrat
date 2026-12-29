@@ -14,6 +14,7 @@ import {
   type BindAcknowledgement,
   type ExportBreak,
   type Page,
+  type ParsedHostname,
   type PermissionKey,
   type PlatformActorId,
   type PrincipalId,
@@ -1361,6 +1362,8 @@ export async function updateApp(
     snapshot?: boolean;
     /** #1756: update even though prod drops an export another app in this tenant imports. */
     acknowledge?: BindAcknowledgement;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<UpdateAppResult> {
@@ -1436,10 +1439,23 @@ export async function updateApp(
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     appHostname,
+    baseDomain: input.baseDomain,
     ...(input.controlPlane ? { controlPlane: input.controlPlane } : {}),
   }).catch(() => {});
 
   return result;
+}
+
+/**
+ * The name an app's further names derive from: its own, except that a platform name outside
+ * `baseDomain` keeps its label and moves under it. TEST shares production's zone, so an app there may
+ * still have a name only production's router answers; a name derived beside it would be refused
+ * (#4245). A custom domain is never moved, and no `baseDomain` moves nothing.
+ */
+function derivedFrom(appHostname: string | null | undefined, baseDomain: string | undefined): ParsedHostname | undefined {
+  const parsed = appHostname ? parseHostname(appHostname) : undefined;
+  if (!parsed || !baseDomain || !isPlatformHost(appHostname!, [DEFAULT_PLATFORM_BASE_DOMAIN]) || isPlatformHost(appHostname!, [baseDomain])) return parsed;
+  return { label: parsed.label, rest: `global.${baseDomain}` };
 }
 
 /**
@@ -1458,6 +1474,8 @@ export async function snapshotApp(
     ttlDays?: number;
     /** The app's bound hostname — the preview URL is derived from its first label. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<{ id: string; expiresAt: string | null; url: string | null }> {
@@ -1507,12 +1525,13 @@ async function bindSnapshotHostname(
     node: DashboardNode;
     appScopeId: ScopeId;
     appHostname?: string | null;
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
   snapId: ScopeId,
 ): Promise<string | null> {
   // The parse is the guard — `includes('.')` passes for `.example.com` and a bare `.`.
-  const parsed = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsed = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsed) return null;
   const hostname = withLabel(
     parsed,
@@ -1681,6 +1700,8 @@ export async function restoreAppData(
     stores?: ScopeStoreDump[];
     /** The app's bound hostname — gives the safety copy a preview URL. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
@@ -1697,6 +1718,7 @@ export async function restoreAppData(
     appScopeId: input.appScopeId,
     ttlDays: RESTORE_SAFETY_TTL_DAYS,
     appHostname: input.appHostname,
+    baseDomain: input.baseDomain,
     controlPlane: input.controlPlane,
   });
   const trail = () =>
@@ -1892,10 +1914,12 @@ export async function reconcileSurfaceHostnames(
     verticalSlug: string;
     /** The app's default hostname (`acme.global.substrat.run`) — the base for surface mints. */
     appHostname: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<void> {
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) return;
   const surfaces = await declaredSurfacesFor({ host, controlPlane: input.controlPlane }, input.verticalSlug);
   if (surfaces.length < 2) return; // nothing beyond the primary to bind
@@ -2121,6 +2145,8 @@ export async function addAppHostname(
     customDomain?: string;
     /** The app's default hostname — the label source for a platform mint. */
     appHostname?: string | null;
+    /** This deployment's own hostname domain (`derivedFrom`). */
+    baseDomain?: string;
     /**
      * The deployment's own platform zones, read from `PLATFORM_BASE_DOMAINS` by the
      * caller (`parsePlatformBaseDomains`). Widens the custom-domain refusal below;
@@ -2186,7 +2212,7 @@ export async function addAppHostname(
   // Platform mint. The app's default label carries the tenant suffix already
   // (`crm-sesamy`), so the surface rides between label and domain; the scope tail is
   // the collision belt, same ladder as the default hostname's.
-  const parsedApp = input.appHostname ? parseHostname(input.appHostname) : undefined;
+  const parsedApp = derivedFrom(input.appHostname, input.baseDomain);
   if (!parsedApp) {
     throw new Error('the app has no platform hostname to derive a surface hostname from');
   }

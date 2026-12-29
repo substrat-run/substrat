@@ -211,6 +211,7 @@ import {
   type TenantDueCheck,
   type TenantDueItem,
   type TenantDueKind,
+  type DirectoryArmedWork,
   type TenantDueWorkDo,
   defineTenantDueIndexDO,
   readTenantDueIndexRows,
@@ -640,6 +641,7 @@ import { lakePayloadSealOf, lakeSealStateOf } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
+import { askDashboardKey, type DashboardKeyBinding } from './dashboard-key.js';
 import {
   BROKER_KICK,
   BROKER_LAKE_KICK,
@@ -2547,9 +2549,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
-   * Absent, a notice is recorded and logged as unsent.
+   * Absent, a notice is recorded and logged as unsent. It also answers whether the dashboard holds its own
+   * directory's key (`dashboard-key.ts`).
    */
-  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> };
+  BILLING_NOTICES?: { notify(notice: ServingNotice): Promise<unknown> } & DashboardKeyBinding;
   /**
    * D-94: the studio's hostname (`builder.<domain>`), which turns on the studio's sign-in at the
    * issuer a tenant's people sign in at (`POST /internal/builder/studio-sign-in`, `studioSignInFor`
@@ -3417,7 +3420,7 @@ async function pruneStoreScriptsPass(env: Env, admin: HostAdmin): Promise<void> 
     now,
   }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.scripts) {
-    console.log(JSON.stringify({ substrat: 'store-script-retention', mode: pass.mode, scripts: pass.scripts, judged: pass.judged, kept: pass.kept,
+    console.log(JSON.stringify({ message: `store-script-retention ${pass.mode}`, substrat: 'store-script-retention', mode: pass.mode, scripts: pass.scripts, judged: pass.judged, kept: pass.kept,
       quiet: pass.quiet, candidates: pass.candidates, deleted: pass.deleted, busy: pass.busy, failed: pass.failed }));
   }
 }
@@ -5756,6 +5759,30 @@ async function ensureTenantDueWork(env: Env, tenant: string, items: readonly Ten
 /** K-69's safety net (#3540): the evidence the index keeps, for `GET /tenant-due/evidence`. A read: it records nothing. */
 function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQuery) {
   return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
+}
+
+/** What the directory object's alarm is stored for and waits on, for `GET /tenant-due/evidence?directory=1`: a plain read, `unread` when it fails. */
+async function directoryArmedWorkOf(env: Env) {
+  try {
+    const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as { armedWork(): Promise<DirectoryArmedWork> };
+    return { read: 'read' as const, ...(await stub.armedWork()) };
+  } catch (err) {
+    return { read: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the object did not answer' };
+  }
+}
+
+/** What each named tenant's due-work object holds, for `GET /tenant-due/evidence?tenant=`: `state()` is a plain read, and one that fails is `unread`. */
+function tenantDueObjectsOf(ns: DurableObjectNamespace, ids: readonly string[]) {
+  return Promise.all(
+    ids.map(async (tenantId) => {
+      try {
+        const state = await (ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo).state();
+        return { tenantId, read: 'read' as const, ...state };
+      } catch (err) {
+        return { tenantId, read: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the object did not answer' };
+      }
+    }),
+  );
 }
 
 /**
@@ -8139,6 +8166,8 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
+    directoryArmedWork: () => directoryArmedWorkOf(env),
+    ...(env.TENANT_DUE_WORK ? { tenantDueObjects: (ids: readonly string[]) => tenantDueObjectsOf(env.TENANT_DUE_WORK!, ids) } : {}),
     // #2365: code reviews are metered to the tenant and zero-rated through the runner's phase 2.
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     // #3108: a seeded preview's login, at this control plane's own persona issuer.
@@ -10994,6 +11023,16 @@ export default {
       // The host's own verb: its box and mode are the ones every seal is guarded with, and the receipt
       // carries verdicts only, since it opens sealed material for a person.
       return c.json(await hostFor(c.env).admin.secretBoxCanaryPreflight(actor));
+    });
+
+    // K-74: the same question for the dashboard, which has a directory and a key of its own: `yes`, `no` or
+    // `cannot-say`, and nothing else. Asked over the service binding this worker already holds, as the
+    // person signed in here, whose id is on the access receipt the dashboard writes.
+    app.get('/api/secret-box/canary/dashboard', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      return c.json({ holdsDirectoryKey: await askDashboardKey(c.env.BILLING_NOTICES, actor) });
     });
 
     // The audited control-plane API under /api (the console's baseUrl). One host for the API and
