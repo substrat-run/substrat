@@ -20,6 +20,7 @@ import {
   PLATFORM_SCOPE_FACET_MODULE,
 } from '@substrat-run/contracts';
 import { ownReservedModule, PLATFORM_IDENTITY_MODULE, PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
+import { ScriptMissingError } from '../src/wfp.js';
 
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
@@ -42,6 +43,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   const deployVertical = vi.fn(async (_ref: string, _bundle: VerticalBundle) => {});
   /** What the runtime gives back from a version's archive script. */
   let readBack: VerticalBundle['modules'] = [];
+  const readArchive = vi.fn(async (_ref: string) => readBack);
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'cp-bundle-admission-'));
@@ -50,7 +52,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical,
-      fetchVerticalModules: async () => readBack,
+      fetchVerticalModules: readArchive,
     };
     api = createControlPlaneApi(common);
   });
@@ -94,6 +96,9 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     api.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
       method: 'POST', headers: json, body: JSON.stringify({ versionId }),
     });
+  const list = (slug: string) =>
+    api.request(`/verticals/${encodeURIComponent(slug)}/listing`, { method: 'POST', headers: json, body: JSON.stringify({ listed: true }) });
+  const listedNow = async (slug: string) => (await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.listed;
   const admit = (slug: string, versionId: string) =>
     api.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/admit`, { method: 'POST', headers: auth });
   const prodOf = async (slug: string) =>
@@ -131,19 +136,76 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect(line).toMatchObject({ actor: staff, after: { admission: 'admitted', versionId: v.id, bundleDigest: v.bundleDigest } });
   });
 
-  it('an upload whose bytes read back are not the stored ones is refused before anything is uploaded, and recorded as an operational failure', async () => {
+  const CHANGED = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', `${SOURCE}// changed`)];
+
+  it('a promote of a version whose bytes read back are not the stored ones is refused before the channel moves, and recorded as an operational failure', async () => {
     // Any app's: bytes that are not the stored ones are never right, listed or not.
     const { slug, first } = await tenantApp(false);
-    readBack = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', `${SOURCE}// changed`)];
+    readBack = CHANGED;
     deployVertical.mockClear();
     const res = await promote(slug, first.id);
-    expect(res.status, await res.clone().text()).toBe(502);
+    expect(res.status, await res.clone().text()).toBe(409);
+    const said = (await res.json()) as { reason?: string; error?: string };
+    expect(said.reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
+    expect(said.error).toContain('nothing was promoted');
+    // Judged before anything moves: the channel still names nothing.
+    expect(await prodOf(slug)).toBeNull();
     expect(deployVertical).not.toHaveBeenCalled();
     // The failure row is written in flight, beside the answer.
     await vi.waitFor(async () => {
       const failures = await host.admin.listOpsFailures(staff, { vertical: slug, operation: 'deploy.bundle-admission' });
       expect(failures).toHaveLength(1);
     });
+  });
+
+  it('the serve judges the bytes again: a script that changed after the promote judged it is not uploaded', async () => {
+    const { slug, first } = await tenantApp(false);
+    readBack = CHANGED;
+    readArchive.mockImplementationOnce(async () => [module('worker.js', SOURCE)]);
+    deployVertical.mockClear();
+    const res = await promote(slug, first.id);
+    expect(res.status, await res.clone().text()).toBe(502);
+    expect(deployVertical).not.toHaveBeenCalled();
+  });
+
+  it('a promote of a version whose script cannot be read is refused before the channel moves, and goes through once it can', async () => {
+    const { slug, first } = await tenantApp(false);
+    readBack = [module('worker.js', SOURCE)];
+    readArchive.mockRejectedValueOnce(new Error('unreachable'));
+    const res = await promote(slug, first.id);
+    expect(res.status).toBe(503);
+    const said = await res.text();
+    expect(said).toContain('nothing was promoted. Try again');
+    expect(said).not.toContain('unreachable');
+    expect(await prodOf(slug)).toBeNull();
+    // Nothing changed and the next try may read it, so no operational failure is filed.
+    expect(await host.admin.listOpsFailures(staff, { vertical: slug })).toEqual([]);
+    expect((await promote(slug, first.id)).status).toBe(200);
+    expect(await prodOf(slug)).toBe(first.id);
+  });
+
+  it('a promote of a version whose script is gone says to push again, and files one failure', async () => {
+    const { slug, first } = await tenantApp(false);
+    readArchive.mockRejectedValueOnce(new ScriptMissingError('gone'));
+    const res = await promote(slug, first.id);
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain('is missing; nothing was promoted. Push the app again');
+    expect(await prodOf(slug)).toBeNull();
+    expect(await host.admin.listOpsFailures(staff, { vertical: slug })).toHaveLength(1);
+  });
+
+  it('an app is listed only while the bytes of the version on prod are the stored ones', async () => {
+    const { slug, first } = await tenantApp(false);
+    readBack = [module('worker.js', SOURCE)];
+    expect((await promote(slug, first.id)).status).toBe(200);
+    readBack = CHANGED;
+    const refused = await list(slug);
+    expect(refused.status, await refused.clone().text()).toBe(409);
+    expect(((await refused.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
+    expect(await listedNow(slug)).toBe(false);
+    readBack = [module('worker.js', SOURCE)];
+    expect((await list(slug)).status).toBe(200);
+    expect(await listedNow(slug)).toBe(true);
   });
 
   it('a name the platform reserves is one name in every spelling; the modules a push sends under names of the platform are not reserved', () => {
@@ -168,7 +230,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect((await host.admin.listVersions(staff, slug)).map((v) => v.id)).toEqual([first.id]);
   });
 
-  it('a stored version with a module of its own under a reserved name is not uploaded again; one that read back with the uploader’s is', async () => {
+  it('a stored version with a module of its own under a reserved name is not promoted; one that read back with the uploader’s is', async () => {
     const usual = await tenantApp(true);
     // Wrapped by the platform's entry, which its script therefore gives back.
     readBack = [module(PLATFORM_ENTRY_MODULE, 'export default {}'), module('worker.js', SOURCE)];
@@ -196,7 +258,8 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     readBack = [module('worker.js', source), module(PLATFORM_ENTRY_MODULE, 'export const own = 1;')];
     deployVertical.mockClear();
     const refused = await promote(slug, id);
-    expect(refused.status, await refused.clone().text()).toBe(502);
+    expect(refused.status, await refused.clone().text()).toBe(409);
+    expect(await prodOf(slug)).toBeNull();
     expect(await refused.text()).toContain(`carries '${PLATFORM_ENTRY_MODULE}', a name the platform reserves`);
     expect(deployVertical).not.toHaveBeenCalled();
   });
@@ -323,11 +386,9 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     await host.admin.admitVersion(staff, early);
     await host.admin.promoteVersion(staff, slug, 'prod', early);
     await host.admin.setVerticalListed(staff, slug, false);
-    const listing = () =>
-      api.request(`/verticals/${encodeURIComponent(slug)}/listing`, { method: 'POST', headers: json, body: JSON.stringify({ listed: true }) });
-    const unlisted = await listing();
+    const unlisted = await list(slug);
     expect(unlisted.status).toBe(409);
     expect(((await unlisted.json()) as { reason?: string }).reason).toBe(BUNDLE_NOT_ADMITTED_REASON);
-    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === slug)?.listed).toBe(false);
+    expect(await listedNow(slug)).toBe(false);
   });
 });

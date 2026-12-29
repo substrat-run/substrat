@@ -1114,6 +1114,9 @@ export function createWfpBindingsPatcher(
  */
 export const CONTENT_READ_WAIT_MS = 90_000;
 
+/** The namespace still answers 404 for a script after `CONTENT_READ_WAIT_MS`: it is gone, not late. */
+export class ScriptMissingError extends Error {}
+
 /**
  * A `FetchVerticalModulesFn` over the namespace's script-content endpoint. The archive
  * script (one per pushed version) is the platform's bundle store — promote and backout
@@ -1157,9 +1160,8 @@ export function createWfpModulesFetcher(
     }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(
-        `WfP content read failed (${res.status}) for '${deploymentRef}': ${clip(body)}`,
-      );
+      const said = `WfP content read failed (${res.status}) for '${deploymentRef}': ${clip(body)}`;
+      throw res.status === 404 ? new ScriptMissingError(said) : new Error(said);
     }
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('multipart/form-data')) {
