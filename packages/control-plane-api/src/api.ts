@@ -560,7 +560,7 @@ import type {
   VerticalBundle,
 } from './deploy.js';
 import { STARTUP_TOO_SLOW, isStartupTooSlow, retryingSlowStartup } from './startup-refusal.js';
-import type { PatchScriptBindingsFn } from './wfp.js';
+import { ScriptMissingError, type PatchScriptBindingsFn } from './wfp.js';
 
 /**
  * Answer with a problem document (#113 phase 4).
@@ -15459,8 +15459,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         : copies[0] !== last
           ? 'newest-not-by-reference'
           : 'whole';
+    const logs = (last?.reference?.tables ?? []).filter((t) => t.kind === 'log');
+    const left = logs.reduce((n, t) => n + (t.left ?? 0), 0);
+    // Only what was checked: a copy stored before log tables were counted says nothing about them.
+    const logsSaid = logs.every((t) => t.left !== undefined)
+      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
+      : 'It was taken before log tables were counted: that a log table lacks no row it should hold was not checked.';
     const note = {
-      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
+      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row its append-only tables held when it began. ${logsSaid} The PITR rewind it names stays possible for 30 days.`,
       'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
@@ -18911,6 +18917,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           { reason: BUNDLE_NOT_ADMITTED_REASON, version: version.id },
         );
       }
+      const unread = version ? await judgeArchivedBytes(c, slug, version, 'listing') : null;
+      if (unread) return unread;
     }
     await c.var.admin.setVerticalListed(c.get('actor'), slug, listed);
     return c.json({ slug, listed });
@@ -19481,9 +19489,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
-   * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
-   * control plane took at its push, before they are uploaded anywhere. Every upload writes one
-   * `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
+   * #3612: judge the bytes read back from `version`'s archive script against the digest the control plane
+   * took at its push: before an upload carries them anywhere, before a promote moves the channel, and
+   * before a listing (`judgeArchivedBytes`). Every judgement writes one `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
    * an operational failure and refused; so is a version carrying a module of its own under a reserved
    * name (`ownReservedModule`), and a listed app's version pushed before the digest (`undigestedListedRefusal`).
    */
@@ -19493,8 +19501,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
     { entry, modules }: Pick<VerticalBundle, 'entry' | 'modules'>,
-    upload: 'serve' | 'environment' | 'rewrap',
+    upload: 'serve' | 'environment' | 'rewrap' | 'promote' | 'listing',
   ): Promise<void> => {
+    const nothing = upload === 'promote' ? 'nothing was promoted' : upload === 'listing' ? 'the app was not listed' : 'nothing was uploaded';
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
     console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced: true }));
     if (outcome.kind === 'mismatched') {
@@ -19502,18 +19511,55 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         `the module bytes read back from version ${version.id}'s archive script are not the ones the control plane ` +
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
-      throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+      throw substratError('conflict', `${message}; ${nothing}. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     const reserved = ownReservedModule({ entry, modules });
     if (reserved !== undefined) {
       const message = `version ${version.id} carries '${reserved}', a name the platform reserves for a module it adds`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
-      throw substratError('conflict', `${message}; nothing was uploaded. Rename the module and push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
+      throw substratError('conflict', `${message}; ${nothing}. Rename the module and push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     if (outcome.kind === 'undigested') {
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
       if (refusal) throw refusal;
     }
+  };
+
+  /**
+   * The same judgement where nothing is uploaded yet: a promote asks it before the channel moves, and a
+   * listing asks it of the version on prod. Null when the version passes; bytes that do not pass throw as
+   * they do at an upload. A script that cannot be read is not judged, so it is refused too: the caller tries
+   * again, and it is logged rather than filed, since nothing changed and the next try may read it. One that is
+   * gone is filed, since no later try reads it. A version with no manifest is the serve's to refuse, and a
+   * control plane that serves nothing in place reads none.
+   */
+  const judgeArchivedBytes = async (
+    c: Context<{ Variables: Vars }>,
+    slug: string,
+    version: Pick<VerticalVersion, 'id' | 'bundleDigest' | 'deploymentRef'>,
+    door: 'promote' | 'listing',
+  ): Promise<Response | null> => {
+    if (!options.deployVertical || !options.fetchVerticalModules || !version.deploymentRef) return null;
+    const actor = c.get('actor');
+    const manifestJson = await c.var.admin.versionManifest(actor, slug, version.id);
+    if (!manifestJson) return null;
+    const { entry } = storedDeployManifest.parse(JSON.parse(manifestJson));
+    let modules: VerticalBundle['modules'];
+    try {
+      modules = await options.fetchVerticalModules(version.deploymentRef);
+    } catch (e) {
+      const nothing = door === 'promote' ? 'nothing was promoted' : 'the app was not listed';
+      if (e instanceof ScriptMissingError) {
+        throw new ControlPlaneError(
+          502, `the script of version ${version.id} is missing; ${nothing}. Push the app again as a new version and promote that one`, undefined, { cause: e },
+        );
+      }
+      console.warn('bundle-admission: the archive script could not be read', { vertical: slug, versionId: version.id, door, error: messageOfThrow(e) });
+      c.set('failureRecorded', true);
+      return refuse(c, 'unavailable', `the script of version ${version.id} could not be read, so it could not be judged; ${nothing}. Try again`);
+    }
+    await judgeUploadBytes(c.var.admin, actor, slug, version, { entry, modules }, door);
+    return null;
   };
 
   // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
@@ -20586,7 +20632,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   /**
    * D-83 with K-65: delete each script in `left` (scripts a named environment left for a newer major)
    * that `environmentScriptDeleteRefusal` lets go, and answer the ones deleted, for the record to forget.
-   * One the guard keeps (its rollback point not yet expired, a copy not yet swept) is kept, and asked
+   * One the guard keeps (its rollback point not yet expired, a scope moved from it still living) is kept, and asked
    * again at the next serve. Nothing is deleted without a deleter. A delete that fails (a 5xx, a 429) is
    * logged and kept too: an old script must never fail the serve it rides on (the review on #4036).
    */
@@ -20599,7 +20645,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   ): Promise<string[]> => {
     if (!left.length || !options.deleteVerticalScript) return [];
     const actor = c.get('actor');
-    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug);
+    const inputs = await environmentScriptDeleteInputs(c.var.admin, actor, tenantId, slug, left.map((e) => e.ref));
     const gone: string[] = [];
     for (const e of left) {
       const kept = environmentScriptDeleteRefusal({ slug, name, ref: e.ref, storageStranded: false, ...inputs });
@@ -21171,6 +21217,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       }
       const unbound = stored ? unboundCredentialRefusal(versionId, stored.data) : null;
       if (unbound) throw unbound;
+    }
+    // #3612: the bytes the serve will read back are judged now, before a copy is taken or the channel moves; the
+    // serve judges them again right before its upload. One that is not admitted is the host's to refuse, below.
+    if (channel === 'prod' && incoming?.admission === 'admitted') {
+      const unread = await judgeArchivedBytes(c, slug, incoming, 'promote');
+      if (unread) return unread;
     }
     // #2351: a version whose bundle was never read is read now, before anything moves.
     const bundleRefusal = await bundleMigrationsRefusal(c.var.admin, c.get('actor'), slug, versionId);
@@ -25777,11 +25829,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         (s) => s.kind === 'preview' && s.slug === previewSlug(gate.slug, name) && s.status !== 'reaped',
       );
       if (ref || earlierRefs.length) {
-        const before = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
-        const others = {
-          scopes: before.scopes.filter((s) => s.id !== preview?.id),
-          copies: before.copies.filter((cp) => cp.scopeId !== preview?.id),
-        };
+        const others = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs], preview?.id);
         for (const r of [...(ref ? [ref] : []), ...earlierRefs]) {
           const held = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded: false, ...others });
           // An earlier major's script is held by the rollback point its scope left there (owner decision
@@ -25805,7 +25853,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       let script: { scriptDeleted: string } | { scriptKept: string } | undefined;
       const earlierScripts: { deleted: string[]; kept: string[] } = { deleted: [], kept: [] };
       if (ref || earlierRefs.length) {
-        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug);
+        const after = await environmentScriptDeleteInputs(c.var.admin, actor, gate.tenantId, gate.slug, [...(ref ? [ref] : []), ...earlierRefs]);
         const deleteOne = async (r: string): Promise<string | null> => {
           const kept = environmentScriptDeleteRefusal({ slug: gate.slug, name, ref: r, storageStranded, ...after })
             ?? (options.deleteVerticalScript ? null : `the script '${r}' of the environment '${name}' is kept: this control plane deletes no scripts`);
