@@ -19,7 +19,7 @@ const transaction = <T>(fn: () => T): T => db.transaction(fn)();
 
 const mark = (key: string): number | null => {
   const row = db.prepare('SELECT value FROM config WHERE key = ?').get(key) as { value: string } | undefined;
-  return row === undefined ? null : Number(row.value);
+  return row === undefined ? null : Date.parse(row.value);
 };
 const people = () => (db.prepare('SELECT id FROM user ORDER BY id').all() as { id: string }[]).map((r) => r.id);
 const addPerson = (id: string, email = `${id}@mark.test`) =>
@@ -27,7 +27,7 @@ const addPerson = (id: string, email = `${id}@mark.test`) =>
 /** Recorded an hour ago, so a start that begins again shows. */
 const anHourAgo = () => {
   const at = Date.now() - 3_600_000;
-  db.prepare('UPDATE config SET value = ? WHERE key = ?').run(String(at), RECORDED_SINCE);
+  db.prepare('UPDATE config SET value = ? WHERE key = ?').run(new Date(at).toISOString(), RECORDED_SINCE);
   return at;
 };
 
@@ -83,6 +83,23 @@ describe.each(Object.entries(DOORS))('a person deleted by %s', (_door, erase) =>
     db.exec(`CREATE TRIGGER no_mark BEFORE INSERT ON config WHEN NEW.key = '${LAST_ERASED_AT}' BEGIN SELECT RAISE(ABORT, 'no mark'); END`);
     await expect((async () => erase())()).rejects.toThrow('no mark');
     expect(people()).toEqual(['ann', 'boss']);
+  });
+});
+
+describe('an erasure that did not happen marks nothing', () => {
+  it('when it is refused', () => {
+    expect(transaction(() => adminEraseUser(sql, 'boss', 'boss'))).toMatchObject({ status: 409 });
+    expect(mark(LAST_ERASED_AT)).toBeNull();
+  });
+
+  it('when what follows it in the transaction fails', () => {
+    expect(() => transaction(() => {
+      adminEraseUser(sql, 'ann', 'boss');
+      expect(mark(LAST_ERASED_AT)).not.toBeNull();
+      throw new Error('later');
+    })).toThrow('later');
+    expect(people()).toEqual(['ann', 'boss']);
+    expect(mark(LAST_ERASED_AT)).toBeNull();
   });
 });
 

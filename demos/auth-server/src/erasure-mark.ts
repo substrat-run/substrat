@@ -12,16 +12,18 @@ import { partitionCount } from './partition-switch.js';
  * from before this one, served again, still writes it. What such a build could do is build `user`
  * anew, which drops the trigger: the next start here finds it missing and `RECORDED_SINCE` starts over.
  *
+ * ISO 8601 text, and shown in a read of the table (`introspect.ts`), where the rest of `config` is not.
+ *
  * An issuer whose people are in partitions deletes them from other objects, so it records nothing.
  */
 export const RECORDED_SINCE = 'erasures_recorded_since';
 export const LAST_ERASED_AT = 'last_erased_at';
 
-const NOW_MS = "cast(unixepoch('subsecond') * 1000 as integer)";
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const NAME = 'user_erased_mark';
 /** Compared with what SQLite kept, word for word, the table it is on included: any other is replaced, and recording starts over. */
 const TRIGGER = `CREATE TRIGGER ${NAME} AFTER DELETE ON user BEGIN
-  INSERT INTO config (key, value) VALUES ('${LAST_ERASED_AT}', ${NOW_MS}) ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+  INSERT INTO config (key, value) VALUES ('${LAST_ERASED_AT}', ${NOW}) ON CONFLICT (key) DO UPDATE SET value = excluded.value;
 END`;
 
 /** Run at every start, after the DDL, and when partitions are switched on. */
@@ -34,5 +36,5 @@ export function recordErasures(sql: SqlExec): void {
   if (kept?.sql === TRIGGER && sql.exec('SELECT 1 FROM config WHERE key = ?', RECORDED_SINCE).toArray().length) return;
   sql.exec(`DROP TRIGGER IF EXISTS ${NAME}`);
   sql.exec(TRIGGER);
-  sql.exec(`INSERT OR REPLACE INTO config (key, value) VALUES (?, ${NOW_MS})`, RECORDED_SINCE);
+  sql.exec(`INSERT OR REPLACE INTO config (key, value) VALUES (?, ${NOW})`, RECORDED_SINCE);
 }
