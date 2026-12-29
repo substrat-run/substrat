@@ -37,6 +37,8 @@ function plane(o: {
   migrations?: MigrationDiff | null;
   /** What the review read answers beside the SQL; absent is an older control plane. */
   judged?: { classes: StoreClassDiff; needs: PromotionNeeds };
+  /** What the impact read answers beside the breaks (#3721). */
+  impact?: object;
   rename?: { dropped: string[]; added: string[]; affected: { tenantId: string; missing: string[] }[] };
   breaks?: { affected: { scopeId: string; vertical: string; type: string; schemaVersion: number; incoming: number | null }[]; otherTenants?: number };
   /** Versions pushed after v3, as the list carries them. */
@@ -70,7 +72,7 @@ function plane(o: {
       return Response.json({ registry: o.registries?.[id] ?? reg(['garden:read']) });
     }
     if (p.endsWith('/migrations')) return Response.json({ migrations: o.migrations === undefined ? migrations(0) : o.migrations, ...o.judged, review: REVIEW });
-    if (p.endsWith('/promote-impact')) return Response.json({ ...(o.breaks ?? { affected: [] }), ...(o.rename ? { entitlementRename: o.rename } : {}) });
+    if (p.endsWith('/promote-impact')) return Response.json({ ...(o.breaks ?? { affected: [] }), ...(o.rename ? { entitlementRename: o.rename } : {}), ...o.impact });
     if (p.endsWith('/previews')) return Response.json([{ scopeId: 's1', tag: 'pr-12', versionId: 'v2', forkedFrom: null, expiresAt: null, hostname: 'h', url: 'https://pr-12.example' }]);
     if (p.endsWith('/ops-failures')) {
       return Response.json({
@@ -115,7 +117,7 @@ describe('substrat promote --review-only', () => {
     expect(review.incoming).toEqual({ versionId: 'v2', version: '0.0.6' });
     expect(review.needs).toEqual(['--ack-permissions', '--ack-migrations', '--ack-export-break']);
     expect(review.command).toBe(`substrat promote garden --version v2 --ack-permissions --ack-migrations --ack-export-break --review v1:${'a'.repeat(64)}`);
-    expect(seen).toContain('GET /api/verticals/garden/channels/prod/promote-impact?versionId=v2');
+    expect(seen).toContain('GET /api/verticals/garden/channels/prod/promote-impact?versionId=v2&roles=1');
     const text = formatPromoteReview(review).join('\n');
     expect(text).toContain('prod serves v1 (0.0.5); promoting v2 (0.0.6).');
     expect(text).toMatch(/\+ garden:write/);
@@ -156,6 +158,20 @@ describe('substrat promote --review-only', () => {
     const review = await readPromoteReview(opts);
     expect(review.needs).toEqual(['--ack-entitlement-change']);
     expect(formatPromoteReview(review).join('\n')).toContain('substrat entitlements grant garden-2 --tenant t1');
+  });
+
+  it('names the scopes that refuse the roles, and says no acknowledgement passes them (#3721)', async () => {
+    const refusal = "role 'runner' is held by a principal. Take that seat back first";
+    plane({ serving: 'v1', impact: { roleRefusals: { affected: [{ tenantId: 't1', scopeId: 's1', refusal }], otherTenants: 2 } } });
+    const review = await readPromoteReview(opts);
+    expect(review.needs).toEqual([]);
+    const text = formatPromoteReview(review).join('\n');
+    expect(text).toContain(`  s1: ${refusal}\n  …and scopes in 2 other workspace(s)`);
+    expect(text).toContain('a promote is refused until the scopes above are settled, whatever is acknowledged; then:');
+    expect(text).not.toContain('nothing here needs acknowledging');
+
+    plane({ serving: 'v1', impact: { roleRefusalsUnavailable: 'the roles of 1 scope could not be read' } });
+    expect(formatPromoteReview(await readPromoteReview(opts)).join('\n')).toContain("this version's roles are not judged everywhere: the roles of 1 scope could not be read");
   });
 
   it('a version prod already serves: nothing to promote, and no diff is read', async () => {

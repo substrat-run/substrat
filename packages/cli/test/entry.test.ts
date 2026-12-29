@@ -51,6 +51,14 @@ const pinHost = (root: string, version: string, body: string) => {
   write(root, 'node_modules/@substrat-run/vertical-host/index.js', body);
 };
 
+/** A pinned vertical-host at `version` with a `./connectors`, as every one from 0.164.0 has. */
+const pinConnectorsHost = (root: string, version = '0.164.0') => {
+  pinHost(root, version, 'export {};\n');
+  write(root, 'node_modules/@substrat-run/vertical-host/package.json',
+    JSON.stringify({ name: '@substrat-run/vertical-host', version, type: 'module', exports: { '.': './index.js', './connectors': './connectors.js' } }));
+  write(root, 'node_modules/@substrat-run/vertical-host/connectors.js', 'export function declareConnectorEvents() {}\n');
+};
+
 /** A vertical-host whose `operationSurfaceOf` says what it was handed, and by which copy. */
 const SURFACING_HOST = `export function operationSurfaceOf(operations, options) {
   return { kind: 'substrat.operation-surface', by: 'pinned host', operations: Object.keys(operations), options: options ?? null };
@@ -226,6 +234,68 @@ describe('substrat entry (#3525)', () => {
     declareMcpApps('export function mcpAppRoutes() { return []; }\n');
     pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no apps\\n"; }\n');
     await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.mcpApps/);
+  });
+
+  // #3525: the app's own connectors, from the module `substrat.connectors` names for the push.
+  const declareConnectors = (entry: unknown, module: string | undefined = 'src/connectors.ts') => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    if (module !== undefined) pkg.substrat.connectors = module;
+    if (entry !== undefined) pkg.substrat.entry.connectors = entry;
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/connectors.ts', 'export const connectors = { declarations: () => [] };\n');
+    pinConnectorsHost(root);
+  };
+
+  it('passes the connectors module to the emitter only when the entry asks for it (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    const emitted = () => JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).connectors;
+    // An app that declares connectors beside a generated entry today keeps the entry it has.
+    declareConnectors(undefined);
+    await emitEntry(root);
+    expect(emitted()).toBeUndefined();
+    declareConnectors(true);
+    await emitEntry(root);
+    expect(emitted()).toBe('./connectors.js');
+  });
+
+  it.each([
+    ['a path in place of true', () => declareConnectors('src/connectors.ts'), /substrat\.entry\.connectors is true or absent/],
+    ['no module named for the push', () => {
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      pkg.substrat.entry.connectors = true;
+      write(root, 'package.json', JSON.stringify(pkg));
+    }, /names none/],
+    ['a module exporting no connectors', () => { declareConnectors(true); write(root, 'src/connectors.ts', 'export const other = 1;\n'); }, /exports no connectors/],
+  ] as const)('refuses connectors declared with %s (#3525)', async (_, declare, refusal) => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    declare();
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  it('refuses a pinned emitter that would drop the connectors (#3525)', async () => {
+    declareConnectors(true);
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no connectors\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.connectors/);
+  });
+
+  it('refuses connectors on a vertical-host that mounts none, naming the first that does (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    declareConnectors(true);
+    // As an app has it: its own module imports the subpath, which the bundler would refuse in its own words.
+    write(root, 'src/connectors.ts', "import { defineConnectors } from '@substrat-run/vertical-host/connectors';\nexport const connectors = defineConnectors({});\n");
+    pinHost(root, '0.163.0', 'export {};\n');
+    await expect(emitEntry(root)).rejects.toThrow(/vertical-host 0\.163\.0 mounts no connectors[^]*Remedy: the app needs @substrat-run\/vertical-host 0\.164\.0 or later/);
+  });
+
+  it('warns of a misspelt key before it judges the entry, which still pushes (#3525)', async () => {
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.connector = true;
+    write(root, 'package.json', JSON.stringify(pkg));
+    await emitEntry(root);
+    const said: string[] = [];
+    expect(await assertGeneratedEntryCurrent(root, 'push', (w) => said.push(w))).toMatch(/matches its declarations/);
+    expect(said).toEqual([expect.stringMatching(/^⚠ substrat\.entry\.connector is not a key .*`connectors`/)]);
   });
 
   it.each([
@@ -413,6 +483,34 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
   });
 
+  const withEnvSpec = (spec: string) => write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = ${spec};\n`);
+
+  it('passes the setting each install limits its sign-ups with, a count (#2773)', async () => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(`[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', description: 'New people a minute' }]`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+  });
+
+  it.each([
+    ['undeclared', `[]`, /no envSpec in .* declares/s],
+    ['not a count', `[{ key: 'SIGN_UPS_PER_MINUTE', description: 'x' }]`, /not `kind: 'count'`/],
+    ['a secret', `[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', secret: true, description: 'x' }]`, /a secret/],
+  ])('refuses a sign-up rate setting that is %s (#2773)', async (_label, spec, why) => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(spec);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(why);
+  });
+
+  it('refuses a pinned emitter that drops the sign-up rate setting (#2773)', async () => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(`[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', description: 'x' }]`);
+    pinEmitter(root, '9.9.8', `export function renderEntry(config) {\n  const { rateSetting, ...signUp } = config.signUp;\n  return '// SIGN_UPS_PER_MINUTE\\n' + JSON.stringify({ ...config, signUp }) + "\\n'" + rateSetting + "'\\n";\n}\n`);
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.rateSetting/);
+  });
+
   it('passes the operation sign-up asks whom it is open to (#4578)', async () => {
     declareSignUp({ role: 'member', admits: 'desk/sign-up' });
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
@@ -484,14 +582,34 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(refusal);
   });
 
-  it('refuses a pinned emitter that would render the scopes unsupervised (#3466)', async () => {
-    declareScopes(() => {});
-    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// the scope class as an object\\n"; }\n');
-    await expect(emitEntry(root)).rejects.toThrow(/0\.1\.0 does not render substrat\.entry\.scopes/);
+  // One emitter per case: the pinned emitter is imported by its path, so a second pin in the same
+  // project is not read again, and the refusal would come from the first one under the second's version.
+  it.each<[string, 'supervised' | 'new-supervised', string, RegExp]>([
+    ['the scopes unsupervised', 'supervised', '// the scope class as an object', /0\.1\.0 does not render substrat\.entry\.scopes\./],
     // One that knows the first spelling alone would supervise every scope, the ones that exist included.
-    declareScopes((s) => (s.entry.scopes = 'new-supervised'));
-    pinEmitter(root, '0.2.0', 'export function renderEntry() { return "export const ScopeDO = defineScopeSupervisorDO({});\\n"; }\n');
-    await expect(emitEntry(root)).rejects.toThrow(/0\.2\.0 does not render substrat\.entry\.scopes/);
+    ['every scope supervised, the ones that exist included', 'new-supervised', "export const ScopeDO = defineScopeSupervisorDO({ app: 'desk' });", /0\.1\.0 does not render substrat\.entry\.scopes: "new-supervised"/],
+  ])('refuses a pinned emitter that would render %s (#3466)', async (_label, scopes, rendered, refusal) => {
+    declareScopes((s) => (s.entry.scopes = scopes));
+    pinEmitter(root, '0.1.0', `export function renderEntry() { return ${JSON.stringify(rendered + '\n')}; }\n`);
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
+  // Step A: an app with both scope classes keeps its broker objects that hold rows. One emitter per case:
+  // the pinned emitter is imported by its path, so a second pin in the same project is not read again.
+  const brokerEmitter = (extra: string) => RENDER_CONFIG.replace("JSON.stringify(config) + '\\n'", `JSON.stringify(config) + '\\ndefineDeliveryBrokerSupervisorDO(${extra})\\n'`);
+  it.each<[string, 'supervised' | 'new-supervised', string, { app: string; newScopesOnly?: true; broker: true } | RegExp]>([
+    ['refuses an emitter that would run every broker of both scope classes through the supervisor', 'new-supervised', '', /0\.3\.0 does not render substrat\.entry\.broker beside scopes: "new-supervised"/],
+    ['passes both scope classes and the broker to one that keeps them', 'new-supervised', '{ keepObjectBrokers: true }', { app: 'desk', newScopesOnly: true, broker: true }],
+    ['asks nothing more where every scope is behind the supervisor', 'supervised', '', { app: 'desk', broker: true }],
+  ])('broker beside scopes (step A): %s', async (_label, scopes, extra, expected) => {
+    declareScopes((s) => {
+      s.entry.scopes = scopes;
+      s.entry.broker = 'supervised';
+    });
+    pinEmitter(root, '0.3.0', brokerEmitter(extra));
+    if (expected instanceof RegExp) return void (await expect(emitEntry(root)).rejects.toThrow(expected));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual(expected);
   });
 
   // As model-emit renders it: no routes module in the entry, the handles registered, and the declarations held.

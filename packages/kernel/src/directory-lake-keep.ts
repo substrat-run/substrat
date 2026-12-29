@@ -149,7 +149,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   resolveKeptCopy: both(['script', 'keptAt', 'revision'], ['action', 'liveScript', 'revision']),
   importScope: after('sourceScopeId', 'tables', 'capturedAt', 'reprojected'),
   restoreScope: after(
-    'sourceScopeId', 'tables', 'capturedAt', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
+    'sourceScopeId', 'tables', 'capturedAt', 'loadedFrom', 'masked', 'moduleObjects.carried', 'storeErasureIncomplete', 'storeErasuresReplayed', 'storeErasureSourceUnknown',
   ),
   rewindScope: after('bookmark', 'force', 'delegated'),
   rewindDirectoryObject: after('object', 'bookmark', 'at', 'force'),

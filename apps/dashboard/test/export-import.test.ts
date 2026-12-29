@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { MASKED_DUMP_MARKER, MASKED_RESTORE_REFUSAL, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { MODULES, provisionDashboard, type DashboardNode } from '../src/index.js';
@@ -135,6 +135,17 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     expect(events.find((e) => e.kind === 'data-restored')?.detail).toContain(result.safetyCopyId);
   });
 
+  it.each(['carries the mark', 'only says so'])('refuses a masked export that %s over the app, before the safety copy', async (how) => {
+    const { node, appScope } = await makeTeamWithApp();
+    const dump = await exportAppData(host, { node, appScopeId: appScope });
+    const file = how === 'only says so' ? { tables: dump.tables, masked: true } : { tables: [...dump.tables, MASKED_DUMP_MARKER] };
+    await expect(restoreAppData(host, { node, appScopeId: appScope, ...file })).rejects.toThrow(MASKED_RESTORE_REFUSAL);
+    expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toEqual([]);
+    const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    const events = await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope });
+    expect(events.map((e) => e.kind)).not.toContain('data-restored');
+  });
+
   it("an upload naming its real source re-points exactly; with no provenance it falls back (#1869)", async () => {
     // A world captured from ANOTHER scope: its scope-level grant names that scope, and a
     // pre-#1856 entity grant typed exactly `scope` rides along.
@@ -178,14 +189,14 @@ describe('Dashboard export & import — dump out, dump in, safety copy', () => {
     // export writes that, so it is judged as it is, and refused.
     const mixed = dump.tables.map(({ objects: _, ...table }) => table);
     await expect(restoreAppData(host, { node, appScopeId: appScope, tables: mixed })).rejects.toThrow(
-      /nothing was loaded\. Ask support, who can load it with a written reason\.$/,
+      / had\. The app was not changed\. Ask support, who can load it with a written reason\.$/,
     );
     expect(await listAppSnapshots(host, { node, appScopeId: appScope })).toHaveLength(0);
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     expect((await walkAll(dash, 'dashboard/app-events', { appScopeId: appScope })).some((e) => e.kind === 'data-restored')).toBe(false);
   });
 
-  it('a file that names none of the app\'s schema, as every export before it and every masked one, loads and names what was not put back', async () => {
+  it('a file that names none of the app\'s schema, as every export before it, loads and names what was not put back', async () => {
     const { node, appScope } = await makeTeamWithApp();
     const dump = await exportAppData(host, { node, appScopeId: appScope });
     const old = dump.tables.map(({ objects: _o, objectKinds: _k, ...table }) => table);

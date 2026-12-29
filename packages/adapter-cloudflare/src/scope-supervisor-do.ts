@@ -291,6 +291,26 @@ export function scopeFacetCodeFrom(env: ScopeSupervisorEnv): ScopeFacetCode {
 export const DEFAULT_PREARM_MS = 30_000;
 
 /**
+ * The floor under a facet that answers its alarm with a wake at or before the time that alarm ran for: the
+ * next run is no earlier than that time plus the step, which starts here, doubles on each past answer after
+ * it, up to `PAST_WAKE_FLOOR_MAX_MS`, and starts over at the first answer later than the run. The step is kept
+ * in memory only: an object evicted between runs starts again here. A wake that is only late, found by a call,
+ * still runs at once: the floor is judged only on an alarm's own answer.
+ */
+export const PAST_WAKE_FLOOR_MS = 1_000;
+/**
+ * While a facet keeps answering a past wake, a real one behind it may run up to this late: a reply carries only
+ * its earliest wake, and `KEY_WANT_AT` one time, so a floored time stands for both: late, and still run. Only the
+ * alarm's own loop is slowed: a call answering a past wake still has the alarm run at once.
+ */
+export const PAST_WAKE_FLOOR_MAX_MS = 60_000;
+/** One log line when the step first passes this, with ids only. */
+export const PAST_WAKE_FLOOR_LOG_MS = 8_000;
+
+/** The time an alarm run serves what is due by: the time it was for, or now when later or not given. */
+const dueBy = (info?: AlarmInvocationInfo): number => Math.max(Date.now(), typeof info?.scheduledTime === 'number' ? info.scheduledTime : 0);
+
+/**
  * The scope's calls that commit nothing: each body only reads, with no table made on first use and
  * no key written. A call to one of them on a warm facet skips the pre-arm, since there is no commit
  * for it to protect. A facet is cold from its load until it has answered one call: one sent unarmed
@@ -842,6 +862,8 @@ export function defineScopeSupervisorDO(
     #warm = false;
     /** The pre-arm this object last wrote, and the alarm it found then (`#alarmBefore`). */
     #prearmed: { readonly at: number; found: number | null } | null = null;
+    /** The step of the floor under a facet answering its alarm with a past wake (`PAST_WAKE_FLOOR_MS`), or null. */
+    #floorStep: number | null = null;
     /** One catch-up pass at a time, in order. */
     #live: Promise<void> = Promise.resolve();
     /** #4361 row 9: messages on signal sockets and passes over them, one at a time, in order. */
@@ -1173,6 +1195,26 @@ export function defineScopeSupervisorDO(
       }
     }
 
+    /**
+     * The facet's answer to an alarm that ran for `running`, with a wake at or before that time moved to
+     * the floor (`PAST_WAKE_FLOOR_MS`), so a facet answering past wakes is slowed, never dropped.
+     */
+    #floored(reply: SupervisedReply | undefined, running: number | undefined): SupervisedReply | undefined {
+      if (reply === undefined || typeof running !== 'number') return reply;
+      // Past is at or before both the time of the run and now: a run the runtime started early is answered its own wake.
+      if (reply.wakeAt === null || reply.wakeAt > Math.min(running, Date.now())) {
+        this.#floorStep = null;
+        return reply;
+      }
+      const before = this.#floorStep;
+      const step = before === null ? PAST_WAKE_FLOOR_MS : Math.min(before * 2, PAST_WAKE_FLOOR_MAX_MS);
+      this.#floorStep = step;
+      if (step > PAST_WAKE_FLOOR_LOG_MS && (before === null || before <= PAST_WAKE_FLOOR_LOG_MS)) {
+        console.warn(JSON.stringify({ event: 'scope-supervisor.past-wake-floor', scope: this.ctx.id.toString(), stepMs: step }));
+      }
+      return { ...reply, wakeAt: running + step };
+    }
+
     /** What a settled call tells the supervisor: its tenant, its wake, or that it failed. */
     #note(reply: SupervisedReply | undefined, platformTenant?: string): void {
       if (reply === undefined) {
@@ -1366,13 +1408,15 @@ export function defineScopeSupervisorDO(
         // every run did before, so a scope that resets in its alarm again and again is never left
         // to the runtime's cap on retries: the alarm it sets is a new one, whose own retries start over.
         if (info?.isRetry === true) await this.#preArm();
+        // What is due by the time this run is for is this run's, even when the runtime starts it a little early.
         const want = this.#wantAt();
-        if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
+        if (want !== null && want <= dueBy(info)) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
         // Track B, decision (a): while a rollback holds this scope's calls (`holdCalls`), the facet's alarm is not
         // forwarded, so it runs nothing and writes nothing: what it wanted waits for the hold's end at the latest,
         // which the hold's bound caps (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already forwarded when a hold begins
         // counts as a call inside. This object's own rows (the pre-arm, the wake) are not the scope's store.
+        // alarm-info-allow: the facet never sets an alarm; this object sets it, inside its own runAlarm(info).
         const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
         if ('heldUntil' in ran) {
           deferred = true;
@@ -1392,7 +1436,7 @@ export function defineScopeSupervisorDO(
         let unsettled: { readonly err: unknown } | null = null;
         try {
           // A deferred alarm did not fail: what it wanted is kept for the hold's end, which the full settle arms.
-          if (!deferred) this.#note(reply);
+          if (!deferred) this.#note(this.#floored(reply, info?.scheduledTime));
           await this.#settleAlarm(true);
         } catch (err) {
           console.error('substrat: scope supervisor could not settle its alarm; the runtime runs the alarm again', err);

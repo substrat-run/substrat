@@ -68,6 +68,16 @@ export function dumpValuesContractSuite(adapterName: string, makeFixture: () => 
       expect(await read(copy)).toEqual(held);
     });
 
+    it("a restore's admin row records the empty cells a person accepted as NULL, and one without that word none", async () => {
+      const acceptEmptyCells = { reason: `the only copy left ${ulid()}`, cells: [{ table: 'val_items', column: 'body', cells: 2 }] };
+      await host.restoreScope(staff, t, s, dump, { acceptEmptyCells });
+      await host.restoreScope(staff, t, s, dump);
+      const rows = (await host.admin.auditLog(staff, { scopeId: s })).filter((r) => r.action === 'restoreScope').map((r) => r.after as Record<string, unknown>);
+      expect(rows.filter((r) => 'acceptEmptyCellsAsked' in r || 'emptyCells' in r)).toEqual([
+        expect.objectContaining({ acceptEmptyCellsAsked: acceptEmptyCells.reason, emptyCells: acceptEmptyCells.cells }),
+      ]);
+    });
+
     it('a snapshot holds every value as it was', async () => {
       expect(await read(await host.snapshotScope(staff, t, s))).toEqual(held);
     });
