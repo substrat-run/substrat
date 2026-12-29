@@ -4333,6 +4333,7 @@ async function connectionSharesIn(ctx: TeamContext, connectionId: string) {
 /** #4806: for a person who may manage integrations, held to the same connections and the same check as the share list. */
 async function connectionWebhookAddressIn(ctx: TeamContext, connectionId: string) {
   const { cp, row } = await connectionShareTargetIn(ctx, connectionId);
+  ctx.c.header('cache-control', 'no-store');
   return cp.connectionWebhookAddress(row.id);
 }
 

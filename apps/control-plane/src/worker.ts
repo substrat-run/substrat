@@ -2791,7 +2791,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   APP_CONNECTOR_OAUTH_CLIENTS?: string;
   /**
-   * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
+   * #4806: `on` serves `POST /connectors/webhooks/<connection id>.<mark>`, an app-defined connector's provider
    * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
    * route answers 404 and reads nothing.
    */
