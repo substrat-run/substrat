@@ -117,6 +117,9 @@ export async function failureDigestWatermark(opts: {
       // digest covered: read as the previous pass, a connector row would move the window past a
       // connector failure filed before it in the same sweep, and that failure would never be mailed.
       if (row.kind === 'connector' || row.kind === 'connector-attempt') continue;
+      // A pass that threw wrote its row without totals, and sent no digest: read as the previous pass, it
+      // would move the window past what was filed while it ran.
+      if (row.kind === 'platform-request' && row.platformRequests == null) continue;
       if (previous === undefined || row.at > previous) previous = row.at;
     }
   } catch (err) {

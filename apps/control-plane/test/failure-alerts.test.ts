@@ -135,7 +135,10 @@ describe('failureDigestWatermark', () => {
   // #3324: the connector sweep runs after the digest, so a failure it files and a connector row it
   // writes after that are both later than the digest that pass sent.
   it('mails a connector failure filed after the digest, though a connector row was written after it', async () => {
-    const pass = sweepRun('2026-09-18T09:45:30.000Z', 'platform-request');
+    const pass: SweepRunEntry = {
+      ...sweepRun('2026-09-18T09:45:30.000Z', 'platform-request'),
+      platformRequests: { scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0 },
+    };
     const crashed = failure('2026-09-18T09:47:00.000Z', 'the sweep did not complete');
     const after = [
       sweepRun('2026-09-18T09:48:00.000Z', 'connector-attempt'),
@@ -148,6 +151,19 @@ describe('failureDigestWatermark', () => {
     const transport = new MockEmailTransport();
     expect((await runPhase(stub, transport)).status).toBe('sent');
     expect(transport.last!.text).toContain('the sweep did not complete');
+  });
+
+  // A pass that threw sent no digest. Its row has no totals, which is what tells it from one that finished.
+  it('the row of a pass that threw does not move the window past a failure filed while it ran', async () => {
+    const threw = sweepRun('2026-09-18T09:47:00.000Z', 'platform-request');
+    const finished: SweepRunEntry = {
+      ...threw,
+      platformRequests: { scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0 },
+    };
+    const watermark = (row: SweepRunEntry) =>
+      failureDigestWatermark({ admin: stubAdmin({ sweepRuns: [row] }).admin, actor: ACTOR, passStartedAt: T0 });
+    expect(await watermark(threw)).toBe(FLOOR);
+    expect(await watermark(finished)).toBe(finished.at);
   });
 
   it('no sweep-run rows at all: one cron interval before the pass, not forever', async () => {
