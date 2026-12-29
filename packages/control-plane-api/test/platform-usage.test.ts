@@ -55,9 +55,9 @@ beforeAll(async () => {
     day: READ,
     workers: [
       { script: 'substrat-router', cpuTimeUs: 1_000_000_000 },
-      // The other environment: a platform worker by its -test suffix, and a trial app its namespace lists.
+      // The other environment: a platform worker by its -test suffix, and an app the other namespace lists.
       { script: 'substrat-router-test', cpuTimeUs: 500_000_000 },
-      { script: 'trial-app', cpuTimeUs: 1_000_000_000 },
+      { script: 'other-app', cpuTimeUs: 1_000_000_000 },
       // Fits no rule: stays unknown.
       { script: 'stray-app', cpuTimeUs: 250_000_000 },
     ],
@@ -74,7 +74,7 @@ beforeAll(async () => {
     // Cloudflare's count is the basis, and the plan includes 1,000 scripts: 1,010 leave ten to pay for.
     // The catalog's is only compared with it.
     scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
-    otherEnvironmentScripts: [{ script: 'trial-app' }, { script: 'stray-app' }],
+    otherEnvironmentScripts: [{ script: 'other-app' }, { script: 'stray-app' }],
     catalogScripts: Array.from({ length: 1_002 }, (_, i) => ({ script: `stray-app-${i}` })),
     dispatchScripts: 1_010,
   };
@@ -194,7 +194,7 @@ describe('/meters/platform-costs (#3316)', () => {
     const cut = body.residual.scripts as { script: string; attribution: string; costUsd: string }[];
     expect(cut.map((c) => [c.script, c.attribution, c.costUsd])).toEqual([
       ['(unnamed)', 'unknown', '0.5'],
-      ['trial-app', 'test', '0.02'],
+      ['other-app', 'test', '0.02'],
       ['substrat-router-test', 'test', '0.01'],
       ['stray-app', 'unknown', '0.005'],
     ]);

@@ -161,6 +161,7 @@ export function PlatformCosts({
     { header: 'Unmapped', align: 'right', render: (r) => <span style={mono}>{usd(r.unmapped)}</span> },
     { header: 'Platform', align: 'right', render: (r) => <span style={mono}>{usd(r.platform)}</span> },
     { header: 'Unknown', align: 'right', render: (r) => <span style={mono}>{usd(r.unknown)}</span> },
+    { header: 'Test environment', align: 'right', render: (r) => <span style={mono}>{usd(r.test ?? '0')}</span> },
     { header: 'Total', align: 'right', render: (r) => <span style={{ ...mono, fontWeight: 600 }}>{usd(r.costUsd)}</span> },
   ];
 

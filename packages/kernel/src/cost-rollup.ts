@@ -286,7 +286,9 @@ const GB = 1_000_000_000;
 /** Which vertical, version and owner a script is, by the directory alone. */
 function scriptInfoOf(script: string, dir: CostDirectory, otherEnvironment?: ReadonlySet<string>): ScriptInfo {
   const none = { vertical: null, versionId: null, kind: 'live' as const, tenantId: null };
-  // The other environment's platform workers: the `-test` names the wrangler configs give them.
+  // The other environment's platform workers: the `-test` names the wrangler configs give them. This
+  // does not know which environment is reading: a plane whose own workers carry the suffix would
+  // read them as `test`, so such a plane leaves the cost rollup unset.
   if (PLATFORM_SCRIPT_NAMES.has(script) && script.endsWith('-test')) return { attribution: 'test', ...none };
   if (script === COST_UNNAMED_LABEL || PLATFORM_SCRIPT_NAMES.has(script) || script.startsWith(SCOPE_STORE_SCRIPT_PREFIX) || script.startsWith(CONNECTOR_SCRIPT_PREFIX)) {
     return { attribution: 'platform', ...none };
@@ -1197,7 +1199,7 @@ export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectRe
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?
-      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy', 'installation')`,
+      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'test', 'copy', 'installation')`,
     [input.scopeId, input.tenantId, input.vertical, input.kind, input.versionId, input.previewTag, input.objectId],
   );
 }

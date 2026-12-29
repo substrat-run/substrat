@@ -152,7 +152,7 @@ describe('the Cloudflare cost rollup', () => {
       workers: [
         { script: 'substrat-router', cpuTimeUs: 1 },
         { script: 'substrat-router-test', cpuTimeUs: 2 },
-        { script: 'trial-app', cpuTimeUs: 4 },
+        { script: 'other-app', cpuTimeUs: 4 },
         { script: 'both-app', cpuTimeUs: 8 },
         { script: 'stray-app', cpuTimeUs: 16 },
       ],
@@ -166,13 +166,13 @@ describe('the Cloudflare cost rollup', () => {
     expect(by(attributeCostDay(base, empty))).toEqual({
       'substrat-router': 'platform',
       'substrat-router-test': 'test',
-      'trial-app': 'unknown',
+      'other-app': 'unknown',
       'both-app': 'unknown',
       'stray-app': 'unknown',
     });
-    const listed = attributeCostDay({ ...base, otherEnvironmentScripts: [{ script: 'trial-app' }, { script: 'both-app' }] }, empty);
+    const listed = attributeCostDay({ ...base, otherEnvironmentScripts: [{ script: 'other-app' }, { script: 'both-app' }] }, empty);
     // A name both namespaces list is not told apart; a name neither lists stays unknown; no tenant either way.
-    expect(by(listed)).toMatchObject({ 'trial-app': 'test', 'both-app': 'unknown', 'stray-app': 'unknown' });
+    expect(by(listed)).toMatchObject({ 'other-app': 'test', 'both-app': 'unknown', 'stray-app': 'unknown' });
     expect(listed.every((r) => r.tenantId === null)).toBe(true);
     // The sum before is the sum after: only the attribution moved.
     const sum = (rows: ReturnType<typeof attributeCostDay>) => rows.reduce((t, r) => t + Number(r.quantity), 0);
