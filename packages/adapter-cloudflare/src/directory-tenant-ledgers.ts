@@ -190,7 +190,8 @@ export function sweepRepeatHeld(
  * A scope's liveness pulse (`schedulePulseDue`) is one `skipped` schedule entry with no error, sent in the
  * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
  * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). The shared repeat rule
- * (`sweepRepeatHeld`) writes nothing for a pulse inside `PULSE_ROW_REFRESH_MS` of the unit's newest row.
+ * (`sweepRepeatHeld`) writes nothing for a pulse inside `PULSE_ROW_REFRESH_MS` of the unit's newest pulse
+ * (a failure of the same schedule between them does not break the hold, `SWEEP_REPEAT.newestWhere`).
  * Past it, while the app, version and operation are the same and no later row of the scope's has come in,
  * the pulse is the row's own time moved on and not a new row. What this leaves of the pulse's history: the
  * table keeps ONE row per scope, app and version with the time of its latest pulse (nothing reads several
