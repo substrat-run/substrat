@@ -85,7 +85,7 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
     const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
 
     /** One scope's ship, as the control plane's runner and its pass both run it: read, seal, ship, stamp. */
-    const ship = (t: TenantId, s: ScopeId) => drainScopeEvents(host, { actor: staff, sealEventPayloads: true }, sink, { tenantId: t, scopeId: s, budget: 200 });
+    const ship = (t: TenantId, s: ScopeId) => drainScopeEvents(host, { actor: staff }, sink, { tenantId: t, scopeId: s, budget: 200 });
     /** The pass: the drain, shipping whatever is still unshipped. */
     const drain = async (t: TenantId, s: ScopeId) => (await ship(t, s)).shipped;
     const shippedTimes = (id: string) => lake.filter((e) => e.id === id).length;

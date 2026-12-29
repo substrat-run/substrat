@@ -109,9 +109,8 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
   const ns = env.SCOPE!;
   const tenantId = tenantIdSchema.parse(m.tenantId);
   const scopeId = scopeIdSchema.parse(m.scopeId);
-  // The admission and the seal mode in one ask, before a byte is read.
-  const mode = await sealer.seal(tenantId, scopeId, []);
-  if (!mode.ok) return null;
+  // The admission, asked before a byte is read.
+  if (!(await sealer.seal(tenantId, scopeId, [])).ok) return null;
   const scope = servingScopeStub<ScopeLakeRpc>(ns, scopeId, env.SCOPE_SUPERVISED);
   const host: EventDrainHost = {
     admin: {
@@ -121,9 +120,7 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
         const cells: (LakeSealedCell | null)[] = [];
         for (const call of sealCallsOf(items)) {
           const sealed = await sealer.seal(t, s, call);
-          if (!sealed.ok || sealed.seal !== 'on') {
-            throw new DeliveryFailure(`the platform did not seal the lake batch: ${sealed.ok ? 'sealing is off now' : sealed.reason}`, { status: 503 });
-          }
+          if (!sealed.ok) throw new DeliveryFailure(`the platform did not seal the lake batch: ${sealed.reason}`, { status: 503 });
           cells.push(...sealed.cells);
         }
         return cells;
@@ -139,7 +136,7 @@ export async function shipLakeFromScript(env: LakeWriterEnv, m: Pick<BrokerMessa
   for (let round = 0; round < LAKE_WRITER_ROUNDS; round++) {
     const { shipped, skipped } = await drainScopeEvents(
       host,
-      { actor: LAKE_WRITER_ACTOR, sealEventPayloads: mode.seal === 'on' },
+      { actor: LAKE_WRITER_ACTOR },
       sink,
       { tenantId, scopeId, budget: LAKE_SEALER_MAX_ITEMS },
     );

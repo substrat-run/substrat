@@ -16,7 +16,6 @@ import {
 } from '@substrat-run/control-plane-api';
 import { parseDirectoryLakeCapture } from '@substrat-run/kernel';
 import { parseAppSwitch } from './delivery-broker-switch.js';
-import { lakeSealStateOf } from './lake-seal.js';
 import { directoryLakeAdminArchiveOf } from './directory-lake-archive.js';
 
 /** What the control plane reads to place a kind of due work. A structural subset of `Env`, so this module imports none of it. */
@@ -166,9 +165,6 @@ export interface SwitchesEnv {
   DELIVERY_BROKER_RELAY?: string;
   ENVIRONMENT_BROKER_RELAY?: string;
   DELIVERY_BROKER_PEER?: string;
-  LAKE_PAYLOAD_SEAL?: string;
-  SECRET_BOX_KEY?: string;
-  SECRET_BOX_KEY_ID?: string;
   DIRECTORY_LAKE_READS?: string;
   DIRECTORY_LAKE_PRUNE?: string;
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
@@ -199,17 +195,6 @@ function ofOnOff(setting: string, value: string | undefined, trimmed: boolean): 
   const v = trimmed ? value?.trim() : value;
   if (v === undefined || v === '' || v === 'off') return { setting, state: 'off' };
   return { setting, state: v === 'on' ? 'on' : 'unrecognised' };
-}
-
-/** `LAKE_PAYLOAD_SEAL` through `lakeSealStateOf`: whether it seals and whether a wrapping key of the right size is held. Never a value, never the key or its id. */
-function ofSeal(env: SwitchesEnv): SwitchInForce {
-  const seal = lakeSealStateOf(env);
-  if (!seal.valueKnown) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'unrecognised' };
-  if (!seal.sealing) return { setting: 'LAKE_PAYLOAD_SEAL', state: 'off' };
-  // Sealing with no usable wrapping key seals nothing and the lake waits: that is not `on`.
-  return seal.wrappingKey
-    ? { setting: 'LAKE_PAYLOAD_SEAL', state: 'on' }
-    : { setting: 'LAKE_PAYLOAD_SEAL', state: 'held', held: 'sealing is asked for and there is no usable wrapping key: nothing is sealed and the lake waits' };
 }
 
 function ofDirectoryReads(value: string | undefined): SwitchInForce {
@@ -276,7 +261,6 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofBrokerList('DELIVERY_BROKER_RELAY', env.DELIVERY_BROKER_RELAY),
     ofOnOff('ENVIRONMENT_BROKER_RELAY', env.ENVIRONMENT_BROKER_RELAY, false),
     ofBrokerList('DELIVERY_BROKER_PEER', env.DELIVERY_BROKER_PEER),
-    ofSeal(env),
     ofDirectoryReads(env.DIRECTORY_LAKE_READS),
     ofDirectoryPrune(env.DIRECTORY_LAKE_PRUNE),
     ofAdminArchive(env.DIRECTORY_LAKE_ADMIN_ARCHIVE),

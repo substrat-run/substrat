@@ -183,8 +183,7 @@ export function restoreErasureContractSuite(
       await host.admin.shredSubject(staff, t, s, who);
       const lake: DrainedEvent[] = [];
       const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
-      // Unsealed, so a payload that shipped would be in the lake as written.
-      const drain = () => drainScopeEvents(host, { actor: staff, sealEventPayloads: false }, sink, { tenantId: t, scopeId: s, budget: 200 });
+      const drain = () => drainScopeEvents(host, { actor: staff }, sink, { tenantId: t, scopeId: s, budget: 200 });
 
       // The copy's event is undrained again, and the scope owes its subject: the drain is refused.
       expect(await host.restoreScope(staff, t, s, poisoned)).toMatchObject({ erasureIncomplete: true });
@@ -193,6 +192,10 @@ export function restoreErasureContractSuite(
 
       // Once erased again, the event ships, without its payload.
       await host.restoreScope(staff, t, s, clean);
+      // Read before the ship: the seal refuses an erased subject too, and would hide a payload left here.
+      const left = (await host.admin.readUndrainedEvents(staff, t, s, 200)).filter((e) => (e as DrainedEvent).subjectId === who);
+      expect(left.length).toBeGreaterThan(0);
+      for (const e of left) expect((e as DrainedEvent).payload ?? null).toBeNull();
       await drain();
       const theirs = lake.filter((e) => e.subjectId === who);
       expect(theirs.length).toBeGreaterThan(0);

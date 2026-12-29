@@ -41,13 +41,11 @@ export interface LakeSealedCell {
 
 /**
  * - `seal: 'on'`: `cells[i]` seals `items[i]`, and a `null` cell is a subject a shred tombstoned,
- *   whose payload ships as `null`.
- * - `seal: 'off'`: this environment ships payloads in the clear (`LAKE_PAYLOAD_SEAL=off`).
+ *   whose payload ships as `null`. The only mode: a writer from before reads this field.
  * - `ok: false`: refused, and the writer ships nothing for the batch.
  */
 export type LakeSealAnswer =
   | { ok: true; seal: 'on'; cells: (LakeSealedCell | null)[] }
-  | { ok: true; seal: 'off' }
   | { ok: false; reason: string };
 
 /** `markShipped`'s answer: how many of the ids were stamped now, or refused. */
