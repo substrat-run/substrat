@@ -1681,7 +1681,7 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
   does too. A log table may lose any number of rows meanwhile, but when it has been read to its end the
   rows it still holds under the horizon are counted, and a copy that carries fewer is refused: one row
-  read for each of them, once a copy. How many left is stored with the copy (`left`). It is a count, so a gap no
+  read for each of them, once a copy. Stored with the copy (`left`) is at least how many left. It is a count, so a gap no
   larger than the number of rows that left after they were read is not seen. A refused copy is not stored:
   the copies before it are kept, staff get one `refused` fault for the day, and a new copy is tried after six hours. What
   each log may lose or change, and why the copy is still right, is in
