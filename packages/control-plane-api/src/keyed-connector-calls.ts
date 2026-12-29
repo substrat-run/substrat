@@ -30,6 +30,7 @@ import {
   type HostAdmin,
   type ScopeHost,
 } from '@substrat-run/kernel';
+import { connectionStateOf, type FirstPartyConnectionState } from './first-party-connections.js';
 import { ConnectorCallFailed } from './failure-attribution.js';
 
 /**
@@ -104,6 +105,11 @@ export interface KeyedCallIo {
    * calls it, as its `fetch` already records.
    */
   recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void>;
+  /**
+   * The connection's own state (not a scope's), handed to a scope's sweep so a connector that places it on its
+   * script can keep that call's landing door there (§5.1). A connector served in process never reads it.
+   */
+  connectionState?: FirstPartyConnectionState;
 }
 
 /**
@@ -477,6 +483,8 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope), { tenantId: tenantIdSchema.parse(open.tenantId) }),
             // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
+            connectionState: connectionStateOf(host.admin, connectionIdSchema.parse(connectionId), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+            recordUse: (use) => host.admin.recordConnectionUse(connectionIdSchema.parse(connectionId), use, { tenantId: tenantIdSchema.parse(open.tenantId) }),
             rethrow: true,
           },
         );

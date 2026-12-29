@@ -1,7 +1,7 @@
 import { connectorCallFailureOf, connectorScriptCallRequest, type ConnectorCallResponse, type ConnectorScriptCallRequest } from '@substrat-run/contracts';
 import { ConnectorRefusal, isConnectorRefusal, type ConnectionContext, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { withoutAddress } from './feed-url.js';
-import { ICS_PROVIDER, probeIcsConnection, probeIcsSecret, sweepIcsScope, type IcsCallOptions } from './index.js';
+import { ICS_LANDINGS_PER_PASS, ICS_PROVIDER, probeIcsConnection, probeIcsSecret, sweepIcsScope, type IcsCallOptions } from './index.js';
 
 /**
  * The iCal connector over the one call contract (D-73: `connectorScriptCallRequest` →
@@ -38,11 +38,30 @@ export interface IcsCallDeps {
 
 const ERROR_MAX = 600;
 
-/** The options a call's configuration names. The iCal connector has none: the address is the credential's. */
+/**
+ * The options a call's configuration names: `landingsPerPass`, how many changes one pass may land, which a
+ * platform that repeats a pass in chunks sets. The address is the credential's, so it is never configuration.
+ */
 export function icsCallOptionsOf(config: Record<string, string> | undefined): IcsCallOptions {
-  const unknown = Object.keys(config ?? {});
+  const { landingsPerPass, landingBytesPerPass, passId, ...rest } = config ?? {};
+  const unknown = Object.keys(rest);
   if (unknown.length > 0) throw new Error(`unknown iCal configuration: ${unknown.join(', ')}`);
-  return {};
+  const out: IcsCallOptions = {};
+  if (landingsPerPass !== undefined) {
+    const n = Number(landingsPerPass);
+    if (!/^[1-9][0-9]*$/.test(landingsPerPass) || n > ICS_LANDINGS_PER_PASS) throw new Error(`iCal landingsPerPass is a whole number from 1 to ${ICS_LANDINGS_PER_PASS}`);
+    out.landingsPerPass = n;
+  }
+  if (landingBytesPerPass !== undefined) {
+    const n = Number(landingBytesPerPass);
+    if (!/^[1-9][0-9]*$/.test(landingBytesPerPass) || n > 8 * 1024 * 1024) throw new Error('iCal landingBytesPerPass is a whole number from 1 to 8388608');
+    out.landingBytesPerPass = n;
+  }
+  if (passId !== undefined) {
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(passId)) throw new Error('iCal passId is 16 to 64 letters, digits, - or _');
+    out.passId = passId;
+  }
+  return out;
 }
 
 function secretUrlOf(body: unknown): string | undefined {

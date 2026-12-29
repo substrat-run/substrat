@@ -7638,6 +7638,20 @@ export function scopeHostContractSuite(
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
     });
 
+    it('a settle asked for only while pending settles a pending entry, and leaves a settled one as it is (#1722)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const ref = `version-${ulid().toLowerCase()}`;
+      const move = ulid();
+      const settle = (to: 'eligible' | 'retained', ifPending: boolean) =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, move, to, undefined, { ifPending });
+      const state = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.state);
+      await host.admin.recordScopeScriptCopy(staff, t1, s, ref, move);
+      expect([await settle('eligible', true), await state()]).toEqual([true, ['eligible']]);
+      expect([await settle('retained', true), await state()]).toEqual([false, ['eligible']]);
+      expect([await settle('retained', false), await state()]).toEqual([true, ['retained']]);
+    });
+
     it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t1, scopeId: s });

@@ -19,7 +19,7 @@ import {
   PLATFORM_BROKER_FACET_MODULE, PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE, PLATFORM_PASSES_MODULE, PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
 } from '@substrat-run/contracts';
-import { ownReservedModule, PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
+import { ownReservedModule, PLATFORM_IDENTITY_MODULE, PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
 
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
@@ -106,6 +106,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     // What the runtime gives back: its own order, its own content types, and the uploader's modules.
     expect(await bundleDigestOf([
       module(PLATFORM_ENTRY_MODULE, 'export default {}'),
+      module(PLATFORM_IDENTITY_MODULE, 'export default {}'),
       module('lib/util.js', 'export const x = 1;', 'application/javascript'),
       module('worker.js', SOURCE, 'text/javascript'),
     ])).toBe(base);

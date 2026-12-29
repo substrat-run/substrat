@@ -99,6 +99,13 @@ export {
   PLATFORM_SWEEPER_MODULE,
 };
 
+/**
+ * The name of the identity store's module, which a later release puts in front of a bundle that binds the
+ * store. Named one release before any upload carries it: a script read back by a release that does not know
+ * the name would count the module as the app's own, and its bytes as not the admitted ones.
+ */
+export const PLATFORM_IDENTITY_MODULE = 'substrat-platform-identity.js';
+
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
 export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_ENTRY_MODULE,
@@ -107,6 +114,7 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_ROUTES_MODULE,
   PLATFORM_FACET_EGRESS_MODULE,
+  PLATFORM_IDENTITY_MODULE,
 ]);
 
 /** A module's name as a path from the script root, lower-cased: `./x.js`, `a/../X.js` and `x.js` are one name. */
