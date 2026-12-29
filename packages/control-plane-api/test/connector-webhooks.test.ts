@@ -384,6 +384,11 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const go = async () => (await receiveConnectorWebhook({ ...deps(), resolve }, { connectionId: row.id, body: enc.encode('{}'), headers: headersOf({}), admission })).status;
     expect([await go(), await go(), await go()]).toEqual([404, 404, 429]);
     expect(resolve).toHaveBeenCalledTimes(2);
+    // A version that declares one now is seen once the minute is over.
+    const call = callsUnder(admission);
+    expect(await call('a')).toBe(429);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect(await call('a')).toBe(200);
   });
 
   it('keeps the place of a call that throws or hangs up before it verifies, until its minute is over', async () => {
