@@ -20,6 +20,7 @@
  */
 import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { DurableObject } from 'cloudflare:workers';
+import { runAlarm } from '@substrat-run/kernel/alarm';
 import type { Jurisdiction } from '@substrat-run/contracts';
 import {
   claimIn,
@@ -373,7 +374,12 @@ abstract class DirectoryObjectBase extends DurableObject {
    * The object's alarm runs its D-78 export and, in a tenant object, its K-68 projection of its summary
    * into the registry; each runs only when owed, and the alarm is then set to the earlier of the two.
    */
-  override async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
     if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
     else {

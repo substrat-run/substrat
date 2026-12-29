@@ -32,6 +32,7 @@ import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vert
 import { ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createControlPlaneApi, hostedCrossVerticalReach } from '@substrat-run/control-plane-api';
 import { CloudflareScopeHost, type CapabilityDelegation, type CloudflareScopeHostOptions, type EntityGrantDelegation, type EventDrainDelegation } from './test-host.js';
 import { kickCoalescerName, type KickCoalescerDo, type KickOutcome } from '../src/kick-coalescer-do.js';
+import { runAlarm } from '@substrat-run/kernel/alarm';
 import { warmControlPlane } from './do-warmup.js';
 import { armRewind, landRewind, TEST_HOLD_SNAPSHOT_MS } from './pitr-emulation.js';
 
@@ -838,6 +839,24 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
     // K-69: a kick naming nothing asks for everything; the continuation asked only for what had more.
     expect(await askedFor(s)).toEqual([`asked:${s}=*`, `asked:${s}=events`]);
+  });
+
+  it('a kick while its own alarm runs, its window over, sets the next alarm later than the running one, which fires', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    // A fresh object's window ended long ago, so outside a handler the kick sets that past time exactly (the idle day's
+    // case). Here the kick is made while this object's own alarm runs for `running`, as `runAlarm` records it: an alarm
+    // that started before its time by the object's clock, so a time set as asked would be earlier than the one running.
+    const { running, armed } = await runInDurableObject(stub, async (instance, state) => {
+      const at = Date.now() + 500;
+      const outcome = await runAlarm(state.storage, { scheduledTime: at }, () => (instance as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s)));
+      expect(outcome).toBe('deferred');
+      return { running: at, armed: await state.storage.getAlarm() };
+    });
+    expect(armed).toBeGreaterThan(running);
+    // Not forced: the runtime fires it by itself.
+    await vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(1), { timeout: 3_000 });
   });
 
   it('K-69: a pass is asked for the union of what its kicks named, and only that', async () => {

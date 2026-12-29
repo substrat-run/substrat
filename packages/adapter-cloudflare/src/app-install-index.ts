@@ -39,6 +39,7 @@ import { directoryObjectSchema, tableOfStatement } from './directory-placement.j
 import { listScopesIn, type ScopeListFilter } from './directory-tenant-scopes.js';
 import type { ScopeRow } from './control-plane-do.js';
 import { tableExists } from './table-exists.js';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 // ── switches and addressing ─────────────────────────────────────────────────────────────────────
 
@@ -568,7 +569,7 @@ export class AppInstallIndexDO extends DurableObject {
     const next = nextIntentAlarmIn(this.sql, Date.now());
     if (next === null) return;
     const set = await this.ctx.storage.getAlarm();
-    if (set === null || set > next) await this.ctx.storage.setAlarm(next);
+    if (set === null || set > next) await setAlarmAfterRunning(this.ctx.storage, next);
   }
 
   /**
@@ -578,7 +579,12 @@ export class AppInstallIndexDO extends DurableObject {
    * rows settle the rest by their presence. The answer is recorded on the intents left open, read in
    * `intentStatus`, and asked again after a backoff. Never throws.
    */
-  async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     const [self] = this.sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
     const ask = this.settleAsk;
     if (self && ask) {
@@ -603,7 +609,7 @@ export class AppInstallIndexDO extends DurableObject {
       }
     }
     const next = nextIntentAlarmIn(this.sql, Date.now());
-    if (next !== null) await this.ctx.storage.setAlarm(next);
+    if (next !== null) await setAlarmAfterRunning(this.ctx.storage, next);
   }
 
   /**
