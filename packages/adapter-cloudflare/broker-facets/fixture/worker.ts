@@ -128,19 +128,21 @@ export function moveTimings(): Map<string, BrokerMoveTiming> {
 const MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 10_000, retryMs: 50 };
 
 /** Where a test holds a broker still: a hand-off that has entered it, or a page the facet has answered with. Oldest first. */
-export interface Hold { reached: boolean; open: boolean }
-export function holdsAt(name: string, point: 'handOff' | 'page'): Hold[] {
+export interface Hold { reached: boolean; open: boolean; fails?: string }
+type HoldPoint = 'handOff' | 'page' | 'finish';
+export function holdsAt(name: string, point: HoldPoint): Hold[] {
   const g = globalThis as unknown as Record<symbol, Map<string, Hold[]> | undefined>;
   const all = (g[Symbol.for('broker-facets.holds')] ??= new Map());
   const at = `${name} ${point}`;
   return all.get(at) ?? all.set(at, []).get(at)!;
 }
 /** Polled: a promise of the test's request is not the object's to wait for. */
-async function held(name: string, point: 'handOff' | 'page'): Promise<void> {
+async function held(name: string, point: HoldPoint): Promise<void> {
   const hold = holdsAt(name, point).find((h) => !h.reached);
   if (!hold) return;
   hold.reached = true;
   while (!hold.open) await new Promise((resolve) => setTimeout(resolve, 5));
+  if (hold.fails) throw new Error(hold.fails);
 }
 type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: unknown[]): Promise<unknown> };
 class HeldSupervisor extends Supervisor {
@@ -151,8 +153,12 @@ class HeldSupervisor extends Supervisor {
       await held(ctx.id.name!, 'page');
       return answered;
     };
+    const finish = async (...args: Parameters<typeof end.finish>) => {
+      await held(ctx.id.name!, 'finish');
+      return end.finish(...args);
+    };
     return new Proxy(end, {
-      get: (t, k) => (k === 'page' ? page : (...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
+      get: (t, k) => (k === 'page' ? page : k === 'finish' ? finish : (...args: unknown[]) => (t as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[k]!(...args)),
     });
   }
 }

@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
 import { BROKER_FACET } from '../src/broker-facet-seam.js';
 import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, type BrokerMoveAsked, type BrokerSource, type BrokerTarget } from '../src/broker-move.js';
-import { BROKER_MOVE_TIMING, type BrokerForm, type BrokerLastMove, type BrokerMoveState } from '../src/broker-mover.js';
+import { BROKER_MOVE_LIMIT, BROKER_MOVE_TIMING, type BrokerForm, type BrokerLastMove, type BrokerMoveState } from '../src/broker-mover.js';
 import { openBrokerFacet } from '../src/delivery-broker-supervisor-do.js';
 import { servedBySupervisor } from '../src/scope-facets.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL } from './fixture/constants.js';
@@ -187,11 +187,19 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     // Stored before the move, its answer lost: the scope asks again, on the other side of the switch.
     await handOver(messages[0]!);
     for (const to of ['facet', 'object'] as const) {
+      // The stop lasts until one hand-off at least has met it, however fast the copy is.
+      const hold = { reached: false, open: false };
+      holdsAt(nameOf(t), to === 'facet' ? 'finish' : 'page').push(hold);
+      const before = refused;
       const all = moved(t, to);
-      await Promise.all(messages.map(async (m, i) => (await pause(i * 8), handOver(m))));
-      await all;
+      const handed = Promise.all(messages.map(async (m, i) => (await pause(i * 8), handOver(m))));
+      await until(async () => hold.reached, Boolean);
+      const last = handOver(messages[0]!);
+      await until(async () => refused > before, Boolean);
+      expect(refused).toBeGreaterThan(before);
+      hold.open = true;
+      await Promise.all([all, handed, last]);
     }
-    expect(refused).toBeGreaterThan(0);
     const counts = await until(() => live(t), (c) => (c.delivered ?? 0) >= 14);
     expect(counts.delivered).toBe(14);
     await pause(100);
@@ -244,6 +252,12 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
       ['facet', { ...ASKED, limit: { rows: 1_000, bytes: 10 } }, /more than the 10 one stop may copy/],
     ];
     for (const [to, asked, why] of refusals) await expect(() => brokerOf(t).askMove(to, asked)).rejects.toThrow(why);
+    // With no limit named, the low one.
+    const marks = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) INSERT INTO broker_marks SELECT ?, 's' || i, 'intent', 'x' FROM n`;
+    await inside(t, (state) => void state.storage.sql.exec(marks, t));
+    await expect(() => brokerOf(t).askMove('facet', { peerCalls: false })).rejects.toThrow(/more than the 1000 one stop may copy/);
+    expect(BROKER_MOVE_LIMIT).toEqual({ rows: 1_000, bytes: 1_000_000 });
+    await expect(() => brokerOf(t).askMove('facet', { limit: ASKED.limit } as BrokerMoveAsked)).rejects.toThrow(/did not say/);
     await inside(t, (state) => void state.storage.sql.exec(`INSERT INTO broker_marks VALUES (?, 's', 'intent', 'x')`, ulid()));
     await expect(() => brokerOf(t).askMove('facet', ASKED)).rejects.toThrow(/messages of another tenant/);
     expect(await brokerOf(t).moveState()).toEqual({ form: 'object', moving: null, last: null });
@@ -271,6 +285,35 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     await inside(t, (s) => expect(objectRows(s)).toBe(0));
     busy.clear();
     expect(await until(() => live(t), (c) => c.delivered === 2)).toMatchObject({ delivered: 2 });
+  });
+
+  it('a facet that holds what a copy cannot carry refuses the way back at the first attempt', async () => {
+    const { t, done } = await objectBroker();
+    await moved(t, 'facet');
+    await inside(t, async (state) => {
+      const row = { columns: ['receiver', 'failures'], rows: [['later', 2 ** 53]] };
+      await endOf(state, t, 'plant').take('plant', { table: 'broker_receivers', ...row, next: null });
+      state.facets.abort(BROKER_FACET, new Error('mover test: planted'));
+    });
+    await brokerOf(t).askMove('object', ASKED);
+    const state = await until(() => brokerOf(t).moveState(), (s) => s.last?.to === 'object');
+    expect(state).toMatchObject({ form: 'facet', last: { result: 'given up', attempts: 1, why: expect.stringMatching(/broker_receivers holds a whole number beyond/) } });
+    expect((await brokerOf(t).marks(t, done.scopeId)).intent).toBe(done.id);
+  });
+
+  it('writes the facet has not confirmed switch nothing: every row stays, and the next attempt goes', async () => {
+    const { t } = await objectBroker();
+    const before = await inside(t, objectRows);
+    const hold = { reached: false, open: false, fails: 'the facet could not confirm its writes' };
+    holdsAt(nameOf(t), 'finish').push(hold);
+    await brokerOf(t).askMove('facet', ASKED);
+    await until(async () => hold.reached, Boolean);
+    await inside(t, (state) => {
+      expect(objectRows(state)).toBe(before);
+      expect(servedBySupervisor(state.storage)).toBe(false);
+    });
+    hold.open = true;
+    expect(await ended(t)).toMatchObject({ form: 'facet', last: { result: 'moved', attempts: 2 } });
   });
 
   it('a facet that holds nothing yet goes back too, and stays an object', async () => {

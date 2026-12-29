@@ -18,7 +18,8 @@
  *   which a scope, a relay and staff all take as "ask again". The calls inside end before a row is read.
  * - **The copy** is `copyBroker`'s, one attempt by its id. A stop in the middle leaves the source whole: the
  *   next wake throws the half copy away and begins another attempt, until the deadline, then gives up.
- * - **The switch** is one transaction in the object: the marker, the alarm, the mark of this move cleared,
+ * - **The switch** starts once the two ends compared equal and the target's own writes are confirmed
+ *   (`BrokerEnd.finish`). It is one transaction in the object: the marker, the alarm, the mark of this move cleared,
  *   and the object's own rows deleted. No second copy is kept, so an erasure needs to know of none.
  * - **Then the object restarts itself**, after its writes are confirmed. The instance in memory is still the
  *   old form; the next call opens the new one.
@@ -57,6 +58,10 @@ export class BrokerMoving extends Error {
 
 /** Past its deadline, or no longer the attempt that may write. */
 class BrokerMoveEnded extends Error {}
+
+/** Whether trying again would end the same. A refusal from inside the facet crosses RPC as its message only. */
+const isFinal = (err: unknown) =>
+  err instanceof BrokerMoveRefused || err instanceof BrokerMoveDiffers || err instanceof BrokerMoveEnded || String(err).includes(new BrokerMoveRefused([]).message);
 
 /** The mark of a move, in the object's key-value storage, from the ask until nothing of it is left. */
 interface Moving {
@@ -99,6 +104,12 @@ export interface BrokerMoveTiming {
   readonly retryMs: number;
 }
 export const BROKER_MOVE_TIMING: BrokerMoveTiming = { deadlineMs: 60_000, retryMs: 1_000 };
+
+/**
+ * The most a move copies where whoever asks names no other limit. The object's rows are deleted inside the
+ * stop, and how long that takes on a deployed object is not measured, so this is low on purpose.
+ */
+export const BROKER_MOVE_LIMIT = { rows: 1_000, bytes: 1_000_000 } as const;
 
 type Broker = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
@@ -198,9 +209,10 @@ export class MovableBroker {
     if (to === this.#form) throw new BrokerMoveRefused([`this broker already runs as ${to === 'facet' ? 'a facet' : 'an object'}`]);
     this.#asking = true;
     try {
-      if (to === 'facet') await this.#check(asked);
+      const limited = { ...asked, limit: asked.limit ?? BROKER_MOVE_LIMIT };
+      if (to === 'facet') await this.#check(limited);
       const askedAt = Date.now();
-      const moving: Moving = { to, asked, askedAt, deadline: askedAt + this.#timing.deadlineMs, attempts: 0 };
+      const moving: Moving = { to, asked: limited, askedAt, deadline: askedAt + this.#timing.deadlineMs, attempts: 0 };
       await this.#ctx.storage.transaction(async () => {
         this.#ctx.storage.kv.put(BROKER_MOVING_KEY, moving);
         await this.#wake();
@@ -259,8 +271,7 @@ export class MovableBroker {
       else await this.#switchBack(m, attempt, copied);
     } catch (err) {
       if (this.#left()) throw err;
-      const final = err instanceof BrokerMoveRefused || err instanceof BrokerMoveDiffers || err instanceof BrokerMoveEnded;
-      if (final || Date.now() >= m.deadline) {
+      if (isFinal(err) || Date.now() >= m.deadline) {
         this.#giveUp(m, err instanceof Error ? err.message : String(err));
         this.#door = 'open';
       } else {
