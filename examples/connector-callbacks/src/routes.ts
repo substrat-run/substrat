@@ -63,12 +63,15 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { stub, nodeFor }: Ent
       label: 'connector-callbacks fixture',
       secret: { signingSecret },
       externalAccountRef: 'fixture-hook',
+      // Only the platform can make the address a provider calls, and it answers it to a request that asks.
+      webhookAddress: true,
       createdBy: principal,
     });
-    const connectionId = (made.body as { connectionId?: unknown } | null)?.connectionId;
+    const { connectionId, webhookAddress } = (made.body ?? {}) as { connectionId?: unknown; webhookAddress?: unknown };
     if (made.status !== 200 || typeof connectionId !== 'string') return c.json({ step: 'store', status: made.status, body: made.body }, made.status === 200 ? 502 : (made.status as 400));
     await scope.invoke('callbacks/remember-connection', { provider: 'fixture.hook', connectionId });
-    return c.json({ step: 'done', connectionId });
+    // Shown once to the person who asked, and kept nowhere. Null where the platform takes no webhook.
+    return c.json({ step: 'done', connectionId, webhookAddress: typeof webhookAddress === 'string' ? webhookAddress : null });
   });
 
   app.post('/api/callbacks/idp', async (c) => {

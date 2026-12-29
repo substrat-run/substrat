@@ -7,10 +7,9 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { CONNECTOR_WEBHOOK_ROUTE, connectionId, platformActorId, scopeId, tenantId, verticalConnectorBindingKey } from '@substrat-run/contracts';
-import { connectorWebhookAddress, PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
+import { DEV_ACTOR_HEADER, PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
-import { secretBoxFor, secretBoxKeyOf } from '../src/secret-box.js';
-import { verticalConnectorDepsFor } from '../src/vertical-connectors.js';
+import { secretBoxFor } from '../src/secret-box.js';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -25,7 +24,16 @@ const declaration = {
   webhook: { scheme: 'github', secretField: 'signingSecret' },
 };
 
-/** The connection's webhook address, as the platform answers it. */
+/** The connection's webhook address, as the control plane answers it to a person who asks. */
+async function addressFrom(over: object): Promise<string | null> {
+  const res = await worker.fetch(
+    new Request(`https://cp.test/api/tenants/${t}/connections/${conn}/webhook-address`, { headers: { [DEV_ACTOR_HEADER]: staff } }),
+    { ...env, CONNECTOR_WEBHOOKS: 'on', PLATFORM_CP_URL: 'https://cp.test', ...over } as never,
+    createExecutionContext(),
+  );
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { address: string | null }).address;
+}
 let address = '';
 
 beforeAll(async () => {
@@ -40,9 +48,13 @@ beforeAll(async () => {
   await h.admin.activateScope(staff, t, s);
   await h.admin.createConnection(staff, { id: conn, tenantId: t, vertical: slug, provider: 'acme.hub', label: 'Hub', secret: { signingSecret: SECRET } });
   await h.admin.putConnectorState(conn, verticalConnectorBindingKey(s), { scopeId: s, operation: 'hub/land', permission: 'hub:land', options: {}, declared: {}, boundAt: new Date().toISOString() }, { tenantId: t });
-  address = (await connectorWebhookAddress(verticalConnectorDepsFor(env as never, h, staff), { boxKey: secretBoxKeyOf(env)!, origin: 'https://cp.test' }, conn))!;
+  address = (await addressFrom({}))!;
 });
 afterEach(() => vi.restoreAllMocks());
+
+it('answers no address where the control plane takes no webhook', async () => {
+  for (const off of [{ CONNECTOR_WEBHOOKS: undefined }, { SECRET_BOX_KEY: undefined }, { PLATFORM_CP_URL: undefined }]) expect(await addressFrom(off)).toBeNull();
+});
 
 /** One delivery through the worker's own route, answered and run to its end; every line it logged. Signed and answered 200 unless `sent` says otherwise. */
 async function deliver(call: () => Promise<unknown>, sent: { status?: number; init?: RequestInit; from?: string } = {}): Promise<unknown[][]> {
