@@ -685,6 +685,12 @@ export class SubAssistant extends SubstratElement {
       font: inherit;
       resize: none;
     }
+    /* Safari on a phone zooms the page into a field whose text is under 16px, and stays there. */
+    @media (pointer: coarse) {
+      textarea {
+        font-size: max(16px, 1em);
+      }
+    }
     textarea::placeholder {
       color: var(--wa-form-control-placeholder-color, GrayText);
     }
