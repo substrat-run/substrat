@@ -108,11 +108,24 @@ export interface EntitlementRename {
   otherTenants?: number;
 }
 
+/**
+ * #3721: the scopes whose stored roles and seats refuse this version's roles, with the refusal: the
+ * caller's own by id, any other tenant's as a count.
+ */
+export interface RoleRefusals {
+  affected: { tenantId: string; scopeId: string; refusal: string }[];
+  otherTenants?: number;
+}
+
 /** What promoting a version would break, read before promoting. `entitlementRename` is absent when no tenant is stranded. */
 export interface PromotionImpact extends ExportBreaks {
   entitlementRename?: EntitlementRename;
   /** Why the renamed entitlement's tenants could not be read. The promote asks for the acknowledgement then too. */
   entitlementRenameUnavailable?: string;
+  /** Only when asked for, and absent when no scope refuses. The promote is refused while there is one; no acknowledgement passes it. */
+  roleRefusals?: RoleRefusals;
+  /** Why the roles could not be judged, for some of the scopes or all. May stand beside `roleRefusals`. */
+  roleRefusalsUnavailable?: string;
 }
 
 /** The migrations a version adds over a base, and what else the promote judges of the two. */

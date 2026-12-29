@@ -20374,6 +20374,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return out;
   };
 
+  /**
+   * #3721: what a review says of the scopes' roles: the promote's own refusal, narrowed as it is, and
+   * `roleRefusalsUnavailable` for whatever could not be judged. It never throws, because the rest of
+   * the review stands without it, and it never leaves an unjudged scope unsaid.
+   */
+  const reviewedRolesOf = async (c: ReqCtx, slug: string, versionId: string, pin: string | null): Promise<Record<string, unknown>> => {
+    try {
+      const roles = await releaseRoleRefusalsOf(c, slug, versionId);
+      const unjudged = roles.failed.length + roles.unread;
+      return {
+        ...(roles.refused.length > 0 ? roleStateAnswer(roles, pin)?.extra : {}),
+        ...(unjudged > 0 ? { roleRefusalsUnavailable: `the roles of ${unjudged} of the scopes this version would move could not be judged` } : {}),
+      };
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 503) return { roleRefusalsUnavailable: e.message };
+      console.warn('promote.role-state.unjudged', { slug, versionId, detail: messageOfThrow(e) });
+      return { roleRefusalsUnavailable: 'the roles could not be judged' };
+    }
+  };
+
   // #1705 PR 3: which installed apps promoting `?versionId=` would break (an export they import,
   // dropped or re-versioned), BEFORE promoting, so a dialog can show it and ask for the
   // acknowledgement up front, as it does for the digests. The promote's own 409 carries the same
@@ -20400,7 +20420,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         throw e;
       },
     );
-    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename });
+    // #3721: likewise the scopes whose stored seats refuse this version's roles, which no
+    // acknowledgement passes. Only for a caller that asks (`?roles=1`): it reads the version's manifest,
+    // and each scope the promote would move when the version declares a system-held role.
+    const roles = c.req.query('roles') === '1' ? await reviewedRolesOf(c, slug, versionId, pin) : {};
+    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename, ...roles });
   });
 
   app.post('/verticals/:slug/channels/:channel/promote', async (c) => {
