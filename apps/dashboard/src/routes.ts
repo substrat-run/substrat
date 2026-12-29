@@ -2108,6 +2108,12 @@ export const dashboardRoutes = defineRoutes({
     output: connectionShareView,
     http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
   },
+  'dashboard/reconnect-connection': {
+    summary: "Start the sign-in again for an app connector's connection whose sign-in has ended; it renews that connection, with the same account only",
+    input: z.object({ connectionId: z.string().min(1), returnPath: dashboardReturnPath }),
+    output: z.object({ url: z.string() }),
+    http: { method: 'POST', path: '/integrations/connections/{connectionId}/reconnect' },
+  },
   'dashboard/share-connection': {
     summary: "Let one more app use the team's connection; only the person who connected it may",
     input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),
@@ -2588,7 +2594,7 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
-      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
+      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string(), overtaken: z.boolean().optional(), intact: z.boolean().optional() })).optional(),
       heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },

@@ -1940,14 +1940,16 @@ export async function handleConnectorScriptCall(
   if (request.role === 'send' && request.nonce === undefined) {
     return refused({ status: 400, body: { error: 'connector call refused: a send to a connector script carries the nonce the platform claimed for it (nonce)' } });
   }
-  // §5.1 (owner decision 2026-12-08): a reconcile crosses only with the door the control plane opened for it,
-  // which this router signs. A door is the router's to sign, so a request carrying one already is refused,
-  // and so is a door asked for any other call.
-  if (request.role === 'reconcile' && (target.door === undefined || request.door !== undefined)) {
-    return refused({ status: 400, body: { error: 'connector call refused: a reconcile to a connector script carries the door the platform opened for it (target.door), and no door of its own' } });
+  // §5.1 (owner decision 2026-12-08): a reconcile, and a sweep of one connection's scope, cross only with the
+  // door the control plane opened for them, which this router signs. A door is the router's to sign, so a
+  // request carrying one already is refused, and so is a door asked for any other call. The two roles are
+  // named one by one: no other role is given a door by being added to a list.
+  const doored = request.role === 'reconcile' || request.role === 'sweep';
+  if (doored && (target.door === undefined || ('door' in request && request.door !== undefined))) {
+    return refused({ status: 400, body: { error: `connector call refused: a ${request.role} to a connector script carries the door the platform opened for it (target.door), and no door of its own` } });
   }
-  if (request.role !== 'reconcile' && target.door !== undefined) {
-    return refused({ status: 400, body: { error: `connector call refused: a door is opened for a reconcile only, not ${request.role}` } });
+  if (!doored && target.door !== undefined) {
+    return refused({ status: 400, body: { error: `connector call refused: a door is opened for a reconcile or a sweep only, not ${request.role}` } });
   }
   if (
     request.role !== 'probe' &&
@@ -1955,9 +1957,10 @@ export async function handleConnectorScriptCall(
     request.role !== 'sweep-connection' &&
     request.role !== 'dispatch' &&
     request.role !== 'send' &&
-    request.role !== 'reconcile'
+    request.role !== 'reconcile' &&
+    request.role !== 'sweep'
   ) {
-    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls, a dispatch, a send and a reconcile only, not ${request.role}` } });
+    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls, a dispatch, a send, a reconcile and a sweep only, not ${request.role}` } });
   }
   // A send's attachments come beside it as a dispatch's opened ones do, one stream per attachment its message names.
   const declared = request.role === 'send' ? request.message.attachments.map((a) => ({ length: a.size })) : (opened?.attachments ?? []);
@@ -1977,14 +1980,15 @@ export async function handleConnectorScriptCall(
   }
   // §5.1: the door the script lands through, signed here for this script, tenant, scope, connection and record.
   let door: ConnectorLandingDoor | undefined;
-  if (request.role === 'reconcile') {
+  if (request.role === 'reconcile' || request.role === 'sweep') {
     const signed = await signLandingDoor(env, {
       script: target.script,
       tenantId: request.connection.tenantId,
-      scopeId: request.scopeId,
+      // A sweep is one scope's pass, so its door names that scope and, as its record, the scope's own binding.
+      scopeId: request.role === 'sweep' ? request.binding.scopeId : request.scopeId,
       vertical: request.connection.vertical,
       connection: request.connection.id,
-      record: request.record,
+      record: request.role === 'sweep' ? request.binding.scopeId : request.record,
       ask: target.door!,
     });
     if (!signed) return refused({ status: 503, body: { error: 'this router cannot sign a landing door (WIRE_SIGN is off, or its key is unset or unusable). Nothing was sent.' } });
@@ -1997,7 +2001,7 @@ export async function handleConnectorScriptCall(
     scope: '',
     // §5.2, §5.1: the one connection a send or a reconcile is made for, which the egress worker hands the
     // platform as the caller of the script's nonce consume and landings, so the script cannot name another's.
-    ...(request.role === 'send' || request.role === 'reconcile' ? { connection: request.connection.id } : {}),
+    ...(request.role === 'send' || request.role === 'reconcile' || request.role === 'sweep' ? { connection: request.connection.id } : {}),
     calls: [],
     stores: null,
     depth: 0,
@@ -2008,7 +2012,7 @@ export async function handleConnectorScriptCall(
   const body = connectorScriptCallBody(door ? { ...request, door } : request);
   const framed = attachments.length > 0;
   // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
-  const path = request.role === 'dispatch' || request.role === 'reconcile' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
+  const path = request.role === 'dispatch' || request.role === 'reconcile' || request.role === 'sweep' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
   // The signed door (§3.5), behind its switch: a covered role's envelope over the exact bytes sent. A covered
   // role carries no attachments, so a framed call is never signed.
   const wire = connectorScriptWireOn(env);

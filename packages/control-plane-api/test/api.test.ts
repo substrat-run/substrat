@@ -1238,6 +1238,7 @@ describe('control-plane API', () => {
         reconciled = input;
         return { tenantId: t1, scopeId: sA, owner };
       },
+      connectorGrants: async () => [],
     } as unknown as VerticalClient;
     const delegated = createControlPlaneApi({
       host,
@@ -8236,6 +8237,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         return { tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null };
       },
       ...NO_SERVICE_ACCOUNTS,
+      loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         dispatchCalls.push('restore');
         ensure(ref).set(sc, tables);

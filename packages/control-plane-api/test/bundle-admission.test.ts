@@ -15,6 +15,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalBundle,
 } from '../src/index.js';
+import { PLATFORM_IDENTITY_MODULE } from '../src/platform-entry.js';
 
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
@@ -97,6 +98,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     // What the runtime gives back: its own order, its own content types, and the uploader's modules.
     expect(await bundleDigestOf([
       module(PLATFORM_ENTRY_MODULE, 'export default {}'),
+      module(PLATFORM_IDENTITY_MODULE, 'export default {}'),
       module('lib/util.js', 'export const x = 1;', 'application/javascript'),
       module('worker.js', SOURCE, 'text/javascript'),
     ])).toBe(base);

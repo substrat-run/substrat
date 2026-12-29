@@ -71,11 +71,22 @@ deployment's side.
 
 ## Per pass
 
-- The window holds at most `ORPHAN_ATTACHMENT_SWEEP_BATCH` scopes (default 25) out of the active
-  primary scopes. It starts at a random point in the id order and wraps around, the rule the
-  provision reconcile uses. A scope that fails on every pass cannot hold a slot forever, and
-  every scope is reached over enough passes. With the 15-minute cron that is 2,400 scope visits a
-  day.
+- Each active primary scope is visited **at most once a day**, whatever the fleet's size and
+  whoever makes the visit (the pass, or the tenant's alarm). The interval is the host's option
+  `everyMs`, a day by default (`ORPHAN_ATTACHMENT_SWEEP_EVERY_MS`).
+- The rule stores nothing. A round is 97 slots of one 15-minute pass each, one more than a day
+  has. A scope's slot follows from its id, and a pass takes the scopes of the slot it was due in.
+  So two visits of a scope are at least a day apart, a scope that joins or leaves moves no other
+  scope's slot, and each round's visit falls a quarter of an hour later in the day than the last. A
+  pass that never gets to this phase costs the scopes of that slot one visit, and the next round
+  finds them at another time of day.
+- A pass takes at most `ORPHAN_ATTACHMENT_SWEEP_BATCH` scopes (default 25). A slot holding more
+  takes the next ones each round, in id order, wrapping. With the default that is up to 2,400
+  visits a day, so:
+  - up to some 2,000 active scopes, nearly every one is visited each round;
+  - 5,000 scopes are some 52 in a slot, so each is visited every two or three days;
+  - past some 11,000 a scope can wait longer than the seven days a dry run licenses a delete for,
+    and would be dry-run again instead of deleted. Raise the batch before that.
 - A scope whose migration failed in this pass is skipped.
 - Outcomes are counted in `report.orphanAttachments`:
   - `refused`: the directory or the deployment said no, for example an unsettled copy or a
@@ -97,8 +108,8 @@ deployment's side.
 - If the admin-log row cannot be written after a pass deleted anything, the pass logs a line with
   the scope, the counts and every deleted key, and records an `attachment-sweep` error. The bytes
   are gone by then, and that line is the record of which ones.
-- With `ORPHAN_ATTACHMENT_OWNER=tenant` (K-69, off by default), the pass still draws the same
-  window but visits none of it. It hands each scope to its tenant's due-work object, due now, and
+- With `ORPHAN_ATTACHMENT_OWNER=tenant` (K-69, off by default), the pass still takes the same
+  scopes but visits none of them. It hands each scope to its tenant's due-work object, due now, and
   counts them in `handedOver`; a tenant whose object cannot be reached is an `attachment-sweep`
   error for each of its scopes. The alarm makes the same visit (`visitOrphanAttachmentScope`) under
   the mode `ORPHAN_ATTACHMENT_SWEEP` holds when it runs, so turning the sweep off stops visits
@@ -163,7 +174,7 @@ destructive pass that no dry run of its own licensed.
   So an object that crossed the age floor after the dry run is not deleted until a dry run lists
   it.
 - **Consumption.** Each id a destructive pass deletes leaves the record. A backlog larger than one
-  pass's limit therefore drains over consecutive passes after one dry run, as long as the dry run
+  pass's limit therefore drains over consecutive visits after one dry run, as long as the dry run
   listed it (the dry run lists up to its own `limit`). The same pass also takes out every licensed
   id whose object its listing no longer holds, gone some other way, even when it deletes nothing.
   So a record that lists nothing deletable does not keep the scope licensed until it expires. Once
@@ -199,8 +210,8 @@ The phase is **off** by default. Turn it on in this order, one step at a time:
 1. **Off.** `ORPHAN_ATTACHMENT_SWEEP` unset, or `off`. Nothing runs. A garbled value is off too,
    and the tail warns about it.
 2. **Dry run.** Set `ORPHAN_ATTACHMENT_SWEEP=dry-run` and deploy the control plane. Every visit
-   reports and changes nothing. Leave it for at least a day, so the window has covered a good part
-   of the fleet.
+   reports and changes nothing. Leave it for at least two days, so every scope of a fleet of up to some
+   2,000 has been visited once; a larger one takes longer (see Per pass).
 3. **Read the admin log.** Filter by `sweepOrphanAttachments`. For each row, check that the keys
    look like `scope/<scopeId>/att/<ulid>`, that the scope is one you expect to hold files, and
    that the counts are plausible next to the scope's attachments. Also look at the tail, the
@@ -213,12 +224,12 @@ The phase is **off** by default. Turn it on in this order, one step at a time:
    - `refused` names the scopes the pass may not judge right now. The reasons:
      - an unsettled copy (#1722), which needs settling before the scope is swept;
      - a script deployed as another version than the directory says runs there. A promote that
-       races the pass causes one, and the next pass reads again;
+       races the pass causes one, and the next visit reads again;
      - a script that carries no version identity (pushed before the version binding). It dry-runs
-       and writes licence rows, then refuses every delete. It shows in the tail on every pass
+       and writes licence rows, then refuses every delete. It shows in the tail on every visit
        until the app is re-pushed;
      - a scope whose serving ref is no longer its app's current one. The pass is routed to
-       that script but expects the bound version, so it is refused on every pass. This fails
+       that script but expects the bound version, so it is refused on every visit. This fails
        closed, and the scope needs its serving ref repaired.
 
    If anything looks wrong, set the mode back to `off` and stop.
@@ -229,7 +240,7 @@ The phase is **off** by default. Turn it on in this order, one step at a time:
    **In delete mode the licence is issued by the sweep itself, with no person in between.** A
    scope that step 2 never reached, or whose dry-run row has aged past seven days, gets a dry run
    on its first visit. If that run finds orphans, it writes the row, and the scope's next visit
-   deletes, possibly 15 minutes later. Your step 3 review covered only the scopes step 2 reached.
+   deletes, a day later at the earliest. Your step 3 review covered only the scopes step 2 reached.
    For every other scope the dry run is a mechanical delay, not a review. Part A's guards still
    hold every committed row's bytes. On a deployment pushed with #2350 a delete takes only keys
    its scope's own dry run listed, which that dry run's admin-log row names. A deployment pushed
@@ -259,8 +270,9 @@ access-log row (K-24):
 - either its app's serving pointer (a scope on a serving script) or its bound version (any
   other scope).
 
-In delete mode the licence read adds a fourth. At the default batch of 25 and the 15-minute cron,
-that is about 7,200 rows a day, plus 2,400 in delete mode. The access-log drain
+In delete mode the licence read adds a fourth. A scope is visited at most once a day, so that is three
+or four rows a scope a day, and the default batch of 25 with the 15-minute cron bounds it at about
+7,200 rows a day, plus 2,400 in delete mode, however large the fleet. The access-log drain
 ships up to 500 rows per pass (48,000 a day) to Tier 2 before it prunes them. The licence read
 stays an audited read on purpose: one per pass for the whole window would carry a week of rows
 with up to 500 keys each.
@@ -274,8 +286,10 @@ dry run. The directory reads are not repeated.
 
 - A restore from a dump older than 35 days can bring back rows whose bytes were swept
   (`apps/docs/concepts/attachments.md`). A removed attachment has the same exposure.
-- The window is random, not a schedule. A given scope is visited roughly every
-  `eligible ÷ batch` passes, not at a fixed time.
+- A visit that fails, or a pass that never gets here, is not made up the same day. The scope waits for
+  its slot in the next round.
+- A scope's visits are a day apart, so a backlog larger than one pass's limit drains over days, not
+  hours.
 - On a deployment pushed before #2350, the dry-run row licenses a delete of the scope's orphans
   at the time of the delete. Those may include objects that crossed the age floor after the dry
   run, not only the keys the dry run listed. A deployment pushed with #2350 deletes only the keys

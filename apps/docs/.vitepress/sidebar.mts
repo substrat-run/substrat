@@ -251,6 +251,7 @@ export function guideSidebar() {
       items: [
         { text: 'Deploying an app', link: '/guide/deploying' },
         { text: 'Environments & previews', link: '/guide/environments-and-previews' },
+        { text: 'Signing in from outside', link: '/guide/signing-in-from-outside' },
         { text: 'Ask the docs', link: '/guide/support' },
       ],
     },

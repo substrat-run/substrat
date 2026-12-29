@@ -61,6 +61,27 @@ export function bumpLifecycleRevisionIn(store: LifecycleStore, subject: string):
 }
 
 /**
+ * #5537: `<directory:epoch>:<scope:id count>` for `tenantId`'s named scopes; one with none counted is absent.
+ * A restore of this store takes the counts back and mints an epoch, so this store's revision does not come again
+ * after one. A cut-over tenant's object keeps its epoch across a directory restore, so the directory puts its own
+ * in front of the object's answer (`ControlPlaneDO.scopeLifecycleRevisions`).
+ */
+export function scopeLifecycleRevisionsIn(sql: SqlStorage, tenantId: string, scopeIds: readonly string[]): Record<string, string> {
+  const rows = sql
+    .exec(
+      `SELECT s.scope_id AS scope_id, COALESCE(e.revision, 0) AS epoch, r.revision AS revision
+         FROM json_each(?) ids
+         JOIN scopes s ON s.scope_id = ids.value AND s.tenant_id = ?
+         JOIN lifecycle_revisions r ON r.subject = 'scope:' || s.scope_id
+         LEFT JOIN lifecycle_revisions e ON e.subject = 'directory:epoch'`,
+      JSON.stringify(scopeIds),
+      tenantId,
+    )
+    .toArray() as unknown as { scope_id: string; epoch: number; revision: number }[];
+  return Object.fromEntries(rows.map((r) => [r.scope_id, `${r.epoch}:${r.revision}`]));
+}
+
+/**
  * #1713 / #2016: drop the delivery bookkeeping of a scope that will never be delivered to again. A
  * hard-deleted fork's rows would otherwise outlive it, and every preview created and deleted would grow
  * these tables, and every directory dump, for good. A reaped scope keeps its tombstone row but leaves
