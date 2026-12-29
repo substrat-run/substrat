@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { PLATFORM_SWEEP_HOST_KEY, type DeployManifest } from '@substrat-run/contracts';
+import { DOOR_HANDS_SIGNED_KEY, PLATFORM_SWEEP_HOST_KEY, SUPERVISOR_VERIFIES_SIGNED_KEY, type DeployManifest } from '@substrat-run/contracts';
 import { platformSweeperDecision } from '../src/platform-entry.js';
 
 /**
@@ -72,6 +72,7 @@ describe.each([false, true])('a real esbuild bundle of a vertical (minify: %s)',
     // The bundle is a real one: vertical-host's middleware made it in.
     expect(text).toContain('invocation');
     expect(text).not.toContain(PLATFORM_SWEEP_HOST_KEY);
+    expect(text).not.toContain(DOOR_HANDS_SIGNED_KEY);
     expect(decide(text)).toEqual({ refuse: expect.stringMatching(/this bundle registers none/) });
   }, 30_000);
 
@@ -88,5 +89,9 @@ describe.each([false, true])('a real esbuild bundle of a vertical (minify: %s)',
     const text = await bundled(MOUNTS_SURFACE, minify);
     expect(text).toContain(PLATFORM_SWEEP_HOST_KEY);
     expect(decide(text)).toEqual({ supply: true });
+    // #3466: the door's half of the signed calls, and never the supervisor's: contracts names both keys,
+    // and a release whose adapter predates the switch must not read as one that verifies.
+    expect(text).toContain(DOOR_HANDS_SIGNED_KEY);
+    expect(text).not.toContain(SUPERVISOR_VERIFIES_SIGNED_KEY);
   }, 30_000);
 });

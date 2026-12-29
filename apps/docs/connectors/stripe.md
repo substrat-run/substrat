@@ -111,6 +111,11 @@ Each also carries the total `amount` and `currency`, `paidAt`, the buyer's email
 `false` for a test-mode key. If your app ships goods or unlocks access, check `live`, or refuse test
 payments in production yourself.
 
+An app that lands checkouts runs
+[`paymentLandingConformanceSuite`](/reference/contract-tests#the-payment-landing-suite) in its own
+tests, before it is given a live key. It lands the same payment twice through your operation, and
+holds the app to one row and one receipt.
+
 ## How the outcome is found
 
 1. **Stripe's webhook.** The platform registers one endpoint per connection on your account. A

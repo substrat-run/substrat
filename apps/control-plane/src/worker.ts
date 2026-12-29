@@ -139,6 +139,7 @@ import {
   reapTenantThroughScopes,
   type OwnedReap,
   runConnectorSweep,
+  setSweepFailing,
   drainScopeEvents,
   type ConnectorSweepOptions,
   type OpsFailureInput,
@@ -293,6 +294,11 @@ import {
   executorFirstDueApps,
   sweepNetApps,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  supervisorSignedEnvironmentOf,
+  type SupervisorSignedApps,
   facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
@@ -591,6 +597,7 @@ import {
   connectFlowsFor,
   connectorSweepersFor,
   connectorSweepEveryMinutesFor,
+  connectorSweepNeverWaitedOutFor,
   connectionBindersFor,
   paymentCheckoutsFor,
   stripeBillingCardDoors,
@@ -680,6 +687,7 @@ import {
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
   BROKER_INTENT_RETURNS_MS,
+  HELD_SCOPE_REST_MS,
   PLATFORM_DRAIN_KICK_BUDGET_MS,
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
@@ -744,6 +752,7 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const more: string[] = [];
     const keep: string[] = [];
     let intentsLeft = true;
+    let held = false;
     // Taken whatever the run does, so a record is never held past the run it was carried to.
     const carried = takeCarried(t, s, returns, Date.now());
     if (asked('intents')) {
@@ -758,7 +767,11 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
         // D-90 (§5): but for the queued peer calls the broker's peer receiver owns, unless handed back.
         peerReturned: peerCallsReturnedIn(wants),
         brokerSeed: wants?.has(BROKER_SEED_KICK) === true,
+        leaveHeld: true,
       });
+      // The scope is reaped: nothing is left to drain, now or later, so its drain object ends.
+      if (report.gone) return { gone: true };
+      held = report.held === true;
       // #3540: what this drain left pending, in the tenant due index, where the setting selects the app.
       await noteIntentDue(env, storage, t, s, report);
       // The rest of a broker's drain is still its broker's: a retired scope would hold it otherwise.
@@ -783,13 +796,26 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
       // asks again on its back-off.
       const backlog = wants?.has(LAKE_BACKLOG_KICK) === true;
       const byBroker = brokerAskedFor(wants, 'events');
+      let failed = false;
       const full = await drainScopeLake(env, t, s, { byBroker, backlog }, storage).catch((err) => {
         console.error('platform drain kick: the lake drain failed; the scope asks again', { scopeId: s, err });
+        failed = true;
         return false;
       });
+      // A scope that is reaped asks no more, and its drain object ends. The intents' drain above has read the
+      // record where it ran; a record that cannot be read here says nothing.
+      if (failed && !asked('intents')) {
+        const rec = await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t, s).catch(() => undefined);
+        if (rec?.status === 'reaped') return { gone: true };
+      }
       // A full batch continues the lake alone: the next pass ships events and runs no intent. The rest of
       // a broker's ask is still the broker's, as for its intents above: a retired scope would hold it otherwise.
       if (full) more.push('events', ...(byBroker ? [BROKER_LAKE_KICK] : []), ...(backlog ? [LAKE_BACKLOG_KICK] : []));
+    }
+    if (held) {
+      // The intents of a held scope wait, with every name they were asked under; the lake's part was served above.
+      const waiting = wants === null ? ['intents'] : [...wants].filter((w) => w !== 'events' && w !== BROKER_LAKE_KICK && w !== LAKE_BACKLOG_KICK);
+      return more.length > 0 ? { more: [...more, ...waiting] } : { rest: { ms: HELD_SCOPE_REST_MS, wants: waiting } };
     }
     return { more, ...(intentsLeft ? {} : { later: false as const }), ...(keep.length > 0 ? { keep } : {}) };
   },
@@ -1205,6 +1231,19 @@ export async function armUpsertedConnections(env: Env, upserted: { tenantId: Ten
     console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
   } catch (err) {
     console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
+
+/**
+ * A person stored a connection's credential, so what its failing sweeps were being waited out for may
+ * be gone: the wait ends, and the next pass or alarm sweeps it. Never throws.
+ */
+async function endSweepWaits(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  try {
+    const host = hostFor(env);
+    for (const c of await host.admin.listConnections(SWEEP_ACTOR, upserted)) await setSweepFailing(host, c, null);
+  } catch (err) {
+    console.error('connector sweep wait not ended at a credential write; it ends on its own', err);
   }
 }
 
@@ -2655,6 +2694,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
+   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * release cannot take the path is refused, with the reason in the log, and so is every app where this
+   * worker's own settings rule the path out (`supervisorSignedHeld`). Takes effect at the app's next
+   * upload or serve. The peer one selects no app yet, whatever it
+   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   */
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2952,6 +3002,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
     ...facetEgressUploadOptions(env),
+    // #3466: no app unless named.
+    ...supervisorSignedUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -3131,6 +3183,25 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
     console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
+}
+
+const supervisorSignedRefusalLogged = new Set<string>();
+
+/** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
+function supervisorSignedUploadOptions(
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS' | 'ENVIRONMENT_BROKER_RELAY' | 'WIRE_SIGN'>,
+): Pick<Parameters<typeof createWfpUploader>[0], 'supervisorSigned'> {
+  const apps: SupervisorSignedApps = {};
+  for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
+    const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+    const selection = supervisorSignedApps(env[setting]);
+    if (selection.state === 'selected') apps[path] = selection.apps;
+    if (selection.state === 'refused' && !supervisorSignedRefusalLogged.has(setting)) {
+      supervisorSignedRefusalLogged.add(setting);
+      console.warn(`No pushed app's scope supervisor verifies its signed calls. ${setting}: ${selection.reason}`);
+    }
+  }
+  return Object.keys(apps).length > 0 ? { supervisorSigned: { apps, environment: supervisorSignedEnvironmentOf(env) } } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;
@@ -4144,6 +4215,7 @@ function connectionUpsertOptionsFor(
           kickConnectionDrains(env, t, vertical).catch(() => undefined),
           reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
           armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          endSweepWaits(env, { tenantId: t, vertical, provider }),
         ]),
       ),
   };
@@ -5291,7 +5363,7 @@ function directoryHostFor(env: Env): CloudflareScopeHost {
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
-function hostFor(env: Env): CloudflareScopeHost {
+export function hostFor(env: Env): CloudflareScopeHost {
   const stores = platformStoreClients(env);
   return new CloudflareScopeHost({
     scope: env.SCOPE,
@@ -5322,6 +5394,8 @@ function hostFor(env: Env): CloudflareScopeHost {
     // The lifecycle (#1713): a suspension reaches the deployment serving the scope, which holds
     // the scope's own timers, retries and background work by it.
     lifecycleDelegation: lifecycleDelegationFor(env),
+    // A scope back from a suspension or an archive: its drain object, which leaves a held scope alone, is kicked.
+    afterScopeReturns: async (scope) => void (await kickPlatformDrain(env, scope)),
     // K-69 (#3540): with the tenants' alarms owning it, a failed delivery's retry, and a first
     // delivery after a restore, are made due there.
     ...(tenantOwnsDueWork(env, 'lifecycle') ? { lifecycleRetryOwner: lifecycleRetryOwnerFor(env) } : {}),
@@ -7841,6 +7915,9 @@ function drainFailureOptionsFor(host: ReturnType<typeof hostFor>): Pick<Platform
   };
 }
 
+/** A scope that runs nothing now and may come back with its intents. */
+const HELD_SCOPE_STATUSES: ReadonlySet<Scope['status']> = new Set(['suspended', 'archiving', 'archived']);
+
 async function drainOneScope(
   env: Env,
   t: TenantId,
@@ -7875,6 +7952,8 @@ async function drainOneScope(
     issuerMailReserve?: true;
     /** #3461: the pass's check mode holds only what the scope's own wake asked about since. */
     scopeWokeAt?: () => Promise<string | null>;
+    /** Leave an archived or suspended scope alone (`held`): its intents would only be listed and held. */
+    leaveHeld?: true;
   },
 ): Promise<ScopeDrainReport & {
   attempted: string[];
@@ -7884,10 +7963,20 @@ async function drainOneScope(
   /** #3540: the drained scope's vertical, and which script served it (`scopeScriptKey`), when a queue was reached. */
   vertical?: string;
   script?: string;
+  /** The scope is reaped, which is final: its queue went with its data, and its app was not called. */
+  gone?: true;
+  /** The scope is archived or suspended and was left alone (`leaveHeld`): its app was not called. */
+  held?: true;
 }> {
   const host = hostFor(env);
   const resolveVerticalForScope = resolveVerticalForScopeFor(env);
-  const record = opts?.rec ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // A handed record that says held is read again: the scope may be back since, and to leave it alone is to do so for long.
+  const handed = opts?.rec && !(opts.leaveHeld && HELD_SCOPE_STATUSES.has(opts.rec.status)) ? opts.rec : undefined;
+  const record = handed ?? (await host.admin.getScopeRecord(SWEEP_ACTOR, t, s));
+  // `reaped` alone: an archived or suspended scope can come back with its intents, and a record that cannot
+  // be read throws here, which keeps the drain object's ask.
+  if (record?.status === 'reaped') return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], gone: true };
+  if (opts?.leaveHeld && record && HELD_SCOPE_STATUSES.has(record.status)) return { drained: 0, done: 0, failed: 0, pending: 0, attempted: [], held: true };
   // Keep the reserve and broker on one per-scope runner. The app setting stays in place
   // when cutting back, so an outstanding live kick cannot race an inline reserve send.
   if (opts?.issuerMailReserve && env.PLATFORM_DRAIN_KICK && env.AUTH_SERVER_MAIL_BROKER_APP &&
@@ -8426,6 +8515,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         kickConnectionDrains(env, t, vertical),
         reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
         armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+        endSweepWaits(env, { tenantId: t, vertical, provider }),
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.
@@ -8539,6 +8629,7 @@ function connectorSweepOptionsFor(
       return outside ? outsideConnectorSweeper(outside, c) : undefined;
     },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
+    sweepNeverWaitedOut: connectorSweepNeverWaitedOutFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
     // without anyone running `substrat connection bind`.
