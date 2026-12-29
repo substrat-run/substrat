@@ -174,6 +174,13 @@ export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<
   }
 }
 
+/** The one reason for leaving the entry off under which the script still writes the line: it writes it itself. */
+const SKIPPED_WRITES_ITS_OWN = 'the bundle writes the invocation line with a kernel that predates the platform stamp';
+
+/** Whether a script whose upload recorded `entrySkipped` went up able to write the request line. */
+export const uploadedWithRequestLine = (record: { readonly entrySkipped: string | null }): boolean =>
+  record.entrySkipped === null || record.entrySkipped === SKIPPED_WRITES_ITS_OWN;
+
 /**
  * Why a bundle is uploaded without the platform's entry, or `undefined` when it gets one.
  * Exported for the upload's own tests and for anyone asking why a script is not wrapped.
@@ -194,7 +201,7 @@ export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | '
     shares ||= text.includes(SHARES_THE_STAMP);
     if (writes && shares) break; // a current middleware: nothing further could change the answer
   }
-  if (writes && !shares) return 'the bundle writes the invocation line with a kernel that predates the platform stamp';
+  if (writes && !shares) return SKIPPED_WRITES_ITS_OWN;
   return undefined;
 }
 

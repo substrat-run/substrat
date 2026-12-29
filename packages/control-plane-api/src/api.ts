@@ -677,7 +677,7 @@ import {
   type MintedStore,
 } from './tenant-stores.js';
 import { mintPushToken, pushActorFor } from './push-token.js';
-import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, type ObservabilityReader } from './observability.js';
+import { TENANT_SERIES_SCOPE_CAP, REQUEST_FACET_KEYS, LOGS_INCOMPLETE_HEADER, LOGS_EMPTY_REASON_HEADER, type LogsEmptyReason, type ObservabilityReader } from './observability.js';
 import {
   parseTenantRequestQuery,
   parseTenantWindowQuery,
@@ -748,6 +748,7 @@ import {
   platformSweeperDecision,
   ownReservedModule,
   reservedModuleName,
+  uploadedWithRequestLine,
 } from './platform-entry.js';
 import {
   extractedMigrationsDigest,
@@ -22979,6 +22980,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     return c.json(clamped ? { ...read, clamped, counts: Object.fromEntries(Object.entries(read.counts).map(([k, v]) => [k, { ...v, complete: false }])) } : read);
   });
 
+  /**
+   * Why an empty log read of one script is empty, from what the platform already holds: the script's
+   * upload record, and the invocation count for that script alone. It reads no scope. A half that is
+   * absent or fails to read is unknown; the log read has answered by then and is not failed by it.
+   */
+  const logsEmptyReason = async (admin: HostAdmin, actor: PlatformActorId, service: string, hours: number): Promise<LogsEmptyReason> => {
+    const record = await admin
+      .listWireAuth?.(actor, { reach: { fleet: true }, deploymentRef: service, limit: 1 })
+      .then(([held]) => held?.record, () => undefined);
+    const mounted = record && uploadedWithRequestLine(record);
+    if (mounted === false) return 'not-mounted';
+    const calls = await options.observability
+      ?.serviceMetricsSeries?.({ hours, services: [service] })
+      .then((rows) => rows.some((r) => r.service === service && r.requests > 0), () => undefined);
+    if (calls === false) return 'no-calls';
+    return mounted && calls ? 'mounted-with-calls' : 'unknown';
+  };
+
   app.get('/observability/logs', async (c) => {
     if (!options.observability) {
       return refuseStatus(c, 501, 'observability is not configured on this control plane');
@@ -23014,6 +23033,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // The body stays the list every caller reads; a read that stopped short of vouching for the
     // whole window says so beside it, so a short page is never silently "nothing more".
     if (incomplete) c.header(LOGS_INCOMPLETE_HEADER, '1');
+    // An unfiltered read of one script that found nothing says why, as far as it is known. Staff only:
+    // a confined caller's answer is unchanged.
+    const [service, ...others] = input.services ?? [];
+    if (!ownedLogServices && !incomplete && events.length === 0 && service && others.length === 0 && !input.level && !input.search) {
+      c.header(LOGS_EMPTY_REASON_HEADER, await logsEmptyReason(c.var.admin, c.get('actor'), service, input.hours));
+    }
     return c.json(events);
   });
 
