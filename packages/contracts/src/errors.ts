@@ -210,6 +210,20 @@ export const PROBLEM_EXTENSIONS = {
  */
 export const SCOPE_GATE_REASONS = { notActive: 'scope_not_active', unrecorded: 'scope_unrecorded' } as const;
 
+/**
+ * The reason a copy of a scope that is no longer the one served refuses a request with (`conflict`): its data
+ * was carried to another script. Checked before any migration or module code runs, so nothing of the request ran.
+ * Where the platform knows the request was one call into the store, the answer also carries `SCOPE_MOVED_HEADER`,
+ * which the router reads to send the request to where the scope is served now.
+ */
+export const SCOPE_MOVED_REASON = 'scope_moved';
+
+/** Whether `err` is the refusal of a copy of a scope that is no longer the one served (`SCOPE_MOVED_REASON`). */
+export function isScopeMovedRefusal(err: unknown): boolean {
+  const e = err as SubstratError | null;
+  return errorCodeOf(e) === 'conflict' && e?.extensions?.reason === SCOPE_MOVED_REASON;
+}
+
 /** What the router answers, with a 404, for a hostname with no serving scope behind it. */
 export const NO_APPLICATION_DETAIL = 'No application is configured for this hostname.';
 

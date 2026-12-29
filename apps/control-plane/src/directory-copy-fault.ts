@@ -19,7 +19,8 @@ export const DIRECTORY_COPY_REFERENCE_OPERATION = 'directory.backup.reference';
 
 /**
  * `differs`: a `verify` copy found an append-only table changing under it. `refused`: a table read by reference
- * lost rows or was altered while the copy was read, so the copy was not stored. `read-failed`: any other failure.
+ * lost rows it may not lose or was altered while the copy was read, or the copy lacks rows a table still held, so the
+ * copy was not stored. `read-failed`: any other failure.
  */
 export type DirectoryCopyFaultCause = 'differs' | 'refused' | 'read-failed';
 
@@ -28,7 +29,7 @@ const TEXT_CHARS = 1500;
 /** The cause of a copy that threw while reading by reference. */
 export function directoryCopyFaultCauseOf(err: unknown): DirectoryCopyFaultCause {
   const message = err instanceof Error ? err.message : String(err);
-  return errorCodeOf(err) === 'conflict' && /lost \d+ row|was altered while/.test(message) ? 'refused' : 'read-failed';
+  return errorCodeOf(err) === 'conflict' && /(lost|lacks) \d+ row|was altered while|was not counted when/.test(message) ? 'refused' : 'read-failed';
 }
 
 /** The tables a `verify` copy found differing, with counts, as one sentence. */
@@ -58,9 +59,9 @@ function textOf(cause: DirectoryCopyFaultCause, day: string, detail: string): st
         return [`${head} a by-reference read would have differed from the snapshot in append-only tables: ${d}.`,
           `This copy was taken whole, from the snapshot. Do not turn the switch on until a person has explained it. ${KEEP_THE_MODE}`];
       case 'refused':
-        return [`${head} a table read by reference changed while the copy was read, so the copy was not stored: ${d}.`,
+        return [`${head} a table read by reference did not match the copy when it had been read, so the copy was not stored: ${d}.`,
           'The next try, within hours, takes a new copy. If this repeats on the next day, something is pruning or ' +
-            `rebuilding the table nightly: find it. ${KEEP_THE_MODE}`];
+            `rebuilding the table nightly, or the read skips rows: find it. ${KEEP_THE_MODE}`];
       case 'read-failed':
         return [`${head} the copy could not be read: ${d}.`,
           `It is tried again within hours. ${KEEP_THE_MODE}`];
