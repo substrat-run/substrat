@@ -1382,6 +1382,8 @@ import {
   versionRetirementJudgement,
   CONNECTION_USE_WINDOW,
   SHIPPED_ACCESS_IDS_MAX,
+  accessLogShipmentFields,
+  type AccessLogShipment,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -18311,18 +18313,19 @@ export class SqliteScopeHost implements ScopeHost {
         });
         return pruned;
       },
-      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string): Promise<number> => {
+      deleteShippedAccessLog: async (actor, ids: readonly string[], drainedAt: string, shipment?: AccessLogShipment): Promise<number> => {
         // The stamp and the prune of one confirmed shipment as one delete, of exactly its rows: a row is
         // removed only once its own shipment is confirmed. `drained_at IS NULL` leaves a row an earlier release stamped to `pruneAccessLog`. Both admin
         // rows, in their shapes, or neither.
         const upToId = shippedAccessIds(ids);
+        const stored = accessLogShipmentFields(shipment);
         let left = 0;
         this.directoryWriteAndAudit(() => {
           const del = this.directory.prepare('DELETE FROM _substrat_access_log WHERE id = ? AND drained_at IS NULL');
           for (const id of ids) left += del.run(id).changes;
           return left > 0;
         }, () => {
-          this.recordAdmin(actor, 'drainAccessLog', { tenantId: null }, null, { drained: left, upToId, drainedAt });
+          this.recordAdmin(actor, 'drainAccessLog', { tenantId: null }, null, { drained: left, upToId, drainedAt, ...stored });
           this.recordAdmin(actor, 'pruneAccessLog', { tenantId: null }, null, { pruned: left });
         });
         return left;
