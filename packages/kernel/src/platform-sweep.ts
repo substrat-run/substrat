@@ -27,7 +27,7 @@ import type {
   ManifestImports,
   WantedEvent,
 } from '@substrat-run/contracts';
-import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, InvokeOptions, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import { closeSweepMarker, openSweepMarker, readSweepMarker, setSweepFailing, settleCrashes, type SweepCloseNote, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
@@ -139,10 +139,37 @@ export interface ConnectorSweepAnswer {
    *
    * `whole` says the whole binding failed: nothing of it was landed. Only a sweep whose every binding
    * says so (or is unsupported) is waited out; an entry that does not say it never slows a connection,
-   * since one failure may stand for one record of a binding whose others landed.
+   * since one failure may stand for one record of a binding whose others landed. It is the sweeper's
+   * word as far as it saw: what committed through the pass's own door ({@link countedDoor}) overrides it.
    */
   failed: readonly { scopeId: string; error: string; said?: string; whole?: true }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
+}
+
+/**
+ * The host one sweep is handed: the same host, telling `committed` of each invoke that succeeds through
+ * a connector's scope. Counted here, where every in-process sweep lands, so a connection that lands
+ * something is never waited out, whatever its sweeper answers or throws. A read through the door counts
+ * too: it errs towards sweeping.
+ */
+function countedDoor(host: ScopeHost, committed: () => void): ScopeHost {
+  const getConnectorScope: ScopeHost['getConnectorScope'] = async (...at) => {
+    const scope = await host.getConnectorScope(...at);
+    const invoke = async <O, I>(operation: string, input?: I, options?: InvokeOptions): Promise<O> => {
+      const answer = await scope.invoke<O, I>(operation, input, options);
+      committed();
+      return answer;
+    };
+    return { ...scope, invoke };
+  };
+  return new Proxy(host, {
+    get(target, property) {
+      if (property === 'getConnectorScope') return getConnectorScope;
+      const value: unknown = Reflect.get(target, property, target);
+      // Bound to the host itself, whose private fields a proxy does not carry.
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
@@ -5367,10 +5394,12 @@ async function sweepConnections(
       if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString(), note);
     };
     let result: unknown;
+    let committed = false;
+    const door = countedDoor(host, () => (committed = true));
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
       // #3324: and the connection reads no more than its share of the pass (`budgetedFetch`).
-      result = await sweeper(host, c.id, {
+      result = await sweeper(door, c.id, {
         fetch: budgetedFetch(fetchLikeOf(options.fetch), { ...budget, clock }),
         of: { tenantId: c.tenantId },
         ...(inactive.size > 0 ? { inactiveScopes: inactive } : {}),
@@ -5379,7 +5408,7 @@ async function sweepConnections(
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       const spent = budgetSpentIn(message(err));
       // A sweep the connection's share ran out on keeps what it landed, so it is not waited out.
-      const next = spent || progressed ? undefined : await nextFailing();
+      const next = spent || progressed || committed ? undefined : await nextFailing();
       await fail(
         [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete', ...waitSaid(next)],
         [...landingFailures, { error: message(err) }],
@@ -5403,11 +5432,13 @@ async function sweepConnections(
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
-      // Waited out only on proof that nothing was achieved: every binding says it failed whole, or has
-      // nothing to poll. Scopes are counted, not entries, since one binding may fail record by record.
+      // Waited out only on proof that nothing was achieved: nothing committed through the door, and every
+      // binding says it failed whole, or has nothing to poll. Scopes are counted, not entries, since one
+      // binding may fail record by record.
       // A sweeper that says nothing about its bindings is taken to have achieved something.
       const failedWhole = new Set(pollFailed.filter((f) => f.whole).map((f) => f.scopeId));
       const achieved =
+        committed ||
         progressed ||
         (landedCount ?? 0) > 0 ||
         answer === null ||

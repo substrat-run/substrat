@@ -194,7 +194,7 @@ describe('vertical-defined connectors — the platform side', () => {
 
     const result = await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
 
-    expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: 'box answered 503', whole: true }], landed: 3 });
+    expect(result).toEqual({ found: 2, failed: [{ scopeId: b, error: 'box answered 503' }], landed: 3 });
     const byScope = new Map(calls.map((c) => [c.target.scopeId, c]));
     expect(byScope.get(a)!.target.deploymentRef).toBe(`ref-${a}`);
     expect(byScope.get(a)!.request).toMatchObject({ role: 'sweep', binding: { scopeId: a }, state: [{ key: 'cursor', value: 'a1' }], connection: { id: row.id, secret: { token: 't0k' } } });
@@ -203,6 +203,28 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await stateAt(b, 'cursor')).toBe('b1'); // the failed call's scope keeps its cursor
     expect(uses.mock.calls.map(([, use]) => use)).toEqual(expect.arrayContaining([{ ok: true, status: 200 }, { ok: false, error: 'box answered 503', status: 503 }]));
     expect(uses).toHaveBeenCalledTimes(2);
+  });
+
+  it('says an app sweep refused before its call was made landed nothing', async () => {
+    await bind(a);
+    const unresolved = { ...deps(), resolve: async () => ({ refused: 'the scope serves no version' }) };
+    const out = await verticalConnectorSweeper(unresolved, row)(host, row.id, { fetch: FETCH });
+    expect(out).toMatchObject({ found: 1, failed: [{ scopeId: a, error: 'the scope serves no version', whole: true }] });
+    expect(calls).toEqual([]);
+  });
+
+  it('does not say an app sweep that failed after the call was made landed nothing: the app lands as it runs', async () => {
+    await bind(a);
+    answer = async () => {
+      const scope = await host.getConnectorScope(row.id, a, { tenantId: t });
+      await scope.invoke('docs/land', { n: 1 });
+      await scope.invoke('docs/land', { n: 2 });
+      return { status: 200, body: { ok: false, refused: false, error: 'record 3 is refused', uses: [] } };
+    };
+    const out = (await verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH })) as { failed: unknown[] };
+    expect(landedInputs).toHaveLength(2);
+    expect(out.failed).toHaveLength(1);
+    expect(out.failed[0]).not.toHaveProperty('whole');
   });
 
   it.each([false, true])('calls nothing for a scope nothing can land in, and sweeps the rest (#4141, whole connection: %s)', async (whole) => {
@@ -329,7 +351,8 @@ describe('vertical-defined connectors — the platform side', () => {
 
   it('holds only the scheduled pass back after failures: a poll asked for and a webhook still call the connector', async () => {
     onServing = new Set([a]); // a webhook carries only the scopes that run the serving version
-    declaration = { ...declare(), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
+    // A whole-connection sweep, whose failure proves nothing was landed: the platform lands what it answers.
+    declaration = { ...declare({ sweepsConnection: true }), webhook: { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' } } as VerticalConnectorDeclaration;
     await bind(a);
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
     const pass = () =>
@@ -706,7 +729,7 @@ describe('vertical-defined connectors — the platform side', () => {
 
     const second = await sweep();
 
-    expect(second.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/^connector state would exceed .* with 3000 keys: nothing was written; the connector must delete keys$/), whole: true }]);
+    expect(second.failed).toEqual([{ scopeId: a, error: expect.stringMatching(/^connector state would exceed .* with 3000 keys: nothing was written; the connector must delete keys$/) }]);
     const stored = (await host.admin.listConnectorState(row.id, verticalConnectorStateKey(a, ''))).map((r) => r.key);
     expect(stored).toHaveLength(1500);
     expect(stored.every((k) => k.startsWith(verticalConnectorStateKey(a, 'p1-')))).toBe(true);

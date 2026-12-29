@@ -200,9 +200,13 @@ alarm and clears itself without polling the provider.
   landing that cannot be made is run again once at the usual cadence; each after it doubles the wait
   from the provider's interval, up to six hours, or one hour for a provider that takes payments. A
   connector that does not say is never waited out, and neither is a connection where anything lands.
+  The pass counts what commits through the door it hands a sweeper, whatever the sweeper answers or
+  throws, so a read through that door counts too. An app's own connector lands in its own deployment,
+  out of the pass's sight: its per-scope sweep is waited out only for a failure before the call.
   A success, an OK connection test, or a change to what it ran against (the release, a binding, a
-  grant, a stored credential) ends it. Only the scheduled sweep is held: a webhook, and a poll asked
-  for, run as before. Nothing is written while it waits, so the failed row stays the newest, and
+  grant, a stored credential) ends it. A fix made only at the provider, or by a platform deploy, is
+  none of these: it waits out the step unless someone presses Test connection. Only the scheduled
+  sweep is held: a webhook, and a poll asked for, run as before. Nothing is written while it waits, so the failed row stays the newest, and
   every sweep that does run files its failure. Here the alarm keeps its interval and the run is
   skipped, so a change is seen at the next wake.
 - **Nothing at rest (D-79).** A revoked or missing connection clears its object and arms nothing.

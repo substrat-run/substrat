@@ -140,14 +140,14 @@ describe('mock profiles for a local run of a vertical-defined connector', () => 
     const [first] = await platform.sweep(connectionId);
     expect(first?.result).toEqual({
       found: 2,
-      failed: [{ scopeId: b, error: expect.stringContaining(`no recording for tenant ${t}, app '${SLUG}', environment 'production', scope ${b}`), whole: true }],
+      failed: [{ scopeId: b, error: expect.stringContaining(`no recording for tenant ${t}, app '${SLUG}', environment 'production', scope ${b}`) }],
       landed: 1,
     });
 
     // a's cursor moved: its profile has no answer for the next page, and it is refused, naming it.
     const [second] = await platform.sweep(connectionId);
     expect((second?.result as { failed: { scopeId: string; error: string }[] }).failed).toEqual(
-      expect.arrayContaining([{ scopeId: a, error: expect.stringContaining('has no recorded answer for GET https://box.example/items?after=c1'), whole: true }]),
+      expect.arrayContaining([{ scopeId: a, error: expect.stringContaining('has no recorded answer for GET https://box.example/items?after=c1') }]),
     );
     expect(live).not.toHaveBeenCalled();
   });

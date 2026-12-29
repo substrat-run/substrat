@@ -495,7 +495,7 @@ export async function storedBindings(host: ScopeHost, connection: OwnedConnectio
 }
 
 /** What sweeping one stored binding came to: skipped (its connector sweeps nothing), busy, failed, or ran. */
-type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string } | { landed: number; more: boolean };
+type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true } | { landed: number; more: boolean };
 
 /**
  * The lease every call that writes a scope's connector state holds while it reads that state, calls,
@@ -588,10 +588,14 @@ async function sweepBinding(
   value: unknown,
 ): Promise<BindingSweep> {
   const binding = verticalConnectorBinding.safeParse(value);
-  if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one' };
+  if (!binding.success || binding.data.scopeId !== scopeId) return { failed: 'its stored binding does not read as one', whole: true };
+  // The app lands in its own deployment as its sweep runs, out of the platform's sight: once the call
+  // is made, a failure does not say that nothing was landed.
+  let called = false;
+  const failure = (failed: string): BindingSweep => ({ failed, ...(called ? {} : { whole: true as const }) });
   try {
     const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
-    if ('refused' in resolved) return resolved.held ? { held: resolved.refused } : { failed: resolved.refused };
+    if ('refused' in resolved) return resolved.held ? { held: resolved.refused } : failure(resolved.refused);
     // A connector with no sweep polls nothing; its binding is the dispatch's, not a poll's.
     if (!resolved.declaration.sweeps) return { skipped: true };
     const lease = await claimStateLease(deps, connection, scopeId);
@@ -600,6 +604,7 @@ async function sweepBinding(
     try {
       const state = await stateOf(deps.host, connection, scopeId);
       const through = await callThrough(deps, resolved, await opened());
+      called = true;
       const outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'sweep',
         provider: connection.provider,
@@ -607,14 +612,14 @@ async function sweepBinding(
         binding: binding.data,
         state,
       }, held);
-      if (!outcome.ok) return { failed: outcome.error };
+      if (!outcome.ok) return failure(outcome.error);
       const result = connectorSweepResult.safeParse(outcome.result);
-      return result.success ? result.data : { failed: 'the connector answered a sweep result that does not read as one' };
+      return result.success ? result.data : failure('the connector answered a sweep result that does not read as one');
     } finally {
       await releaseStateLease(deps, connection, scopeId, lease);
     }
   } catch (e) {
-    return { failed: message(e) };
+    return failure(message(e));
   }
 }
 
@@ -654,7 +659,7 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
       found += 1;
       // Another sweep of this binding is running (an on-request poll): it does this pass's work.
       if ('busy' in swept) continue;
-      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, whole: true });
+      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}) });
       else landed += swept.landed;
     }
     return { found, failed, landed };

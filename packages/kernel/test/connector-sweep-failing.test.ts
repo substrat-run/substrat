@@ -41,6 +41,12 @@ function world() {
     });
   };
   const host = {
+    // The door a sweeper lands through; an operation named `refused` commits nothing.
+    getConnectorScope: async () => ({
+      invoke: async (operation: string) => {
+        if (operation === 'refused') throw new Error('the app refuses this record');
+      },
+    }),
     admin: {
       listScopes: async () => [],
       listConnectionGrants: async () => grants,
@@ -71,10 +77,10 @@ function world() {
   const filed: string[] = [];
   const promised: number[] = [];
   /** A binding connector's answer, or a throw. */
-  let answer: () => unknown = () => { throw new Error('provider says no'); };
-  const sweeper: ConnectorSweeper = async () => {
+  let answer: (door: ScopeHost) => unknown = () => { throw new Error('provider says no'); };
+  const sweeper: ConnectorSweeper = async (door) => {
     calls.push((clock.now - START) / MIN);
-    return answer();
+    return answer(door);
   };
   const run = (extra: Partial<ConnectorSweepOptions> = {}) =>
     runConnectorSweep(host, {
@@ -98,7 +104,7 @@ function world() {
   };
   return {
     host, clock, ledger, bindings, grants, rotate, calls, filed, promised, marker, run, passes, write,
-    answers: (next: () => unknown) => void (answer = next),
+    answers: (next: (door: ScopeHost) => unknown) => void (answer = next),
   };
 }
 
@@ -221,5 +227,42 @@ describe('a sweep that achieves nothing is waited out in growing steps', () => {
       },
     });
     expect(w.calls).toEqual([0, 15, 30, 45]);
+  });
+
+  const allFailed = { found: 1, failed: [{ scopeId: 's1', error: 'record 3 is refused', whole: true }] };
+  const invoke = async (door: ScopeHost, operation: string) => (await door.getConnectorScope(ID, 's1' as never)).invoke(operation);
+
+  it.each([
+    ['answers that all of it failed', (): unknown => allFailed],
+    ['then throws', (): unknown => { throw new Error('rate limited on page 2'); }],
+  ])('is never waited out once something committed through its door, though the sweeper %s', async (_said, ends) => {
+    const w = world();
+    w.answers(async (door) => {
+      await invoke(door, 'land');
+      return ends();
+    });
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
+    expect(w.ledger.at(-1)?.error).not.toMatch(/in a row/);
+  });
+
+  it('is waited out when everything it tried through its door was refused', async () => {
+    const w = world();
+    w.answers(async (door) => {
+      await invoke(door, 'refused').catch(() => undefined);
+      return allFailed;
+    });
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 45]);
+  });
+
+  it.each([
+    ['one checkout of three fails', { found: 1, checked: 3, landed: 0, failed: [{ scopeId: 's1', error: 'checkout cs_1: refused' }] }],
+    ['two years of one binding fail and others were synced', { found: 1, synced: [{ changed: true }], failed: [{ scopeId: 's1', error: 'year 1' }, { scopeId: 's1', error: 'year 2' }] }],
+  ])('is not waited out where %s', async (_said, result) => {
+    const w = world();
+    w.answers(() => result);
+    await w.passes(75);
+    expect(w.calls).toEqual([0, 15, 30, 45, 60, 75]);
   });
 });

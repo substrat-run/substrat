@@ -83,6 +83,8 @@ const shop = (host: string, id: number, email: string, over: Pick<ConstructorPar
   return mock;
 };
 
+/** The app refuses every product from here on; orders still land. */
+let refuseProducts: boolean;
 let dir: string;
 let host: SqliteScopeHost;
 let t: TenantId;
@@ -112,6 +114,7 @@ const sweep = (id: ConnectionId) => keyedSweeper(SPEC)(host, id, { fetch }) as R
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'keyed-connector-calls-'));
   landed = [];
+  refuseProducts = false;
   shopA = shop('a.example.com', 1, 'a-customer@example.com');
   shopB = shop('b.example.com', 2, 'b-customer@example.com');
   fetch = (async (input: string, init?: unknown) => (input.startsWith(shopB.storeUrl) ? shopB.fetch : shopA.fetch)(input, init as never)) as unknown as FetchLike;
@@ -124,6 +127,7 @@ beforeEach(async () => {
     ...undeclaredOperations('a test fixture standing in for the vertical\'s landing operation', {
       [OPERATION]: (async (ctx, input: CommerceChange) => {
         assertAllowed(await ctx.check(RECORD));
+        if (refuseProducts && input.record === 'product') throw new Error('this product is refused');
         landed.push({ scopeId: ctx.scopeId, change: input });
         return { ok: true };
       }) as OperationHandler<never, unknown>,
@@ -452,5 +456,34 @@ describe('keyed connector calls — the state a sweep is handed', () => {
     rows.set(`shopify:binding:${S}`, null);
     await state.put('sync', { n: 3 });
     expect(rows.get(`shopify:binding:${S}`)).toBeNull();
+  });
+});
+
+describe('keyed connector calls — a sweep that fails partway (the failure back-off)', () => {
+  it('is never waited out while orders land, though the app refuses a product every pass', async () => {
+    refuseProducts = true;
+    const conn = await connect(shopA, 'a.example.com', { grantOn: [a] });
+    await bindings.bind(host, row(conn, 'a.example.com'), target(a));
+    const sweeper = keyedSweeper(SPEC);
+    const answers: unknown[] = [];
+    let now = Date.parse('2026-01-05T00:00:00Z');
+    for (let pass = 0; pass < 4; pass += 1, now += 15 * 60_000) {
+      await runConnectorSweep(host, {
+        actor,
+        fetch,
+        clock: () => now,
+        drainRetries: false,
+        sweepers: { woocommerce: async (...args) => (answers.push(await sweeper(...args)), answers.at(-1)) },
+        recordSweepAttempt: (entry) => host.admin.recordSweepRun(actor, entry),
+        connectionLandings: {
+          read: async () => ({ kind: 'none' }),
+          binders: { woocommerce: { list: (h, c) => bindings.list(h, c.id), bind: async () => undefined } },
+        },
+      });
+    }
+    expect(into(a).map((c) => c.record)).toContain('order');
+    expect(answers).toHaveLength(4);
+    // The sweeper still reads its binding as failed whole: what the pass goes on is its own door.
+    expect(answers[1]).toMatchObject({ failed: [{ scopeId: a, whole: true }] });
   });
 });
