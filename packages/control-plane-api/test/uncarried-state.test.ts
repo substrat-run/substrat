@@ -20,6 +20,7 @@ describe('uncarriedClassesOf', () => {
     ['the scope store alone', { doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING] }, []],
     ['a scope store under a class name of its own', { doClasses: ['LedgerDO'], bindings: [bound('SCOPE', 'LedgerDO')] }, []],
     ['a class called ScopeDO that is not bound as SCOPE', { doClasses: ['ScopeDO', 'LedgerDO'], bindings: [bound('SCOPE', 'LedgerDO'), bound('OTHER', 'ScopeDO')] }, ['ScopeDO']],
+    ['the scope store, bound under a second name too', { doClasses: ['ScopeDO'], bindings: [SCOPE_STORE_BINDING, bound('ALSO', 'ScopeDO')] }, ['ScopeDO']],
     ['the classes the platform supplies', { doClasses: ['ScopeDO', 'SweeperDO', 'SupervisedScopeDO', 'SubstratDeliveryBrokerDO', 'SubstratPassBox'], bindings: [SCOPE_STORE_BINDING, bound('SWEEPER', 'SweeperDO')] }, []],
     ['a class of the app, whatever its binding is called', { doClasses: ['ScopeDO', 'IdentityDO'], bindings: [SCOPE_STORE_BINDING, bound('WHO', 'IdentityDO')] }, ['IdentityDO']],
     ['a class declared and bound by nothing', { doClasses: ['ScopeDO', 'NotesDO'], bindings: [SCOPE_STORE_BINDING] }, ['NotesDO']],
@@ -165,17 +166,22 @@ describe('a scope whose version holds state a move does not carry stays where it
     }
   });
 
-  it("at a bind that would carry an install to another version's script, and not at a preview's", async () => {
+  it("at a bind that would carry an install to another version's script; a preview's goes on, and its answer says what stayed", async () => {
     const own = await push('diary', '1.0.0', OWN);
     const next = await push('diary', '1.1.0');
+    const after = await push('diary', '1.2.0');
     const s = await installed(own.slug, own.id);
     const res = await post(`/tenants/${t}/scopes/${s}/version`, { versionId: next.id });
     expect([res.status, res.body.detail]).toEqual([409, expect.stringContaining(why)]);
     expect(await where(s)).toEqual(stayed(own.id));
 
     const preview = await installed(own.slug, own.id, { preview: true });
-    expect((await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: next.id })).status).toBe(200);
+    const bound = await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: next.id });
+    expect([bound.status, bound.body.leftBehind]).toEqual([200, expect.stringMatching(/holds state the platform cannot move \(IdentityDO\).*sign in or be invited again/)]);
     expect(await where(preview)).toMatchObject({ versionId: next.id, stores: 2 });
+    // From a version that keeps nothing beside its store, nothing is said.
+    const again = await post(`/tenants/${t}/scopes/${preview}/version`, { versionId: after.id });
+    expect([again.status, again.body.verticalVersionId, again.body.leftBehind]).toEqual([200, after.id, undefined]);
   });
 
   it('where what its version holds cannot be read', async () => {

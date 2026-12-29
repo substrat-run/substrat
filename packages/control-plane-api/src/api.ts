@@ -444,7 +444,7 @@ import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage, strandedOnly, strandScopeScriptCopies } from './scope-copy-cleanup.js';
-import { InstallNotMovable, familyRefusal, uncarriedStateRefusal } from './uncarried-state.js';
+import { InstallNotMovable, familyRefusal, leftBehindNote, uncarriedStateRefusal } from './uncarried-state.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -17466,6 +17466,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
       if (pruned) throw pruned;
     }
+    // Read before anything moves, off the version it runs now. An install's carry is refused instead (`carryEnds`).
+    const behind = scope && !isPrimaryScope(scope) ? await uncarriedStateRefusal(c.var.admin, actor, scope) : undefined;
     // A refusal throws a ControlPlaneError, which the app's error boundary relays with its
     // status and records as an ops failure. An unknown scope carries nothing, and the bind
     // below refuses it as it always has.
@@ -17489,6 +17491,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         recarry: () => carryOntoVersion(c, scope, versionId, { dropServingRef: repairPreviewPin }),
       });
     };
+    const answer = async () => ({
+      ...(await c.var.admin.getScopeRecord(actor, tenantId, scopeId)),
+      ...(carried && behind ? { leftBehind: leftBehindNote(behind) } : {}),
+    });
     if (snapshot) {
       if (!scope) {
         return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
@@ -17525,11 +17531,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         await carry();
         await bind({ acknowledge, snapshot: true });
       }
-      return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
+      return c.json(await answer());
     }
     await carry();
     await bind({ acknowledge });
-    return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
+    return c.json(await answer());
   });
 
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
@@ -20069,7 +20075,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
     if (held) throw held;
     // Before the upload, for each scope this serve would move onto `ref`: one already there is not moved.
-    for (const moving of [scope, ...following]) if (moving.servingRef !== ref) await refuseUncarriedState(c, moving);
+    for (const moving of [scope, ...following]) {
+      const refusal = moving.servingRef === ref ? undefined : await uncarriedStateRefusal(admin, actor, moving);
+      if (refusal) {
+        throw new ControlPlaneError(409, `${refusal.message}. This app cannot serve an environment from a new script yet. The environments it serves already go on as they are`);
+      }
+    }
     // K-74: the preview and its followers run this version from the upload: judged before anything is deleted, uploaded or moved.
     // What runs under the environment's scopes is what ITS script serves now (`prior`), not the vertical's serving pointer.
     if (prior?.versionId !== versionId) {

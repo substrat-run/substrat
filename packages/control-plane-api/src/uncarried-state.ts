@@ -27,8 +27,9 @@ const storedState = z.object({
 
 /**
  * The Durable Object classes a stored manifest names that a move does not carry, or `null` when the
- * manifest is missing or unreadable. The scope's own store is the class bound as `SCOPE`, by the binding
- * and never by a class name an app may choose. Every other class counts, whatever it is bound as.
+ * manifest is missing or unreadable. The scope's own store is the class bound as `SCOPE` and as
+ * nothing else, by the binding and never by a class name an app may choose. Every other class counts, whatever
+ * it is bound as.
  */
 export function uncarriedClassesOf(manifestJson: string | null | undefined): readonly string[] | null {
   if (!manifestJson) return null;
@@ -42,7 +43,9 @@ export function uncarriedClassesOf(manifestJson: string | null | undefined): rea
   if (!parsed.success) return null;
   // A binding with a `script_name` reaches another script's class, which no move of this scope touches.
   const bound = parsed.data.bindings.filter((b) => b.type === 'durable_object_namespace' && b.class_name && !b.script_name);
-  const scopeClass = bound.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name;
+  // Bound a second time under another name, the class has objects a move knows nothing of: it counts too.
+  const own = bound.find((b) => b.name === SCOPE_STORAGE_BINDING)?.class_name;
+  const scopeClass = bound.filter((b) => b.class_name === own).length === 1 ? own : undefined;
   const named = new Set([...(parsed.data.doClasses ?? []), ...bound.map((b) => b.class_name!)]);
   return [...named].filter((cls) => cls !== scopeClass && !PLATFORM_CLASSES.has(cls)).sort();
 }
@@ -71,6 +74,10 @@ export async function uncarriedStateRefusal(
   if (classes.length === 0) return undefined;
   return new InstallNotMovable(scope.id, `version ${version.version} of '${version.verticalSlug}' holds state the platform cannot move (${classes.join(', ')})`);
 }
+
+/** What a preview's or a fork's carry says of the state it did not bring: allowed, since the scope holds a copy, but never silent. */
+export const leftBehindNote = (refusal: InstallNotMovable): string =>
+  `${refusal.why}. Only the scope's own store was moved: anything else stays on the script it left, so people may have to sign in or be invited again`;
 
 /**
  * {@link InstallNotMovable} where moving `scope` alone onto the script `to` would part it from its parent or

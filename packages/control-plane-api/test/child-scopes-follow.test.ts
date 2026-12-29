@@ -316,7 +316,7 @@ describe("a child scope follows an environment's preview onto the environment's 
       expect((await post(`${base}/environments`, { name })).status).toBe(201);
       uploads.length = 0;
       const served = await post(`${base}/environments/${name}/serve`, { versionId: previewOn.id }, { [BUILDER_HEADER]: t, 'content-type': 'application/json' });
-      expect([served.status, served.body.detail]).toEqual([409, expect.stringMatching(new RegExp(`scope ${name === 'own' ? preview : child} was not moved.*holds state the platform cannot move`))]);
+      expect([served.status, served.body.detail]).toEqual([409, expect.stringMatching(new RegExp(`scope ${name === 'own' ? preview : child} was not moved.*holds state the platform cannot move.*cannot serve an environment from a new script yet`))]);
       expect(uploads).toEqual([]);
       expect([await refOf(preview), await refOf(child)]).toEqual([null, null]);
     }
