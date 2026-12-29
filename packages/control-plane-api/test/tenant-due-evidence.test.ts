@@ -51,7 +51,7 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
     ...(directory
       ? {
           directoryArmedWork: async (): Promise<DirectoryArmedWorkReading> => ({
-            read: 'read', alarmAt: null, readAt: 5,
+            read: 'read', alarmAt: null, readAt: 5, startedAt: 1,
             kinds: { cutover: { waiting: false, count: 'not counted', dueAt: 'no due time kept', pastDue: 'no due time kept' } },
           }),
         }

@@ -849,6 +849,16 @@ export class DirectoryMirror {
     this.sql.exec(`UPDATE ${STATE} SET restored_at = ? WHERE id = 1`, new Date(this.now()).toISOString());
   }
 
+  /** Rows queued to send to the other objects (a plain read, for staff). */
+  queuedCount(): number {
+    return Number((this.sql.exec(`SELECT COUNT(*) AS n FROM ${OUTBOX}`).one() as { n: number }).n);
+  }
+
+  /** When the send retry set after a failed send is due, or null when none is held (in memory; a plain read). */
+  retryAt(): number | null {
+    return this.retryAfter > 0 ? this.retryAfter : null;
+  }
+
   pending(): boolean {
     return (
       this.sql.exec(`SELECT 1 FROM ${OUTBOX} LIMIT 1`).toArray().length > 0 ||

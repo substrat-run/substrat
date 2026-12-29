@@ -2428,6 +2428,8 @@ export interface DirectoryArmedWork {
   /** The alarm stored (ms since the epoch), null when none; it may lie in the past. */
   alarmAt: number | null;
   readAt: number;
+  /** When the instance that answered started. Close to `readAt`: its start may have just re-armed the alarm, so the read is no evidence either way. */
+  startedAt: number;
   kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
 }
 
@@ -9425,6 +9427,9 @@ export class ControlPlaneDO extends DurableObject {
    * deletes no alarm, runs no pass and writes nothing. The directory keeps a due time for a kind only where one is
    * stored; every other kind says `no due time kept`, which is not zero, and a count a kind does not keep says `not counted`.
    */
+  /** When this instance was constructed: its constructor arms the alarm where work waits, so a read soon after it is no evidence of a lost one. */
+  private readonly startedAt = Date.now();
+
   async armedWork(): Promise<DirectoryArmedWork> {
     const readAt = Date.now();
     const noTime = 'no due time kept' as const;
@@ -9441,11 +9446,17 @@ export class ControlPlaneDO extends DurableObject {
     return {
       alarmAt: await this.ctx.storage.getAlarm(),
       readAt,
+      startedAt: this.startedAt,
       kinds: {
         'route-read-model': kind(outbox > 0 || this.routeRetryAfter > 0, this.routePublisher ? outbox : 'not counted', this.routeRetryAfter > 0 ? this.routeRetryAfter : noTime),
         'mirror-backfill': kind(this.directoryMirror?.backfillWanted() ?? false, 'not counted'),
         cutover: kind(this.directoryCutover?.wanted() ?? false, 'not counted'),
-        'cutover-registry-want': kind(this.directoryCutover?.readsWants() ?? false, 'not counted'),
+        // The mirror's own send retry: rows queued to other objects, due when its back-off ends.
+        'mirror-outbox': kind(
+          this.directoryMirror ? this.directoryMirror.queuedCount() > 0 || this.directoryMirror.retryAt() !== null : false,
+          this.directoryMirror ? this.directoryMirror.queuedCount() : 'not counted',
+          this.directoryMirror?.retryAt() ?? noTime,
+        ),
         'version-migrations-backfill': kind(versionsAwaitSplit(this.kernelSql) || versionsAwaitDigest(this.kernelSql) || failures > 0, failures > 0 ? failures : 'not counted'),
       },
     };
@@ -12756,6 +12767,8 @@ type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void
 const ROUTE_KICK_EXEMPT = new Set([
   'constructor', 'readRoute', 'kickRouteReadModel', 'settleRouteReadModel', 'publishRouteReadModel',
   'reconcileRouteReadModel', 'routeReadModelStatus', 'ownRouteFlush', 'routeQuiet',
+  // The staff read of the alarm and what it waits on: it must not start the flushes whose backlog it reads.
+  'armedWork',
   // The copy RPCs wait for the owner after their writes commit. The synchronous write helpers
   // take the guard, so this tenant's acknowledgment cannot hold up routes or mirror writes.
   'setScopeServingRef', 'bindScopeVersion', 'bindScopeVersionJudged', 'moveScopeRow',

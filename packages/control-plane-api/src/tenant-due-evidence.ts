@@ -119,6 +119,8 @@ export type DirectoryArmedWorkReading =
       /** The stored alarm, null when none; it may lie in the past. */
       alarmAt: number | null;
       readAt: number;
+      /** When the object that answered started: close to `readAt` means its start may have just re-armed the alarm. */
+      startedAt: number;
       kinds: Record<string, { waiting: boolean; count: number | 'not counted'; dueAt: number | 'no due time kept'; pastDue: boolean | 'no due time kept' }>;
     }
   | { read: 'unread'; reason: string };

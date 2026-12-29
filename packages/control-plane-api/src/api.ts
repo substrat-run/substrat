@@ -18464,6 +18464,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // runs its schema pass and, in its constructor, arms its alarm (+1 s) where work waits and none is set, so a
     // read that wakes it can show an alarm it was woken into; one already awake shows what it had. Nothing is
     // done to a tenant's own object, and no object is given more than one call, with no time limit on it.
+    // For the directory, `startedAt` close to `readAt` means the start may have just re-armed the alarm: that
+    // read is no evidence either way. After a finished comparison its alarm stands hours ahead with nothing
+    // waiting, which is normal.
     const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
     if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
     const wantsDirectory = c.req.query('directory') === '1';
