@@ -210,11 +210,12 @@ nothing else, and it is staff's alone.
 
 ## Runbook: the window
 
-**A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
-They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
-and only after the archive runbook above has ended there.
+**A person's step, in production, never run so far.** It deletes admin rows from the directory.
+They stay in the lake, but a deletion cannot be undone from the directory's side. It cannot be rehearsed
+in TEST, which has no directory lake (below), so the test suites are what hold it before production. Run it
+only after the archive runbook above has ended.
 
-**Before it, in each environment: the copy-ledger backfill has walked the whole log there.** The window
+**Before it: the copy-ledger backfill has walked the whole log where it runs.** The window
 takes the rows it read. Its route is gone from the release that retired it, so an environment where it
 has not run takes it from a release before that one.
 
@@ -297,8 +298,8 @@ refused too and is never read as `none`.
 **Outside this guard: the two storage-sample prunes** (a tenant's alarm, `STORAGE_PRUNE_ON_WAKE`, and the pass's
 own prune past retention). They delete samples of storage use, not an audit record, and they are not window
 prunes: they delete past retention as before, and only where a lake is bound do they also wait for the lake to hold
-the samples. Where no lake is bound they delete what is past retention, without it. They are not routed through this
-declaration, so the prune that is on in TEST keeps running.
+the samples. Where no lake is bound, the alarm's prune refuses (`not-capturing`) and deletes nothing, and the pass's prune
+deletes what is past retention. Neither is routed through this declaration.
 
 It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
 so a rule set by hand on the bucket is invisible to it. Before a window prune is switched on, a person reads the
