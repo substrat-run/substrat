@@ -411,6 +411,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import type { AcceptSchemaLoss, LoadSchemaRecord } from '@substrat-run/kernel';
 import type { DueOwedErasure, OwedErasureAttempt } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, judgedBindingsOf, unjudgedAmong, type JudgedBinding, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
@@ -1220,6 +1221,7 @@ export interface ControlPlaneStub {
     filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string; unsettled?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Promise<Record<string, string>>;
   /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
   listFleetScopes(filter: { status?: string[]; limit: number; cursor?: string; order?: 'asc' | 'desc' }): Promise<{
     rows: ScopeRow[];
@@ -1462,7 +1464,7 @@ export interface ControlPlaneStub {
   markScopeStoresFenced(tenantId: string, scopeId: string, whileTenantDeleting: boolean, audit: AdminEntry,
     deadlines?: { archivedBy?: string; deletingBy?: string }): Promise<void>;
   scopeStoresFencedAt(tenantId: string, scopeId: string): Promise<string | null>;
-  settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null): Promise<boolean>;
+  settleScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string, loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean): Promise<boolean>;
   touchScopeScriptCopy(tenantId: string, scopeId: string, scriptRef: string, moveId: string): Promise<void>;
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
@@ -1888,6 +1890,7 @@ export interface ControlPlaneStub {
   recordSweepRun(row: SweepRunRow): Promise<void>;
   recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
+  listConnectorSweepStreaks(query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreakRow[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
   pruneTelemetry(limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport>;
@@ -12608,7 +12611,7 @@ export class CloudflareScopeHost implements ScopeHost {
         (await this.cp.claimExpiredScopeScriptCopies(input)).map(scopeScriptCopyOf),
       settleScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId, state, marker, opts) =>
         this.cp.settleScopeScriptCopy(tenantId, scopeId, scriptRef, moveId, state, marker?.loadStamp ?? null, marker?.revision ?? null,
-          opts?.claimedBy, state === 'stranded' ? (opts?.strandedClass ?? null) : undefined),
+          opts?.claimedBy, state === 'stranded' ? (opts?.strandedClass ?? null) : undefined, opts?.ifPending),
       touchScopeScriptCopy: async (_actor, tenantId, scopeId, scriptRef, moveId) =>
         this.cp.touchScopeScriptCopy(tenantId, scopeId, scriptRef, moveId),
       renewScopeScriptCopy: async (_actor, tenantId, scopeId, moveId, opts) =>
@@ -13177,6 +13180,7 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'listScopesReadable', { tenantId: filter?.tenantId ?? null }, filter, rows.length);
         return readableScopes(rows, mapScope);
       },
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds) => this.cp.scopeLifecycleRevisions(tenantId, [...scopeIds]),
       getScopeRecord: async (actor, tenantId, scopeId): Promise<Scope | undefined> => {
         const row = await this.cp.getScopeRecord(tenantId, scopeId);
         await this.recordAccess(actor, 'getScopeRecord', { tenantId, scopeId }, null, row ? 1 : 0);
@@ -15204,6 +15208,12 @@ export class CloudflareScopeHost implements ScopeHost {
           rows.length,
         );
         return rows.map((r) => sweepRunEntry.parse(r));
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const rows = await this.cp.listConnectorSweepStreaks(query);
+        await this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       // Checked here as well as in the directory, so the refusal keeps its code across the hop.
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> =>

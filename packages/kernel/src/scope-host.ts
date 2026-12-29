@@ -269,6 +269,7 @@ import type {
   OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
+import type { ConnectorSweepStreak, ConnectorSweepStreakQuery } from './connector-sweep-streaks.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { ByteBody } from './byte-stream.js';
 import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, OpenedAttachment, OpenedAttachmentStream } from './attachment-bytes.js';
@@ -3788,8 +3789,10 @@ export interface HostAdmin {
     scriptRef: string, moveId: string,
     state: 'eligible' | 'retained' | 'kept' | 'done' | 'stranded',
     marker?: { loadStamp: string | null; revision: string | null },
-    /** A sweep's own claim: the entry settles only while it is still pending under that owner. */
-    opts?: { claimedBy?: string; strandedClass?: string | null },
+    /** `claimedBy`, a sweep's own claim: the entry settles only while it is still pending under that owner.
+     *  `ifPending`: only while it is pending at all, so a move that stopped never takes back what its bind
+     *  confirmed when only the answer to that bind was lost. */
+    opts?: { claimedBy?: string; strandedClass?: string | null; ifPending?: boolean },
   ): Promise<boolean>;
   /**
    * Record a copy made before this ledger existed (#1722's backfill) as `retained`: reached by reap
@@ -4632,6 +4635,18 @@ export interface HostAdmin {
     tenantId: TenantId,
     scopeId: ScopeId,
   ): Promise<Scope | undefined>;
+
+  /**
+   * #5537: a status revision for each named scope of `tenantId`. It moves with every status change, so
+   * one that left a status and came back reads differently, also across a directory restore. Compare a scope's string with an earlier one
+   * from the same host for equality, nothing else. A scope with none recorded, unknown, or another
+   * tenant's is absent.
+   */
+  scopeLifecycleRevisions(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeIds: readonly ScopeId[],
+  ): Promise<Partial<Record<ScopeId, string>>>;
 
   // -- scope data introspection (kernel-design §5.4's admin-query RPC) --------
   // A read-only window into a scope's OWN database — the console/dashboard "Data"
@@ -6039,6 +6054,12 @@ export interface HostAdmin {
   listOpsFailures(actor: PlatformActorId, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]>;
   /** The sweep record, newest-first by default. Reads are access-logged (K-24). */
   listSweepRuns(actor: PlatformActorId, filter?: SweepRunFilter): Promise<SweepRunEntry[]>;
+  /**
+   * Each named connection's run of failed sweeps since its newest success (`connectorSweepStreaksStatement`),
+   * in one read however many are named; where a tenant's ledger has moved out of the directory, one more
+   * per such tenant. Read for a view somebody opens, never by a scheduled pass. Access-logged (K-24).
+   */
+  listConnectorSweepStreaks(actor: PlatformActorId, query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreak[]>;
 
   /**
    * The fingerprint-grouped failure classes (#1233), most recently seen first.

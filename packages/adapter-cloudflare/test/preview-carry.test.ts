@@ -1,10 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
   ControlPlaneError,
   createControlPlaneApi,
+  type ControlPlaneApiOptions,
   memoryCopyJobs,
   retryScopeScriptCopies,
   type CopyJobs,
@@ -14,6 +15,7 @@ import {
   stableDeploymentRefFor,
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
+import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { heldVersion } from '@substrat-run/contract-tests';
 import { STAGE_IDLE_MS } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -357,6 +359,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       authenticate: UNSAFE_devPlatformActorAuth(),
       platformBaseDomains: ['global.substrat.run'],
       provisionRetryDelaysMs: [1],
+      moveRetryWaitsMs: [1, 1],
       // Upload is a seam; directory, routing and all data transfers use real workerd DOs.
       deployVertical: async () => {},
       fetchVerticalModules: async () => [
@@ -3932,11 +3935,12 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         refs.set(id, ref);
       }
       const [from, to] = [...refs.keys()] as [string, string];
-      const plane = createControlPlaneApi({
-        ...apiOptions,
+      const planeOn = (more: Partial<ControlPlaneApiOptions> = {}) => createControlPlaneApi({
+        ...apiOptions, ...more,
         resolveVerticalVersion: async (s, id) => (s === app && refs.has(id) && !(at === 'v3' && id === from) ? clientFor(refs.get(id)!) : undefined),
         ...(at === 'v3' ? { resolveVertical: async (s: string) => (s === app ? clientFor(stable) : undefined) } : {}),
       });
+      const plane = planeOn();
       const promote = () => plane.request(`/verticals/${app}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: to }) });
       const promoted = await promote();
       expect(promoted.status, await promoted.clone().text()).toBe(200);
@@ -3952,7 +3956,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const sid = await install(...bodies);
       return {
         sid, from, to, stable,
-        adopt: () => plane.request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: auth, body: '{}' }),
+        adopt: (more?: Partial<ControlPlaneApiOptions>) => (more ? planeOn(more) : plane).request(`/tenants/${t}/scopes/${sid}/adopt-serving`, { method: 'POST', headers: auth, body: '{}' }),
         promote, install,
         bodies: async (id = sid) => bodiesIn(await hostFor('v3').exportScopeLocal(id)),
         record: async (id = sid) => {
@@ -3981,6 +3985,34 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       };
       const late = await w.adopt();
       expect(first?.status, await first?.clone().text()).toBe(200);
+      expect(late.status, await late.clone().text()).toBe(412);
+      expect(await w.bodies()).toEqual(['first', 'written after the first']);
+      expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
+    });
+
+    // Its load is what the late move read, and only its bind and a person's write come after.
+    it('a second move that binds after the late one read its copy, and what is written after it, stand', async () => {
+      const w = await movable('late-bound', 'first');
+      const loaded = deferred();
+      const bind = deferred();
+      hooks.restored = async (_ref, sid) => {
+        if (sid !== w.sid) return;
+        delete hooks.restored;
+        loaded.resolve();
+        await bind.promise;
+      };
+      const first = w.adopt();
+      await loaded.promise;
+      hooks.restore = async (_ref, sid) => {
+        if (sid !== w.sid) return;
+        delete hooks.restore;
+        bind.resolve();
+        expect((await first).status).toBe(200);
+        await runInDurableObject(env.PC_V3_SCOPE.get(env.PC_V3_SCOPE.idFromName(w.sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('later', 'written after the first')");
+        });
+      };
+      const late = await w.adopt();
       expect(late.status, await late.clone().text()).toBe(412);
       expect(await w.bodies()).toEqual(['first', 'written after the first']);
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
@@ -4021,6 +4053,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
     });
 
+    const copiesIn = (sid: ScopeId) => dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+    /** How often a move of `sid` began to read its source. */
+    const copiesOf = (sid: ScopeId, since: number) =>
+      reads.slice(since).filter((r) => r.sid === sid && (r.page === 'whole' || r.page === null)).length;
+
     describe.each([['whole', false], ['a page at a time', true]] as const)('one store at both ends, read %s', (_how, pages) => {
       const old = pages ? pagesOf('first') : ['first'];
       const kind = pages ? 'paged' : 'whole';
@@ -4029,8 +4066,13 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         const w = await movableFrom(`one-store-${kind}`, 'v3', ...old);
         const others = [await w.install('second'), await w.install('third')];
         paged = pages;
+        const since = reads.length;
         const moved = await w.adopt();
         expect(moved.status, await moved.clone().text()).toBe(200);
+        // The stamp its own export wrote is no write to the source.
+        expect(copiesOf(w.sid, since)).toBe(1);
+        // The copy that is served is the only one there is: nothing names it as one to wipe.
+        expect((await copiesIn(w.sid)).filter((c) => c.role === 'source')).toEqual([]);
         expect(await w.bodies()).toEqual(old);
         const promoted = await w.promote();
         expect(promoted.status, await promoted.clone().text()).toBe(200);
@@ -4038,7 +4080,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         for (const id of [w.sid, ...others]) expect(await w.record(id)).toEqual({ servingRef: w.stable, versionId: w.to });
       });
 
-      it('a write between the read and the load refuses the move, and the write stands', async () => {
+      it('a write between the read and the load is in the copy that is served', async () => {
         const w = await movableFrom(`one-store-written-${kind}`, 'v3', ...old);
         paged = pages;
         hooks.restore = async (_ref, sid) => {
@@ -4048,11 +4090,271 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
             (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('later', 'late')");
           });
         };
-        expect((await w.adopt()).status).toBe(412);
+        const moved = await w.adopt();
+        expect(moved.status, await moved.clone().text()).toBe(200);
         expect([...(await w.bodies())].sort()).toEqual([...old, 'late'].sort());
         expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
-        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
       });
+    });
+
+    /** A person's write into the copy the scope is moved off, and an operator's restore of it. */
+    const personWrites = (sid: ScopeId) =>
+      runInDurableObject(env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(sid)), (o) => {
+        (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES (hex(randomblob(8)), 'late')");
+      });
+    const operatorRestores = (sid: ScopeId) =>
+      hostFor('v1').restoreScopeLocal(sid, notes('late'), { sourceScopeId: sid, exact: true, loadStamp: ulid() }).then(() => undefined);
+
+    describe.each([['whole', false], ['a page at a time', true]] as const)('its source, read %s', (_how, pages) => {
+      const old = pages ? pagesOf('first') : ['first'];
+      const kind = pages ? 'paged' : 'whole';
+      it.each([
+        ['a write before the load', 'restore', personWrites, [...old, 'late']],
+        ['a write after the load', 'restored', personWrites, [...old, 'late']],
+        ["an operator's restore", 'restore', operatorRestores, ['late']],
+      ] as const)('%s is in the copy that is served', async (what, when, act, served) => {
+        const w = await movable(`source-${kind}-${what.replace(/\W+/g, '-')}`, ...old);
+        paged = pages;
+        hooks[when] = async (_ref: string, sid: ScopeId) => {
+          if (sid !== w.sid) return;
+          delete hooks[when];
+          await act(sid);
+        };
+        const since = reads.length;
+        const moved = await w.adopt();
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        expect([...(await w.bodies())].sort()).toEqual([...served].sort());
+        expect(copiesOf(w.sid, since)).toBe(2);
+        expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+        expect(await w.record()).toEqual({ servingRef: w.stable, versionId: w.to });
+      });
+
+      /** What may run in a copy that is not served yet: a write of its own, or the extraction its load queued. */
+      const extraction = async (sid: ScopeId) => {
+        const worker = new CloudflareScopeHost({
+          scope: env.PC_V3_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox, attachmentExtractors: defaultAttachmentExtractors(),
+        });
+        expect((await worker.runDueJobs(t, sid, { limit: 100 })).attempted).toBeGreaterThan(0);
+      };
+      const ownWrite = (sid: ScopeId) =>
+        runInDurableObject(env.PC_V3_SCOPE.get(env.PC_V3_SCOPE.idFromName(sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec("INSERT INTO pv_notes (id, body) VALUES ('own', 'the copy at work')");
+        });
+      it.each([
+        ['a write', ownWrite],
+        ['the extraction its load queued', extraction],
+      ] as const)('%s in the new copy after a second try read it refuses the move, and the source keeps every row', async (what, act) => {
+        const w = await movable(`copy-at-work-${kind}-${what.split(' ')[1]}`, ...old);
+        await runInDurableObject(env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(w.sid)), (o) => {
+          (o as unknown as { sql: SqlStorage }).sql.exec(
+            `INSERT INTO _substrat_attachments VALUES ('a1', 'item', 'i1', 'note.txt', 'text/plain', 4, 'x', 'internal', 'p', '2026-01-01T00:00:00.000Z')`,
+          );
+        });
+        paged = pages;
+        hooks.restored = async (_ref, sid) => {
+          if (sid !== w.sid) return;
+          delete hooks.restored;
+          await personWrites(sid); // the first try's source changed, so a second is made
+        };
+        let copies = 0;
+        hooks.export = async (_ref, sid) => {
+          if (sid === w.sid && ++copies === 2) await act(sid);
+        };
+        const refused = await w.adopt();
+        const text = await refused.text();
+        expect(refused.status, text).toBe(409);
+        expect(text).toMatch(/written to before it was served/);
+        expect(copies).toBe(2);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        const kept = [...old, 'late'].sort();
+        expect([...bodiesIn(await hostFor('v1').exportScopeLocal(w.sid))].sort()).toEqual(kept);
+        // Each try is a move of its own, and neither leaves the source as a copy a sweep may wipe.
+        const ends = (await copiesIn(w.sid)).map((c) => `${c.role} ${c.state}`).sort();
+        expect(ends).toEqual(['destination done', 'destination retained', 'source done', 'source retained']);
+        expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+
+        delete hooks.export;
+        expect((await w.adopt()).status).toBe(200);
+        expect([...(await w.bodies())].sort()).toEqual(kept);
+      });
+
+      it('one written to after every copy refuses the move and is served as it was; one left alone is copied once', async () => {
+        const w = await movable(`source-${kind}-busy`, ...old);
+        paged = pages;
+        hooks.restored = async (_ref, sid) => {
+          if (sid === w.sid) await personWrites(sid);
+        };
+        const since = reads.length;
+        const refused = await w.adopt();
+        expect(refused.status).toBe(409);
+        expect(await refused.text()).toMatch(/nothing was moved or bound.*fewer people work in it/);
+        expect(copiesOf(w.sid, since)).toBe(3);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        const kept = [...old, 'late', 'late', 'late'];
+        expect([...bodiesIn(await hostFor('v1').exportScopeLocal(w.sid))].sort()).toEqual([...kept].sort());
+        expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+
+        delete hooks.restored;
+        const quiet = reads.length;
+        expect((await w.adopt()).status).toBe(200);
+        expect(copiesOf(w.sid, quiet)).toBe(1);
+        expect([...(await w.bodies())].sort()).toEqual([...kept].sort());
+      });
+    });
+
+    // The store refuses a load past the lease in its own words; the directory, a route change past it, in
+    // the one sentence it has for every condition of a bind.
+    it.each([
+      ['before its load', 'restore', "the copy move's lease ran out before its restore; nothing was loaded"],
+      ['before its route change', 'restored', 'scope binding changed; reload the scope and retry'],
+    ] as const)('a move that outlasts its lease %s binds nothing, and the next one moves it at once', async (_when, hook, why) => {
+      const old = pagesOf('first');
+      const w = await movable(`lease-${hook}`, ...old);
+      paged = true;
+      const copyLeaseMs = 1_000;
+      hooks[hook] = async (_ref: string, sid: ScopeId) => {
+        if (sid !== w.sid) return;
+        delete hooks[hook];
+        await new Promise((r) => setTimeout(r, copyLeaseMs + 50));
+      };
+      const lapsed = await w.adopt({ copyLeaseMs });
+      const text = await lapsed.text();
+      expect(lapsed.status, text).toBe(412);
+      expect(text).toContain(why);
+      expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+      expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+      const moved = await w.adopt();
+      expect(moved.status, await moved.clone().text()).toBe(200);
+      expect(await w.bodies()).toEqual(old);
+    });
+
+    describe('the clock of a lease', () => {
+      beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() }));
+      afterEach(() => void vi.useRealTimers());
+      const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+      it('starts again with every copy: three that take more than one lease together land', async () => {
+        const w = await movable('lease-each', 'first');
+        let loads = 0;
+        hooks.restored = async (_ref, sid) => {
+          if (sid !== w.sid) return;
+          later(SCOPE_COPY_LEASE_MS * 0.6);
+          if (++loads < 3) await personWrites(sid);
+        };
+        const moved = await w.adopt();
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        expect(loads).toBe(3);
+        expect(await w.bodies()).toEqual(['first', 'late', 'late']);
+      });
+
+      it.each([['before its load', 'restore'], ['before its route change', 'restored']] as const)('one that runs out %s is an install the promote names, and the others move', async (_when, hook) => {
+        const w = await movable(`lease-promote-${hook}`, 'first');
+        const other = await w.install('second');
+        hooks[hook] = async (_ref: string, sid: ScopeId) => {
+          if (sid === w.sid) later(SCOPE_COPY_LEASE_MS + 1_000);
+        };
+        const promoted = await w.promote();
+        const text = await promoted.text();
+        expect(promoted.status, text).toBe(200);
+        expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
+          { scopeId: w.sid, reason: expect.stringMatching(/took longer than a move may, so it is served as it was/), intact: true },
+        ]);
+        expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+        expect(await w.record(other)).toEqual({ servingRef: w.stable, versionId: w.to });
+      });
+    });
+
+    it('a promote names an install no copy of which held still, and moves the others', async () => {
+      const w = await movable('never-still', ...pagesOf('first'));
+      const other = await w.install('second');
+      paged = true;
+      hooks.page = async (_ref, sid) => {
+        if (sid === w.sid) await personWrites(sid);
+      };
+      const promoted = await w.promote();
+      const text = await promoted.text();
+      expect(promoted.status, text).toBe(200);
+      expect((JSON.parse(text) as { installsNotMoved?: unknown }).installsNotMoved).toEqual([
+        { scopeId: w.sid, reason: expect.stringMatching(/written to while it was being copied, so it is served as it was: .*try again/), intact: true },
+      ]);
+      expect(await w.record()).toEqual({ servingRef: null, versionId: w.from });
+      expect(await w.record(other)).toEqual({ servingRef: w.stable, versionId: w.to });
+      expect(await w.bodies(other)).toEqual(['second']);
+      expect(await stagedIn(hostFor('v3'), w.sid)).toEqual([]);
+    });
+
+    // A move that leaves a rollback point takes a snapshot of its source between the load and the flip.
+    it('a snapshot of the source is no write to it', async () => {
+      const w = await movable('source-snapshot', 'first');
+      const before = await hostFor('v1').loadMarkerLocal(w.sid);
+      await hostFor('v1').snapshotScopeLocal(w.sid, scopeId.parse(ulid()));
+      expect(await hostFor('v1').loadMarkerLocal(w.sid)).toEqual(before);
+    });
+  });
+
+  describe('a promote a later promote overtakes while it moves an install', () => {
+    /** An app of its own on the real namespaces: v1's script, and the serving script the installs are moved onto. */
+    const raced = async (name: string) => {
+      const app = `${name}-vert`;
+      const stable = stableDeploymentRefFor(app);
+      hostOf.set(stable, hostFor('v3'));
+      await dir.admin.registerVertical(staff, { slug: app, name, source: 'cli', ownerTenant: t });
+      const ids: string[] = [];
+      for (const label of ['1.0.0', '1.1.0', '1.2.0']) {
+        const id = ulid();
+        const manifest = {
+          version: label, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'],
+          bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+          digests: { manifest: `m-${label}`, permission: 'p', migration: 'g' }, registry: { permissions: [], roles: [], entityGrants: [] },
+        };
+        await dir.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: app, version: label, manifestDigest: `m-${label}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `${app}-${id.toLowerCase()}`, manifestJson: JSON.stringify(manifest),
+        }));
+        hostOf.set(`${app}-${id.toLowerCase()}`, hostFor('v1'));
+        ids.push(id);
+      }
+      const plane = createControlPlaneApi({
+        ...apiOptions,
+        resolveVerticalVersion: async (s, id) => (s === app && ids.includes(id) ? clientFor(`${app}-${id.toLowerCase()}`) : undefined),
+      });
+      const install = async (body: string) => {
+        const sid = scopeId.parse(ulid());
+        await dir.provisionScope(staff, { tenantId: t, scopeId: sid, vertical: app });
+        await dir.admin.activateScope(staff, t, sid);
+        await dir.admin.bindScopeVersion(staff, t, sid, ids[0]!);
+        await hostFor('v1').restoreScopeLocal(sid, notes(body));
+        return sid;
+      };
+      const promote = (id: string) => plane.request(`/verticals/${app}/channels/prod/promote`, { method: 'POST', headers: auth, body: JSON.stringify({ versionId: id }) });
+      return { app, stable, a: ids[1]!, b: ids[2]!, install, promote };
+    };
+
+    it('leaves both kinds of install to the later one, with their data, and names them', async () => {
+      const w = await raced('overtaken');
+      const legacy = await w.install('legacy');
+      const routed = await w.install('v1 copy');
+      await dir.admin.setScopeServingRef(staff, t, routed, w.stable);
+      await hostOf.get(w.stable)!.restoreScopeLocal(routed, notes('routed'));
+      let later: Response | undefined;
+      hooks.restored = async (_ref, sid) => {
+        if (sid !== legacy) return;
+        delete hooks.restored;
+        later = await w.promote(w.b);
+      };
+      const res = await w.promote(w.a);
+      expect(later?.status, await later?.clone().text()).toBe(200);
+      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({
+        versionId: w.b,
+        installsNotMoved: [{ scopeId: legacy, overtaken: true }, { scopeId: routed, overtaken: true }],
+      });
+      for (const [sid, body] of [[legacy, 'legacy'], [routed, 'routed']] as const) {
+        expect(await dir.admin.getScopeRecord(staff, t, sid)).toMatchObject({ servingRef: w.stable, verticalVersionId: w.b });
+        expect(bodiesIn(await hostOf.get(w.stable)!.exportScopeLocal(sid))).toEqual([body]);
+      }
     });
   });
 });

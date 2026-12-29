@@ -22,7 +22,7 @@ import { warmControlPlane } from './do-warmup.js';
 const actor = platformActorId.parse(ulid());
 const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
 const lapsed = () => new Date(Date.now() - 60_000).toISOString();
-const pass = (bindings: object) => worker.scheduled({} as ScheduledController, { ...env, ...bindings } as never);
+const pass = (bindings: object, controller: Partial<ScheduledController> = {}) => worker.scheduled(controller as ScheduledController, { ...env, ...bindings } as never);
 
 /** A note stamp later than any a due-work object has sent so far (they stamp in microseconds of the clock). */
 const laterStamp = () => Date.now() * 1_000 + 1_000;
@@ -858,6 +858,15 @@ describe('K-69 tenant due work', () => {
     return { h, t, s, app, directory, asked, bindings, lines };
   }
 
+  /** The latest quarter hour whose pass visits `scope`: its slot of a day's 97, the kernel's rule. */
+  function orphanSlotTime(scope: string): number {
+    let h = 0x811c9dc5;
+    for (const c of scope) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+    let quarter = Math.floor(Date.now() / 900_000);
+    while (quarter % 97 !== (h >>> 0) % 97) quarter -= 1;
+    return quarter * 900_000;
+  }
+
   it("makes a scope's orphan-attachment visit on its tenant's alarm, not the pass (#3540)", async () => {
     let down = false;
     const { h, t, s, asked, bindings, lines } = await orphanVisits((dryRun) =>
@@ -867,10 +876,15 @@ describe('K-69 tenant due work', () => {
     const rows = () => h.admin.auditLog(actor, { scopeId: s, action: 'sweepOrphanAttachments' });
 
     const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
-    expect(await lines(() => pass({ ...bindings, TENANT_DUE_WORK }))).toEqual({ visits: [], failures: [] });
+    const handedOver = () => (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    // The passes around its slot hand nothing over: one pass a day does.
+    const slot = orphanSlotTime(s);
+    await pass({ ...bindings, TENANT_DUE_WORK }, { scheduledTime: slot - 900_000 });
+    expect(handedOver()).toEqual([]);
+    expect(await lines(() => pass({ ...bindings, TENANT_DUE_WORK }, { scheduledTime: slot }))).toEqual({ visits: [], failures: [] });
     expect(asked).toEqual([]);
     expect(await rows()).toEqual([]);
-    const handed = (handoffs.get(t) ?? []).filter((i) => i.kind === 'orphans');
+    const handed = handedOver();
     expect(handed).toEqual([expect.objectContaining({ kind: 'orphans', unit: s })]);
 
     const written = await lines(() => fire(t, handed, bindings));
@@ -887,11 +901,11 @@ describe('K-69 tenant due work', () => {
     expect(await failures()).toEqual([]);
     down = true;
     await fire(t, handed, bindings);
-    // The next window draws it again the same day: visited again, and told once.
+    // Handed over again the same day: visited again, and told once.
     await fire(t, handed, bindings);
     expect(asked).toEqual([true, true, true]);
     expect(await failures()).toEqual([expect.objectContaining({ tenantId: null, scopeId: s, message: `scope ${s}: the app's deployment answered 500; the log has the words` })]);
-    // Not retried: a later window draws the scope again.
+    // Not retried: the scope's slot comes round again.
     await runInDurableObject(ownerOf(t), async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });

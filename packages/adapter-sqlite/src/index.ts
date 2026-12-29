@@ -1456,6 +1456,7 @@ import {
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, connectorSweepStreaksStatement, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1492,6 +1493,7 @@ import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf,
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   SETTLE_INTENT_SQL,
   SETTLE_OUTCOME_SQL,
   settleOutcomeParamsOf,
@@ -2494,6 +2496,11 @@ interface TenantRow {
   deleting_at: string | null;
   provisioned_by_tenant: string | null;
 }
+
+/** The admin actions that change a scope's status, each written by `transitionScope`. */
+const SCOPE_TRANSITIONS = [
+  'activateScope', 'suspendScope', 'unsuspendScope', 'archiveScope', 'unarchiveScope', 'reapScope',
+] as const satisfies readonly WrittenAdminAction[];
 
 interface ScopeRow {
   scope_id: string;
@@ -12499,7 +12506,7 @@ export class SqliteScopeHost implements ScopeHost {
     // — an explicit, audited restore, never a silent flag flip.
     const transitionScope = (
       actor: PlatformActorId,
-      action: WrittenAdminAction,
+      action: (typeof SCOPE_TRANSITIONS)[number],
       tenantId: TenantId,
       scopeId: ScopeId,
       from: ScopeStatus[],
@@ -15100,6 +15107,7 @@ export class SqliteScopeHost implements ScopeHost {
                last_attempt_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ?
                AND ${COPY_SETTLE_GUARD_SQL}
+               ${opts?.ifPending ? "AND state = 'pending'" : ''}
                ${opts?.claimedBy === undefined ? '' : "AND state = 'pending' AND lease_owner = ?"}`,
           ).run(state, marker?.loadStamp ?? null, marker?.revision ?? null, state, strandedClass, tenantId, scopeId, scriptRef, moveId, state,
             ...(opts?.claimedBy === undefined ? [] : [opts.claimedBy])).changes > 0;
@@ -16518,6 +16526,22 @@ export class SqliteScopeHost implements ScopeHost {
             this.clock(),
           ),
         );
+      },
+      // #5537: the id of the scope's newest status-change row, written in the change's transaction. An id is
+      // never handed out twice and a directory restore keeps it, while rowids are numbered again by one, and a
+      // count would not survive the window prune. A plan older than the log's window (35 days at least) can
+      // meet a log whose newest rows are pruned. No access-log row of its own: the plan read records one.
+      scopeLifecycleRevisions: async (_actor, tenantId, scopeIds): Promise<Partial<Record<ScopeId, string>>> => {
+        const rows = this.directory
+          .prepare(
+            // With one MAX, `id` is the newest row's. `+` keeps SQLite on the scope index, not the tenant's.
+            `SELECT scope_id, id AS revision, MAX(rowid) FROM _substrat_admin_log
+              WHERE scope_id IN (SELECT value FROM json_each(?)) AND +tenant_id = ?
+                AND action IN (SELECT value FROM json_each(?))
+              GROUP BY scope_id`,
+          )
+          .all(JSON.stringify(scopeIds), tenantId, JSON.stringify(SCOPE_TRANSITIONS)) as { scope_id: ScopeId; revision: string }[];
+        return Object.fromEntries(rows.map((r) => [r.scope_id, r.revision]));
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
@@ -18480,9 +18504,10 @@ export class SqliteScopeHost implements ScopeHost {
         if (filter?.action) {
           const actions = Array.isArray(filter.action) ? filter.action : [filter.action];
           if (actions.length === 0) return []; // no action is acceptable — match nothing
-          // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776).
-          where.push('action IN (SELECT value FROM json_each(?))');
-          params.push(JSON.stringify(actions));
+          // The four filters above are the only ones pushed so far: each has an index of its own.
+          const condition = adminActionCondition(actions, where.length > 0);
+          where.push(condition.sql);
+          params.push(...condition.params);
         }
         if (filter?.since) {
           where.push('at >= ?');
@@ -18807,6 +18832,13 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const read = connectorSweepStreaksStatement(query.connections.map((c) => c.id), query.succeededSince);
+        const rows = this.directory.prepare(read.sql).all(...read.params) as ConnectorSweepStreakRow[];
+        this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> => {
         // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.

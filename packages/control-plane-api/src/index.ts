@@ -844,7 +844,7 @@ export {
   type ModelReconcilePassReport,
   type WorkersAiGroup,
 } from './model-reconcile.js';
-export { MODEL_RECONCILIATION_MAX_DAYS, costAnomaliesOf } from './api.js';
+export { MODEL_RECONCILIATION_MAX_DAYS, MOVE_RETRY_WAITS_MS, MOVE_WAITS_CAP_MS, costAnomaliesOf } from './api.js';
 // #1923: the one sanctioned reading of a line's `outputFields` — tenant- and app-scoped, aggregate only.
 export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-coverage-tally.js';
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';
@@ -970,7 +970,7 @@ export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions, WebhookTarget } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';

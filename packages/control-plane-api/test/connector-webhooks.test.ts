@@ -28,6 +28,7 @@ import {
   receiveConnectorWebhook,
   verifyConnectorWebhook,
   WebhookAdmission,
+  WEBHOOK_ADMISSION_DEFAULTS,
   type VerticalConnectorDeps,
 } from '../src/index.js';
 
@@ -88,13 +89,70 @@ describe('verifyConnectorWebhook (#4806)', () => {
 });
 
 describe('WebhookAdmission (#4806)', () => {
+  const now = Date.parse(NOW);
+
   it('holds a source and a connection id each to its own per-minute limit, and opens a new window after a minute', () => {
     const admission = new WebhookAdmission({ perSourcePerMinute: 2, perConnectionPerMinute: 3 });
-    const now = Date.parse(NOW);
-    expect([1, 2, 3].map(() => admission.admitSource('a', now))).toEqual([true, true, false]);
-    expect(admission.admitSource('b', now)).toBe(true);
+    expect([1, 2, 3].map(() => admission.enterSource('a', 'c', now) !== undefined)).toEqual([true, true, false]);
+    expect(admission.enterSource('b', 'c', now)).toBeDefined();
     expect([1, 2, 3, 4].map(() => admission.admitConnection('c', now))).toEqual([true, true, true, false]);
-    expect(admission.admitSource('a', now + 60_000)).toBe(true);
+    expect(admission.enterSource('a', 'c', now + 60_000)).toBeDefined();
+    expect(WEBHOOK_ADMISSION_DEFAULTS).toMatchObject({ perSourcePerMinute: 120, perSourceVerifiedPerMinute: 1_200, perSourceAndConnectionPerMinute: 120, verifiedForMs: 600_000 });
+  });
+
+  it('uses a place up while a call is being checked, and gives it back in its own minute only', () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 2 });
+    const [first, second] = [admission.enterSource('a', undefined, now)!, admission.enterSource('a', undefined, now)!];
+    expect(admission.enterSource('a', undefined, now)).toBeUndefined();
+    expect(first.verified(now)).toBe(true);
+    expect(admission.enterSource('a', undefined, now)).toBeDefined();
+    // The next minute's two places are its own: one given back late adds none.
+    const later = now + 60_000;
+    expect(admission.enterSource('a', undefined, later)).toBeDefined();
+    expect(admission.enterSource('a', undefined, later)).toBeDefined();
+    second.verified(later);
+    expect(admission.enterSource('a', undefined, later)).toBeUndefined();
+  });
+
+  it('holds verified calls to their limit both among calls checked at once and on arrival', () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 5, perSourceVerifiedPerMinute: 1 });
+    const [first, second] = [admission.enterSource('a', undefined, now)!, admission.enterSource('a', undefined, now)!];
+    expect([first.verified(now), second.verified(now)]).toEqual([true, false]);
+    expect(admission.enterSource('a', undefined, now)).toBeUndefined();
+    expect(admission.enterSource('a', undefined, now + 60_000)).toBeDefined();
+  });
+
+  it('counts a verified call as one that used a place, where its own count has no room', () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 1 });
+    admission.enterSource('a', undefined, now)!.verified(now);
+    expect(admission.enterSource('b', undefined, now)!.verified(now)).toBe(true);
+    expect(admission.enterSource('b', undefined, now)).toBeUndefined();
+    // Room again once the first window has closed.
+    admission.enterSource('b', undefined, now + 60_000)!.verified(now + 60_000);
+    expect(admission.enterSource('b', undefined, now + 60_000)).toBeDefined();
+  });
+
+  it('lets no call past its source\'s places where the memory for that has no room', () => {
+    const verified = (admission: WebhookAdmission, id: string) => admission.enterSource('x', id, now)!.verified(now);
+    // The connections remembered as verified: the oldest is dropped, and is let past no more.
+    const one = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 1 });
+    verified(one, 'c1');
+    one.enterSource('a', undefined, now);
+    expect(one.enterSource('a', 'c1', now)).toBeDefined();
+    const forgot = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 1 });
+    verified(forgot, 'c1');
+    verified(forgot, 'c2');
+    forgot.enterSource('a', undefined, now);
+    expect(forgot.enterSource('a', 'c1', now)).toBeUndefined();
+    // The counts of those let past: no open window is dropped for a new pair.
+    const full = new WebhookAdmission({ perSourcePerMinute: 1, maxKeys: 2 });
+    verified(full, 'c1');
+    verified(full, 'c2');
+    full.enterSource('a', undefined, now);
+    expect(full.enterSource('a', 'c1', now)).toBeDefined();
+    expect(full.enterSource('a', 'c2', now)).toBeDefined();
+    full.enterSource('b', undefined, now);
+    expect(full.enterSource('b', 'c1', now)).toBeUndefined();
   });
 });
 
@@ -260,6 +318,91 @@ describe('receiveConnectorWebhook (#4806)', () => {
     expect(lookups).toHaveBeenCalledTimes(2);
     expect(reads).toHaveBeenCalledTimes(1); // the body is read only for the call that got past them
     expect(calls).toEqual([]);
+  });
+
+  /** Calls from sources under small limits: signed with the connection's secret, or not. */
+  const callsUnder = (admission: WebhookAdmission) => {
+    let n = 0;
+    return async (source: string, how: 'signed' | 'forged' = 'signed', over: { id?: string; body?: string } = {}) => {
+      const body = over.body ?? `call ${n++}`;
+      const headers = how === 'signed' ? await github(body) : headersOf({ 'x-hub-signature-256': `sha256=${'0'.repeat(64)}` });
+      const id = over.id ?? row.id;
+      const place = admission.enterSource(source, id, Date.parse(clock));
+      return place ? (await receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode(body), headers, admission, place })).status : 429;
+    };
+  };
+
+  it('counts a source\'s verified calls toward a limit of their own, a repeat among them, and the refused toward its places', async () => {
+    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 2, perSourceVerifiedPerMinute: 4 }));
+    expect([await call('a'), await call('a', 'signed', { body: 'same' }), await call('a', 'signed', { body: 'same' }), await call('a')]).toEqual([200, 200, 200, 200]);
+    expect(await call('a')).toBe(429);
+    // Another source has its own: two places for what does not verify.
+    const toNobody = () => call('b', 'signed', { id: connectionId.parse(ulid()) });
+    expect([await toNobody(), await toNobody(), await toNobody()]).toEqual([404, 404, 429]);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect(await call('a')).toBe(200);
+  });
+
+  it('judges a call past its source\'s used-up places where its connection recently verified one', async () => {
+    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 1, verifiedForMs: 120_000 }));
+    const stranger = connectionId.parse(ulid());
+    const refusedOnce = () => call('a', 'forged', { id: connectionId.parse(ulid()) });
+    expect(await refusedOnce()).toBe(404);
+    expect(await call('a')).toBe(429); // nothing of this connection has verified yet
+    expect(await call('b')).toBe(200);
+    expect(await call('a')).toBe(200);
+    expect(await call('a', 'signed', { id: stranger })).toBe(429);
+    clock = new Date(Date.parse(NOW) + 120_000).toISOString();
+    expect(await refusedOnce()).toBe(404);
+    expect(await call('a')).toBe(429);
+  });
+
+  it('holds the refused calls let past to a limit of their own, for that source and connection', async () => {
+    const call = callsUnder(new WebhookAdmission({ perSourcePerMinute: 1, perSourceAndConnectionPerMinute: 2 }));
+    expect([await call('b'), await call('a', 'forged')]).toEqual([200, 404]);
+    expect([await call('a', 'forged'), await call('a', 'forged'), await call('a', 'forged')]).toEqual([404, 404, 429]);
+    expect(await call('c')).toBe(200);
+  });
+
+  it('counts toward a connection\'s limit the calls that verified, from any source, and no refused one', async () => {
+    const call = callsUnder(new WebhookAdmission({ perConnectionPerMinute: 2 }));
+    expect([await call('a', 'forged'), await call('b', 'forged'), await call('c', 'forged')]).toEqual([404, 404, 404]);
+    expect([await call('a'), await call('b'), await call('c'), await call('c', 'forged')]).toEqual([200, 200, 429, 429]);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect(await call('c')).toBe(200);
+  });
+
+  it('holds two calls to one connection checked at once to its limit', async () => {
+    const call = callsUnder(new WebhookAdmission({ perConnectionPerMinute: 1 }));
+    // The first makes the connection known; the next minute's two then both arrive before either has verified.
+    expect(await call('a')).toBe(200);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect((await Promise.all([call('a'), call('b')])).sort()).toEqual([200, 429]);
+  });
+
+  it('asks the directory about a connection that takes no webhook as often a minute as the connection may be called', async () => {
+    const admission = new WebhookAdmission({ perConnectionPerMinute: 2 });
+    const resolve = vi.fn(async () => ({ refused: 'the serving version declares no connector' }));
+    const go = async () => (await receiveConnectorWebhook({ ...deps(), resolve }, { connectionId: row.id, body: enc.encode('{}'), headers: headersOf({}), admission })).status;
+    expect([await go(), await go(), await go()]).toEqual([404, 404, 429]);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    // A version that declares one now is seen once the minute is over.
+    const call = callsUnder(admission);
+    expect(await call('a')).toBe(429);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect(await call('a')).toBe(200);
+  });
+
+  it('keeps the place of a call that throws or hangs up before it verifies, until its minute is over', async () => {
+    const admission = new WebhookAdmission({ perSourcePerMinute: 2 });
+    const call = callsUnder(admission);
+    const broken = async (over: Partial<VerticalConnectorDeps> = {}) =>
+      receiveConnectorWebhook({ ...deps(), ...over }, { connectionId: row.id, body: async () => { throw new Error('the caller hung up'); }, headers: headersOf({}), admission, place: admission.enterSource('a', row.id, Date.parse(clock))! });
+    await expect(broken({ resolve: async () => { throw new Error('the directory did not answer'); } })).rejects.toThrow('did not answer');
+    await expect(broken()).rejects.toThrow('hung up');
+    expect(await call('a')).toBe(429);
+    clock = new Date(Date.parse(NOW) + 60_000).toISOString();
+    expect([await call('a'), await call('a'), await call('a')]).toEqual([200, 200, 200]);
   });
 
   it('reads the one connection the id names, never the tenant’s roster, and still finds it among others', async () => {

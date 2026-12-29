@@ -360,12 +360,14 @@ import {
   type SettleIntentRow,
   ADMIN_LOG_INDEX_DDL,
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   readAuditedOperations,
   type AuditedOperationRef,
   type AuditedOperationRow,
   type AuditedOperationSqlRow,
   type DirectoryDumpRows,
 } from '@substrat-run/kernel';
+import { connectorSweepAttemptsStatement, type ConnectorSweepAttemptRow, type ConnectorSweepStreakQuery, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   MARKUP_INSERT_SQL,
   MARKUP_SELECT_FOR_TENANT_SQL,
@@ -473,6 +475,8 @@ const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
+/** Tenant objects `listConnectorSweepStreaks` asks at a time. */
+const SWEEP_STREAK_FANOUT = 8;
 /**
  * The slug index as this code wants it, the whole statement: partial, so a tombstoned scope releases its
  * name (§4.4). Written as `sqlite_master` keeps it (no IF NOT EXISTS), so the one in place is compared
@@ -506,6 +510,7 @@ import {
 } from './directory-tenant-hostnames.js';
 import {
   bumpLifecycleRevisionIn,
+  scopeLifecycleRevisionsIn,
   forgetLifecycleDeliveriesIn,
   forgetScopeLifecycleIn,
   LIFECYCLE_DELIVERY_TABLES,
@@ -607,6 +612,7 @@ import {
   upstreamReferencesIn,
   expireOpsFailuresIn,
   listSweepRunsIn,
+  connectorSweepStreaksIn,
   markupRowsOf,
   modelUsageMeterIn,
   OPS_FAILURES,
@@ -6450,6 +6456,17 @@ export class ControlPlaneDO extends DurableObject {
     return readScopeRecordIn(this.sql, tenantId, scopeId);
   }
 
+  /** #5537: the status changes counted for these scopes, from wherever the tenant's counts are written. */
+  scopeLifecycleRevisions(tenantId: string, scopeIds: string[]): Record<string, string> | Promise<Record<string, string>> {
+    if (this.lifecycleCutOver(tenantId)) {
+      // The object's epoch is its own, and a restore of this directory does not move it: this one's goes in front.
+      const epoch = this.lifecycleEpoch();
+      return this.scopeRead<Record<string, string>>(tenantId, { kind: 'revisions', scopeIds }).then((held) =>
+        Object.fromEntries(Object.entries(held).map(([scopeId, revision]) => [scopeId, `${epoch}:${revision}`])));
+    }
+    return scopeLifecycleRevisionsIn(this.sql, tenantId, scopeIds);
+  }
+
   /**
    * A directory write, its refusal answered as DATA (#113): the typed throws in these methods
    * would reach the coordinator flattened, so it calls them through here and rethrows the
@@ -9431,10 +9448,10 @@ export class ControlPlaneDO extends DurableObject {
 
   async settleScopeScriptCopy(
     tenantId: string, scopeId: string, scriptRef: string, moveId: string, state: string,
-    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null,
+    loadStamp: string | null, revision: string | null, claimedBy?: string, strandedClass?: string | null, ifPending?: boolean,
   ): Promise<boolean> {
     const key = { scopeId, scriptRef, moveId };
-    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
+    const to = { state, loadStamp, revision, claimedBy: claimedBy ?? null, ...(ifPending ? { ifPending } : {}), ...(state === 'stranded' ? { strandedClass: strandedClass ?? null } : {}) };
     const written = this.copiesCutOver(tenantId)
       ? await this.copyFirst<boolean>(tenantId, { kind: 'settle', key, to })
       : this.ctx.storage.transactionSync(() => settleScopeCopyIn(this.copyStore(), tenantId, key, to));
@@ -11922,10 +11939,10 @@ export class ControlPlaneDO extends DurableObject {
     }
     if (query.action) {
       if (query.action.length === 0) return []; // no action is acceptable — match nothing
-      // ONE bound JSON array, not a `?` per entry (#1776): a DO binds at most 100
-      // parameters, and nothing bounds this list's length (an action may repeat).
-      where.push('action IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(query.action));
+      // The four filters above are the only ones pushed so far: each has an index of its own.
+      const condition = adminActionCondition(query.action, where.length > 0);
+      where.push(condition.sql);
+      params.push(...condition.params);
     }
     if (query.since) {
       where.push('at >= ?');
@@ -12470,6 +12487,39 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgersCutOver(query.tenantId)
       ? this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query })
       : listSweepRunsIn(this.sql, query);
+  }
+
+  /**
+   * `listConnectorSweepStreaks`: one statement for every connection whose rows are here. A cut-over
+   * tenant's outcome rows are in its own object, so it is asked there, once, and handed the attempt
+   * rows this directory keeps (they carry no tenant). At most `SWEEP_STREAK_FANOUT` tenants are asked
+   * at a time.
+   */
+  listConnectorSweepStreaks(query: ConnectorSweepStreakQuery): ConnectorSweepStreakRow[] | Promise<ConnectorSweepStreakRow[]> {
+    const byTenant = new Map<string, string[]>();
+    for (const c of query.connections) byTenant.set(c.tenantId, [...(byTenant.get(c.tenantId) ?? []), c.id]);
+    const here: string[] = [];
+    const moved: [string, string[]][] = [];
+    for (const [tenantId, units] of byTenant) {
+      if (this.ledgersCutOver(tenantId)) moved.push([tenantId, units]);
+      else here.push(...units);
+    }
+    const own = connectorSweepStreaksIn(this.sql, here, query.succeededSince);
+    if (moved.length === 0) return own;
+    const read = connectorSweepAttemptsStatement(moved.flatMap(([, units]) => units));
+    const attempts = this.sql.exec(read.sql, ...read.params).toArray() as unknown as ConnectorSweepAttemptRow[];
+    const ask = ([tenantId, units]: [string, string[]]) =>
+      this.ledgerRead<ConnectorSweepStreakRow[]>(tenantId, {
+        kind: 'sweepStreaks', units, succeededSince: query.succeededSince,
+        attempts: attempts.filter((a) => units.includes(a.unit)),
+      });
+    return (async () => {
+      const theirs: ConnectorSweepStreakRow[] = [];
+      for (let i = 0; i < moved.length; i += SWEEP_STREAK_FANOUT) {
+        theirs.push(...(await Promise.all(moved.slice(i, i + SWEEP_STREAK_FANOUT).map(ask))).flat());
+      }
+      return [...own, ...theirs];
+    })();
   }
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
