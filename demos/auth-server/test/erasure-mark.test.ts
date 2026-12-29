@@ -81,7 +81,7 @@ describe.each(Object.entries(DOORS))('a person deleted by %s', (_door, erase) =>
 
   it('stays when the mark cannot be written', async () => {
     db.exec(`CREATE TRIGGER no_mark BEFORE INSERT ON config WHEN NEW.key = '${LAST_ERASED_AT}' BEGIN SELECT RAISE(ABORT, 'no mark'); END`);
-    await expect((async () => erase())()).rejects.toThrow('no mark');
+    await expect((async () => erase())()).rejects.toThrow(/no mark|nothing was changed/);
     expect(people()).toEqual(['ann', 'boss']);
   });
 });

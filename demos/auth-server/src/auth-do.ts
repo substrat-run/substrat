@@ -24,8 +24,8 @@ import { claimIssuerNonce } from './wire-nonces.js';
 import type { WireNonceMemo } from '@substrat-run/kernel';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { mergeAccounts } from './account-merge.js';
-import { recordErasures } from './erasure-mark.js';
+import { mergeAccounts, type MergeOutcome } from './account-merge.js';
+import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -442,7 +442,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
             const { sql } = this.ctx.storage;
             // Either may be the one that retires, and its rows go with it.
             const clients = new Map([placeholderId, otherId].map((id) => [id, clientsOf(sql, id)]));
-            const outcome = this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now()));
+            let outcome: MergeOutcome;
+            try {
+              outcome = wholeOrNotDone('merge by the person', () => this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now())));
+            } catch {
+              // The BankID order is spent by now, so trying again starts there.
+              return { refused: 'Your accounts could not be joined, and nothing was changed. Start again with BankID.' };
+            }
             if ('survivor' in outcome) {
               const retired = outcome.survivor === placeholderId ? otherId : placeholderId;
               void ended?.personEnded(retired, clients.get(retired));

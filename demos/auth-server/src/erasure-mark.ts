@@ -1,4 +1,5 @@
 import type { SqlExec } from './introspect.js';
+import { log } from './log.js';
 import { partitionCount } from './partition-switch.js';
 
 /**
@@ -44,4 +45,25 @@ export function recordErasures(sql: SqlExec): void {
   sql.exec(`DROP TRIGGER IF EXISTS ${NAME}`);
   sql.exec(TRIGGER);
   sql.exec(`INSERT INTO config (key, value) VALUES (?, ${NOW})`, RECORDED_SINCE);
+}
+
+/** A change that deletes a person did not go through, and nothing of it was kept. */
+export class NotDone extends Error {
+  constructor() {
+    super('This could not be finished, and nothing was changed. Try again.');
+  }
+}
+
+/**
+ * Run `change`, one transaction that deletes a person: an erasure, or a merge, which deletes the account
+ * it retires. Where it fails, its own reason is for the log, on a line that names nobody, and the caller
+ * is told what they can do.
+ */
+export function wholeOrNotDone<T>(what: string, change: () => T): T {
+  try {
+    return change();
+  } catch (error) {
+    log.error('a person was not deleted, and nothing was changed', { what, error });
+    throw new NotDone();
+  }
 }
