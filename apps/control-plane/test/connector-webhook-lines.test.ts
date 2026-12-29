@@ -7,7 +7,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { CONNECTOR_WEBHOOK_ROUTE, connectionId, platformActorId, scopeId, tenantId, verticalConnectorBindingKey } from '@substrat-run/contracts';
-import { PLATFORM_SWEEP_ACTOR } from '@substrat-run/control-plane-api';
+import { PLATFORM_SWEEP_ACTOR, WEBHOOK_ADMISSION_DEFAULTS } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import { secretBoxFor } from '../src/secret-box.js';
 import worker from '../src/worker.js';
@@ -114,4 +114,22 @@ it('adds no access-log row for a call that does not verify, while its connection
   const before = await count();
   await deliver(nothing, { status: 404, init: { headers: {} } });
   expect(await count()).toBe(before);
+});
+
+it('holds one address to its places, and writes no line for a call over them', async () => {
+  const lines: unknown[][] = [];
+  for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...line: unknown[]) => void lines.push(line));
+  // A malformed id asks the directory nothing, so the 120 places are cheap to use up.
+  const call = async (ip: string) => {
+    const ctx = createExecutionContext();
+    const url = `https://cp.test${CONNECTOR_WEBHOOK_ROUTE.replace(':connectionId', 'nope')}`;
+    const res = await worker.fetch(new Request(url, { method: 'POST', headers: { 'cf-connecting-ip': ip } }), { ...env, CONNECTOR_WEBHOOKS: 'on' } as never, ctx);
+    await waitOnExecutionContext(ctx);
+    return res.status;
+  };
+  const statuses: number[] = [];
+  for (let n = 0; n < WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute + 1; n++) statuses.push(await call('203.0.113.7'));
+  expect([new Set(statuses.slice(0, -1)), statuses.at(-1)]).toEqual([new Set([404]), 429]);
+  expect(lines).toHaveLength(WEBHOOK_ADMISSION_DEFAULTS.perSourcePerMinute);
+  expect(await call('203.0.113.8')).toBe(404);
 });

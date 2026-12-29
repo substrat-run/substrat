@@ -19,7 +19,7 @@ import {
   type ConnectorWebhookScheme,
   type ConnectorWebhookSeen,
 } from '@substrat-run/contracts';
-import type { WebhookAdmission, WebhookTarget } from './connector-webhook-admission.js';
+import type { WebhookAdmission, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 import { fileDeliveryOutcome } from './connector-webhook-failures.js';
 import { openVerticalConnection, runVerticalConnectorWebhook, webhookFactsOf, type VerticalConnectorDeps, type WebhookNoted, type WebhookRunReport } from './vertical-connectors.js';
 
@@ -157,7 +157,7 @@ async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, conne
 export interface ConnectorWebhookIngress {
   status: 200 | 404 | 413 | 429 | 503;
   body: Record<string, unknown>;
-  /** Why, for the log; never sent. */
+  /** Why, for the log; never sent. Empty for a source over its limit, which writes no line. */
   log: string;
   /** Hand the verified delivery to the app. Absent: nothing of the app's runs. */
   run?: () => Promise<WebhookRunReport>;
@@ -209,11 +209,19 @@ async function webhookTargetOf(deps: VerticalConnectorDeps, id: ConnectionId): P
   return webhook ? { connection, webhook } : { refused: `the serving version declares no webhook for '${connection.provider}'` };
 }
 
+export interface ConnectorWebhookCall {
+  connectionId: string | undefined;
+  body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>);
+  headers: Headers;
+  admission?: WebhookAdmission;
+  /** Who sent it, for `admission`'s limits per source. Absent, no source is held to one. */
+  source?: string;
+}
+
 /**
  * One call to `/connectors/webhooks/:connectionId`, judged: a declared length past the bound first, the
- * same for every id; then, under `admission`'s limits, the connection id
- * is first held to its own limit and to the ids the directory recently did not know (the caller holds the
- * source to its limit); then the connection must be a live app-defined one, owned by no named
+ * same for every id; then, under `admission`'s limits, the source is held to its own and the connection id
+ * to its own and to the ids the directory recently did not know; then the connection must be a live app-defined one, owned by no named
  * environment, whose serving version declares a webhook; `admission` holds such a connection for a minute. The
  * credential is opened for every call, so a revoked connection admits nothing from the moment it is
  * revoked. Only then is the body read, when `body` is a reader, and the call must verify against the
@@ -221,10 +229,20 @@ async function webhookTargetOf(deps: VerticalConnectorDeps, id: ConnectionId): P
  * checked before it is remembered, so a body that cannot be handed on is never answered as seen. A
  * delivery already remembered is answered and runs nothing.
  */
-export async function receiveConnectorWebhook(
-  deps: VerticalConnectorDeps,
-  input: { connectionId: string | undefined; body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>); headers: Headers; admission?: WebhookAdmission },
-): Promise<ConnectorWebhookIngress> {
+export async function receiveConnectorWebhook(deps: VerticalConnectorDeps, input: ConnectorWebhookCall): Promise<ConnectorWebhookIngress> {
+  if (!input.admission || input.source === undefined) return judgeConnectorWebhook(deps, input);
+  const id = connectionIdSchema.safeParse(input.connectionId ?? '').data;
+  const place = input.admission.enterSource(input.source, id, Date.parse(deps.now()));
+  if (!place) return limited('');
+  try {
+    return await judgeConnectorWebhook(deps, input, place);
+  } catch (err) {
+    place.brokeOff(Date.parse(deps.now()));
+    throw err;
+  }
+}
+
+async function judgeConnectorWebhook(deps: VerticalConnectorDeps, input: ConnectorWebhookCall, place?: WebhookPlace): Promise<ConnectorWebhookIngress> {
   if (declaresOversize(input.headers)) return tooLarge('the declared body is larger than a webhook may be');
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
@@ -232,7 +250,9 @@ export async function receiveConnectorWebhook(
   // Before the directory is asked anything: an id it recently did not know, and an id over its limit.
   const at = Date.parse(deps.now());
   if (input.admission?.isUnknown(id.data, at)) return refusedFor('unknown or revoked connection (remembered)');
-  if (input.admission && !input.admission.admitConnection(id.data, at)) return limited(`connection ${id.data} is over its call limit`);
+  const overLimit = () => limited(`connection ${id.data} is over its call limit`);
+  // One let past its source's places counts toward the connection's limit once it verifies, never before.
+  if (!place?.past && input.admission?.admitConnection(id.data, at) === false) return overLimit();
   let target = input.admission?.targetOf(id.data, at);
   if (!target) {
     const said = await webhookTargetOf(deps, id.data);
@@ -255,6 +275,8 @@ export async function receiveConnectorWebhook(
   const now = Date.parse(deps.now());
   const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
   if (!verdict.ok) return refusedFor(verdict.reason);
+  if (place && !place.verified(now)) return limited(`${id.data}: its source is over its limit of verified calls`);
+  if (place?.past && !input.admission!.admitConnection(id.data, now)) return overLimit();
   // Slack's handshake: answered by the platform, after the signature, and never the app's.
   if (verdict.challenge !== undefined) return { status: 200, body: { challenge: verdict.challenge }, log: `${connection.id}: url_verification answered` };
   // Built before it is remembered: a delivery remembered and then refused would answer the provider's

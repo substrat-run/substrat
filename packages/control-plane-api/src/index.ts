@@ -965,10 +965,10 @@ export {
 export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
 export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
-export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export type { ConnectorWebhookCall, ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions, WebhookTarget } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';

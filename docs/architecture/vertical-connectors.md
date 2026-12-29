@@ -381,6 +381,16 @@ credential is never held: it is opened for every call. A call that does not veri
 the directory but the recorded reads of one lookup a minute. A refusal's log line begins with the connection id the call named,
 and no line carries the provider's or the app's words.
 
+A source, the address a call comes from, has two limits a minute. A call takes one of 120 places when it arrives and
+gives it back once its signature verifies, so only calls that are refused or still being checked use them
+up. What verified counts toward the source's own 1,200, a repeat included. That number is chosen, not
+measured. A provider may send for many customers from one address, so with the 120 used up a call is still
+judged where its connection verified one in the last ten minutes. What is refused of those counts toward 120 for that
+address and connection, and toward the connection's own limit (600) only once it verifies. A check that ends without a verdict,
+because it threw or the caller hung up, gives its place back too, at most 120 times a minute. The counts and the
+connections remembered are bounded in number: with no room left a verified call keeps its place and no further call is let past.
+Over a limit the answer is 429, and one over its source's limits writes no log line.
+
 The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
 never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row
 per connection (`vc:webhook:seen`, at most 500), so it never grows with time, and it is bounded: a
