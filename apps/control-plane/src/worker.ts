@@ -139,6 +139,7 @@ import {
   reapTenantThroughScopes,
   type OwnedReap,
   runConnectorSweep,
+  setSweepFailing,
   drainScopeEvents,
   type ConnectorSweepOptions,
   type OpsFailureInput,
@@ -1177,6 +1178,19 @@ export async function armUpsertedConnections(env: Env, upserted: { tenantId: Ten
     console.log('connector-upsert-arm', { tenantId: upserted.tenantId, provider: upserted.provider, ...check });
   } catch (err) {
     console.error('connector upsert arm failed; the walk arms it', err);
+  }
+}
+
+/**
+ * A person stored a connection's credential, so what its failing sweeps were being waited out for may
+ * be gone: the wait ends, and the next pass or alarm sweeps it. Never throws.
+ */
+async function endSweepWaits(env: Env, upserted: { tenantId: TenantId; vertical: string; provider: string }): Promise<void> {
+  try {
+    const host = hostFor(env);
+    for (const c of await host.admin.listConnections(SWEEP_ACTOR, upserted)) await setSweepFailing(host, c, null);
+  } catch (err) {
+    console.error('connector sweep wait not ended at a credential write; it ends on its own', err);
   }
 }
 
@@ -4123,6 +4137,7 @@ function connectionUpsertOptionsFor(
           kickConnectionDrains(env, t, vertical).catch(() => undefined),
           reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
           armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+          endSweepWaits(env, { tenantId: t, vertical, provider }),
         ]),
       ),
   };
@@ -8331,6 +8346,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
         kickConnectionDrains(env, t, vertical),
         reconcileOwnConnectionScope(env, { tenantId: t, ownerScopeId }),
         armUpsertedConnections(env, { tenantId: t, vertical, provider }),
+        endSweepWaits(env, { tenantId: t, vertical, provider }),
       ]);
     },
     // #3365: a re-driven delivery is the scope's drain's to run now.

@@ -30,7 +30,7 @@ import type {
 import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
-import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepCloseNote, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+import { closeSweepMarker, openSweepMarker, readSweepMarker, setSweepFailing, settleCrashes, type SweepCloseNote, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 import {
   OWNED_REAP_HORIZON_MS,
   isRetentionReapDue,
@@ -841,7 +841,7 @@ export interface PlatformSweepReport {
   connectionsSkipped: number;
   /** #3324: of those, the ones an operator paused. */
   connectionsPaused: number;
-  /** #3324: of those, the ones waited out after sweeps the pass died in. */
+  /** #3324: of those, the ones waited out: after sweeps the pass died in, or sweeps that achieved nothing. */
   connectionsBackingOff: number;
   /**
    * #2316: what the landing step granted and bound from declarations, summed over connections, or
@@ -4837,6 +4837,16 @@ export const CONNECTOR_SWEEP_ALLOWANCE_PAUSED =
 export const CONNECTOR_CRASH_BACKOFF = { baseDelayMs: 30 * 60_000, maxDelayMs: 24 * 3_600_000 } as const;
 
 /**
+ * The longest a connection whose sweeps achieve nothing is waited out. The first such sweep is retried
+ * at the usual cadence; each one after it doubles the wait from the provider's interval, up to this.
+ * Under a day, so the connection's failed row is renewed inside what judges a sync as failing.
+ */
+const CONNECTOR_FAILURE_MAX_MS = 6 * 3_600_000;
+
+/** The interval a provider with none of its own is taken to be swept at, for the failure back-off. */
+const CONNECTOR_FAILURE_BASE_MS = 15 * 60_000;
+
+/**
  * How long an open attempt marker stands for a sweep still running, in shares of the connection's time
  * budget (`connectorBudget.maxMs`): the budget bounds its fetches, the margin the work between them.
  */
@@ -5139,6 +5149,35 @@ async function sweepConnections(
         );
       }
     }
+    // A sweep that achieved nothing is run again at the usual cadence once; after that it is waited out
+    // in growing steps, until the wait ends, something it ran against changes, or a poll of the
+    // connection succeeds some other way. Nothing is written while it waits, so the failed row stays the
+    // newest one and no failure is filed for a sweep that did not run. No `onNextAttempt`: the
+    // connection's own alarm keeps its cadence, so a changed release or binding is seen at the next wake.
+    const stateNow = async (): Promise<string> => (landings ? landings.stateOf(c).catch(() => '') : '');
+    let failing = marker.marker?.failing;
+    if (failing) {
+      const [newestOk] = await host.admin
+        .listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 })
+        .catch(() => []);
+      if (failing.against !== (await stateNow()) || (newestOk !== undefined && newestOk.at > failing.at)) {
+        failing = undefined;
+      } else if (clock() < Date.parse(failing.notBefore)) {
+        report.connectionsBackingOff += 1;
+        report.connectionsSkipped += 1;
+        return;
+      }
+    }
+    const nextFailing = async (): Promise<SweepFailing> => {
+      const count = (failing?.count ?? 0) + 1;
+      const at = clock();
+      const interval = (options.sweepEveryMinutes?.[c.provider] ?? 0) * 60_000 || CONNECTOR_FAILURE_BASE_MS;
+      const wait = count < 2 ? 0 : Math.min(interval * 2 ** (count - 1), CONNECTOR_FAILURE_MAX_MS);
+      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: await stateNow() };
+    };
+    // Said on the sweep row from the second in a row, so a reader of it knows why the next is not sooner.
+    const waitSaid = (next: SweepFailing | undefined): string[] =>
+      next && next.count > 1 ? [`${next.count} sweeps in a row have landed nothing, so the next is not before ${next.notBefore}`] : [];
     const started = Date.now();
     // #2316: what the running versions declare, granted and bound before the poll reads bindings.
     // Never sinks the sweep: its failures join the poll's on the connection's row.
@@ -5149,6 +5188,8 @@ async function sweepConnections(
       report.connectionLandings.failed += landed.failed.length;
     }
     const landingFailed = landed?.failed ?? [];
+    // A scope newly granted or bound, with nothing failed for it: the step got somewhere.
+    const progressed = [...(landed?.granted ?? []), ...(landed?.bound ?? [])].some((id) => !landingFailed.some((f) => f.scopeId === id));
     // #2316: the row is the connection's tenant's to read, so it says what became of the sweep, in
     // the platform's words with counts, under one reference; the text (a provider's answer, a landing
     // refusal) is staff's row under the same reference, or the report's when nothing files one.
@@ -5199,6 +5240,13 @@ async function sweepConnections(
     };
     const landingSaid = landingFailed.length > 0 ? [`${counted(landingFailed.length, 'declared landing')} could not be granted or bound`] : [];
     const landingFailures: SweepFailure[] = landingFailed.map((f) => ({ ...f, landing: true }));
+    // A landing that failed where nothing is polled. It counts only against a connection already
+    // achieving nothing: one whose polls work is never slowed for a landing beside them.
+    const failWithoutPoll = async (): Promise<void> => {
+      const next = failing && !progressed ? await nextFailing() : undefined;
+      await fail([...landingSaid, ...waitSaid(next)], landingFailures);
+      if (marker.marker?.failing) await setSweepFailing(host, c, next ?? null).catch(() => undefined);
+    };
     // #4141: nothing can land in a scope that is not active, so nothing is read for it. Judged on every
     // pass from the directory alone, so a restored scope is polled again with no other step, and after
     // the landings, which may just have bound an active one. A scope this cannot read is left to the
@@ -5211,7 +5259,10 @@ async function sweepConnections(
         const bound = [...(c.ownerScopeId ? [c.ownerScopeId] : []), ...(binder ? (await binder.list(host, c)).map((b) => b.scopeId) : [])];
         if (bound.length > 0 && bound.every((id) => inactive.has(id))) {
           if (landingFailed.length > 0) {
-            fail(landingSaid, landingFailures);
+            // Nothing can be polled for it, so this counts from the first.
+            const next = options.recordSweepAttempt && !progressed ? await nextFailing() : undefined;
+            await fail([...landingSaid, ...waitSaid(next)], landingFailures);
+            if (next) await setSweepFailing(host, c, next).catch(() => undefined);
           } else {
             // Said once: a standing condition is one row, not one a pass. Any other outcome since
             // (a restored scope, then archived again) says it afresh. So does an attempt left with no
@@ -5237,7 +5288,7 @@ async function sweepConnections(
       const lastAttempt = Math.min(Date.parse(polledAt), now);
       if (now - lastAttempt < everyMinutes * 60_000) {
         options.onNextAttempt?.(c.id, lastAttempt + everyMinutes * 60_000);
-        if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
+        if (landingFailed.length > 0) await failWithoutPoll();
         report.connectionsSkipped += 1;
         return;
       }
@@ -5253,7 +5304,7 @@ async function sweepConnections(
         const lastAttempt = Math.max(0, ...[ok[0], failed[0], unsupported[0]].filter((row) => row !== undefined).map((row) => Date.parse(row.at)).filter((at) => at <= now));
         if (now - lastAttempt < everyMinutes * 60_000) {
           options.onNextAttempt?.(c.id, lastAttempt + everyMinutes * 60_000);
-          if (landingFailed.length > 0) fail(landingSaid, landingFailures);
+          if (landingFailed.length > 0) await failWithoutPoll();
           report.connectionsSkipped += 1;
           return;
         }
@@ -5302,11 +5353,13 @@ async function sweepConnections(
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       const spent = budgetSpentIn(message(err));
+      // A sweep the connection's share ran out on keeps what it landed, so it is not waited out.
+      const next = spent || progressed ? undefined : await nextFailing();
       await fail(
-        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
+        [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete', ...waitSaid(next)],
         [...landingFailures, { error: message(err) }],
       );
-      await closeAttempt({ outcome: 'failed' });
+      await closeAttempt({ outcome: 'failed', ...(next ? { failing: next } : {}) });
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -5325,12 +5378,21 @@ async function sweepConnections(
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
+      // Waited out only when nothing was achieved, so one failing binding never slows the others. A
+      // sweeper that says nothing about its bindings is taken to have achieved something.
+      const achieved =
+        progressed ||
+        (landedCount ?? 0) > 0 ||
+        answer === null ||
+        answer.found > answer.failed.length + unsupported.length ||
+        pollFailed.some((f) => budgetSpentIn(f.error) !== null);
+      const next = achieved ? undefined : await nextFailing();
       await fail(
-        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
+        [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0), ...waitSaid(next)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );
-      await closeAttempt({ outcome: 'failed', landed: landedCount });
+      await closeAttempt({ outcome: 'failed', landed: landedCount, ...(next ? { failing: next } : {}) });
       return;
     }
     if (answer && answer.found === 0) {
