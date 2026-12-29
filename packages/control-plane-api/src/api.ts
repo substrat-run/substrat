@@ -17133,7 +17133,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     }
     const issuer = await verticalForScope(c, scope);
     if (!issuer) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope));
-    return { admin: c.var.admin, actor, tenantId, scopeId, issuer, waitMs: options.issuerRewindWaitMs };
+    const windowDays = options.directoryLakeWindows?.admin_log;
+    return { admin: c.var.admin, actor, tenantId, scopeId, issuer, waitMs: options.issuerRewindWaitMs, ...(windowDays !== undefined ? { adminLogWindowDays: windowDays } : {}) };
   };
   const isIssuerScope = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
     if (!scope.vertical) return false;
