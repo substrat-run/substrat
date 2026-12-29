@@ -35,7 +35,7 @@ logged, and the permission suite in `packages/contract-tests` holds all of that.
 refused checks are built too, in the scope-local `_substrat_denials` twin §4.6 describes,
 with the reader #867 gave it. So is the retention half: the
 platform sweep's last phase (`packages/kernel/src/platform-sweep.ts`) ships drained
-batches to Tier 2 as `access-log/<firstId>-<lastId>.ndjson` in R2 and prunes what it
+batches to Tier 2 as `access-log/<firstId>-<lastId>-<digest>.ndjson` in R2 and prunes what it
 shipped, and old batches age out of R2 on their own window
 ([#557](https://github.com/substrat-run/substrat/issues/557)). What is **not** built
 is a read surface: the log is queried through `HostAdmin.accessLog`, with no HTTP route
@@ -1037,10 +1037,13 @@ the point).
 
 Tier 2 is an **`AccessLogSink`** (kernel) — a seam, not a vendor. The control plane binds
 an R2 implementation that writes **NDJSON**, one row per line, to
-`access-log/<firstId>-<lastId>.ndjson` in the platform's own backup bucket. The key is the
+`access-log/<firstId>-<lastId>-<digest>.ndjson` in the platform's own backup bucket. The key is the
 batch's id range, which is also its time range (a ULID sorts chronologically), so *"which
-object holds March"* is answered without a manifest, and re-shipping a batch overwrites in
-place rather than accumulating duplicates.
+object holds March"* is answered without a manifest, followed by 16 hex characters of the
+SHA-256 of the batch's ids. Re-shipping an identical batch overwrites in place rather than
+accumulating duplicates, and two batches with the same first and last id but other rows between
+them are two objects, so neither replaces the other. Objects written before the digest
+(`access-log/<firstId>-<lastId>.ndjson`) are still dated by their key.
 
 NDJSON rather than a JSON array because a truncated object still parses up to its last
 newline, and because a line format is what Splunk, Datadog, a compliance-automation
