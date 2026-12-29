@@ -1,7 +1,7 @@
 import { channelHistoryEntry, type AppEnvironment, type ChannelHistoryEntry, type PlatformActorId, type Scope, type Vertical, type VerticalVersion } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
+import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
+import { deploymentRefFor, deploymentRefProblem, type DeleteVerticalScriptFn } from './deploy.js';
 
 /**
  * The archive-script retention. Every push uploads a script of its own for the version
@@ -95,7 +95,7 @@ export function archiveScriptDeleteRefusal(input: {
   if (holds.environments.some((e) => e.serving?.ref === ref || (e.earlierMajors ?? []).some((m) => m.ref === ref))) {
     return `${kept}: a named environment serves from it`;
   }
-  const copy = holds.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
+  const copy = holds.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
   if (holds.unreadablyPromoted.has(version.id)) {
     return `${kept}: the channel history names the version in a row this release cannot read, such as a promotion onto a retired channel`;
@@ -113,8 +113,12 @@ export function archiveScriptDeleteRefusal(input: {
  */
 export function bundlePrunedRefusal(
   slug: string,
-  version: Pick<VerticalVersion, 'id' | 'version' | 'bundlePrunedAt'>,
+  version: Pick<VerticalVersion, 'id' | 'version' | 'bundlePrunedAt' | 'deploymentRef'>,
 ): ControlPlaneError | null {
+  // A version is served, bound and promoted by the name derived for it: one whose stored ref differs is not.
+  if (deploymentRefProblem(slug, version.id, version.deploymentRef)) {
+    return new ControlPlaneError(409, `version ${version.version} (${version.id}) of '${slug}' cannot be served: its deployment ref is not the name derived for this app and version`);
+  }
   if (!version.bundlePrunedAt) return null;
   return new ControlPlaneError(
     409,
@@ -161,13 +165,14 @@ async function heldCopies(
   admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
 ): Promise<ScopeScriptCopy[]> {
   // Paged per scope: the ledger's cursor is only a position within one scope's entries, and both
-  // hosts refuse it without one. Every entry but a done one holds its script.
+  // hosts refuse it without one. Every live entry holds its script; a done or stranded one does not (#5537):
+  // deleting the script is how a stranded copy ends.
   const out: ScopeScriptCopy[] = [];
   for (const scope of scopes) {
     let after: { scriptRef: string; moveId: string } | undefined;
     for (;;) {
       const page = await admin.listScopeScriptCopies(actor, { tenantId: scope.tenantId, scopeId: scope.id, limit: 100, ...(after ? { after } : {}) });
-      out.push(...page.filter((c) => c.state !== 'done'));
+      out.push(...page.filter((c) => isLiveCopyState(c.state)));
       const last = page[page.length - 1];
       if (page.length < 100 || !last) break;
       after = { scriptRef: last.scriptRef, moveId: last.moveId };

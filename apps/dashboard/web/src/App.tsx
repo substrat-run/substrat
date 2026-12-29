@@ -8,7 +8,7 @@ import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBER
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
-import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type SkippedSafetyCopy } from './lib/promote-review';
+import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type HeldInstalls, type SkippedSafetyCopy } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
@@ -250,13 +250,6 @@ export function App() {
   const [membersLoadingMore, setMembersLoadingMore] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [route, setRoute] = useState<Route>(parsePath);
-  const [dark, setDark] = useState(() => {
-    // `?theme=dark|light` wins on load (handy for demos + screenshots); otherwise
-    // the per-user preference persisted in localStorage.
-    const forced = new URLSearchParams(window.location.search).get('theme');
-    if (forced === 'dark' || forced === 'light') return forced === 'dark';
-    return localStorage.getItem('substrat.dash.theme') === 'dark';
-  });
   const [palette, setPalette] = useState(false);
   // #1921: each app's declared lifecycles and entities, read the first time the overlay
   // opens and kept for the session — what lets it offer process maps and open a pasted id
@@ -268,13 +261,6 @@ export function App() {
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
-
-  // Theme → data-theme on the root (every token flips; no per-theme overrides).
-  useEffect(() => {
-    document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
-    document.documentElement.classList.toggle('wa-dark', dark);
-    localStorage.setItem('substrat.dash.theme', dark ? 'dark' : 'light');
-  }, [dark]);
 
   // Path routing (History API): Back/Forward and our own `navigate()` both fire
   // `popstate`, so re-parse the location from there.
@@ -778,6 +764,7 @@ export function App() {
       // K-79: the installs the promote took no safety copy of, named in the toast.
       let skipped: SkippedSafetyCopy[] = [];
       let notMoved: SkippedSafetyCopy[] = [];
+      let held: HeldInstalls | undefined;
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -800,6 +787,7 @@ export function App() {
               const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
               skipped = answer?.safetyCopiesSkipped ?? [];
               notMoved = answer?.installsNotMoved ?? [];
+              held = answer?.heldInstalls;
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -819,7 +807,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped, notMoved));
+        setToast(promotedToast(slug, channel, skipped, notMoved, held));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
@@ -1209,7 +1197,6 @@ export function App() {
       userName={me.name ?? me.email?.split('@')[0] ?? 'Account'}
       crumbs={crumbs}
       unread={unread}
-      onToggleTheme={() => setDark((d) => !d)}
       onOpenPalette={() => setPalette(true)}
       onOpenNotifications={() => { setNotifs(true); setUnread(false); }}
       onSignOut={signOut}

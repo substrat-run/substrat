@@ -74,7 +74,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
         // Retry checks for a completed team-owned install before replacing a failed one.
         fetch: async (url: string, init?: RequestInit) => {
           const u = new URL(url);
-          if (/\/(tenant-tokens|verticals)$/.test(u.pathname)) return plane.request(u.pathname.replace(/^\/api/, '') + u.search, init);
+          if (/\/(tenant-tokens|verticals)$|\/tenants\/[^/]+\/scopes\/[^/]+$/.test(u.pathname)) return plane.request(u.pathname.replace(/^\/api/, '') + u.search, init);
           return Response.json({ detail: 'unavailable' }, { status: 501 });
         },
       },

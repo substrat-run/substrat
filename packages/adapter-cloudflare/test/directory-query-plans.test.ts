@@ -37,6 +37,7 @@ interface Allowed {
 
 const ALLOWED: readonly Allowed[] = [
   { id: 'mirror-tables', kind: 'bounded', query: /FROM directory_mirror_tables\b/, reason: 'one row per mirrored table (about sixty): when each was switched on' },
+  { id: 'mirror-removed', kind: 'bounded', query: /FROM directory_mirror_removed ORDER BY tbl$/, reason: 'an object’s own count of the copies 3c removed: at most one row per mirrored table, read whole by its status' },
   { id: 'cutover-rows', kind: 'bounded', query: /FROM directory_mirror_cutover\b/, reason: 'one row per tenant that is or was cut over (3e), read by the drain: the fleet, not time. The write guards read it as well, as a subquery in the trigger of every mirrored table.' },
   { id: 'fill-owners', kind: 'bounded', query: /FROM directory_mirror_fill\b/, reason: 'the backfill’s own row per owner (a tenant, or the registry) in this run: tenants, not time' },
   { id: 'verify-owners', kind: 'bounded', query: /FROM directory_mirror_verify\b/, reason: 'the comparison’s own row per owner, read by the staff status page and the alarm: tenants, not time' },

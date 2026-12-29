@@ -123,6 +123,8 @@ import {
   platformHostBuildState,
   RELAY_CALLER_HEADER,
   substratError,
+  tenantAddress,
+  withoutEdgeHeaders,
   toProblem,
   typedHostRefusal,
   type ErrorCode,
@@ -415,6 +417,7 @@ async function passThrough(
  */
 async function relay(request: Request, hostname: string, env: Env): Promise<Response> {
   const forwarded = new Request(request, { redirect: 'manual' });
+  withoutEdgeHeaders(forwarded.headers);
   forwarded.headers.delete(RELAY_CALLER_HEADER);
   const policy = env.OUTBOUND_POLICY;
   if (!env.RELAY || !policy?.slug || !policy.scope) {
@@ -426,6 +429,20 @@ async function relay(request: Request, hostname: string, env: Env): Promise<Resp
   );
   const gateway = env.RELAY;
   return passThrough((r) => gateway.fetch(r), forwarded, hostname, env);
+}
+
+/**
+ * The request as the router is to count it. A call over this binding is counted by the address
+ * it carries, so the edge's headers come off and the address is the tenant the router dispatched
+ * the script for (`tenantAddress`): one count per calling tenant at the destination. A call with
+ * no tenant in its policy carries no address.
+ */
+async function countedAsCaller(request: Request, env: Env): Promise<Request> {
+  const counted = new Request(request);
+  withoutEdgeHeaders(counted.headers, { keepForwardedOrigin: true });
+  const tenant = env.OUTBOUND_POLICY?.tenant;
+  if (tenant) counted.headers.set('cf-connecting-ip', await tenantAddress(tenant));
+  return counted;
 }
 
 /** The host a `Location` points at, resolved against the request it answers; `''` when unparseable. */
@@ -579,7 +596,63 @@ async function typedHost(request: Request, hostname: string, policy: OutboundPol
     );
   }
   meter(env, hostname, 'connection');
-  return passThrough((r) => fetch(r), request, hostname, env);
+  return countBytes(await passThrough((r) => fetch(r), request, hostname, env), hostname, env);
+}
+
+/**
+ * The bytes a connection's answer carried, for the connection's meter (§4.14 of the source-item RFC: a
+ * `process` call is the connection's traffic, like a sweep). One `connection-bytes` datapoint, written once
+ * when the body ends, is cut short by the app, or breaks, with the bytes that went through by then in its
+ * one double; none for an answer with no body. The request's own `connection` datapoint is written before
+ * it leaves and is not touched, so an app that never reads the body still counts as a request. The body
+ * itself passes unchanged, a chunk at a time, held no longer than the app asks for it.
+ */
+function countBytes(response: Response, hostname: string, env: Env): Response {
+  if (response.body === null || response.status === 101) return response;
+  const declared = announcedLength(response.headers);
+  const encoded = (response.headers.get('content-encoding') ?? 'identity').trim().toLowerCase() !== 'identity';
+  const length = encoded ? null : declared;
+  const chunks = chunksOf(response.body);
+  let bytes = 0;
+  let metered = false;
+  const done = (): void => {
+    if (metered) return;
+    metered = true;
+    if (bytes > 0) meter(env, hostname, 'connection-bytes', undefined, bytes);
+  };
+  const counted = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let next: { done: boolean; value?: Uint8Array };
+        try {
+          next = await chunks.read();
+        } catch (e) {
+          done();
+          controller.error(e);
+          return;
+        }
+        if (next.done || next.value === undefined) {
+          done();
+          controller.close();
+          return;
+        }
+        bytes += next.value.byteLength;
+        controller.enqueue(next.value);
+      },
+      async cancel(reason) {
+        done();
+        await chunks.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const headers = new Headers(response.headers);
+  if (length === null) headers.delete('content-length');
+  return new Response(counted.pipeThrough(length === null ? new IdentityTransformStream() : new FixedLengthStream(length)), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 type PublicReadPolicy = OutboundPolicy & { publicRead: { maxBytes: number } };
@@ -922,7 +995,7 @@ type StoreCallOutcome =
  *  budget could count it (none bound, no app named, or the budget unreachable or answering no
  *  verdict), so a failure is never read as a spent budget. `connection` is a request to the address
  *  the customer of the call's one connection typed in (#4846). */
-type Verdict = 'connector' | 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted' | 'connection';
+type Verdict = 'connector' | 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted' | 'connection' | 'connection-bytes';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -1502,7 +1575,7 @@ const fence = {
       // caller cannot forge the tenant it lands as. Policy never applies here — the
       // router's own resolution + the destination vertical's auth are the gate.
       meter(env, hostname, 'platform');
-      return passThrough((r) => env.ROUTER.fetch(r), request, hostname, env);
+      return passThrough((r) => env.ROUTER.fetch(r), await countedAsCaller(request, env), hostname, env);
     }
     if (hostname.toLowerCase() === relayHost(env)) {
       // The platform's own relay (#981), on a different zone from the tenant apps. The

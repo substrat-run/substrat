@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,7 +41,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const VERTICAL = 'docs';
   const graph: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 };
-  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], rows: [['c1']] };
+  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], objects: [], rows: [['c1']] };
   let dir: string;
   let host: SqliteScopeHost;
   let versionId: string;
@@ -78,7 +78,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   });
 
   /** What the deployment was asked to load, and a switch to make its load refuse. */
-  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean; sourceBuilds?: SourceBuildService } = {}) => {
+  const world = (budget?: StoreRequestBudget, opts: { backups?: boolean; jobs?: boolean; sourceBuilds?: SourceBuildService; readBackStep?: number } = {}) => {
     const loads: unknown[] = [];
     const deployment = {
       refuseLoad: false,
@@ -101,7 +101,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     const { bucket, objects } = fakeBucket();
     const backups = createR2BackupStore(bucket);
     // `stepMs: 0`: a job step moves one page, so a job takes several steps.
-    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups }, { stepMs: 0 });
+    const jobs = memoryStoreMoveJobs({ stores: platformOver(driver), backups, ...(opts.readBackStep ? { readBackStep: opts.readBackStep } : {}) }, { stepMs: 0 });
     const app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -122,7 +122,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       }
       return steps;
     };
-    return { app, driver, deployment, loads, bucket, objects, jobs, settle };
+    return { app, driver, deployment, loads, bucket, objects, jobs, settle, backups };
   };
 
   const install = async (tenant = t): Promise<ScopeId> => {
@@ -406,13 +406,13 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(w.objects.has(`scopes/${t}/${s}/${backup.capturedAt}.json`)).toBe(true);
   });
 
-  it('a scope reap asked again with no backup asked for and no backup target goes on (D-71)', async () => {
+  it('a scope reap asked again with backup:false and no backup target goes on (D-71)', async () => {
     const w = world(undefined, { backups: false });
     const s = await install();
     w.driver.put(store(s, 'GRAPH'), 3);
     await host.admin.archiveScope(staff, t, s);
     await host.admin.markScopeStoresFenced(staff, t, s);
-    const res = await w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: '{}' });
+    const res = await w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: '{"backup": false}' });
     expect(res.status, await res.clone().text()).toBe(200);
     expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('reaped');
   });
@@ -564,6 +564,194 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(JSON.stringify(await res.json())).toMatch(/budget of 2 pages/);
     expect(w.jobs.jobs.size).toBe(0);
     expect((await host.admin.getScopeRecord(staff, t, s))?.status).not.toBe('reaped');
+  });
+
+  it('an archive that asks for its copy first, past the budget, is refused as too large and the scope keeps serving', async () => {
+    const w = world(tight());
+    const s = await install();
+    w.driver.put(store(s, 'GRAPH'), 25);
+    const res = await w.app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: true }) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ reason: 'backup_too_large' });
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+  });
+
+  describe('a reap that asks for the copy job (copyAs: job)', () => {
+    const reapAsJob = (w: ReturnType<typeof world>, s: string) =>
+      w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ copyAs: 'job' }) });
+    const statusOf = async (s: string) => (await host.admin.getScopeRecord(staff, t, s))?.status;
+    const wipes = (w: ReturnType<typeof world>) => vi.spyOn(w.deployment, 'deleteScope');
+
+    it('answers 202 while the copy is made and wipes nothing, then wipes on the whole copy taken after the archive', async () => {
+      const w = world(tight(), { jobs: true });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      const first = await reapAsJob(w, s);
+      expect(first.status).toBe(202);
+      const { capturedAt } = (await first.json()) as { capturedAt: string };
+      // Asked again while it copies: the same job, no second copy, nothing wiped.
+      expect(((await (await reapAsJob(w, s)).json()) as { capturedAt: string }).capturedAt).toBe(capturedAt);
+      expect(wiped).not.toHaveBeenCalled();
+      expect(await statusOf(s)).toBe('archived');
+      await w.settle();
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      expect(wiped).toHaveBeenCalledTimes(1);
+      expect(await statusOf(s)).toBe('reaped');
+      const archivedAt = (await host.admin.getScopeRecord(staff, t, s))?.archivedAt;
+      expect(capturedAt >= archivedAt!).toBe(true);
+      expect(((await done.json()) as { backup: ScopeBackup }).backup.capturedAt).toBe(capturedAt);
+    });
+
+    it('with a name still bound, finishes the copy first, then refuses naming it; once unbound the same copy is wiped on', async () => {
+      const w = world(tight(), { jobs: true });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      const hostname = `jobbed-${s.toLowerCase()}.example.com`;
+      await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: true });
+      await host.admin.archiveScope(staff, t, s);
+      const first = await reapAsJob(w, s);
+      expect(first.status).toBe(202);
+      const { capturedAt } = (await first.json()) as { capturedAt: string };
+      await w.settle();
+      const bound = await reapAsJob(w, s);
+      expect(bound.status).toBe(409);
+      expect(await bound.json()).toMatchObject({ reason: 'names_bound', copyWhole: true });
+      expect(wiped).not.toHaveBeenCalled();
+      await host.admin.unbindHostname(staff, hostname);
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      expect(((await done.json()) as { backup: ScopeBackup }).backup.capturedAt).toBe(capturedAt);
+      expect(wiped).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the copy back in steps of its own after the last page, and a mismatch found there fails the job with nothing wiped (#4698)', async () => {
+      const stepsFor = async (readBackStep: number) => {
+        const w = world(tight(), { jobs: true, readBackStep });
+        const s = await install();
+        w.driver.put(store(s, 'GRAPH'), 25);
+        await host.admin.archiveScope(staff, t, s);
+        expect((await reapAsJob(w, s)).status).toBe(202);
+        const steps = await w.settle();
+        const done = await reapAsJob(w, s);
+        expect(done.status, await done.clone().text()).toBe(200);
+        return steps;
+      };
+      // One entry a step reads the copy back over more steps than 200 do: the reading is its own step, not part of the last write's.
+      expect(await stepsFor(1)).toBeGreaterThan(await stepsFor(200) + 2);
+
+      const w = world(tight(), { jobs: true, readBackStep: 1 });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await reapAsJob(w, s)).status).toBe(202);
+      // Between the steps, one stored page changes.
+      let tampered = false;
+      for (let i = 0; i < 200 && [...w.jobs.jobs.values()].some((j) => j.status === 'copying'); i++) {
+        await w.jobs.pump();
+        const mid = [...w.jobs.jobs.values()].find((j) => j.verified !== undefined);
+        if (mid && !tampered) {
+          const key = [...w.objects.keys()].find((k) => k.split('/').length > 4);
+          if (key) { w.objects.get(key)!.body += ' '; tampered = true; }
+        }
+      }
+      expect(tampered).toBe(true);
+      const failed = await reapAsJob(w, s);
+      expect(failed.status).toBeGreaterThanOrEqual(400);
+      expect(wiped).not.toHaveBeenCalled();
+      expect(await statusOf(s)).toBe('archived');
+    });
+
+    it('an earlier copy stands in for the reap only if it reads back: a damaged one is not reused and a fresh one is taken (#4698)', async () => {
+      const w = world(tight(), { jobs: true });
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await takeBackup(w, s)).status).toBe(202);
+      await w.settle();
+      const [earlier] = await w.backups.list({ tenantId: t, scopeId: s });
+      const manifest = [...w.objects.keys()].find((k) => k.split('/').length === 4)!;
+      w.objects.get(manifest)!.body = '{"damaged":';
+      const wiped = wipes(w);
+      // The finished job's copy is not stood in: the answer is the one for a copy that cannot be used, and nothing is wiped.
+      const refused = await reapAsJob(w, s);
+      expect(refused.status).toBe(502);
+      expect(wiped).not.toHaveBeenCalled();
+      const again = await reapAsJob(w, s);
+      expect(again.status, await again.clone().text()).toBe(202);
+      await w.settle();
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      const fresh = ((await done.json()) as { backup: ScopeBackup }).backup;
+      expect(fresh.capturedAt).not.toBe(earlier!.capturedAt);
+      expect(wiped).toHaveBeenCalledTimes(1);
+    });
+
+    it('a transient fault in the middle of the read-back goes on from where it was, and a job from before the deploy (no digests) ends refused with nothing wiped', async () => {
+      const w = world(tight(), { jobs: true, readBackStep: 1 });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await reapAsJob(w, s)).status).toBe(202);
+      // Pump until the read-back has begun, then one read fails once: the next step goes on from `verified`.
+      let position: number | undefined;
+      for (let i = 0; i < 200 && position === undefined; i++) {
+        await w.jobs.pump();
+        position = [...w.jobs.jobs.values()].find((j) => j.verified)?.verified;
+      }
+      expect(position).toBeGreaterThan(0);
+      let failed = false;
+      const realGet = w.bucket.get;
+      w.bucket.get = async (key: string) => {
+        if (!failed && key.split('/').length > 4) {
+          failed = true;
+          throw new Error('the bucket did not answer');
+        }
+        return realGet(key);
+      };
+      await w.settle();
+      expect(failed).toBe(true);
+      const done = await reapAsJob(w, s);
+      expect(done.status, await done.clone().text()).toBe(200);
+      expect(wiped).toHaveBeenCalledTimes(1);
+
+      // A job begun before the deploy wrote its entries with no digest: the read-back refuses it, and nothing is wiped.
+      const old = world(tight(), { jobs: true });
+      const wipedOld = wipes(old);
+      const o = await install();
+      old.driver.put(store(o, 'GRAPH'), 25);
+      await host.admin.archiveScope(staff, t, o);
+      expect((await reapAsJob(old, o)).status).toBe(202);
+      for (const obj of old.objects.values()) delete obj.customMetadata?.sha256;
+      await old.settle();
+      const refused = await reapAsJob(old, o);
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(wipedOld).not.toHaveBeenCalled();
+      expect(await statusOf(o)).toBe('archived');
+    });
+
+    it('a job that failed wipes nothing and reports the failure; a scope not archived or a tenant reap refuses the option', async () => {
+      const w = world(tight(), { jobs: true });
+      const wiped = wipes(w);
+      const s = await install();
+      w.driver.put(store(s, 'GRAPH'), 25);
+      expect((await reapAsJob(w, s)).status).toBe(409);
+      await host.admin.archiveScope(staff, t, s);
+      expect((await reapAsJob(w, s)).status).toBe(202);
+      w.driver.intercept((call) => (call.operation === 'substrat.export-page' ? Response.json({ error: { code: 'store_refused', status: 409 } }) : undefined));
+      await w.settle();
+      const failed = await reapAsJob(w, s);
+      expect(failed.status).toBeGreaterThanOrEqual(400);
+      expect(wiped).not.toHaveBeenCalled();
+      expect(await statusOf(s)).toBe('archived');
+      const tenantReap = await w.app.request(`/tenants/${t}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ copyAs: 'job' }) });
+      expect(tenantReap.status).toBe(400);
+    });
   });
 
   const STORES = [{ binding: 'DOCS', driver: 'graph' }, { binding: 'GRAPH', driver: 'graph' }];

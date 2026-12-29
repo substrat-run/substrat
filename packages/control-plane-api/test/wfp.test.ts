@@ -64,8 +64,9 @@ async function metadataOf(
     egressGate?: { service: string };
     platformHostBuilds?: readonly PlatformHostBuild[];
     storeCallPersonApps?: ReadonlySet<string>;
-    intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
+    executorFirstDueApps?: ReadonlySet<string> | 'all';
+    sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
     facetEgressApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
@@ -98,8 +99,9 @@ async function metadataOf(
     ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
     ...(extra.platformHostBuilds ? { platformHostBuilds: extra.platformHostBuilds } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
-    ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
+    ...(extra.executorFirstDueApps !== undefined ? { executorFirstDueApps: extra.executorFirstDueApps } : {}),
+    ...(extra.sweepNet !== undefined ? { sweepNet: extra.sweepNet } : {}),
     ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
     ...(extra.facetEgressApps !== undefined ? { facetEgressApps: extra.facetEgressApps } : {}),
   });
@@ -428,29 +430,22 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/todo')).toEqual([]);
   });
 
-  it('binds the intent-caps switch only on an app the setting names, and never on the issuer-mail app (B18)', async () => {
-    const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
+  it('binds the intent-caps switch on every app, and never on the issuer-mail app or a script with no app of its own (B18)', async () => {
+    const switched = async (slug: string | undefined) => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
         bundle: { ...bundle, bindings: [...bundle.bindings, ...platformBindings] },
-        ...(apps ? { intentCapsBrokerApps: apps } : {}),
         issuerMailBroker: { app: 'acme/auth-server', service: 'control-plane' },
       });
       return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_INTENT_CAPS');
     };
-    const selected = new Set(['acme/todo', 'acme/auth-server']);
-    expect(await switched('acme/todo', selected)).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
-    expect(await switched('other/todo', selected)).toEqual([]);
-    expect(await switched(undefined, selected)).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
-    expect(await switched('acme/auth-server', selected)).toEqual([]);
-    // `all` names every app, and still neither the issuer nor a script with no app of its own.
-    expect(await switched('other/todo', 'all')).toHaveLength(1);
-    expect(await switched(undefined, 'all')).toEqual([]);
-    expect(await switched('acme/auth-server', 'all')).toEqual([]);
+    expect(await switched('acme/todo')).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_INTENT_CAPS', text: 'broker' }]);
+    expect(await switched('other/todo')).toHaveLength(1);
+    expect(await switched(undefined)).toEqual([]);
+    expect(await switched('acme/auth-server')).toEqual([]);
   });
 
-  it('binds the read-signals switch only on an app the setting names (#4361 row 6)', async () => {
+  it('binds the read-signals switch on every app by default, and only on an app the setting names when it names some (K-78)', async () => {
     const switched = async (slug: string | undefined, apps?: ReadonlySet<string> | 'all') => {
       const platformBindings = slug ? scopeWorkBindings(slug, 'preview') : [];
       const meta = await metadataOf({}, {
@@ -462,9 +457,30 @@ describe('createWfpUploader — version identity (#1242)', () => {
     const on = [{ type: 'plain_text', name: 'SUBSTRAT_READ_SIGNALS', text: 'on' }];
     expect(await switched('acme/todo', new Set(['acme/todo']))).toEqual(on);
     expect(await switched('other/todo', new Set(['acme/todo']))).toEqual([]);
-    expect(await switched('acme/todo')).toEqual([]);
+    // Unset is every app; the setting `off` reaches the uploader as an empty set.
+    expect(await switched('acme/todo')).toEqual(on);
+    expect(await switched('acme/todo', new Set())).toEqual([]);
     expect(await switched('other/todo', 'all')).toEqual(on);
     expect(await switched(undefined, 'all')).toEqual([]);
+  });
+
+  it('binds the first-attempt and net switches only on an app their settings name, and unset changes nothing (K-69)', async () => {
+    const NAMES = ['SUBSTRAT_EXECUTOR_FIRST_DUE', 'SUBSTRAT_SWEEP_NET'];
+    const upload = (slug: string | undefined, opts: { executorFirstDueApps?: ReadonlySet<string> | 'all'; sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' } }) =>
+      metadataOf({}, { bundle: { ...bundle, bindings: [...bundle.bindings, ...(slug ? scopeWorkBindings(slug, 'preview') : [])] }, ...opts });
+    const switched = async (...args: Parameters<typeof upload>) =>
+      ((await upload(...args))['bindings'] as { type: string; name: string }[]).filter((b) => NAMES.includes(b.name));
+    const named = new Set(['acme/todo']);
+    expect(await switched('acme/todo', { executorFirstDueApps: named, sweepNet: { mode: 'compare', apps: named } })).toEqual([
+      { type: 'plain_text', name: 'SUBSTRAT_EXECUTOR_FIRST_DUE', text: 'alarm' },
+      { type: 'plain_text', name: 'SUBSTRAT_SWEEP_NET', text: 'compare' },
+    ]);
+    expect(await switched('other/todo', { sweepNet: { mode: 'on', apps: 'all' } })).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_SWEEP_NET', text: 'on' }]);
+    expect(await switched(undefined, { executorFirstDueApps: 'all', sweepNet: { mode: 'on', apps: 'all' } })).toEqual([]);
+    // Unset, or naming only other apps, is the upload these settings did not exist for, to the byte.
+    const before = await upload('other/todo', {});
+    expect(await upload('other/todo', { executorFirstDueApps: named, sweepNet: { mode: 'on', apps: named } })).toEqual(before);
+    expect((before['bindings'] as { name: string }[]).filter((b) => NAMES.includes(b.name))).toEqual([]);
   });
 
   it('binds the scope-move switch only on a named app that ships the supervisor class and its facet (Track B)', async () => {

@@ -71,14 +71,15 @@ async function recentSweeps(
 }
 
 /**
- * The sweeps that failed since the last success, newest first: each `failed` row, and each attempt
- * no outcome followed before the next one, which is a sweep the pass died in (#3324).
+ * The sweeps that failed since the last success, newest first: each `failed` row, and each sweep the pass
+ * died in (#3324). That is an attempt row written for one (it carries the reason), or, among the attempt
+ * rows an older control plane noted before every sweep, one no outcome followed before the next one.
  */
 function failuresSince(ok: SweepRunEntry | undefined, outcomes: SweepRunEntry[], attempts: SweepRunEntry[]) {
   const after = (rows: SweepRunEntry[]) => rows.filter((r) => !ok || newerThan(r, ok));
   const inOrder = [...after(outcomes), ...after(attempts)].sort((a, b) => (newerThan(a, b) ? -1 : 1));
   return inOrder.filter((r, i) =>
-    r.kind === 'connector-attempt' ? i === 0 || inOrder[i - 1]!.kind === 'connector-attempt' : r.outcome === 'failed',
+    r.kind === 'connector-attempt' ? r.error !== null || i === 0 || inOrder[i - 1]!.kind === 'connector-attempt' : r.outcome === 'failed',
   );
 }
 

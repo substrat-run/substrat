@@ -10,9 +10,10 @@ import type { AppHealthRow, AppMetricsView, AppRow } from './api';
  * app with nothing deployed would read "silent" and send the reader looking for a
  * schedule problem that is really an install.
  */
-export type FleetVerdict = 'install-failed' | 'needs-setup' | 'failing' | 'stale' | 'silent' | 'unknown' | 'installing' | 'ok';
+export type FleetVerdict = 'delete-unfinished' | 'install-failed' | 'needs-setup' | 'failing' | 'stale' | 'silent' | 'unknown' | 'installing' | 'ok';
 
 export const VERDICTS: Record<FleetVerdict, { label: string; status: 'danger' | 'warning' | 'neutral' | 'info' | 'success'; rank: number }> = {
+  'delete-unfinished': { label: 'Deletion not finished', status: 'danger', rank: 0 },
   'install-failed': { label: 'Install failed', status: 'danger', rank: 0 },
   'needs-setup': { label: 'Needs setup', status: 'danger', rank: 1 },
   failing: { label: 'Failing', status: 'danger', rank: 2 },
@@ -87,7 +88,13 @@ export function underHosts<T extends { scopeId: string }>(rows: readonly T[], ho
  * One app's verdict and the sentence behind it — the Apps table's rule, also the app
  * page header's (#1767), so the two can never disagree about the same app.
  */
-export function appVerdict(app: Pick<AppRow, 'status'>, health: AppHealthRow | undefined): { verdict: FleetVerdict; why: string } {
+/** `provision_result` of an app whose deletion began and did not finish (the dashboard's `DELETE_UNFINISHED`). */
+export const DELETE_UNFINISHED = 'delete_unfinished';
+export const deleteUnfinished = (app: Pick<AppRow, 'status' | 'provision_result'>): boolean =>
+  app.status === 'failed' && app.provision_result === DELETE_UNFINISHED;
+
+export function appVerdict(app: Pick<AppRow, 'status' | 'provision_result'>, health: AppHealthRow | undefined): { verdict: FleetVerdict; why: string } {
+  if (deleteUnfinished(app)) return { verdict: 'delete-unfinished', why: 'The app is offline and its deletion did not finish. Open it and press Delete to finish.' };
   if (app.status === 'failed') return { verdict: 'install-failed', why: 'Provisioning failed before the app could run.' };
   if (app.status === 'provisioning') return { verdict: 'installing', why: 'Installing — assigning a hostname.' };
   // Before the sweep's verdict (#3462): an app nobody can sign in to is not OK however its

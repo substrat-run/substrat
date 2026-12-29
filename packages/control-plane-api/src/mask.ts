@@ -81,9 +81,11 @@ function sweepTables(tables: ScopeDumpTable[], visit: Visit): ScopeDumpTable[] {
   return tables.map((t) => {
     const kinds = t.columns.map((c) => kindOf(c));
     const jsonCols = t.columns.map((c) => JSON_COLUMN.test(c));
-    if (!kinds.some(Boolean) && !jsonCols.some(Boolean)) return t;
     const rows = t.rows.map((row) =>
       row.map((cell, i) => {
+        // Bytes are a photo or a signature as soon as anything else, and no column name says which: none is
+        // handed over. Empty rather than null, so a NOT NULL column still loads (a unique one does not, past its first row).
+        if (typeof cell === 'object' && cell !== null) return new Uint8Array(0);
         if (typeof cell !== 'string' || cell === '') return cell;
         const kind = kinds[i];
         if (kind) return visit(kind, cell);
@@ -120,9 +122,12 @@ export async function maskDump(
   const values = new Set<string>();
   sweepTables(tables, collector(values));
   await mask.prepare(values);
-  // #2820: a masked dump carries no module indexes or triggers. Masked values collide (a constant
-  // for free text, a short list of names), so a unique index over them would refuse the load.
-  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _, ...t }) => t);
+  // #2820: a masked file carries none of the module's indexes, triggers and views, and says nothing about
+  // them (no `objects`, no `objectKinds`). Their text is the app's schema, which a masked file has no need
+  // of, and masked values collide (a constant for free text, a short list of names), so a unique index
+  // over them would refuse the load. Such a file loads only through an upload door, as every file that
+  // names none of the app's schema does (`uploadedFileAccept`), and that load names what it did not put back.
+  return sweepTables(tables, (kind, original) => mask.valueFor(kind, original)).map(({ objects: _o, objectKinds: _k, ...t }) => t);
 }
 
 /**

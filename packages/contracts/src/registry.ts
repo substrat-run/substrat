@@ -406,6 +406,35 @@ export const admittedBundleAudit = (
  * comparison here, where today it is a person remembering to look — and per §4 of the
  * plan, a checkpoint that can be skipped is not a checkpoint.
  */
+/** The platform packages a version's build records (see `versionOrigin.packages`). */
+export const BUILD_PACKAGE_NAMES = [
+  '@substrat-run/kernel',
+  '@substrat-run/adapter-cloudflare',
+  '@substrat-run/vertical-host',
+  '@substrat-run/contracts',
+] as const;
+export type BuildPackageName = (typeof BUILD_PACKAGE_NAMES)[number];
+
+const BUILD_PACKAGE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+
+/**
+ * Lenient on purpose, like the rest of `origin`: a `packages` value that does not hold is read as
+ * absent, whole, so a bad claim costs only itself and never fails the origin it rides in. Names come
+ * from the fixed list and a version has a version's shape. Nothing here is a trust boundary; it keeps
+ * the stored column to data a screen can show.
+ */
+export const buildPackages = z
+  .array(z.object({ name: z.enum(BUILD_PACKAGE_NAMES), version: z.string().regex(BUILD_PACKAGE_VERSION) }).strict())
+  .min(1)
+  .max(BUILD_PACKAGE_NAMES.length)
+  .refine((list) => new Set(list.map((p) => p.name)).size === list.length, 'a package is named once');
+export type BuildPackages = z.infer<typeof buildPackages>;
+
+/** What a screen shows for a version's build packages: `kernel 0.3.1 · vertical-host 0.3.1`, or `unknown` when none were recorded. */
+export function buildPackagesLabel(packages: BuildPackages | null | undefined): string {
+  return packages && packages.length > 0 ? packages.map((p) => `${p.name.replace('@substrat-run/', '')} ${p.version}`).join(' · ') : 'unknown';
+}
+
 /**
  * Where ONE pushed version's code came from — self-reported by the CLI at push time.
  * `git` is a push from CI (the generated deploy workflow runs `substrat push` inside
@@ -450,6 +479,20 @@ export const versionOrigin = z.object({
     z.object({ status: z.literal('none') }),
     z.object({ status: z.literal('skipped'), reason: z.string().min(1).max(500) }),
   ]).optional(),
+  /**
+   * The platform packages this version was built with, as the build RESOLVED them (names and
+   * installed versions, never the range a package.json asks for). A deployed app keeps the code it was
+   * built with until it is pushed again, so this is the record staff read to find the apps that may
+   * still run code from before a fix.
+   *
+   * A HINT, not proof. It is self-reported: the pushing CLI reads the project's installed
+   * `node_modules`, and the platform build reads the one in the sandbox that ran the project's own
+   * install, so neither is a reading of what the bundle holds, and a package a project reaches only
+   * through another may be missing. ABSENT means unknown, which covers a CLI from before this, a
+   * package the build could not find and a read that failed: it is never read as "not affected" and
+   * never guessed. A bad value is dropped, whole, rather than failing the origin.
+   */
+  packages: buildPackages.optional().catch(undefined),
 });
 export type VersionOrigin = z.infer<typeof versionOrigin>;
 
@@ -523,6 +566,12 @@ export const verticalVersion = z.object({
    * it, naming this date. Null or absent = the archive script is kept.
    */
   bundlePrunedAt: instant.nullish(),
+  /**
+   * K-74: `false` when the platform recorded, at push and from the upload, that this version carries no kernel scope (it has nothing
+   * to deliver). Lifted from the stored manifest as `outbound` is; null or absent says nothing of the code: a kernel version, and a
+   * version pushed before the record, read alike.
+   */
+  kernelScope: z.literal(false).nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;
@@ -796,12 +845,59 @@ export function prePromoteCopySkipsIn(body: unknown): PromoteCopySkip[] | null {
  * `capturedAt` among the scope's backups. Where the platform's backup store may not hold the data (a
  * scope pinned to a jurisdiction, or a control plane with no store) the copy is a `snapshot`, a fork
  * of the scope in its own deployment.
+ *
+ * `leftOut` names the app's own indexes and triggers a restore of a backup does not put back (`dumpObjectsPlan`),
+ * and is `not known` where the app was built before a copy carried them. A copy carries the app's views and a
+ * restore puts them back, so they are never in it. A copy a restore would refuse for one of them is not kept.
  */
 export const promoteSafetyCopy = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('backup'), scopeId: z.string().min(1), capturedAt: z.string().min(1), expiresAt: instant }),
+  z.object({
+    kind: z.literal('backup'),
+    scopeId: z.string().min(1),
+    capturedAt: z.string().min(1),
+    expiresAt: instant,
+    leftOut: z.union([z.array(z.string()), z.literal('not known')]).optional(),
+  }),
   z.object({ kind: z.literal('snapshot'), scopeId: z.string().min(1), snapshotScopeId: z.string().min(1), expiresAt: instant }),
 ]);
 export type PromoteSafetyCopy = z.infer<typeof promoteSafetyCopy>;
+
+/**
+ * What stands behind a migration a suspended or archived app was still owed when it was made active, or a
+ * person was erased from it or their data read: the copy taken first, `not_needed` with nothing owed,
+ * `without_copy` where a person went on without one, `failed` where an erasure did, or `stores_fenced` where a
+ * deletion had begun on its stores, so that no copy of it can be whole.
+ */
+export type HeldScopeCopy = PromoteSafetyCopy | 'not_needed' | 'without_copy' | 'failed' | 'stores_fenced';
+
+/**
+ * Why nobody could say whether an archived app's data is still there, when it was unarchived all the same
+ * (`acknowledge.unverified`): it refused to say, runs a version that cannot, did not answer, or no deployment
+ * is bound to ask. Never that the data is gone, which nothing goes past.
+ */
+export type HeldScopeUnverified = 'refused' | 'too-old' | 'no-answer' | 'no-deployment';
+
+/**
+ * The `reason` on an unsuspend or unarchive refused because the app's data waits to be migrated and the
+ * copy taken before that failed (`precondition_failed`). The app stays as it was.
+ */
+export const HELD_SCOPE_COPY_REASON = 'held_scope_copy_failed' as const;
+
+/**
+ * What a person may accept to make a suspended or archived app active all the same: `unverified`, nobody could
+ * say whether its data is there, and `withoutCopy`, no copy could be taken.
+ */
+export const heldScopeAcknowledgement = z.enum(['unverified', 'withoutCopy']);
+export type HeldScopeAcknowledgement = z.infer<typeof heldScopeAcknowledgement>;
+
+/**
+ * Every acknowledgement an unsuspend or unarchive refused with this problem body (a transport's raw text, or
+ * parsed) goes on with, all of them in one request, or null where none does.
+ */
+export function heldScopeAsks(body: unknown): HeldScopeAcknowledgement[] | null {
+  const asks = z.object({ acknowledge: z.array(heldScopeAcknowledgement).min(1) }).safeParse(jsonIn(body));
+  return asks.success ? asks.data.acknowledge : null;
+}
 
 /**
  * #1756: what a scope bind may acknowledge. Only `exportBreak` — a bind has no digest
@@ -832,17 +928,19 @@ export function promoteReviewReasonIn(body: unknown): PromoteReviewReason | unde
   return reasonIn(body, PROMOTE_REVIEW_REASONS);
 }
 
+/** A problem body as a value: parsed where it is text, undefined where that is no JSON. */
+function jsonIn(body: unknown): unknown {
+  if (typeof body !== 'string') return body;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
 /** A problem body's `reason`, when it is one of `reasons`. Text (a transport's raw body) or parsed. */
 function reasonIn<R extends string>(body: unknown, reasons: Readonly<Record<string, R>>): R | undefined {
-  let parsed = body;
-  if (typeof body === 'string') {
-    try {
-      parsed = JSON.parse(body);
-    } catch {
-      return undefined;
-    }
-  }
-  const reason = (parsed as { reason?: unknown } | null)?.reason;
+  const reason = (jsonIn(body) as { reason?: unknown } | null | undefined)?.reason;
   return (Object.values(reasons) as unknown[]).includes(reason) ? (reason as R) : undefined;
 }
 

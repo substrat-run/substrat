@@ -13,7 +13,7 @@ import {
   type InstallsReconciled,
 } from '../src/install-receipts.js';
 import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
-import { outboxPruneDue } from '../src/outbox-prune.js';
+import { outboxPruneDue, outboxPruneHour } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
 import {
@@ -87,6 +87,28 @@ function tally(r: {
   unsupported?: { count: number; scopeIds: string[] };
 }) {
   return { deferred: 0, unsupported: { count: 0, scopeIds: [] }, ...r };
+}
+
+
+/**
+ * K-69 (#3540): `host` with a storage gauge that tried every scope a moment ago, so none is due for the intent
+ * drain net's daily canary and the filter leaves what it names.
+ */
+function withFreshGauge(host: ScopeHost) {
+  const admin = host.admin as unknown as Record<string, unknown> & { listScopes: (a: unknown) => Promise<{ id: string; tenantId: string }[]> };
+  return {
+    host: {
+      ...host,
+      admin: {
+        ...admin,
+        listScopeStorageAttempts: async (a: unknown) =>
+          (await admin.listScopes(a)).map((x) => ({ tenantId: x.tenantId, scopeId: x.id, attemptedAt: new Date().toISOString(), error: null })),
+        recordScopeStorage: async () => ({ recorded: 0 }),
+        pruneScopeStorage: async () => 0,
+      },
+    } as unknown as ScopeHost,
+    storageGauge: { read: async () => 0 },
+  };
 }
 
 describe('runPlatformSweep · provision reconcile (#1172)', () => {
@@ -1022,7 +1044,7 @@ describe('runPlatformSweep', () => {
           return answer;
         }) as ConnectorSweeper;
       },
-      recordSweepRun: (e: SweepRunInput) => void recorded.push(e),
+      recordSweepRun: async (e: SweepRunInput) => void recorded.push(e),
     };
     await runPlatformSweep(fakeHost({ connections: conns }), {
       ...options,
@@ -1056,7 +1078,7 @@ describe('runPlatformSweep', () => {
       fetch: FETCH,
       sweepers: { planima: async () => { polls += 1; } },
       sweepEveryMinutes: { planima: 120 },
-      recordSweepRun: (row) => void recorded.push(row),
+      recordSweepRun: async (row) => void recorded.push(row),
     });
 
     await pass();
@@ -1090,7 +1112,7 @@ describe('runPlatformSweep', () => {
       fetch: FETCH,
       sweepers: { planima: async () => { polls += 1; throw new Error('provider unavailable'); } },
       sweepEveryMinutes: { planima: 120 },
-      recordSweepRun: (row) => void recorded.push(row),
+      recordSweepRun: async (row) => void recorded.push(row),
     });
     await pass();
     expect(recorded[0]?.outcome).toBe('failed');
@@ -1163,7 +1185,7 @@ describe('runPlatformSweep', () => {
       actor: ACTOR,
       fetch: FETCH,
       sweepers: { scrive: sweeper },
-      recordSweepRun: (e) => void recorded.push(e),
+      recordSweepRun: async (e) => void recorded.push(e),
     });
     const byUnit = new Map(recorded.map((e) => [e.unit, e]));
     expect(byUnit.get(live)).toMatchObject({
@@ -1630,7 +1652,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
         ],
       }),
     });
-    await runPlatformSweep(host, opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(host, opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     const byOp = new Map(recorded.map((e) => [e.operation, e]));
     expect(byOp.get('sched/tick')).toMatchObject({
       kind: 'schedule',
@@ -1644,33 +1666,50 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     recorded.length = 0;
     await runPlatformSweep(
       schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => ({ fired: 1, skipped: 0, failed: 0, errors: [] }) }),
-      opts({ recordSweepRun: (e) => void recorded.push(e) }),
+      opts({ recordSweepRun: async (e) => void recorded.push(e) }),
     );
     expect(recorded).toEqual([]);
     // A host that reports a not-due schedule leaves one pulse row inside the window — and a switched-off scope all of its rows.
     const idle = { fired: 0, skipped: 2, failed: 0, errors: [], runs: [{ operation: 'a/x', outcome: 'skipped' as const }, { operation: 'a/y', outcome: 'skipped' as const }] };
-    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     expect(recorded).toEqual([]);
     vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 10, 30));
-    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => idle }), opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     expect(recorded).toHaveLength(1);
     recorded.length = 0;
     await runPlatformSweep(
       schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => ({ ...idle, switchedOff: true as const }) }),
-      opts({ recordSweepRun: (e) => void recorded.push(e) }),
+      opts({ recordSweepRun: async (e) => void recorded.push(e) }),
     );
     expect(recorded.map((e) => e.outcome)).toEqual(['skipped', 'skipped']);
     // A current host reports no not-due run, only the count: the pulse still lands, once, from the declared schedule.
     const counted = { fired: 0, skipped: 2, failed: 0, errors: [], runs: [] };
     recorded.length = 0;
-    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({ kind: 'schedule', outcome: 'skipped' });
     vi.setSystemTime(Date.UTC(2026, 0, 1, 10, 15, 0)); // outside the window: nothing
     recorded.length = 0;
-    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(schedHost({ scopes: [{ id: sid(), forkedFrom: null }], run: async () => counted }), opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     expect(recorded).toEqual([]);
     vi.useRealTimers();
+  });
+
+  it('labels each skipped run by its own reason, and names the queue only for a deferred purge', async () => {
+    const recorded: import('../src/scope-host.js').SweepRunInput[] = [];
+    const host = schedHost({
+      scopes: [{ id: sid(), forkedFrom: null }],
+      // A mixed pass: the lifecycle refused one fire mid-pass, so the report's own flag says held.
+      run: async () => ({
+        fired: 0, skipped: 2, failed: 0, errors: [], lifecycleHeld: true as const, deferred: 1,
+        runs: [{ operation: 'p/purge', outcome: 'skipped' as const, reason: 'deferred' as const }, { operation: 'p/tick', outcome: 'skipped' as const, reason: 'lifecycle' as const }],
+      }),
+    });
+    await runPlatformSweep(host, opts({ recordSweepRun: async (e) => void recorded.push(e) }));
+    expect(Object.fromEntries(recorded.map((e) => [e.operation, e.error]))).toEqual({
+      'p/purge': 'deferred: the platform-request queue is full',
+      'p/tick': "held by the scope's lifecycle",
+    });
   });
 
   it('never fires a schedule on a fork/snapshot (forkedFrom set)', async () => {
@@ -1834,6 +1873,30 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
       expect(c.timeline.indexOf('run:sending')).toBeGreaterThan(c.timeline.indexOf('drain:sending'));
       expect(c.timeline.at(-1)).toBe('drain:sending');
       expect(report.errors).toEqual([]);
+    });
+
+    it('drains a scope left to the net once, after its schedules enqueued requests; one that enqueued none is not drained', async () => {
+      const c = redrainCase();
+      const g = withFreshGauge(c.host);
+      const report = await runPlatformSweep(g.host, opts({
+        drainPlatformRequestsFn: c.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: g.storageGauge,
+      }));
+      expect(report.platformRequestNetLeft).toBe(2);
+      // The intent phase drains neither; the schedule phase drains `sending` once, with nothing to skip.
+      expect(c.timeline.filter((e) => e.startsWith('drain:'))).toEqual(['drain:sending']);
+      expect(c.timeline.indexOf('drain:sending')).toBeGreaterThan(c.timeline.indexOf('run:sending'));
+      expect(c.drainOpts).toEqual([{}]);
+      expect(report.platformRequestNetDrainedAfterSchedules).toBe(1);
+      expect(report.errors).toEqual([]);
+
+      // Its deployment does not hold it: named as the intent phase's first drain would name it, never an error.
+      const held = redrainCase({ sending: [new ScopeNotHeld('the scope is not held here')] });
+      const gh = withFreshGauge(held.host);
+      const notHeld = await runPlatformSweep(gh.host, opts({
+        drainPlatformRequestsFn: held.drainPlatformRequestsFn, platformRequestsLeftToNet: () => true, storageGauge: gh.storageGauge,
+      }));
+      expect(notHeld.platformRequestNotHeld).toEqual([{ tenantId: T, scopeId: held.sending }]);
+      expect(notHeld.errors.filter((e) => e.kind === 'platform-request')).toEqual([]);
     });
 
     it('a pass whose schedules enqueue nothing drains each scope once, and reports no count (the twin)', async () => {
@@ -2637,6 +2700,39 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(asked).toEqual([scope, scope]);
   });
 
+  it("#3540: hands the delegate the prune's own `due`, judged once by `sweptAt`, though the hour turns before it is called", async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => []);
+    const hour = outboxPruneHour(scope);
+    const before = Date.UTC(2026, 11, 26, hour, 59, 59, 999);
+    let t = before;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    // Every listing starts in the last millisecond of the scope's prune hour, and one of active scopes turns
+    // the hour as it answers: the drain phase reads `sweptAt` before its listing, and calls the delegate after.
+    const list = h.host.admin.listScopes.bind(h.host.admin);
+    h.host.admin.listScopes = (async (actor, filter) => {
+      t = before;
+      const scopes = await list(actor, filter);
+      if (filter?.status === 'active') t = before + 60_000;
+      return scopes;
+    }) as typeof h.host.admin.listScopes;
+    const seen: { due: boolean; hourNow: number }[] = [];
+    const pruned: { due?: boolean; drainedBefore: string }[] = [];
+    h.host.admin.pruneDrainedEvents = async (_a, _t, _s, input) => (pruned.push(input), 0);
+    try {
+      await runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never,
+        eventDrainDelegate: async (_s, at) => (seen.push({ due: at.due, hourNow: new Date(Date.now()).getUTCHours() }), true),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    // The setting holds: the phase's instant is in the scope's hour, and the clock has left it by the delegate.
+    expect(new Date(pruned[0]!.drainedBefore).getUTCHours()).toBe(hour);
+    expect(seen).toEqual([{ due: true, hourNow: (hour + 1) % 24 }]);
+    expect(pruned.map((p) => p.due)).toEqual([true]);
+  });
+
   it('reports a skip even when nothing behind it could ship', async () => {
     const scope = sid();
     const bad = genId();
@@ -2755,6 +2851,26 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect(await marked({ forkedFrom: sid(), expiresAt })).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
     expect(await marked({ forkedFrom: sid(), expiresAt: null })).toEqual([{ tenantId: T, scopeId: scope }]);
     expect(await marked({ forkedFrom: null, expiresAt })).toEqual([{ tenantId: T, scopeId: scope }]);
+  });
+
+  it('a scope left to the intent net that its deployment does not hold is still named, by the lake phase (#4140)', async () => {
+    const scope = sid();
+    const expiresAt = '2027-01-01T00:00:00.000Z';
+    const h = eventHost(scope, () => { throw new ScopeNotHeld('the scope is not held here'); }, { forkedFrom: sid(), expiresAt });
+    let asked = 0;
+    const g = withFreshGauge(h.host);
+    const report = await runPlatformSweep(g.host, {
+      actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never, storageGauge: g.storageGauge,
+      drainPlatformRequestsFn: async () => {
+        asked += 1;
+        throw new ScopeNotHeld('the scope is not held here');
+      },
+      platformRequestsLeftToNet: () => true,
+    });
+    // The intent phase never asked it, so it names nothing; the lake phase, which visits every scope, does.
+    expect(asked).toBe(0);
+    expect(report.platformRequestNotHeld).toBeUndefined();
+    expect(report.eventDrain!.notHeld).toEqual([{ tenantId: T, scopeId: scope, expiringFork: true }]);
   });
 
   it('a held scope that fails for another reason is still an error (#2544)', async () => {
@@ -2937,7 +3053,7 @@ describe('registryImportCandidates (#1705 PR 2)', () => {
   };
   const sweep = async (host: ScopeHost, reach: CrossVerticalReach) => {
     const runs: SweepRunInput[] = [];
-    const report = await runPlatformSweep(host, { ...quiet, recordSweepRun: (e) => runs.push(e), crossVertical: { reach } });
+    const report = await runPlatformSweep(host, { ...quiet, recordSweepRun: async (e) => runs.push(e), crossVertical: { reach } });
     return { report, runs };
   };
 
@@ -3200,7 +3316,7 @@ describe('a kick pass leaves doubt and standing failures to the sweep (#1705 PR 
 
   it('a kick pass does not ask a doubtful scope, and writes no failure row', async () => {
     const { host, reach, called, runs } = setup();
-    await runCrossVerticalFrom(host, { actor: ACTOR, recordSweepRun: (e) => runs.push(e), crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
+    await runCrossVerticalFrom(host, { actor: ACTOR, recordSweepRun: async (e) => runs.push(e), crossVertical: { reach } }, { tenantId: T, scopeId: crm.id });
     expect(called).not.toContain(doubtfulScope.id);
     expect(new Set(called)).toEqual(new Set([definite.id, broken.id]));
     expect(runs).toEqual([]);
@@ -3208,7 +3324,7 @@ describe('a kick pass leaves doubt and standing failures to the sweep (#1705 PR 
 
   it('the scheduled sweep does both: asks the doubtful scope, and records the doubt and the failure', async () => {
     const { host, reach, called, runs } = setup();
-    await runPlatformSweep(host, { ...quiet, recordSweepRun: (e) => runs.push(e), crossVertical: { reach } });
+    await runPlatformSweep(host, { ...quiet, recordSweepRun: async (e) => runs.push(e), crossVertical: { reach } });
     expect(called).toContain(doubtfulScope.id);
     expect(runs.map((r) => [r.unit, r.outcome])).toEqual(
       expect.arrayContaining([

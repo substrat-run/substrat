@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { errorCodeOf, platformActorId, scopeId, substratError, tenantId, type ScopeDumpTable, type ScopeId, type ScopeLineage, type TenantId } from '@substrat-run/contracts';
 import { CARRIED_AWAY_KEY, COPY_RESTORE_FENCE_LAPSED, LOAD_STAMP_KEY, SCOPE_COPY_LEASE_MS, WRITE_REVISION_KEY, carriedAwayDump, dumpMetaValue, type CopyRestoreFence, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
@@ -15,6 +15,7 @@ import {
   type VerticalClient,
 } from '@substrat-run/control-plane-api';
 import { heldVersion } from '@substrat-run/contract-tests';
+import { STAGE_IDLE_MS } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -38,6 +39,13 @@ const tablesOrNone = (host: CloudflareScopeHost, sid: ScopeId) =>
  * `/internal/restore`, `/internal/snapshot` and `/internal/delete-scope` routes call
  * (vertical-host), and turns a throw into the `ControlPlaneError` the HTTP hop would.
  */
+
+/** #37: an erasure that cannot finish is owed: `202`, its row's reason the status the try met. */
+const expectOwed = async (res: Response, status: RegExp): Promise<void> => {
+  expect(res.status, await res.clone().text()).toBe(202);
+  expect(((await res.json()) as { owed: { reason: string } }).owed.reason).toMatch(status);
+};
+
 describe('a preview keeps its data across pushes, on real Durable Object namespaces (#1710)', () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
@@ -88,6 +96,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       name: 'pv_notes',
       ddl: 'CREATE TABLE pv_notes (id TEXT PRIMARY KEY, body TEXT)',
       columns: ['id', 'body'],
+      objects: [],
       rows: bodies.map((b, i) => [`n${i}`, b]),
     },
   ];
@@ -651,7 +660,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         if (ref === refOf.get(version.v1) && sid === p.scopeId) throw new Error('old script unavailable');
       };
       const path = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBeGreaterThanOrEqual(500);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^5\d\d: /);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       delete hooks.redact;
       const eligible = (await dir.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: p.scopeId }))
@@ -663,7 +672,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const reached: string[] = [];
       hooks.redact = async (ref) => { reached.push(ref); };
       // A move in flight answers retry-later before any script is asked to redact.
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^412: /);
       expect(reached).toEqual([]);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       expect(await dir.admin.settleScopeScriptCopy(staff, t, p.scopeId, refOf.get(version.v1)!,
@@ -687,7 +696,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const shredded = await api.request(`/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`, {
         method: 'POST', headers: auth,
       });
-      expect(shredded.status).toBe(412);
+      await expectOwed(shredded, /^412: /);
       held.release();
       expect((await moving).status).toBe(200);
       expect((await served(p.hostname)).ref).toBe(refOf.get(version.v2));
@@ -714,7 +723,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
         const response = await api.request(`/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`, {
           method: 'POST', headers: auth,
         });
-        expect(response.status).toBeGreaterThanOrEqual(400);
+        await expectOwed(response, /^[45]\d\d: /);
         expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }]))
           .toEqual(['private']);
       } finally {
@@ -779,14 +788,16 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'pending', v2: 'pending' });
       const shred = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       const reap = '/verticals/carry-vert/previews/crash-before-restore';
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(shred, { method: 'POST', headers: auth }), /^412: /);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(412);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       expect((await sweepAfterLease()).failed).toBe(0);
       // The source is the route; this move's restore never reached the destination, and a move
       // that is only slow could still deliver it, so that script stays named.
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'done', v2: 'retained' });
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(200);
+      // #37: the way back after a copy move is the scheduled pass, landing the erasure owed above.
+      const due = (await dir.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === subject);
+      expect(await api.retryOwedErasures({ actor: staff, due })).toEqual({ erased: 1, settled: 0, owed: 0 });
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual([null]);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(200);
       expect(await dir.admin.getScopeRecord(staff, t, p.scopeId)).toBeUndefined();
@@ -805,7 +816,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'pending', v2: 'pending' });
       const shred = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       const reap = '/verticals/carry-vert/previews/crash-before-bind';
-      expect((await api.request(shred, { method: 'POST', headers: auth })).status).toBe(412);
+      await expectOwed(await api.request(shred, { method: 'POST', headers: auth }), /^412: /);
       expect((await api.request(reap, { method: 'DELETE', headers: auth })).status).toBe(412);
       expect((await sweepAfterLease()).failed).toBe(0);
       expect(await ledgerOf(p.scopeId)).toEqual({ v1: 'done', v2: 'done' });
@@ -898,7 +909,7 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       const path = `/tenants/${t}/scopes/${p.scopeId}/subjects/${subject}/shred`;
       // The concurrent bind may tombstone the old script before redaction reaches it.
       // That refusal must leave the key intact so a fresh inventory can be retried.
-      expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(409);
+      await expectOwed(await api.request(path, { method: 'POST', headers: auth }), /^409: /);
       expect(await dir.admin.openSubjectPayloads(staff, t, p.scopeId, [{ subjectId: subject, sealed: sealed! }])).toEqual(['private']);
       delete hooks.redact;
       expect((await api.request(path, { method: 'POST', headers: auth })).status).toBe(200);
@@ -2780,6 +2791,37 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
       expect(jobs.jobs.has(`carry:${sid}`)).toBe(false);
     });
 
+    it('a done carry whose stage a later load replaced (it had taken no part for STAGE_IDLE_MS) ends refused and forgotten, and the next push carries afresh', async () => {
+      const sid = (await pushBg('bg-idle', 'v1')).body.scopeId;
+      await pumpToDone();
+      const made = await pushBg('bg-idle', 'v1');
+      expect(made.status).toBe(201);
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(202);
+      await pumpToDone();
+      // Nobody came back for the carry; another load of the scope in v2's script replaces its quiet stage.
+      const v2 = hostFor('v2');
+      const stub = (v2 as unknown as { scopeStub(id: ScopeId): DurableObjectStub }).scopeStub(sid);
+      await runInDurableObject(stub, (_, state) => {
+        const kv = state.storage.kv;
+        const touched = kv.get<{ stageId: string; at: number }>('substrat:stage-touched')!;
+        kv.put('substrat:stage-touched', { ...touched, at: touched.at - STAGE_IDLE_MS - 1000 });
+      });
+      const other = ulid();
+      await v2.stageScopePageLocal(sid, other, 0, notes('other'));
+      // The carry's finish is refused once, its job forgotten; the other load's stage is untouched by its discard.
+      const refused = await pushBg('bg-idle', 'v2');
+      expect(refused.status).toBe(412);
+      expect(jobs.jobs.has(`carry:${sid}`)).toBe(false);
+      expect(await served(made.body.hostname)).toEqual({ ref: refOf.get(version.v1), bodies: rows });
+      expect(await runInDurableObject(stub, async (instance) =>
+        (instance as unknown as { discardStagedDump(id: string): { discarded: boolean } }).discardStagedDump(other))).toEqual({ discarded: true });
+      // The next push starts the carry over and finishes it.
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(202);
+      await pumpToDone();
+      expect((await pushBg('bg-idle', 'v2')).status).toBe(200);
+      expect(await served(made.body.hostname)).toEqual({ ref: refOf.get(version.v2), bodies: rows });
+    });
+
     it('a finish whose load is refused discards the stage it would have loaded; one that lands consumes its own', async () => {
       const refuse = (ref: string, sid: ScopeId): Hook => async (r, s) => {
         if (r === ref && s === sid) throw substratError('precondition_failed', 'the destination moved under the load');
@@ -3058,9 +3100,11 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
     });
 
     it('a push is newer by when the registry recorded it, not by how its id sorts', async () => {
-      // A version its publisher named, recorded after every other, whose id sorts before every ULID.
-      const named = `0-named-${ulid().toLowerCase()}`;
-      await publish(named, '2.0.0-named', refOf.get(version.v3)!);
+      // A version recorded after every other, whose id sorts before every other ULID.
+      const named = `00${ulid().slice(2)}`;
+      const namedRef = `carry-vert-${named.toLowerCase()}`;
+      hostOf.set(namedRef, hostOf.get(refOf.get(version.v3)!)!);
+      await publish(named, '2.0.0-named', namedRef);
       expect(named < version.v1).toBe(true);
       const create = async (versionId: string) => {
         const res = await bg.request(`/verticals/${slug}/previews`, {

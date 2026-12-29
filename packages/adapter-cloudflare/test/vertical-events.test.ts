@@ -32,6 +32,7 @@ import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vert
 import { ControlPlaneError, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient, createControlPlaneApi, hostedCrossVerticalReach } from '@substrat-run/control-plane-api';
 import { CloudflareScopeHost, type CapabilityDelegation, type CloudflareScopeHostOptions, type EntityGrantDelegation, type EventDrainDelegation } from './test-host.js';
 import { kickCoalescerName, type KickCoalescerDo, type KickOutcome } from '../src/kick-coalescer-do.js';
+import { runAlarm } from '@substrat-run/kernel/alarm';
 import { warmControlPlane } from './do-warmup.js';
 import { armRewind, landRewind, TEST_HOLD_SNAPSHOT_MS } from './pitr-emulation.js';
 
@@ -523,7 +524,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
       readImports: (slug, versionId) => dir.versionImports(slug, versionId),
     });
     const report = await runPlatformSweep(dir, {
-      recordSweepRun: (e) => runs.push(e),
+      recordSweepRun: async (e) => runs.push(e),
       actor: staff,
       fetch: noFetch,
       sweepers: {},
@@ -840,6 +841,24 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await askedFor(s)).toEqual([`asked:${s}=*`, `asked:${s}=events`]);
   });
 
+  it('a kick while its own alarm runs, its window over, sets the next alarm later than the running one, which fires', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_ALARM, t, s);
+    // A fresh object's window ended long ago, so outside a handler the kick sets that past time exactly (the idle day's
+    // case). Here the kick is made while this object's own alarm runs for `running`, as `runAlarm` records it: an alarm
+    // that started before its time by the object's clock, so a time set as asked would be earlier than the one running.
+    const { running, armed } = await runInDurableObject(stub, async (instance, state) => {
+      const at = Date.now() + 500;
+      const outcome = await runAlarm(state.storage, { scheduledTime: at }, () => (instance as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s)));
+      expect(outcome).toBe('deferred');
+      return { running: at, armed: await state.storage.getAlarm() };
+    });
+    expect(armed).toBeGreaterThan(running);
+    // Not forced: the runtime fires it by itself.
+    await vi.waitFor(async () => expect(await passesFor(s)).toHaveLength(1), { timeout: 3_000 });
+  });
+
   it('K-69: a pass is asked for the union of what its kicks named, and only that', async () => {
     const t = ulid();
     const s = ulid();
@@ -941,10 +960,55 @@ describe('the cross-vertical kick is coalesced per producer, fleet-wide (#1705 P
     expect(await passesFor(b)).toHaveLength(1);
   });
 
-  it('a pass that throws does not fail the kick: it is lost, and the sweep is the backstop', async () => {
+  it('a pass that throws does not fail the kick, and keeps its ask: tried again after a window that doubles, until one runs through', async () => {
     const t = ulid();
     const s = ulid();
-    await expect(kick(coalescer(env.KICK_THROW, t, s), t, s)).resolves.toBe('ran');
+    const stub = coalescer(env.KICK_THROW, t, s);
+    const record = (l: string) => (env.KICK_LOG.get(env.KICK_LOG.idFromName('log')) as unknown as { record(l: string): Promise<void> }).record(l);
+    const startedAt = async () => runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ lastStartedAt: number }>('state'))!.lastStartedAt);
+    const back = (ms: number) =>
+      runInDurableObject(stub, async (_i, state) => {
+        const st = await state.storage.get<{ lastStartedAt: number }>('state');
+        await state.storage.put('state', { ...st!, lastStartedAt: st!.lastStartedAt - ms });
+      });
+    expect(await (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events'])).toBe('ran');
+    // The ask is stored again, and the next try waits twice the window.
+    const first = await startedAt();
+    expect((await storageOf(stub)).alarm).toBeGreaterThanOrEqual(first + 120_000);
+    await back(61_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await askedFor(s)).toEqual([`asked:${s}=events`]);
+    await back(60_000);
+    await runDurableObjectAlarm(stub);
+    expect(await askedFor(s)).toEqual([`asked:${s}=events`, `asked:${s}=events`]);
+    // A second failure in a row: four windows.
+    expect((await storageOf(stub)).alarm).toBeGreaterThanOrEqual((await startedAt()) + 240_000);
+    await record(`heal:${s}`);
+    await back(240_000);
+    await runDurableObjectAlarm(stub);
+    expect(await passesFor(s)).toHaveLength(1);
+    // Ran through: the count is gone, the window is one again, and with nothing asked the object clears.
+    await back(61_000);
+    await runDurableObjectAlarm(stub);
+    expect(await storageOf(stub)).toEqual({ keys: [], alarm: null });
+    expect(await askedFor(s)).toHaveLength(3);
+  });
+
+  it('a failed pass whose onError hook throws still keeps its ask, its count and the alarm', async () => {
+    const t = ulid();
+    const s = ulid();
+    const stub = coalescer(env.KICK_THROW, t, s);
+    // `KICK_HOOK_THROWS` in test/worker.ts.
+    const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
+    (globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS] = true;
+    try {
+      await expect(() => (stub as unknown as KickCoalescerDo).kick(tenantId.parse(t), scopeId.parse(s), ['events'])).rejects.toThrow('the hook threw');
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS];
+    }
+    const kept = await runInDurableObject(stub, async (_i, state) => ({ state: await state.storage.get<{ wants?: string[]; dirty: boolean; failures?: number }>('state'), alarm: await state.storage.getAlarm() }));
+    expect(kept.state).toMatchObject({ wants: ['events'], dirty: true, failures: 1 });
+    expect(kept.alarm).not.toBeNull();
   });
 
   it('holds no authority: a kick naming a fork, a preview, or another tenant, runs no edge through the real pass', async () => {

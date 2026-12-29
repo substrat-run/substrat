@@ -424,7 +424,7 @@ describe('scope store door (cloudflare host, #2209)', () => {
     const dump = await reader.admin.exportScope(staff, t, s);
     expect(dump.stores).toEqual([{ binding: 'GRAPH', driver: 'counter', tables: [] }]);
     log.length = 0;
-    const probe = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], rows: [['x']] };
+    const probe = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], rows: [['x']] };
 
     const restored = await pinned.restoreScope(staff, t, s, { ...dump, tables: [...dump.tables, probe] }).then(
       () => undefined,

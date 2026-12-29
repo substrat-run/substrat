@@ -12,6 +12,7 @@ import {
   pruneEndedScopeBackups,
   removeScopeEndingBackups,
   UNSAFE_devPlatformActorAuth,
+  wholeCopySinceArchive,
   type VerticalClient,
 } from '../src/index.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
@@ -102,6 +103,48 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
       expect(Math.abs(Date.parse(copy.expiresAt!) - Date.now() - DELETED_SCOPE_BACKUP_TTL_MS)).toBeLessThan(60_000);
     }
   };
+
+  it("stamps a copy with the scope's erasure epoch, read before its first page, and a later erasure leaves it out of the count", async () => {
+    const t = await team();
+    const s = await install(t);
+    await host.admin.archiveScope(staff, t, s);
+    const archived = await host.admin.getScopeRecord(staff, t, s);
+    const at0 = await host.admin.scopeErasureEpoch(staff, t, s);
+    // An erasure that lands while the copy is being read: the copy keeps the epoch from before it.
+    onRead = async () => void (await host.admin.bumpScopeErasureEpoch(staff, t, s));
+    const copy = await backUp(t, s);
+    onRead = async () => undefined;
+    expect(copy.erasureEpoch).toBe(at0);
+    expect((await list(t, s))[0]!.erasureEpoch).toBe(at0);
+    const counted = (epoch: number) => wholeCopySinceArchive(store, t, archived!, undefined, false, undefined, epoch);
+    // The copy is whole and after the archive, yet an erasure came after the epoch it carries.
+    expect(await counted(at0 + 1)).toBeNull();
+    expect((await counted(at0))?.capturedAt).toBe(copy.capturedAt);
+    // A copy taken after the erasure carries the new epoch and counts at it.
+    const later = await backUp(t, s);
+    expect(later.erasureEpoch).toBe(at0 + 1);
+    expect((await counted(at0 + 1))?.capturedAt).toBe(later.capturedAt);
+    expect(await counted(at0 + 2)).toBeNull();
+  });
+
+  it("a reap on the copy job reuses a copy taken since the archive only while no erasure has come after it", async () => {
+    const t = await team();
+    const kept = await install(t);
+    const stale = await install(t);
+    for (const s of [kept, stale]) {
+      await host.admin.archiveScope(staff, t, s);
+      await backUp(t, s);
+    }
+    await host.admin.bumpScopeErasureEpoch(staff, t, stale);
+    for (const s of [kept, stale]) {
+      expect((await call(`/tenants/${t}/scopes/${s}/reap`, 'POST', { copyAs: 'job' })).status).toBe(200);
+    }
+    // The copy that nothing came after is the reap's own backup; the one an erasure outdated is not, so a new one was taken.
+    expect(await list(t, kept)).toHaveLength(1);
+    const copies = await list(t, stale);
+    expect(copies).toHaveLength(2);
+    expect(copies.map((b) => b.erasureEpoch).sort()).toEqual([0, 1]);
+  });
 
   it('keeps them for 30 days', () => expect(DELETED_SCOPE_BACKUP_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000));
 
@@ -209,6 +252,47 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect(await res.text()).toContain(`scope ${s} was deleted`);
     expect(await host.admin.getScopeRecord(staff, t, s)).toBeUndefined();
   });
+
+  it('an archive that asks for its copy first takes it while the app serves, and a copy it cannot take leaves the app serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    refuses = () => true;
+    const refused = await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+    expect(await list(t, s)).toHaveLength(0);
+    refuses = () => false;
+    expect((await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true })).status).toBe(200);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('archived');
+    expect(await list(t, s)).toHaveLength(1);
+  });
+
+  it('an archive whose body is not JSON is refused, and the scope is left serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body: '{"backup":tru' });
+    expect(res.status).toBe(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+  });
+
+  it.each([['no body', undefined], ['an empty body', ''], ['an empty object', '{}']])('an archive with %s is a plain archive: no copy asked, none taken', async (_case, body) => {
+    const t = await team();
+    const s = await install(t);
+    const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, ...(body === undefined ? {} : { body }) });
+    expect(res.status).toBe(200);
+    expect(await list(t, s)).toHaveLength(0);
+  });
+
+  it.each([['null', 'null'], ['an array', '[]'], ['a non-boolean', '{"backup":"yes"}']])(
+    'an archive whose body is %s is an archive as it always was, not an error',
+    async (_case, body) => {
+      const t = await team();
+      const s = await install(t);
+      const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body });
+      expect(res.status).toBe(200);
+      expect(await list(t, s)).toHaveLength(0);
+    },
+  );
 
   it('a reap whose ends cannot be filed is not finished, and asking again ends every copy', async () => {
     const t = await team();

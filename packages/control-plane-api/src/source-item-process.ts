@@ -13,6 +13,7 @@ import {
   type SourceItemProcessResult,
 } from '@substrat-run/contracts';
 import { connectionUsableBy, type ScopeHost } from '@substrat-run/kernel';
+import { sourceConnectionLive } from './source-connection-live.js';
 import { redeemedSourceRead, type SourceReadRelayOptions } from './source-item-presign.js';
 import type { SourceProcessPrepared } from './vertical-connectors.js';
 
@@ -54,7 +55,7 @@ export async function relaySourceItemProcess(
   const { scope, connection, redeemed, settle, refuse } = await redeemedSourceRead(host, actor, input, options);
   if (redeemed.audience !== 'process') return refuse(SOURCE_READ_REASON.readRefused);
 
-  if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
+  if (!sourceConnectionLive(connection) || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.processor(connection, scope.id);
   if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);

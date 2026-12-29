@@ -132,6 +132,17 @@ describe('a part that fails', () => {
     expect(JSON.stringify(err)).not.toContain('store.example');
   });
 
+  it('a completion refused because the folder changed is told to the person once: one completion, no retry, the session left open', async () => {
+    const fake = fakeUpload({ singleUpTo: 100 });
+    fake.hooks.complete = () => {
+      throw new SourceUploadStepError('folder', { reason: 'source_upload_folder_changed', code: 'conflict', status: 409 });
+    };
+    const err = await failure(run(fake, fileOf(10)));
+    expect(err).toMatchObject({ kind: 'refused', reason: 'source_upload_folder_changed', sessionId: 's1', resumable: true });
+    expect(fake.calls.complete).toBe(1);
+    expect(fake.calls.abort).toBe(0);
+  });
+
   it('turns a 412 on a single PUT into the name being taken, without a retry', async () => {
     const fake = fakeUpload({ singleUpTo: 100 });
     fake.hooks.put = () => ({ status: 412, etag: null });

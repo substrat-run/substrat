@@ -1003,7 +1003,11 @@ push token, and `--without-copy` does not stand in for it. An install not named 
 A release that takes no copy at all (a listed app's, one into an earlier major, or a platform app's past
 the number of installs one promote copies) is refused the same way when it changes the database. The
 refusal gives two counts, installs and teams, and prints the command with `--no-copy <installs>:<teams>`;
-if either count has grown when you run it, it asks again. See
+if either count has grown when you run it, it asks again. The release also prints how many installs of
+other teams it copied, and how many suspended and archived ones it did not copy (an
+app built with `@substrat-run/adapter-cloudflare` older than 0.308.0 may migrate one before it is active again,
+without a copy). `--without-copy` covers
+your own installs only: other teams' go without a copy when you acknowledge their counts too. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second

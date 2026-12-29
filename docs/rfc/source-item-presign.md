@@ -12,7 +12,7 @@ description: "Scoped, synchronous presigned reads and uploads for file-source it
 > [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). What is
 > decided and what is built is there, and only there.
 
-**Status: accepted on 2026-12-24, and building: the read half is built behind a switch that is off.** The owner
+**Status: accepted on 2026-12-24, and built in small PRs, each half off unless its switch (`SOURCE_ITEM_PRESIGN`, `SOURCE_ITEM_UPLOAD`) is on: reads, uploads signed by the platform, the tenant's read or read-write choice per folder, the abort of open uploads, the caps, the folder check and the question before a folder is connected (§13 to §24). What is still missing is §25.** The owner
 answered §11's five questions as recommended, with three changes written into the text below:
 multipart parts are **16 MiB**, not 64 (§5.2); the platform **never deletes an object it cannot prove
 it wrote** (§5.8, §5.11); and §4.17 says how files that are already connected become searchable. §13
@@ -1285,7 +1285,7 @@ first.**
    - Names the versions of `@substrat-run/contracts` and `@substrat-run/vertical-host` an app needs for
      reads.
 
-**Uploads** (built behind a switch; turned on for a customer only as §11 Q2 is answered)
+**Uploads** (steps 8 to 14, built in §16 to §22)
 
 8. **Contracts for uploads**, `[CHECKPOINT]` for the binding's stored mode. Upload schemas,
    `ProviderUploadLimits`, `upload` and `conditionalCreate`, the mode, and the upload reasons.
@@ -1315,9 +1315,9 @@ first.**
 14. **Upload documentation.** The CORS rule for uploads (the exposed `ETag` recommended, not required),
     the lifecycle rule, and the versions an app needs for uploads.
 
-## 13. What the first build PR made (reads, behind a switch that is off)
+## 13. What the first build PR made (reads)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_PRESIGN` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_PRESIGN=on`: off, the
 control plane's `/internal/connections/presign` answers 404:
 
 - **Contracts:** the item grammar, `fileSourceRoot`, `resolvedItem` and the inside-the-root check; the
@@ -1342,12 +1342,12 @@ control plane's `/internal/connections/presign` answers 404:
   mismatch is;
 - `x-id=GetObject` is admitted on a read and every SDK checksum parameter is refused (§4.6).
 
-**Not built, and what holds meanwhile:**
-- **Header verification** (§4.9): built by the second PR (§14).
+**Built since this PR:**
+- **Header verification** (§4.9): by the second PR (§14).
 - **`process`** (§4.11), **per-install caps** (§4.14), **the MCP-surface mark** on a mint and the
-  **documentation** (§12 step 7): built by the third PR (§15). The presign relay no longer answers a
+  **documentation** (§12 step 7): by the third PR (§15). The presign relay no longer answers a
   `process` audience: it refuses one;
-- **uploads**, all of §5, in later PRs, the contract shaped to take them beside reads.
+- **uploads**, all of §5: by §16 to §22, the contract shaped to take them beside reads.
 
 ## 14. What the second build PR made (the header check)
 
@@ -1429,10 +1429,10 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
   before any is counted, so the install's hour can pass its line by as many calls as are in flight at
   once, each counted against its person's share.
 
-**Not built, and what holds meanwhile:**
-- **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
-  requests are counted as a sweep's are, and its bytes are not;
-- **uploads**, all of §5, built by another worker.
+**Not built:** the **bytes on the egress worker's `connection` verdict** for metering `process` calls
+(§4.14): a call's requests are counted as a sweep's are, and its bytes are not (§25).
+
+**Built since this PR:** **uploads**, all of §5, by §16 to §22.
 
 **Before the switch goes on** (the docs page lists the same): every app that mints declares the minting
 operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
@@ -1442,7 +1442,7 @@ cross-site open, and landed text through `process`.
 ## 16. What the fourth build PR made (upload contracts and the scope's session, §12 steps 8 and 9)
 
 Part of #4315. **Built**, with nothing in the platform calling it yet: no connector role, relay path or
-route reaches an upload, so uploads stay off in every environment, as §11 Q2 requires until the
+route reaches an upload, so this part alone uploads nothing, as §11 Q2 requires until the
 platform signs.
 
 - **Contracts** (`source-upload.ts`): `providerUploadLimits`, refused at push when it contradicts itself
@@ -1479,15 +1479,15 @@ platform signs.
 - **An unknown session id** is refused `source_upload_refused`, and an ended or expired one
   `source_upload_expired`.
 
-**Not built, and what holds meanwhile:** the upload roles on `ConnectorDefinition` and the call
-contract, the relay paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, the next
-PR); the tenant's door to choose `read-write` (until it exists, every folder is `read`); the abort on
-revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
-MCP mark; and platform signing, which §11 Q2 requires before uploads reach any customer.
+**Built since this PR:** the upload roles on `ConnectorDefinition` and the call contract, the relay
+paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, §17); platform signing, which
+§11 Q2 requires (§18); the tenant's door to choose `read-write` (§19); the abort on revoke, unbind and
+the switch to `read` (step 13, §20); the documentation (step 14), the per-install caps and the MCP mark
+for uploads (§21).
 
 ## 17. What the fifth build PR made (the upload roles, the relay, landing and clean-up, §12 steps 10 to 12)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_UPLOAD` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`: off, the
 control plane's `/internal/connections/upload/{step}` answers 404 and nothing is started. Even with the
 switch on, every upload is refused `source_write_refused` until the tenant's door to choose `read-write`
 exists, because every folder reads as `read`.
@@ -1559,12 +1559,12 @@ exists, because every folder reads as `read`.
   platform's own signer builds the canonical request (step 1 of the proposal below): it signs `PUT` for
   a part or a single upload, and nothing else.
 
-**Not built, and what holds meanwhile:** the tenant's door to choose `read-write`, with the window a
-server without conditional writes leaves stated on the connection's page (§11 Q3, Q4); the abort on
-revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
-MCP mark; and platform signing, proposed below.
+**Built since this PR:** the tenant's door to choose `read-write`, with the window a server without
+conditional writes leaves stated on the connection's page (§11 Q3, Q4; §19); the abort on revoke,
+unbind and the switch to `read` (step 13; §20); the documentation (step 14), the per-install caps and
+the MCP mark for uploads (§21); and platform signing, as proposed below (§18).
 
-**What platform signing needs (a proposal, not built; §11 Q2).** Signing alone is not enough: SigV4
+**What platform signing needs (the proposal below was built by §18; §11 Q2).** Signing alone is not enough: SigV4
 signs every request with the secret, so the five calls an upload makes besides its part links (`HEAD`,
 CreateMultipartUpload, ListParts, CompleteMultipartUpload, AbortMultipartUpload) need the secret too,
 and the platform's credential injection, which sets a header, cannot compute a signature. So the platform
@@ -1586,7 +1586,7 @@ takes the whole `s3-sigv4` scheme:
 
 ## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
 
-Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment, so nothing is signed
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`; off, nothing is signed
 or sent. No new binding, entrypoint or deploy step.
 
 - **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
@@ -1654,7 +1654,7 @@ or sent. No new binding, entrypoint or deploy step.
   and finds the secret in no log line, problem, use, settle event, landed row, state, link or request,
   except as HMAC input.
 
-**Not built, and what holds meanwhile:** reads stay with the connector. A connector whose uploads the
+**Not built:** reads stay with the connector (§25). A connector whose uploads the
 platform signs still holds a second key in its own code: it signs its read links with it, and its
 sweep, `presign-sample` and `process` list and read the bucket with it. **Moving the read links** to the
 platform's signer needs no change to the signer (it takes a `GET`, and a read link adds only its
@@ -1671,7 +1671,7 @@ ever gets uploads (for now, it is refused at push).
 
 ## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
   /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
@@ -1727,13 +1727,13 @@ the share list and the connection's `createdBy` are what D-99 already keeps. A t
 not on a share list (an `every-install` landing) and a scope's own connection keep the scope's key as
 the rule. (§20 changes that for the landing: only a scope's own connection keeps it.)
 
-**Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
-documentation (step 14), and platform signing (§11 Q2).
+**Built since this PR:** the abort itself (step 13, §20), the caps and the MCP mark on uploads and the
+upload documentation (step 14, §21), and platform signing (§11 Q2, §18).
 
 ## 20. What the abort-on-revoke PR made (§12 step 13)
 
 Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
-`SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
+`SOURCE_ITEM_UPLOAD=on`. No migration, stored column, table or permission.
 
 - **One hook on both hosts, `beforeConnectionsEnd`** (kernel `connections-ending.ts`, a host option on
   `SqliteScopeHost` and `CloudflareScopeHost`). A host runs it, outside any storage transaction and in
@@ -1801,7 +1801,7 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
 
 ## 21. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
   from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
@@ -1837,3 +1837,118 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   `SOURCE_ITEM_UPLOAD` or `SOURCE_ITEM_PRESIGN` is on (`typedHostSender`); only the latter also runs the
   header check at a bind or a test. `platformS3Host` was `sourceReadLinkHost` and is gone.
 - **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.
+
+## 22. What the upload-mode PR made (the choice rides with the credential)
+
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. Where it is on, this changes behaviour at release: a folder
+opened for uploads earlier stays open until the connection's first new key. A folder is opened for uploads
+only in a submit that carries the connection's credential, because a page an app can send a person to can
+also be driven by the app's own server. Cookies and the `Origin` defend against a third site, not against
+the app itself. **Built:**
+
+- **The question on the platform's credential form.** When the form takes a key that rotates a connection
+  bound in the scope it was asked from, it shows the folder and its mode and asks whether the app may
+  upload, with read checked. The connector must declare `upload` and `presign.signing`. Not in a preview or
+  a fork, and not for an impersonated requester (the form refuses those already). Not in a scope a tenant
+  connection is shared into from another space (D-99); that connection is answered in its own space.
+  Whoever types the key in that submit may choose `read-write`, whoever connected the account first; the
+  connection's `createdBy` does not move. A button sets the folder to read only without a key. It only
+  narrows, so anyone the app sends may press it. It spends nothing.
+- **A mode belongs to a binding and a credential.** Every rotation a person or an app makes (the relay's
+  rotation, which the form, the relay route and a consent round all go through) raises the connection's
+  credential generation, `vc:credential-generation`, before the new credential is written
+  (`raiseCredentialGeneration`, a compare-and-set). A stored mode carries the generation it was chosen for, and
+  `sourceBindingModeOf` reads `read` for any other. So a rotation without an answer leaves every folder of the
+  connection read, a shared one's in other spaces included, and they stay read until a later design says who
+  opens them. A token refresh writes the credential naming no one who rotated it, and raises nothing. A mode row
+  written before generations existed has none, and counts while the connection keeps none, so it works until
+  the first rotation.
+- **The choice is recorded for the credential its own store wrote.** The relay tells the form (and nothing
+  else: not the relay's HTTP answer) the generation it wrote. The mode write is fenced on exactly that value
+  (`putConnectorStateFenced`), so a rotation in between wins and a late write from an earlier submit is never
+  recorded for a later key. The dashboard's door fences on the generation it reads.
+- **Only a whole key.** `read-write` is recorded only when every field the stored credential holds came from
+  that submit. A connector connected by its consent round keeps the token half when a person types its webhook
+  secret (#5269), so its typed form offers no upload. A choice inside a consent round is not built.
+- **The folder in the connector's words.** A connector may give `bindLabel(options)`, a short text for where a
+  binding points. The bind path keeps it at `vc:root-label:<scopeId>` with the binding's `boundAt`. Without one,
+  or for an earlier binding, the form shows the binding's own options in key order (`sourceBindingRootText`). The
+  sentence on overwriting comes from the connector's `upload.conditionalCreate`.
+- **The refusal says where to go.** `source_write_refused` names the credential form of the connection's own
+  space, and that a new key sets every folder of the connection back to read.
+- **Turning it back.** `SOURCE_ITEM_UPLOAD` off stops every upload: the relay paths and the door answer 404, and
+  the form asks nothing. A release rolled back to the code before this one reads a mode written with a
+  `generation` as `read`, because its stored shape is strict; a mode written while the connection keeps no
+  generation is the shape it already knows and reads as before. It ignores `vc:credential-generation` and
+  `vc:root-label:<scopeId>`, and rotations it makes raise no generation, so a `read-write` choice written
+  before the rollback and never replaced counts again after a later roll forward, though a key may have
+  changed in between.
+
+**Not built here:** a choice inside a consent round (§25); the dashboard's list of every scope's folders was built later (§25);
+the question at a connection's first bind was built by §24. The door and the relay still build keys under `fileSourceRoot`, as before.
+
+## 23. What the folder check at completion made (§5.3)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:** the upload completes
+only into the folder it was started for, checked at completion.
+
+- **The key is fixed at the start** (`prefix/directory/name`, §5.3), so an upload that lasts hours completes
+  at that key whatever the app's folder is called by then. A `complete` proof may now carry the folder the app
+  derives at that moment (`SourceUploadProof.folder`, `{ directory, name }`); the mount hands the platform
+  what the app's operation answered, never a value from the browser.
+- **The relay judges it before it asks the provider**: the key must be under the root the binding names now,
+  and, when a folder is named, it must be the key that folder builds (or the platform's own `rename` of it).
+  Otherwise `source_upload_folder_changed` (code `conflict`), with nothing aborted and the session and its
+  record left open: the person's bytes are not the platform's to throw away, and the app may call `abort`.
+- **No folder named behaves as before.** The root check is new for every completion: until now the key was
+  judged inside the root only after the provider had written it.
+- **What remains:** the one provider round trip between the relay's check and the provider applying the
+  completion, and an app that derives the folder from a name instead of the folder's id.
+- No migration, stored column or permission: the record is unchanged, and the field is optional on the wire.
+
+## 24. The question before the folder is connected (#4315, A2)
+
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. Where it is on, this changes behaviour at release only for an
+app that sends `bindOptions`. **Built:**
+
+- **The app names what it will bind.** `connectCredentialRequest.bindOptions` (contracts `source-bind-options.ts`):
+  plain values within bounds a page shows whole (16 values, 3 deep, keys `[A-Za-z0-9_-]` up to 64 and not `__proto__`,
+  text up to 200 with nothing `reviewLine` would mark). Refused at the kernel's parse otherwise, on every host alike.
+- **The form asks.** For a connector declaring `upload` and `presign.signing`, in a primary scope, when the
+  connection keyed as the request keys it is absent or unbound here and not a tenant connection shared in (F4, F5),
+  the form shows `bindOptionsLines` and asks, with its own answer field (`_upload_first`).
+- **The pending choice** `vc:mode-pending:<scopeId>` (`storedSourceUploadPending`: request, chosen by and at,
+  `adoptBefore` = submit + 10 minutes, the options, the generation the store left or null for a create). Written
+  after the settle, on the connection the store wrote, only while it is unbound here, re-read at the store (A2-3),
+  on the same terms as §22 (B4, C2). Every submit replaces it. The page after the submit takes it back: a waiting
+  choice by compare-and-set on its own request's row; one a bind already used, by the marker the bind leaves
+  (`storedSourceUploadConsumed`: the request, whether the bind opened the folder, and `opened`, the mode row's
+  `boundAt` and `setAt` as the adoption wrote them). While the folder's mode row is still exactly that, it is set back
+  to read through the mode door; once anything has written the row since, the folder is somebody's later choice and
+  is left as it is, and the page says uploads are allowed. It reads, decides and writes under the scope's state
+  lease, the one the bind holds through its adoption, so it never falls between the adoption's steps; a lease
+  another holds answers busy, and the person presses again. A marker adopted with no `opened` answers failed. It
+  only narrows, and says "not allowed" only for a mode it read back or wrote as read.
+- **Adoption** in `bindScope`, under the scope's state lease, which now covers whether the scope was bound, the
+  connector's `bind`, the binding's write and the consumption: replaced by compare-and-set with that marker (A2-4), adopted
+  through the mode door for the binding just written only when the bind is within the window, the binding is new,
+  the generation is unchanged (C3), and both the declared and the stored options canonically equal the shown ones
+  (A2-1). A connector whose `bind` rewrites options never adopts.
+- **Release order:** the control plane first, then the kernel release that sends the field.
+- **Turning it back:** the switch off asks nothing and adopts nothing; the code before this release never reads
+  `vc:mode-pending:*`, so a waiting choice is never adopted.
+
+## 25. What is missing
+
+Of #4315, once §13 to §24 are built. Each is its own piece of work and none is needed for an app to read from or
+upload to a customer's storage.
+
+- ~~**The dashboard's list of every scope's folders** (§22), for a person who holds several.~~ Built: the team's
+  Integrations page lists, per storage connection, the team's apps it is bound into and each folder's mode as it applies
+  now, without the folder's name or any binding option (they come from what the app supplied), read when the connection
+  is opened (`/tenants/:tenantId/connections/:id/folders`, behind `SOURCE_ITEM_UPLOAD`), at most 200 with the rest counted.
+- **A choice inside a consent round** (§22): a connector connected by its consent round keeps a token half and a typed
+  half, and its typed form offers no upload. Large, and only for providers that have a round.
+- **Bytes on a `process` call** (§4.14, §15): the call's requests are counted, its bytes are not. Small.
+- **Moving the read links to the platform's signer** (§18): removes the read-link signing from the connector's code
+  and leaves the connector's key in place for the sweep, the sample and `process`. Small, and the owner decides (§18).

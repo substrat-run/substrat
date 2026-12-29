@@ -450,6 +450,14 @@ test('a CLI shard builds the demos its push suite reads and their engine depende
   }
 });
 
+test('a control-plane-api shard builds the adapter and the platform host its bundle suite reads off disk', () => {
+  const all = [{ name: '@substrat-run/control-plane-api', dir: 'packages/control-plane-api' },
+    { name: '@substrat-run/adapter-cloudflare', dir: 'packages/adapter-cloudflare' },
+    { name: '@substrat-run/platform-host', dir: 'packages/platform-host' }];
+  assert.deepEqual(buildNames(['@substrat-run/control-plane-api'], all), ['@substrat-run/adapter-cloudflare', '@substrat-run/control-plane-api', '@substrat-run/platform-host']);
+  assert.deepEqual(buildNames(['@substrat-run/platform-host'], all), ['@substrat-run/platform-host']);
+});
+
 test('each split package\'s parts exist and together run its whole `test`', () => {
   for (const [dir, scripts] of Object.entries(PARTS)) {
     const pkg = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8'));
@@ -547,4 +555,17 @@ test('readPassed: a pass older than PASS_DAYS, or without a date, is not reused'
   assert.deepEqual([...readPassed(file, new Date('2026-12-05T12:00:00Z'))].sort(), [fresh, edge]);
   assert.equal(readPassed(join(dir, 'missing.txt')).size, 0);
   rmSync(dir, { recursive: true, force: true });
+});
+
+// A job's `if:` with no status function gets success(), which fails when any job it needs, however far
+// back, was skipped. ci.yml skips corner jobs on purpose, so a job there that needs another writes its
+// status check out (`!cancelled()` or `always()`, then the result it wants). deploy-test lacked one, and
+// every push to main skipped it while CI stayed green.
+test('every ci.yml job that needs another names a status function in its if', () => {
+  const jobs = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').split(/^jobs:$/m)[1].split(/^  (?=[a-z][\w-]*:$)/m).slice(1);
+  const offenders = jobs
+    .filter((job) => /^    needs:/m.test(job))
+    .filter((job) => !/\b(always|cancelled|failure|success)\(/.test(/^    if:(.*(?:\n {6,}.*)*)/m.exec(job)?.[1] ?? ''))
+    .map((job) => job.slice(0, job.indexOf(':')));
+  assert.deepEqual(offenders, []);
 });

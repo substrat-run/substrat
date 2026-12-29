@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
@@ -65,6 +65,8 @@ import {
   type PermissionsInput,
   type RuntimeNeeds,
   type VersionOrigin,
+  type BuildPackages,
+  BUILD_PACKAGE_NAMES,
   type DeployManifest,
   type ReleaseArtifacts,
   type SourceBuildRequest,
@@ -143,6 +145,45 @@ function pushOrigin(): VersionOrigin {
     ...(process.env.GITHUB_SHA ? { gitCommit: process.env.GITHUB_SHA } : {}),
     ...(process.env.GITHUB_REF_NAME ? { gitRef: process.env.GITHUB_REF_NAME } : {}),
   };
+}
+
+/**
+ * The platform packages this project resolves, as installed: each listed package's own
+ * package.json found the way Node finds an import from the project (its `node_modules`, then each
+ * parent's, and no global path). The RESOLVED version, never the range the project's package.json asks for. One that
+ * is not installed there is left out, so the platform records it as unknown instead of a guess.
+ */
+export function resolvedBuildPackages(dir: string): BuildPackages {
+  const readFrom = (start: string, name: string): { version: string; real: string } | undefined => {
+    for (let at = start; ; at = dirname(at)) {
+      const file = join(at, 'node_modules', name, 'package.json');
+      if (existsSync(file)) {
+        try {
+          const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
+          return typeof version === 'string' ? { version, real: dirname(realpathSync(file)) } : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      if (dirname(at) === at) return undefined;
+    }
+  };
+  const found = new Map<string, { version: string; real: string }>();
+  const root = resolve(dir);
+  for (const name of BUILD_PACKAGE_NAMES) {
+    const hit = readFrom(root, name);
+    if (hit) found.set(name, hit);
+  }
+  // pnpm links only a direct dependency into the project, so a package it reaches through another is
+  // looked for beside the ones found, from their real location, the way that package would import it.
+  for (const name of BUILD_PACKAGE_NAMES) {
+    if (found.has(name)) continue;
+    for (const via of [...found.values()]) {
+      const hit = readFrom(via.real, name);
+      if (hit) { found.set(name, hit); break; }
+    }
+  }
+  return BUILD_PACKAGE_NAMES.flatMap((name) => (found.has(name) ? [{ name, version: found.get(name)!.version }] : []));
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -2097,12 +2138,6 @@ export interface PushOptions {
   /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
   measureStartup?: boolean;
   /**
-   * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
-   * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
-   * version (#2951), printing the same; a platform that cannot accept one builds while it waits.
-   */
-  asyncBuild?: boolean;
-  /**
    * The receipt from a check the caller already ran on THIS directory (#955) — the CLI's
    * pre-flight, which gates before the registry round-trip so a violation never costs a
    * network call first. Anything else, including a receipt for another directory, lints.
@@ -2918,7 +2953,8 @@ export async function buildRelease(
   // gate receipt rides with it (#955): the platform never sees the source this push was
   // linted against, so recording what the gate found — or that it was skipped — is the
   // only way an ungated version is a stored fact rather than a lost stdout warning.
-  form.set('origin', JSON.stringify({ ...pushOrigin(), gate: linted.gate }));
+  const resolvedPackages = resolvedBuildPackages(opts.dir);
+  form.set('origin', JSON.stringify({ ...pushOrigin(), gate: linted.gate, ...(resolvedPackages.length > 0 ? { packages: resolvedPackages } : {}) }));
   for (const m of modules) {
     form.set(m.name, new Blob([m.content], { type: m.type ?? 'application/javascript+module' }), m.name);
   }
@@ -2952,14 +2988,6 @@ const builderBusy = (status: number, body: string): boolean =>
  * followed build's release also carries the version's label, which a resumed follow never chose.
  */
 export type PushedRelease = { id: string; admission: string; deploymentRef: string; verticalSlug: string; version?: string; warnings?: string[]; dataLoss: DataLossCheck };
-
-/**
- * Whether a push asks for an accepted build: yes (D-66), unless SUBSTRAT_ASYNC_BUILD is 0, false or
- * no. --async-build, how a push asked before it was the default, says so over the variable.
- */
-export function asyncBuildAsked(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
-  return argv.includes('--async-build') || !/^(0|false|no)$/i.test((env.SUBSTRAT_ASYNC_BUILD ?? '').trim());
-}
 
 /** Submit persisted source input; the platform returns the release after building it. */
 /**
@@ -3047,7 +3075,7 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * it is sent as it is, and that refusal says to push again.
  */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
@@ -3080,7 +3108,7 @@ export async function uploadSource(
 
 async function sendSource(
   plane: ReturnType<typeof planeFor>,
-  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
+  opts: { controlPlaneUrl: string; slug: string; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
@@ -3091,15 +3119,17 @@ async function sendSource(
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
   // body whole reads it in any order, and ignores the header.
   const { snapshot, ...scalars } = input;
-  const asks = opts.asyncBuild !== false;
+  if (/^(0|false|no)$/i.test((process.env.SUBSTRAT_ASYNC_BUILD ?? '').trim())) {
+    (opts.log ?? console.log)('SUBSTRAT_ASYNC_BUILD is set to hold the push open, which this CLI no longer does: it asks for an accepted build and follows it. Unset it.');
+  }
   const sent = JSON.stringify(snapshot ? { ...scalars, snapshot } : input);
-  // #2951: asked to, the platform accepts the build and answers 202 at once; a platform that cannot
-  // ignores the preference and answers once it has built, so the rest of this reads either answer.
+  // D-66: every push asks for an accepted build: the platform answers 202 at once and the push
+  // follows it. A push that did not ask may be refused with a 426 naming this.
   const headers = {
     'content-type': 'application/json',
     ...(snapshot ? { [SOURCE_SNAPSHOT_HEADER]: SOURCE_SNAPSHOT_LAST } : {}),
-    ...(asks ? { prefer: RESPOND_ASYNC } : {}),
-    // D-66: which CLI asked, so the platform can count the waited-for builds still asked for.
+    prefer: RESPOND_ASYNC,
+    // Which CLI asked, so the platform can name it in a refusal.
     [DEPLOY_CLIENT_HEADER]: deployClientHeader('cli', cliVersion()),
   };
   const attempts = 1 + BUILDER_BUSY_BACKOFF_MS.length;
@@ -3113,7 +3143,7 @@ async function sendSource(
       continue;
     }
     if (!res.ok) throw new Error(failureMessage('platform build failed', res.status, body));
-    if (asks && res.status === 202) {
+    if (res.status === 202) {
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
@@ -3189,8 +3219,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
 
 /**
  * Follow a build the deploy route accepted to the version it published, reading its progress
- * route, and answer what the deploy route would have answered had the push waited. A failed build
- * throws with the sentence a waited-for deploy would have refused with.
+ * route, and answer with the release. A failed build throws with the sentence the platform gave.
  */
 async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string, log: (line: string) => void = console.log): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.

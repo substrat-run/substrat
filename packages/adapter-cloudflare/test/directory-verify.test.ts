@@ -25,16 +25,31 @@ async function filled(extra?: (sql: SqlStorage, world: World) => void): Promise<
     return w;
   });
   await directory.settleDirectoryBackfill();
-  // A comparison the directory's own alarm started while the fill ran saw it half done: start afresh.
-  await runInDurableObject(directory, (_i, state) => {
-    state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
-    state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
+  // A comparison the directory's own alarm started while the fill ran saw it half done: start afresh. And from
+  // here only the case runs a pass: an alarm already running when this clears it still reaches the mirror's
+  // retry afterwards, which would mark a pass due and start one the case then counts or resumes from. So the
+  // retry keeps its flush and marks nothing, and no pass is left due.
+  await runInDurableObject(directory, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const mirror = (instance as unknown as Internals).directoryMirror;
+    await mirror.own(async () => {
+      for (const slot of mirror.runners) slot.due = false;
+      mirror.retry = () => {
+        mirror.retryAfter = 0;
+        mirror.kick();
+      };
+      state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
+    });
   });
   return { directory, world };
 }
 
 type VerifyOptions = ConstructorParameters<typeof DirectoryVerify>[0];
-type Internals = { directoryVerify: { options: VerifyOptions }; directoryMirror: { own<T>(fn: () => Promise<T>): Promise<T> } };
+type Internals = {
+  directoryVerify: { options: VerifyOptions };
+  directoryMirror: { own<T>(fn: () => Promise<T>): Promise<T>; runners: { due: boolean }[]; retry(): void; retryAfter: number; kick(): void };
+};
 
 /**
  * One pass of a comparison built on the directory's own storage and sender, with other limits or another

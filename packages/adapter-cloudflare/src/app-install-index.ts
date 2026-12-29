@@ -23,6 +23,12 @@
  *   While the copy is kept the copy answers every read and the index is compared with it, by counts
  *   only (`diffScopePages` and its two siblings): a late index row cannot hide an install, and a stale
  *   one cannot reach a promote's gates or a walk over the app's installs.
+ * - `DIRECTORY_INSTALL_INDEX_READS=index`: the index answers those reads alone and the copy is compared with
+ *   it in shadow, the other way round. It needs `DIRECTORY_INSTALL_INTENTS` on, so that the index's rows and
+ *   its open intents together hold every install: without it every such read is refused. An index that
+ *   cannot be read refuses the read, never the copy answering for it. A read whose caller acts on an
+ *   empty or complete answer (the scope types a promote keeps, a promote's reconcile count, a settled
+ *   list) is refused, to be tried again, while an install of the app is being added.
  * - `DIRECTORY_INSTALL_INDEX_WALKS=on`: the app delete's refusal and the peer re-evaluation, the two walks
  *   judged in the directory's own transaction, read the index too; the index only adds while the copy is kept.
  */
@@ -32,6 +38,8 @@ import type { Jurisdiction } from '@substrat-run/contracts';
 import { directoryObjectSchema, tableOfStatement } from './directory-placement.js';
 import { listScopesIn, type ScopeListFilter } from './directory-tenant-scopes.js';
 import type { ScopeRow } from './control-plane-do.js';
+import { tableExists } from './table-exists.js';
+import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 // ── switches and addressing ─────────────────────────────────────────────────────────────────────
 
@@ -74,9 +82,18 @@ const switchOn = (env: unknown, name: string): boolean => Reflect.get((env ?? {}
  */
 export const DIRECTORY_INSTALL_INDEX_WALKS_SWITCH = 'DIRECTORY_INSTALL_INDEX_WALKS';
 
-/** Whether the directory reads one app's fleet from its index: the switch on, and the namespace bound. */
+/** How the directory reads one app's installs: `shadow` (`on`, the copy answers) or `index` (the index answers alone). */
+export type InstallIndexReadsMode = 'shadow' | 'index';
+
+/** The value of `DIRECTORY_INSTALL_INDEX_READS` as a mode; null when it is off (unset or any other value). */
+export function installIndexReadsModeOf(env: unknown): InstallIndexReadsMode | null {
+  const value = Reflect.get((env ?? {}) as object, DIRECTORY_INSTALL_INDEX_READS_SWITCH);
+  return value === 'on' ? 'shadow' : value === 'index' ? 'index' : null;
+}
+
+/** Whether the directory reads one app's fleet from its index, in either mode: the switch set, and the namespace bound. */
 export function installIndexReadsOf(env: unknown): DurableObjectNamespace<AppInstallIndexDO> | null {
-  return switchOn(env, DIRECTORY_INSTALL_INDEX_READS_SWITCH) ? appInstallIndexNamespaceOf(env) : null;
+  return installIndexReadsModeOf(env) ? appInstallIndexNamespaceOf(env) : null;
 }
 
 /**
@@ -252,8 +269,7 @@ const INTENT_DDL = [
   `CREATE INDEX IF NOT EXISTS ${INSTALL_INTENTS_TABLE}_settle ON ${INSTALL_INTENTS_TABLE} (settle_after)`,
 ];
 
-const hasIntents = (sql: SqlStorage): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_INTENTS_TABLE).toArray().length > 0;
+const hasIntents = (sql: SqlStorage): boolean => tableExists(sql, INSTALL_INTENTS_TABLE);
 
 /** What a registration names: one install about to enter this index's app. */
 export interface InstallIntent {
@@ -362,8 +378,7 @@ const CLOSURES_DDL = `CREATE TABLE IF NOT EXISTS ${INSTALL_CLOSURES_TABLE} (
   closed_until TEXT NOT NULL
 )`;
 
-const hasClosures = (sql: SqlStorage): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, INSTALL_CLOSURES_TABLE).toArray().length > 0;
+const hasClosures = (sql: SqlStorage): boolean => tableExists(sql, INSTALL_CLOSURES_TABLE);
 
 /** Until when the index is closed (the latest live row's `closed_until`), or null: no live row. */
 export function liveClosureIn(sql: SqlStorage, nowMs: number): { closedUntil: string } | null {
@@ -554,7 +569,7 @@ export class AppInstallIndexDO extends DurableObject {
     const next = nextIntentAlarmIn(this.sql, Date.now());
     if (next === null) return;
     const set = await this.ctx.storage.getAlarm();
-    if (set === null || set > next) await this.ctx.storage.setAlarm(next);
+    if (set === null || set > next) await setAlarmAfterRunning(this.ctx.storage, next);
   }
 
   /**
@@ -564,7 +579,12 @@ export class AppInstallIndexDO extends DurableObject {
    * rows settle the rest by their presence. The answer is recorded on the intents left open, read in
    * `intentStatus`, and asked again after a backoff. Never throws.
    */
-  async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     const [self] = this.sql.exec(`SELECT vertical FROM ${INDEX_SELF_TABLE} WHERE id = 1`).toArray() as { vertical: string }[];
     const ask = this.settleAsk;
     if (self && ask) {
@@ -589,7 +609,7 @@ export class AppInstallIndexDO extends DurableObject {
       }
     }
     const next = nextIntentAlarmIn(this.sql, Date.now());
-    if (next !== null) await this.ctx.storage.setAlarm(next);
+    if (next !== null) await setAlarmAfterRunning(this.ctx.storage, next);
   }
 
   /**
@@ -661,10 +681,46 @@ export class AppInstallIndexDO extends DurableObject {
     return installIndexStatusIn(this.sql);
   }
 
+  /**
+   * The three reads the directory answers from the index alone (`DIRECTORY_INSTALL_INDEX_READS=index`), each with
+   * the installs being added counted in the same synchronous read, so no intent lands between the two.
+   */
+  listScopesHeld(filter: ScopeListFilter): HeldRead<ScopeRow[]> {
+    return { value: listScopesIn(this.sql, filter), adding: installsHeldIn(this.sql).adding };
+  }
+
+  scopeTypesHeld(vertical: string, servingRef?: string): HeldRead<string[]> {
+    return { value: scopeTypesHeldIn(this.sql, vertical, servingRef), adding: installsHeldIn(this.sql).adding };
+  }
+
+  provisionedVersionsHeld(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): HeldRead<InstallsReconciled[]> {
+    return {
+      value: installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()),
+      adding: installsHeldIn(this.sql).adding,
+    };
+  }
+
+  /**
+   * The mark a walk in pages compares before its first page and after its last (`HostAdmin.appInstallsMark`): the
+   * sum of every tenant's applied version, which rises with each send that changes the tenant's rows here (and an
+   * intent settles into an install only by such a send), and the installs being added. A tenant's version only
+   * rises, and its row is kept when it has no installs left, so the sum never comes back to an earlier value.
+   */
+  installsMark(): string {
+    const { sum } = this.sql.exec(`SELECT COALESCE(SUM(version), 0) AS sum FROM ${INDEX_TENANTS_TABLE}`).one() as { sum: number };
+    return `${sum}:${installsHeldIn(this.sql).adding}`;
+  }
+
   /** A page of scopes and the index's status from one synchronous read, so the status dates exactly those rows. */
   listScopesWithStatus(filter: ScopeListFilter): { rows: ScopeRow[]; status: InstallIndexStatus } {
     return { rows: listScopesIn(this.sql, filter), status: installIndexStatusIn(this.sql) };
   }
+}
+
+/** One read of the index and the installs being added at the time of it (open intents). */
+export interface HeldRead<T> {
+  value: T;
+  adding: number;
 }
 
 /** What an app's installs are, for its delete's refusal: the copy's split (`countScopesForVertical`) and the intents. */
@@ -940,8 +996,7 @@ export interface InstallProjectionState {
   apps: { vertical: string; version: number; installs: number; sentAt: string }[];
 }
 
-const hasTable = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+const hasTable = tableExists;
 
 const readRow = (sql: SqlStorage): ProjectionRow =>
   sql.exec(`SELECT * FROM ${INSTALL_PROJECTION_STATE_TABLE} WHERE id = 1`).one() as unknown as ProjectionRow;

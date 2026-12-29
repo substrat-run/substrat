@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
+import type { SourceUploadWithdrawal } from '@substrat-run/control-plane-api';
 import { connectRequestResponse } from '../src/connect-request-page.js';
 import { connectorOAuthClientsOf, connectorOAuthResponse } from '../src/connector-oauth.js';
 import {
@@ -195,5 +196,101 @@ describe('the app-defined connector OAuth round', () => {
     expect(connectorOAuthClientsOf(JSON.stringify({ 'acme-docs/acme.hub': { clientId: 'c' } }))).toEqual({});
     const ok = { 'acme-docs/acme.hub': { clientId: 'c', clientSecret: 's', authorizeHost: 'hub.example', tokenHost: 'hub.example' } };
     expect(connectorOAuthClientsOf(JSON.stringify(ok))).toEqual(ok);
+  });
+});
+
+/**
+ * #4315: the credential form asks whether the app may upload to a folder when the key it takes rotates a
+ * connection bound in the scope. Read is always checked; uploading is offered only where this form stores the
+ * whole key; a button sets the folder to read only without one. The form still cannot be framed.
+ */
+describe('the credential form’s upload question', () => {
+  const requestId = ulid();
+  const token = 'c'.repeat(32);
+  const form = (upload: { folder: string | null; boundAt: string | null; current: 'read' | 'read-write'; conditionalCreate: boolean; mayAllowUploads: boolean }) =>
+    connectCredentialResponse({ kind: 'form', provider: 'acme.files', label: 'Files', fields: [{ key: 'key', label: 'Key', secret: true }], upload }, { requestId, token });
+
+  it('asks with read checked, names the folder escaped, and cannot be framed', async () => {
+    const res = form({ folder: 'root: <team>', boundAt: '2026-12-01T00:00:00.000Z', current: 'read-write', conditionalCreate: false, mayAllowUploads: true });
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    const html = await res.text();
+    expect(html).toContain('name="_upload" value="read" checked');
+    expect(html).toMatch(/name="_upload" value="read-write">/);
+    expect(html).toContain('root: &lt;team&gt;');
+    expect(html).toContain('name="_bound" value="2026-12-01T00:00:00.000Z"');
+    expect(html).toContain('can replace a file');
+    expect(html).toMatch(/name="_action" value="read-only" formnovalidate/);
+  });
+
+  it('offers no upload where the form cannot store the whole key, and no read-only button for a folder already read', async () => {
+    const html = await form({ folder: null, boundAt: null, current: 'read', conditionalCreate: true, mayAllowUploads: false }).text();
+    expect(html).toMatch(/value="read-write" disabled/);
+    expect(html).toContain('part of its key comes from');
+    expect(html).not.toContain('name="_action"');
+  });
+
+  it('says what the app may do with the folder once the key is stored', async () => {
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read-write' }, { requestId, token }).text()).toContain('The app may upload to the folder.');
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read' }, { requestId, token }).text()).toContain('The app may only read the folder.');
+    // M1: the key is stored and the request settled; setting read-write then failed, and the page says so.
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read', uploadNotSet: true }, { requestId, token }).text()).toContain('Uploads could not be allowed just now');
+  });
+});
+
+/**
+ * #4315 (A2): before the app has connected its folder, the form shows the options the app sent, whole and as the
+ * app's words, and the page after a yes says the choice waits 10 minutes for exactly that folder and can be taken
+ * back from this browser.
+ */
+describe('the credential form’s question before the folder is connected', () => {
+  const requestId = ulid();
+  const token = 'd'.repeat(32);
+
+  it('shows every option escaped, as the app’s words, with read checked and its own answer field', async () => {
+    const html = await connectCredentialResponse(
+      {
+        kind: 'form',
+        provider: 'acme.files',
+        label: 'Files',
+        fields: [{ key: 'key', label: 'Key', secret: true }],
+        firstUpload: { lines: ['bucket: "<box>"', 'n: 1'], conditionalCreate: true, mayAllowUploads: true, minutes: 10 },
+      },
+      { requestId, token },
+    ).text();
+    expect(html).toContain('the app’s own words for the folder');
+    expect(html).toContain('<code>bucket: &quot;&lt;box&gt;&quot;</code>');
+    expect(html).toContain('<code>n: 1</code>');
+    expect(html).toContain('name="_upload_first" value="read" checked');
+    expect(html).not.toContain('name="_upload"');
+    expect(html).toContain('within 10 minutes');
+  });
+
+  it('pairs the page after a yes with this browser and offers to take it back', async () => {
+    const res = connectCredentialResponse({ kind: 'stored', location: null, upload: 'read', uploadPending: { adoptBefore: '2026-12-26T10:10:00.000Z' } }, { requestId, token });
+    expect(res.headers.get('set-cookie')).toContain(`=${token};`);
+    expect(res.headers.get('referrer-policy')).toBe('strict-origin');
+    const html = await res.text();
+    expect(html).toContain('Uploads open only if the app connects exactly the folder you were shown within 10 minutes; otherwise it stays read only.');
+    expect(html).toContain(`name="_token" value="${token}"`);
+    expect(html).toMatch(/name="_action" value="withdraw-upload"/);
+  });
+
+  it('says what taking the choice back came to', async () => {
+    const said = async (withdrawn: SourceUploadWithdrawal) => connectCredentialResponse({ kind: 'stored', location: null, withdrawn }, { requestId, token }).text();
+    expect(await said('cleared')).toContain('Uploads will not be allowed');
+    expect(await said('stopped')).toContain('It is read only now.');
+    expect(await said('read')).toContain('connected the folder read only');
+    expect(await said('allowed')).toContain('The app may upload to the folder.');
+    expect(await said('failed')).toContain('could not be read or changed just now');
+    // "Not allowed" only for a mode read back or written as read.
+    for (const w of ['allowed', 'nothing', 'busy', 'failed'] as const) expect(await said(w)).not.toMatch(/not allowed|not be allowed|read only now/i);
+    // Busy changed nothing and offers the same paired button again; the others offer none.
+    const busy = connectCredentialResponse({ kind: 'stored', location: null, withdrawn: 'busy' }, { requestId, token });
+    expect(busy.headers.get('referrer-policy')).toBe('strict-origin');
+    expect(await busy.text()).toMatch(new RegExp(`name="_token" value="${token}"[\\s\\S]*name="_action" value="withdraw-upload"`));
+    expect(await said('busy')).toContain('To stop uploads without waiting, set the folder to read only on the connection’s page in the dashboard.');
+    expect(await said('busy')).not.toContain('in a moment');
+    expect(await said('failed')).not.toContain('withdraw-upload');
   });
 });

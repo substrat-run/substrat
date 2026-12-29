@@ -1,5 +1,210 @@
 # @substrat-run/console
 
+## 0.16.34
+
+### Patch Changes
+
+- Updated dependencies [3b355cc]
+- Updated dependencies [b5f3381]
+- Updated dependencies [8dab69f]
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [1fd5440]
+- Updated dependencies [8393ef7]
+- Updated dependencies [11c9349]
+- Updated dependencies [11c9349]
+- Updated dependencies [c502ccb]
+- Updated dependencies [5d9a47a]
+- Updated dependencies [7b36667]
+- Updated dependencies [fbbb258]
+- Updated dependencies [d57ed61]
+- Updated dependencies [685964d]
+- Updated dependencies [fe50058]
+- Updated dependencies [8c0d419]
+  - @substrat-run/control-plane-api@0.307.0
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
+## 0.16.33
+
+### Patch Changes
+
+- 79ed376: Dark mode follows the system by default. The top bar has an Appearance menu (System, Light, Dark), remembered in this browser; an old stored "light" from the dashboard reads as System. Dark text and the primary button's hover meet WCAG AA.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [de22772]
+- Updated dependencies [1732a4f]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [9374b9c]
+- Updated dependencies [ede3f7e]
+- Updated dependencies [10de5af]
+- Updated dependencies [39f0070]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [985a6a6]
+- Updated dependencies [ae30017]
+- Updated dependencies [14d9eb4]
+- Updated dependencies [b99d21e]
+- Updated dependencies [1b262e0]
+- Updated dependencies [7b8491f]
+- Updated dependencies [610c984]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [02e819c]
+- Updated dependencies [721fb23]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+- Updated dependencies [10acb31]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/control-plane-api@0.306.0
+  - @substrat-run/elements@0.15.0
+
+## 0.16.32
+
+### Patch Changes
+
+- Updated dependencies [bed6fcd]
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [f2e4c81]
+- Updated dependencies [e702535]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [bcd6b68]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [2179a2f]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [81ca3be]
+- Updated dependencies [bbde748]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [ceb65f8]
+- Updated dependencies [d68703d]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [53b6465]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/control-plane-api@0.305.0
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
+## 0.16.31
+
+### Patch Changes
+
+- e963f85: An archive retention window of `0` days reads as no window, in the sweep and in the directory that arms the reap alike (`scopeRetentionDays`), as the sweep takes no copy.
+
+  A retention window now reads only whole decimal digits within what a date holds (`retentionWindowDays`): `0x1e`, `1e1`, `+5`, `1.0` and a value past ten thousand years are no window, for the archive, tenant, backup and access-log windows alike. `0` keeps its meaning for the tenant, backup and access-log windows.
+
+- Updated dependencies [060463a]
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [8ea8c82]
+- Updated dependencies [59c46c2]
+- Updated dependencies [b355103]
+- Updated dependencies [2029a68]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [9dfe137]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/control-plane-api@0.304.0
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
+## 0.16.30
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [9f4b999]
+- Updated dependencies [7ad47f4]
+- Updated dependencies [2ffdc79]
+- Updated dependencies [2fba41e]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/control-plane-api@0.303.0
+
+## 0.16.29
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [565abf8]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [ee65afc]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [ba2d959]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/control-plane-api@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.16.28
+
+### Patch Changes
+
+- Updated dependencies [01a5799]
+- Updated dependencies [0dc54e1]
+- Updated dependencies [2d63b53]
+- Updated dependencies [0b24e25]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [58d3319]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/control-plane-api@0.301.0
+  - @substrat-run/contracts@0.290.0
+
 ## 0.16.27
 
 ### Patch Changes

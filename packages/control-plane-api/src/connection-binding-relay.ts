@@ -4,6 +4,7 @@ import {
   connectionUsableBy,
   declaredLandingFor,
   onRequestLandingFor,
+  readSweepMarker,
   ulid,
   withheldOpsFailure,
   type ConnectionBinder,
@@ -363,7 +364,12 @@ export async function relayConnectionBindings(
       // Only this binding's sweeps: a period before an unbind and rebind is not its record.
       const last = async (outcome: 'ok' | 'failed') =>
         (await host.admin.listSweepRuns(actor, { kind: 'connector', unit: connection.id, tenantId: scope.tenantId, outcome, since: binding.boundAt, limit: 1 }))[0];
-      const [ok, failed] = own ? await Promise.all([last('ok'), last('failed')]) : [undefined, undefined];
+      const [ok, failed, marker] = own
+        ? await Promise.all([last('ok'), last('failed'), readSweepMarker(host, connection).catch(() => null)])
+        : [undefined, undefined, null];
+      // An OK sweep's row may be held back for an hour; the connection's attempt marker has its time.
+      const markedOk = marker?.marker?.lastOkAt;
+      const lastOkAt = markedOk && markedOk >= binding.boundAt && (!ok || markedOk > ok.at) ? markedOk : (ok?.at ?? null);
       const stored = Object.fromEntries(Object.entries(binding).filter(([k]) => !FIXED.has(k) && !INSPECTION.has(k)));
       // A connector's health that does not read as the contract's is left out, never passed on.
       const health = withHealth && binding.health !== undefined ? connectionBindingHealth.safeParse(binding.health) : undefined;
@@ -379,7 +385,7 @@ export async function relayConnectionBindings(
         // holds its sync cursor, so it is cut to the provider's options.
         options: cut === null ? stored : cut.success ? cut.data : {},
         boundAt: binding.boundAt,
-        lastSyncedAt: ok?.at ?? null,
+        lastSyncedAt: lastOkAt,
         // The pass writes a failed row's `error` in the platform's words; the provider's own answer
         // is filed on staff's row under the reference that line names.
         lastError: failed?.error ? { at: failed.at, message: failed.error } : null,

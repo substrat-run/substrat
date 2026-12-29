@@ -14,7 +14,7 @@ import {
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
 import { ControlPlaneError, ControlPlaneTransport, SERVICE_TOKEN_HEADER, TENANT_HEADER } from '@substrat-run/control-plane-client';
-import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
+import { enforcesOf, removedOf, type ConfigureAnswer } from './configure-answer.js';
 import type { ContractBindingAnswer, ContractBindingChoice } from './contract-binding.js';
 import type { InstallPreflight } from './install-preflight.js';
 
@@ -465,6 +465,16 @@ export class TenantPlane {
   async configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>, installer?: PrincipalId, predecessor?: PrincipalId): Promise<ConfigureAnswer | void> {
     const answer = await this.post<{ enforces?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries, installer, predecessor });
     return { enforces: enforcesOf(answer?.enforces) };
+  }
+
+  /**
+   * Remove settings from the app's running scope, so it reads each as unset: the removal half of the
+   * Env tab, with the same authority as a save. Answers the keys the app confirms it removed, only of
+   * those asked; an app that predates removals, or a control plane that does, confirms none.
+   */
+  async unconfigureInstance(scopeId: ScopeId, keys: string[]): Promise<{ removed: string[] }> {
+    const answer = await this.post<{ removed?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries: [], remove: keys });
+    return { removed: removedOf(answer?.removed, keys) };
   }
 
   /**

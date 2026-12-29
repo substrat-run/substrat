@@ -17,9 +17,9 @@ the address the customer typed in. An app then reads it in one of two ways:
 Neither path copies the file to the platform, and neither trusts a name the caller sends. Every read
 starts with an operation that checks a key on the app's own entity, made by a person.
 
-::: warning Not switched on yet
-Both paths are built behind a platform switch that is off in every environment. Until it is turned on,
-the platform answers both routes with `404`. This page describes what an app declares so that it is
+::: warning Behind a switch
+Both paths are built behind platform switches that are off by default. Where a path's switch is off,
+the platform answers its routes with `404`. This page describes what an app declares so that it is
 ready when the switch goes on, and [what must hold first](#before-the-switch-goes-on).
 :::
 
@@ -142,6 +142,7 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | `source_type_refused` | The type is not admitted, or is active and not named exactly |
 | `source_item_exists` | The name is taken, and the app asked `fail` |
 | `source_upload_incomplete` | At completion the parts do not match the plan; the upload stays open |
+| `source_upload_folder_changed` | At completion the folder is not the one the upload was started for; the upload stays open, and the app may abort it |
 
 ## Caps
 
@@ -192,6 +193,66 @@ reads, declare that operation `mcp: false`: an upload proof is for the browser's
 MCP surface can neither start, continue nor complete an upload. A call made for the person by another
 app or an agent is refused `source_link_delegation`, and the MCP mount withholds an answer that carries
 an upload proof, as it does a read proof.
+
+### Letting a person allow uploads with the key
+
+A folder starts at read. Besides the connection's page in the dashboard, a folder is opened for uploads
+in the one place that takes the connection's key: the platform's credential form. Send the person there
+as you do to connect (`requestConnectCredential`). When the key they type replaces the key of a connection
+already bound in your app's space, the form shows the folder (in the connector's own words: the text its
+`bindLabel` gives for a binding, or the binding's options otherwise) and asks whether the app may upload,
+with **read only** checked. Whoever types the key may answer yes. The form also has a button that sets the
+folder back to read only without a key.
+
+A new key ends uploads unless the person typing it allows them on that same form. Any other new key (one
+your server sends through the connection relay, a consent round, or a form left at read) sets every folder
+of the connection back to read, in every space it is bound in. A token the platform refreshes on its own is
+not a new key. A connection shared into a space from another space is answered in its own space, and its new
+key sets the sharing spaces' folders back to read too. A connector whose consent round writes part of the
+key cannot be opened for uploads from the typed form. Whether an upload can replace a file follows the
+connector's `upload` declaration. An upload refused with `source_write_refused` says where to go.
+
+A consent round asks nothing: the folder reads read after it, and is opened again from the connection's
+details in the dashboard, or from the key form. Connecting again from the dashboard is a new key too, and its
+dialog says so. Two new keys for one connection are written one at a time: while one is being stored,
+another is refused and can be tried again a moment later. If setting read-write fails after the key was
+stored, the form's answer says the folder stays read only.
+
+#### Before the folder is connected
+
+On a first connection there is no folder yet, so the form can only ask about the one the app says it will
+connect. Name it in the request: `bindOptions` holds the options your app will bind the connection with in this
+space, in the form your connector's `bind` returns them. The form shows each one whole, as the app's own words
+for the folder, and asks, with **read only** checked. A yes waits 10 minutes for the space's first bind, and the
+folder opens for uploads only if that bind is new, no other key came first, and both the options your app sends
+the bind and the options its connector stores are exactly the ones shown: the same keys, text equal character
+for character, and a number never equal to text. Anything else leaves the folder read only, and the first bind
+uses the choice up whatever it names.
+
+If your connector's `bind` rewrites the options, send them already rewritten, or the folder never opens this way.
+Say your connector's `bind` ends every folder with a slash and strips a leading one, so it is sent `prefix: '/team/in'`
+and stores `prefix: 'team/in/'`. Then the request carries the stored form:
+
+```ts
+// What bind stores, not what a person typed: no leading slash, one trailing slash.
+bindOptions: { bucket: 'box', prefix: 'team/in/' }
+```
+
+and your app binds with exactly that, `{ bucket: 'box', prefix: 'team/in/' }`. Sending `'team/in'` or
+`'/team/in/'` in either place leaves the folder read only. The same holds for a default your `bind` fills in: send
+it in both.
+
+The page after the submit says the same in one sentence and has a **Do not allow uploads** button. It only ever
+narrows: before the bind it cancels the choice; after a bind that opened the folder with it, it sets the folder back
+to read only, as long as nobody has chosen the folder's mode since. If somebody has, it changes nothing and says
+uploads are allowed, and the connection's page is where to stop them. While the app is connecting the folder, the
+page changes nothing, says so, and the button can be pressed again later; that can take up to a quarter of an hour,
+and the connection's page stops uploads without waiting.
+
+`bindOptions` takes plain values only: text up to 200 characters with no invisible or control character, finite
+numbers, true and false, in objects at most 3 deep, at most 16 values in all, keys of letters, digits, `_` and
+`-` (but not `__proto__`). A request with anything else is refused when your operation writes it, locally as on the platform, so a
+person is never shown a value cut short. Not asked in a preview, or in a space a team connection is shared into.
 
 ### What the storage key must be allowed
 
@@ -257,9 +318,33 @@ const proof = await ctx.sourceItems.mintUpload({
   entity: { entityType: 'folder', entityId },
   directory: '', name, size, contentType, conflict: 'rename', // or 'fail'
 });
-// parts, status, complete, abort
+// parts, status, abort
 const proof = await ctx.sourceItems.continueUpload(sessionId, 'parts');
 ```
+
+**The upload completes only into the folder it was started for, checked at completion.** The platform builds
+the storage key once, at the start, from the `directory` and `name` you gave. An upload can last hours, and
+a folder can be renamed, or another folder can take its old name, in the meantime. So the `complete`
+operation says which folder it is completing into now, and the platform refuses unless that is the folder
+the upload was started for. The `directory` and `name` must be **derived from the folder's id** (read the
+folder by the id you started with, and build its path as you did at the start), never looked up again by the
+old name: a lookup by name finds whatever folder holds the name now, and the check then agrees with the
+wrong folder. Without it nothing is checked, and the file lands under the key it was started with.
+
+```ts
+// complete: answer the proof with the folder as it is now
+const proof = await ctx.sourceItems.continueUpload(sessionId, 'complete');
+const folder = await folderById(ctx, entityId); // by id, not by name
+return { ...proof, folder: { directory: pathOf(folder), name } };
+```
+
+A refusal is `source_upload_folder_changed`. It happens before the storage is asked, and the session stays
+open with its parts, so the person's bytes are not thrown away: the app decides, and may call the `abort`
+step to end it. The browser helper ends that upload `refused`, once (never retried), with the session still
+resumable. The same refusal answers an upload whose binding's root no longer holds its key (the prefix is compared; an upload
+whose binding moved to another bucket with the same prefix is refused by the storage, which does not know it, and
+nothing is written). Adopt the `folder` with the platform release that carries this check: an older platform
+refuses a completion it does not know the field of.
 
 Declare each of the five operations `mcp: false`: an upload proof is for the browser's own session, and
 the MCP surface can neither start, continue nor complete an upload. Each operation checks its own key;
@@ -357,7 +442,7 @@ session and spend its ceilings, and the second completion is refused. Where that
 | `source_upload_incomplete` (or a bare `conflict`) at completion | Reads `status`, sends the missing parts, completes again |
 | `rate_limited` | Ends `refused` with `retryAfterSeconds`; a started session can be resumed once the person has waited. A start refused with no session is waited out by the queue for the time the answer gives (`retryAfterSeconds`, else 5 s doubling to 60 s), at most five times |
 | `source_upload_expired`, `source_upload_refused`, `source_upload_too_large`, `source_write_refused`, `source_disconnected`, `source_credential_refused` | Ends `refused` and not resumable: the session can never continue, so the person starts again |
-| `source_name_refused`, `source_type_refused`, `source_item_exists`, `source_item_gone`, `source_presign_unsupported`, and any reason it does not know | Ends `refused`: show it to the person, nothing is retried. A session already started stays open and the error is `resumable`, with its `sessionId`, since the parts already sent are kept |
+| `source_name_refused`, `source_type_refused`, `source_item_exists`, `source_upload_folder_changed`, `source_item_gone`, `source_presign_unsupported`, and any reason it does not know | Ends `refused`: show it to the person, nothing is retried. A session already started stays open and the error is `resumable`, with its `sessionId`, since the parts already sent are kept |
 
 A `start` is never asked again after an answer it could not read, since it may have counted, and a
 `complete` whose answer was lost is not asked again, since the file may have landed: both end `failed`.
@@ -370,6 +455,24 @@ only when the refusal says it can never continue (the reasons in the table above
 other refusal, and a completion that stays short after it has read the status and sent what was missing, ends
 the file `failed` and resumable, so no progress is lost to a session that would have expired on its own. A session it aborts keeps its place until that abort settles (10 s at most, `abortTimeoutMs`), since the platform counts the session until then. A file larger than the queue's byte cap is refused at once as `too-large`, and the rest go on. A subscriber that throws does not stop the queue. A clean-up after a cancel is bounded in the same way (`abortTimeoutMs` on an upload). A file's own `signal` cancels it while it
 waits in the queue.
+
+### Connections the app makes in each space
+
+An app that connects the storage from inside itself, one connection per space, says so on the connector:
+`connect: 'app-scope'` in its definition. The dashboard's Integrations tab then lists the connections of
+the app's spaces instead of offering a Connect of its own: each with the space's name, the folder's mode,
+and whether it can be used (usable, must be connected again to upload, or not usable when the connection
+no longer answers). An archived space is counted, not named, and a preview is not a space of the app. The
+mode, the state, the account, the folder and the archived count show only to someone who may manage
+integrations; anyone else who may open the app sees the active spaces' names alone, up to 50, with any past
+those given as a number. The list is read only:
+a space's connection is managed inside the app.
+
+The field is for display and changes nothing else. Without it, the tab still lists a connection that one of
+the app's other spaces owns, under the provider's card, which keeps its Connect for a connection the app
+may still need of the team or of its first space. Only the field replaces the card's Connect. A manifest
+carrying the field needs a control plane that knows it, so the platform is updated before a CLI that
+sends it.
 
 ## Before the switch goes on
 

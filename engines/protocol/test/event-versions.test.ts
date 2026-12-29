@@ -9,6 +9,7 @@ const SHIPPED = [
     { type: 'protocol.signatures-requested', schemaVersion: 1 },
     { type: 'protocol.signature-declined', schemaVersion: 1 },
     { type: 'protocol.signatures-cancelled', schemaVersion: 1 },
+    { type: 'protocol.signatures-reminded', schemaVersion: 1 },
     { type: 'protocol.signed', schemaVersion: 1 },
     { type: 'protocol.countersigned', schemaVersion: 1 },
     { type: 'protocol.voided', schemaVersion: 1 },

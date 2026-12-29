@@ -331,13 +331,17 @@ Mekanismen är ett tokenbyte enligt OAuth (RFC 8693) i fem steg:
    tilldelningar, `canAssign`, vakter och härledda hanterare. Anropet kan göra högst det som
    personen har **och** det som delegerades.
 
-Pluginet väljer att vara med genom att deklarera det i sitt manifest:
+Pluginet väljer att vara med genom att erbjuda ett kontrakt i sitt manifest, som den första appen
+använder som personen:
 
 ```ts
-delegations: [{ actor: 'todo', permissions: ['note:read', 'note:write'], channels: ['peer'] }]
+offers: [{ contract: '@notes/notepad@1', permissions: ['note:read', 'note:write', 'item-note:read'] }]
 ```
 
-Deklarationen följer med i behörighetsregistret, så den syns i `PERMISSIONS.md` och i ett lyfts
+Pluginet namnger ingen app: kunden binder den första appens installation till pluginets för
+kontraktet, och bara den installationen får anropa med de nycklarna, och bara för en person. (En
+post i `delegations` som namngav den första appen på kanalen `peer` sa samma sak tidigare; erbjudandet
+ersätter den, D-89.) Erbjudandet följer med i behörighetsregistret, så det syns i `PERMISSIONS.md` och i ett lyfts
 behörighetsdiff. Att låta en annan app agera för dina personer är en vidgning, och kontrollpunkten
 från kapitel 6 läser den som vilken annan som helst.
 

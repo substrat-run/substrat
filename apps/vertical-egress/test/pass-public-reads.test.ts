@@ -1,3 +1,4 @@
+import { PUBLIC_READ_MAX_BYTES_CEILING } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/worker.js';
 import { PublicReadBudget, type BudgetDay } from '../src/public-read-budget.js';
@@ -49,6 +50,12 @@ afterEach(() => {
 });
 
 describe("a container pass's public reads, through the egress worker's entrypoint (D-86)", () => {
+  it("reserve no more than the platform's ceiling, whatever maximum a hop names", async () => {
+    const b = budgets();
+    const hop = await admitPassRead({ PUBLIC_READ_BUDGET: b.ns }, { app: 'feeds' }, claim, { maxBytes: Number.MAX_SAFE_INTEGER });
+    expect(hop).toMatchObject({ ok: true, reserved: PUBLIC_READ_MAX_BYTES_CEILING });
+  });
+
   it("are charged to the same (tenant, app) budget as the app's worker, hop by hop, and refused past it with when it opens", async () => {
     const b = budgets();
     const env = { PUBLIC_READ_BUDGET: b.ns, PUBLIC_READ_DAILY_REQUESTS: '3' };

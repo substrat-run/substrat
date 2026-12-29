@@ -20,8 +20,16 @@
  * Each change is its own transaction, so one refused change never rolls back another, and a batch
  * cut short by an eviction is resent whole and skips what it had already applied.
  */
-import type { MirrorApplyResult, MirrorBatch, MirrorChange, MirrorValue } from './directory-mirror.js';
-import { mirrorKeyColumns, mirrorKeyWhereSql, rekeyedMirrorChange } from './directory-mirror.js';
+import type { MirrorApplyResult, MirrorBatch, MirrorChange, MirrorRange, MirrorValue } from './directory-mirror.js';
+import {
+  MIRROR_OBJECT_OWN_ROWS,
+  mirrorCursorOf,
+  mirrorKeyColumns,
+  mirrorKeySql,
+  mirrorKeyTermSql,
+  mirrorKeyWhereSql,
+  rekeyedMirrorChange,
+} from './directory-mirror.js';
 import type { SwitchSql } from '@substrat-run/kernel';
 import { CLAIMING_TABLES, mirrorClaimWork, recordMirrorClaims } from './directory-mirror-claims.js';
 
@@ -48,11 +56,28 @@ export const MIRROR_TARGET_DDL = [
   // The retry after every batch that applied reads the oldest parked changes. Without this it read and
   // sorted the whole table on every call, so its cost grew with the queue rather than with `MIRROR_PARKED_RETRY`.
   `CREATE INDEX IF NOT EXISTS directory_mirror_parked_oldest ON directory_mirror_parked (version, tbl, row_key)`,
+  // The copies a 3c page's ranges removed, per table, counted in the transaction of each removal: the number
+  // staff read, never a sum of the answers the directory received (a lost answer, or a page sent again, would
+  // miscount it). Bookkeeping: no export carries it and no restore loads or clears it.
+  `CREATE TABLE IF NOT EXISTS directory_mirror_removed (
+     tbl     TEXT PRIMARY KEY,
+     removed INTEGER NOT NULL
+   ) WITHOUT ROWID`,
 ];
 
 /** How long a tombstone is kept, and how many one batch prunes. */
 export const MIRROR_TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 export const MIRROR_TOMBSTONE_PRUNE = 100;
+
+/**
+ * Keys one 3c page removes for its `ranges` at most. A page with more to remove stops there and says so
+ * (`rangesCut`), and the directory sends the page again before its cursor moves, so the work per page stays
+ * bounded however many keys a long stop left behind, and each resend has removed something. The object reads
+ * a range in chunks of `MIRROR_REMOVE_READ_CHUNK`, so the rows it reads are the keys the page holds there,
+ * plus at most this many removed.
+ */
+export const MIRROR_REMOVE_MAX = 100;
+export const MIRROR_REMOVE_READ_CHUNK = 200;
 
 /** Parked changes one batch tries again, oldest version first. */
 export const MIRROR_PARKED_RETRY = 50;
@@ -78,6 +103,8 @@ export interface MirrorTarget {
    * knows are dropped (counted `stale`) rather than applied. Its changes to any other table apply.
    */
   firstTables?: ReadonlySet<string>;
+  /** A tenant object: a 3c page's `ranges` remove the keys the directory no longer holds. Anywhere else they are ignored. */
+  removesOutsideRanges?: boolean;
 }
 
 export interface MirrorTargetStatus {
@@ -87,6 +114,8 @@ export interface MirrorTargetStatus {
   version: number | null;
   /** The oldest parked changes, for 3d's report and staff. */
   parkedSample: { table: string; key: string; version: number; error: string }[];
+  /** The copies 3c's ranges removed here, per table, since the object began counting (`directory_mirror_removed`). */
+  removed: Record<string, number>;
 }
 
 type Outcome = { kind: 'applied' | 'stale'; rowsWritten: number } | { kind: 'parked'; rowsWritten: number; error: string };
@@ -142,8 +171,11 @@ function heldVersion(sql: SqlStorage, change: MirrorChange): number | null {
   return held ? Number(held.version) : null;
 }
 
-/** One change, at `version`, in its own transaction; refused writes are parked in another. */
-function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Outcome {
+/**
+ * One change, at `version`, in its own transaction; refused writes are parked in another. A `removal` (a copy
+ * 3c's ranges found the directory no longer holds) that applies is counted in the same transaction.
+ */
+function applyOne(target: MirrorTarget, sent: MirrorChange, version: number, removal = false): Outcome {
   const { sql } = target;
   // A change keyed before its table took a declared key (a directory on the previous build, or one parked
   // then): keyed as the table is now, or, for a delete, nothing left to apply.
@@ -172,6 +204,11 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Ou
         change.table, change.key, version, change.row === null ? 1 : 0, new Date(target.now()).toISOString(),
       ).rowsWritten;
       rowsWritten += sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version <= ?', change.table, change.key, version).rowsWritten;
+      if (removal) {
+        rowsWritten += sql.exec(
+          `INSERT INTO directory_mirror_removed (tbl, removed) VALUES (?, 1) ON CONFLICT (tbl) DO UPDATE SET removed = removed + 1`, change.table,
+        ).rowsWritten;
+      }
       return { kind: 'applied', rowsWritten };
     });
   } catch (err) {
@@ -180,8 +217,12 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Ou
       sql.exec(
         `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (tbl, row_key) DO UPDATE SET version = excluded.version, change = excluded.change, error = excluded.error, parked_at = excluded.parked_at
-           WHERE excluded.version >= directory_mirror_parked.version`,
-        change.table, change.key, version, JSON.stringify(change), error, new Date(target.now()).toISOString(),
+           WHERE excluded.version >= directory_mirror_parked.version AND NOT (?)`,
+        // A removal (3c's ranges) is marked as one, so its retry obeys the switch of the batch that retries it.
+        change.table, change.key, version, JSON.stringify(removal ? { ...change, removal: true } : change), error, new Date(target.now()).toISOString(),
+        // A removal never replaces a change already parked for its key: that one came from the dual-write, which
+        // the switch does not govern, and dropping the removal with the switch off must not drop it too.
+        removal ? 1 : 0,
       ).rowsWritten,
     );
     return { kind: 'parked', rowsWritten, error };
@@ -207,6 +248,72 @@ function pruneMirrorTombstones(target: MirrorTarget): number {
   });
 }
 
+/**
+ * A 3c page's `ranges`: in each, the directory held no key of this owner's but the page's own when the page
+ * took its version. A key this object holds there that the page lacks is one the directory no longer has, a
+ * delete no change will ever carry (the dual-write was stopped, or off, when it happened). It is removed as a
+ * delete at the page's version, through `applyOne`, so it leaves a tombstone and settles a parked change of
+ * the key like any delete. Never removed:
+ * - a key held at the page's version or a newer one: the flush sent it after the page was read (`applyOne`
+ *   finds the delete stale);
+ * - a table this object writes first while its tenant is cut over (`first`), or one not placed here;
+ * - a row the object writes itself (`MIRROR_OBJECT_OWN_ROWS`);
+ * - anything in a range whose lower cursor no longer fits the table's key (the read would not be the page's).
+ */
+function removeOutsideRanges(target: MirrorTarget, batch: MirrorBatch, out: MirrorApplyResult): void {
+  const { sql } = target;
+  const firstDropped = batch.first ? new Set(batch.firstTables ?? LEGACY_FIRST_TABLES) : null;
+  const sent = new Set(batch.changes.map((c) => `${c.table}\u0000${c.key}`));
+  let removed = 0;
+  for (const range of batch.ranges ?? []) {
+    if (!target.tables.has(range.table)) continue;
+    if (firstDropped?.has(range.table) && target.firstTables?.has(range.table)) continue;
+    const keys = keysOf(sql, range.table);
+    const after = mirrorCursorOf(range.after, keys);
+    if (range.after !== null && after === null) continue;
+    const upTo = range.upTo === null ? null : (JSON.parse(range.upTo) as MirrorValue[]);
+    if (upTo !== null && (!Array.isArray(upTo) || upTo.length !== keys.length)) continue;
+    let cursor = after;
+    for (;;) {
+      const chunk = keysIn(sql, range.table, keys, cursor, upTo);
+      for (const key of chunk) {
+        if (sent.has(`${range.table}\u0000${key}`)) continue;
+        if (removed >= MIRROR_REMOVE_MAX) {
+          out.rangesCut = true;
+          break;
+        }
+        // `applyOne` judges the key in its own transaction: held at the page's version or a newer one, it is stale.
+        const r = applyOne(target, { table: range.table, key, row: null }, batch.version, true);
+        out.rowsWritten += r.rowsWritten;
+        if (r.kind === 'applied') removed += 1;
+        else if (r.kind === 'parked') out.parked += 1;
+      }
+      if (out.rangesCut || chunk.length < MIRROR_REMOVE_READ_CHUNK) break;
+      cursor = JSON.parse(chunk[chunk.length - 1]!) as MirrorValue[];
+    }
+    if (out.rangesCut) break;
+  }
+  if (removed > 0) out.removed = removed;
+}
+
+/** This object's keys of one table after `after` and up to `upTo`, in key order, one chunk of them. */
+function keysIn(sql: SqlStorage, table: string, keys: string[], after: MirrorValue[] | null, upTo: MirrorValue[] | null): string[] {
+  const keyExprs = keys.map((k) => mirrorKeyTermSql(k, 't'));
+  const tuple = `(${keyExprs.join(', ')})`;
+  const marks = `(${keyExprs.map(() => '?').join(', ')})`;
+  const own = MIRROR_OBJECT_OWN_ROWS[table];
+  const where = [after ? `${tuple} > ${marks}` : null, upTo ? `${tuple} <= ${marks}` : null, own ? `NOT (${own})` : null].filter((w) => w !== null);
+  const rows = sql
+    .exec(
+      `SELECT ${mirrorKeySql(keys, 't')} AS k FROM ${quoteIdent(table)} t` +
+        (where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '') +
+        ` ORDER BY ${keyExprs.join(', ')} LIMIT ?`,
+      ...(after ?? []), ...(upTo ?? []), MIRROR_REMOVE_READ_CHUNK,
+    )
+    .toArray() as { k: string }[];
+  return rows.map((r) => String(r.k));
+}
+
 /** What a batch flagged `first` with no `firstTables` names: the first family, as step 3e shipped it. */
 export const LEGACY_FIRST_TABLES: readonly string[] = ['_substrat_roles'];
 
@@ -226,14 +333,26 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
     out[r.kind] += 1;
     if (r.kind === 'parked') parkedNow.add(`${change.table}\u0000${change.key}`);
   }
-  if (out.applied > 0) {
+  // Only a batch that says the switch is on removes: ranges without it remove nothing.
+  if (batch.ranges && batch.removes && target.removesOutsideRanges) removeOutsideRanges(target, batch, out);
+  if (out.applied > 0 || out.removed) {
     out.rowsWritten += pruneMirrorTombstones(target);
     const parked = target.sql
       .exec('SELECT tbl, row_key, version, change FROM directory_mirror_parked ORDER BY version, tbl, row_key LIMIT ?', MIRROR_PARKED_RETRY)
       .toArray() as { tbl: string; row_key: string; version: number; change: string }[];
     for (const p of parked) {
       if (parkedNow.has(`${p.tbl}\u0000${p.row_key}`)) continue;
-      const r = applyOne(target, JSON.parse(p.change) as MirrorChange, Number(p.version));
+      const { removal, ...change } = JSON.parse(p.change) as MirrorChange & { removal?: true };
+      if (removal && !batch.removes) {
+        // The switch is off as this batch knows it: the removal is dropped, never applied, and the copy stays,
+        // where 3d's comparison reports it as extra (a parked key would read as in flight instead).
+        out.rowsWritten += target.transaction(() =>
+          target.sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version = ?', p.tbl, p.row_key, p.version).rowsWritten,
+        );
+        out.droppedRemovals = (out.droppedRemovals ?? 0) + 1;
+        continue;
+      }
+      const r = applyOne(target, change, Number(p.version), removal === true);
       out.rowsWritten += r.rowsWritten;
       if (r.kind === 'applied') out.healed += 1;
     }
@@ -261,7 +380,9 @@ export function mirrorTargetStatus(sql: SqlStorage): MirrorTargetStatus {
   const sample = sql
     .exec('SELECT tbl, row_key, version, error FROM directory_mirror_parked ORDER BY version LIMIT 20')
     .toArray() as { tbl: string; row_key: string; version: number; error: string }[];
+  const removed = sql.exec('SELECT tbl, removed FROM directory_mirror_removed ORDER BY tbl').toArray() as { tbl: string; removed: number }[];
   return {
+    removed: Object.fromEntries(removed.map((r) => [r.tbl, Number(r.removed)])),
     rows: Number(rows.n) - Number(rows.d),
     tombstones: Number(rows.d),
     parked,

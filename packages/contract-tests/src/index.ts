@@ -16,6 +16,10 @@ export { capabilityContractSuite } from './capability-suite.js';
 export { becomeMintContractSuite, type BecomeMintVerbs } from './become-mint-suite.js';
 export { bindingInviteContractSuite, type BindingVerbs } from './binding-invite-suite.js';
 export { bindLinkContractSuite, type BindLinkVerbs } from './bind-link-suite.js';
+export { fileEventSubjectContractSuite } from './file-event-subject-suite.js';
+export { subjectFileAccessContractSuite } from './subject-file-access-suite.js';
+export { subjectRunAccessContractSuite } from './subject-run-access-suite.js';
+export { subjectRequestAccessContractSuite } from './subject-request-access-suite.js';
 export { UPL_CONTENT_TYPES, UPL_MAX_BYTES, UPL_READ, UPL_WRITE, uploadLinkMod } from './upload-link-module.js';
 export { uploadLinkContractSuite } from './upload-link-suite.js';
 export { downloadLinkContractSuite } from './download-link-suite.js';
@@ -122,6 +126,7 @@ export { listContractSuite } from './list-suite.js';
 export { migrationDigestContractSuite } from './migration-digest-suite.js';
 export { entityStateContractSuite } from './entity-state-suite.js';
 export { entityStateMigrationContractSuite, type RawScopeAccess } from './entity-state-migration-suite.js';
+export { unreadableIndexContractSuite } from './unreadable-index-suite.js';
 export { stateMod } from './entity-state-module.js';
 export { trashMod, TRASH_MODULE_ID, TBOX_PURGE_DAYS } from './entity-trash-module.js';
 export { entityTrashContractSuite } from './entity-trash-suite.js';
@@ -132,8 +137,9 @@ export { derivedMod, DERIVED_MODULE_ID } from './derived-module.js';
 export { derivedHandlersContractSuite } from './derived-suite.js';
 export { updatedStampsContractSuite } from './stamps-suite.js';
 export { subjectErasureContractSuite, type RawScopeQuery } from './subject-erasure-suite.js';
+export { restoreErasureContractSuite, type RestoreErasureProbes } from './restore-erasure-suite.js';
 export { subjectAccessContractSuite } from './subject-access-suite.js';
-export { erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
+export { erasureMod, erasureOtherMod, erasureSquatterMod } from './erasure-module.js';
 export { scheduleContractSuite } from './schedule-suite.js';
 export { scheduleOverlapContractSuite, type ScheduleOverlapOptions } from './schedule-overlap-suite.js';
 // #2005: forks and previews cause no outbound effects — the in-scope doors.
@@ -285,6 +291,8 @@ export {
   PRE_GUARD_REFUSALS_DDL,
   TEST_LIFECYCLE,
 } from './modules.js';
+// The purge horizon whose purges enqueue platform requests (#2440), for a host's own suite of its schedules.
+export { PURGE_REQUEST_DAYS, PURGE_REQUEST_MODULE_ID, purgeRequestMod, QUIET_PURGE_ROW } from './schedule-purge-request-module.js';
 export {
   connectorCalls,
   connectorTestFetch,
@@ -297,7 +305,13 @@ export { SPLIT_CASES } from './split-cases.js';
 export { migrationCommentsContractSuite } from './migration-comments-suite.js';
 export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
+export { generatedColumnsContractSuite } from './generated-columns-suite.js';
+export { generatedColumnsMod } from './generated-columns.js';
+export { dumpValuesContractSuite } from './dump-values-suite.js';
+export { dumpValuesMod, DUMP_VALUES_SCHEMA, DUMP_VALUES_ROWS, DUMP_VALUES_READS } from './dump-values.js';
 export { moduleObjectsMod } from './module-objects.js';
+export { schemaCarryContractSuite, type SchemaCarryPaths } from './schema-carry-suite.js';
+export { schemaCarryLaterMod, schemaCarryMod } from './schema-carry.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
 export { scopeTypesContractSuite, untypedScopeTypeContractSuite } from './scope-types-suite.js';
@@ -322,3 +336,4 @@ export { shapeReconcilePlans } from './shape-reconcile-plan.js';
 // #3136: what every commerce-source connector does, whichever store platform it reads.
 export { commerceSourceSuite, type CommerceSourceHarness } from './commerce-source-suite.js';
 export { dependentErasureContractSuite } from './dependent-erasure-suite.js';
+export { owedErasureContractSuite } from './owed-erasure-suite.js';

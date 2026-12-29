@@ -325,6 +325,7 @@ reap's admin-log entry (`after.backupRef`, `null` when none was taken — "nobod
 this up" is a fact the witness states, not one an operator infers). The ordering is the
 whole guarantee: a store that throws aborts the reap with the scope intact, answered as a
 `502` that says so rather than a bare 500.
+A reap takes the copy unless the body says `backup: false`; on a plane with no backup store it is refused (`501`), and `backup: false` is what reaps there. An archive that asks for its copy first refuses in its own words: it was not archived and still serves.
 
 Three decisions worth not re-litigating:
 
@@ -367,6 +368,44 @@ Three decisions worth not re-litigating:
   sweep has not judged yet and a `retained` one, which a reap also wipes; and a store that was
   provisioned and never got the old rows, which has its migrations and so looks like any unused
   app. The retention sweep takes no backup, so neither check is in its way.
+- **An archive may ask for its copy first** (`POST …/archive` with `{ "backup": true }`): the copy is
+  taken and checked while the scope still serves, and one that cannot be taken (no store, a copy that
+  does not hold the data, an app too large for one request's budget, a pinned jurisdiction) refuses the
+  archive with the scope as it was. The dashboard's delete and bulk retire and the console's retire send
+  it. The reap still takes its final copy after the archive, when nothing can be written. A copy past one
+  request's budget is refused as `backup_too_large`, and the reap takes it in the copy job only when asked
+  (`POST …/reap` with `{ "copyAs": "job" }`, an option no other caller sends): it answers `202 copying`
+  until a whole, checked copy captured after the archive exists, wipes nothing meanwhile, and a call after
+  that copy is whole wipes on it. The copy is made before the hostname guard, so with a name still bound the
+  reap refuses `names_bound` with the copy whole, and the caller unbinds and asks again. The dashboard's
+  delete of such an app takes it offline plainly, asks for the job, and says so; the record goes after
+  the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. Until the wipe is done the app still counts toward the team's storage (intended). Once deletion has begun the dashboard's record of the app is marked (`failed`, `delete_unfinished`) before its names go, and the lists, the registration passes, Retry and recovery all leave it alone; if staff bring the archived scope back after that, the row stays "Deletion not finished" until Delete is pressed again, and nothing un-marks it by itself. The staff way past a refused copy is
+  still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
+  (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+- **A retirement may be held to the plan the person confirmed** (#4696). `GET …/retire-plan` answers the
+  scope's family (its unreaped children and itself), each member's status, archive time and archived-from
+  status and whether it is a fork, every name bound to them, and `plan`, a digest of all of it. The whole
+  answer is sent back as `plan` (a plan whose digest is not its contents is refused `400`). The archive
+  checks it before its copy and again before the transition, and answers the plan it left; the reap checks
+  it before anything and again once every copy is whole. A moved plan refuses `409 plan_changed` with
+  nothing done, naming in words what joined, went or changed state and which names were bound or released
+  (`changes`), and carrying the current plan. The reap admits a plan that only shrank — members reaped and
+  names released since, nothing added and nothing left in another state — because it then removes less
+  than was confirmed. With `plan` and `releaseNames: true` the reap releases the plan's names itself, after
+  that second check, so a copy that fails leaves every name bound (`backup: false` with it is refused). It
+  releases only the confirmed plan's names, each judged just before its own unbind: a name bound after the
+  second check is refused there (`plan_changed`, naming it) and stays bound, and nothing is wiped. Every
+  stop after the release says what state it left: a release that stopped part-way (`names_not_released`)
+  leaves the scope archived, its copy kept, nothing wiped and some names possibly gone; a wipe that fails
+  after the names went (`wipe_unfinished`) leaves the scope archived, its names released and its copy kept,
+  with members reaped before the failure gone from the family. In both, the same request run again finishes
+  it, taking the copy again. The console sends the plan from every retirement it offers (Reap, and the single
+  and bulk retire); a fork's delete has no plan on the plane, so the console reads the plan again just
+  before it and refuses a moved one. A request without `plan` is as before; making it required is a
+  separate decision. Not covered: a change to the family or a state after the second check, and a name bound after its
+  member's names are all released and before the wipe (no lock spans the directory, the storage and the
+  routing), a fork's change between the console's read and its delete, and a status left and
+  returned to without an archive, which the record does not count. A fork's delete takes no copy, as before.
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
@@ -389,7 +428,10 @@ the default — keeps a living app's copies for good, the same opt-in posture as
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
-window allows removal on the next sweep. A null field means that window is unset. A null
+backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
+least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
+takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
+one is taken. A copy counts only if it will still be there 30 days after the reap: with `SCOPE_BACKUP_RETENTION_DAYS` set, one older than that window less 30 days does not (the age prune deletes it at the window, whatever end the reap gave), so a window under 30 days leaves no copy the check can count, and the failure record says so in those words. An app refused on seven asks in a row files, on the eighth, one more record, `scope.retention-waiting`, which the staff failure digest mails. A copy also counts only if it was taken at the scope's current erasure epoch: each copy carries the epoch read before its first page, every erasure in the scope (a subject's shred, a dependent app's erasure of a person, a restore's re-erasure) moves the epoch, and a copy without the field, or from before an erasure, does not count, so the sweep asks for a fresh one. A platform with no backup store reaps none by the window; a person's reap with `backup: false` is the only wipe without a copy. A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
@@ -1615,14 +1657,28 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   the interim [D-78](../decisions/D-078-a-directory-object-recovers-by-point-in-time-restore-and-an-incremental-export-not-a-daily-whole-copy.md)
   names until the tenant-scale RFC's step 3). The snapshot wrote one row per directory row a
   day, 44 % of the directory's rows written, and most of it was five tables: the admin log and
-  the version migrations (append-only) and the access log, ops failures and sweep runs (logs).
+  the version migrations (append-only) and the admin log, access log, ops failures and sweep runs
+  (logs). The admin log is a **log**, not append-only, because the K-70 window prune can take its rows.
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
   does too; what each log may lose or change, and why the copy is still right, is in
   `adapter-cloudflare/src/directory-copy-reference.ts`. `verify` copies as before and reports
-  what a by-reference copy would have held; unset or `off` is the copy as before. Nothing is
-  left out of the copy: none of these tables is in the lake yet.
+  what a by-reference copy would have held; unset or `off` is the copy as before.
+
+  **What a restore brings back, and where to read it.** A copy holds the rows its tables held when it
+  was read, so a restore from it brings back every row the directory still had that day. It does **not**
+  bring back what had already left the directory: drained access-log rows (in R2 under `access-log/`),
+  ledger rows past their retention (gone by policy), and, once an admin-log window prune is on
+  (`DIRECTORY_LAKE_PRUNE` naming `admin_log` with `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, off everywhere
+  today), the **admin-log rows older than that window, which are in the lake only**, sealed in its
+  archive (`directory-lake-archive.md`). The person restoring reads this here, in the registry's header
+  and entry (`directory-copy-reference.ts`), and after a restore finds those older rows through the
+  lake's admin-log read, not in the restored directory. Which copy is whole is
+  `GET /api/directory/backups/reference`. **Open decision for the owner:** after a tenant is deleted its
+  archive key is gone, so that tenant's pruned admin-log rows cannot be opened once the copies that still
+  hold them have aged out (30 days). No prune is on, so nothing is lost today; it must be decided before
+  one is switched on.
 - **A PITR bookmark with every copy** (#3325). The first page takes the directory's
   point-in-time-recovery bookmark right after the snapshot, and the copy's manifest carries it,
   so a rewind of the live object (within Cloudflare's 30 days) and a restore of the copy name
@@ -1667,6 +1723,12 @@ restore → keep serving), which is what turns this from a claim into a procedur
    says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
    was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
    per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
+   `newestSizes` is the newest copy's own count of each table, largest first: the rows its pages carry and the bytes
+   they take in the stored pages (the table's JSON), and whether the table was read from the snapshot the copy's
+   first page takes or by reference. The copy counts them while it writes the pages it stores anyway, so no read is
+   added; a pause carries the count to the pass that resumes it, and the manifest keeps it (`tableSizes`). A copy
+   written before sizes were kept, or resumed from a pause that carried none, has `null`. The snapshot is one
+   transaction over every table read from it, so the `snapshot` rows are the ones to watch.
 
    **What a restore from a by-reference copy finds.** The copy stores the rows it read: the pages hold the tables
    themselves, so nothing in it points at a live table. What it leaves out is what already left the directory
@@ -1678,8 +1740,11 @@ restore → keep serving), which is what turns this from a claim into a procedur
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
    that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
-   prune or a deploy is changing a table under the copy every night: do not leave the switch on. The production
-   switch stays with the owner.
+   prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
+   leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
+   within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table
+   in one transaction, which is not shown to be safe for a large directory. The production switch stays with
+   the owner.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
    It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
    (today's are) cannot be served this way; read its manifest and pages from the bucket

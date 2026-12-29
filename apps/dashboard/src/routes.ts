@@ -84,6 +84,7 @@ import {
   PREVIEW_MODES,
   REBIND_REVIEW_REASONS,
   scopeDump,
+  scopeDumpJson,
   scopeQueryResult,
   scopeTable,
   scopeTablePage,
@@ -133,6 +134,22 @@ const integrationConnection = z.object({
   failing: z.object({
     since: z.string(), attempts: z.number(), lastSuccessAt: z.string().nullable(), reason: z.string().nullable(),
   }).nullable().optional(),
+  /**
+   * #4806: the provider ended the grant of a connection made in the platform's consent round for an app's own
+   * connector, so it needs a new round for the same account, from the app. Decided here, from the reason the
+   * refresh records, so the screen matches no text of its own.
+   */
+  lapsed: z.boolean(),
+});
+/**
+ * D-99: the scopes one of the team's connections is shared with, as the Integrations page shows them. `canShare`
+ * is true for the person who connected it alone, and only then are `candidates` (the team's apps that could be
+ * added) filled: nobody else is offered an add, and nobody is told who the holder is.
+ */
+const connectionShareView = z.object({
+  shares: z.array(z.object({ scopeId: z.string(), name: z.string(), sharedAt: z.string() })),
+  candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+  canShare: z.boolean(),
 });
 /** A consent-round connect link as the panel shows it; the signed URL only ever rides the mint answer. */
 const appConnectLink = z.object({
@@ -163,6 +180,30 @@ const integrationProviderForm = z.object({
   connectFlow: z.literal('redirect').nullable(), multiAccount: z.boolean(), sendsMail: z.boolean(),
   // #3221: the provider takes payments, so each app pays through one connection the team chooses.
   takesPayments: z.boolean(),
+});
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, as its Integrations tab lists
+ * them: read only, with no action on any of them. `details` says whether the caller may manage
+ * integrations; only then does a row carry its account and folder.
+ */
+const integrationPerSpace = z.object({
+  /** The connector declares `connect: 'app-scope'`, so the list stands in for the card's Connect; else it comes under the card. */
+  declared: z.boolean(),
+  details: z.boolean(),
+  rows: z.array(z.object({
+    scopeId: z.string(),
+    scopeName: z.string(),
+    // The plane's folder mode, so it stays a string; null where none was read.
+    // These and the rest only with `details`: a caller who may not manage integrations gets the name alone.
+    mode: z.string().nullable().optional(),
+    state: z.enum(['usable', 'reconnect-to-upload', 'not-usable']).optional(),
+    account: z.string().nullable().optional(),
+    folder: z.string().nullable().optional(),
+  })),
+  /** Rows past the ones listed, which the tab counts and does not name. */
+  more: z.number().int().min(0),
+  /** Scopes holding one that are no longer active: counted, never named. */
+  archived: z.number().int().min(0).optional(),
 });
 // The plane owns a sweep's outcome, so it stays a string.
 const integrationSweepRun = z.object({
@@ -272,6 +313,14 @@ const dnsRecordOut = dnsRecord.extend({ type: z.string() });
 export const adminLogRow = adminLogEntry.extend({
   action: z.string(),
   audited: adminLogEntry.shape.audited.unwrap().extend({ outcome: z.string() }).optional(),
+});
+
+/**
+ * One page of the admin log. `notRead` (K-70): the rows before `before` could not be read for this page, so the list
+ * is whole only from `before` on. Why is the platform's own reason, never answered here.
+ */
+const adminLogPageOutput = pageOutput(adminLogRow).extend({
+  notRead: z.object({ before: z.string() }).optional(),
 });
 
 /**
@@ -1358,7 +1407,7 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/list-app-audit': {
     summary: "One page of the control-plane admin log for one of this team's apps, newest first",
     input: z.object({ scopeId: z.string().min(1), ...pageInput }),
-    output: pageOutput(adminLogRow),
+    output: adminLogPageOutput,
     http: { method: 'GET', path: '/apps/{scopeId}/audit' },
   },
   'dashboard/get-app-flow': {
@@ -1520,7 +1569,7 @@ export const dashboardRoutes = defineRoutes({
     summary: "One page of this team's whole admin log, or one app's with `scopeId`, newest first",
     // An empty `scopeId` is no narrowing — the whole log, as the cookie route reads it.
     input: z.object({ scopeId: z.string().optional(), ...pageInput }),
-    output: pageOutput(adminLogRow),
+    output: adminLogPageOutput,
     http: { method: 'GET', path: '/audit' },
   },
   'dashboard/list-team-lake-events': {
@@ -1687,7 +1736,8 @@ export const dashboardRoutes = defineRoutes({
     // ordinary app's ignores it.
     input: z.object({ id: z.string().min(1), exportOffered: z.enum(['true', 'false']).optional() }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
+    // copy is being made, or after a refused wipe, its record goes only after the wipe.
     output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },
@@ -1816,7 +1866,8 @@ export const dashboardRoutes = defineRoutes({
   'dashboard/export-installed-app': {
     summary: 'Export this app’s data as a dump',
     input: z.object({ scopeId: z.string().min(1) }),
-    output: scopeDump.extend({ masked: z.boolean() }),
+    // The dump as JSON: a parse that read its cells back would answer them untagged.
+    output: scopeDumpJson.extend({ masked: z.boolean() }),
     http: { method: 'GET', path: '/apps/{scopeId}/export' },
   },
   'dashboard/subject-access': {
@@ -1835,7 +1886,9 @@ export const dashboardRoutes = defineRoutes({
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
     }),
-    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string() }),
+    // What the app held that the load did not put back, as the load records it: a file that names none
+    // of the app's indexes, triggers and views loads without them.
+    output: z.object({ restored: z.string(), tables: z.number().int(), safetyCopyId: z.string(), notPutBack: z.array(z.string()).optional() }),
     http: { method: 'POST', path: '/apps/{scopeId}/restore' },
   },
 
@@ -1965,9 +2018,9 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/env' },
   },
   'dashboard/delete-app-env': {
-    summary: "Remove one stored environment value from this app",
+    summary: "Remove one stored environment value from this app and from the running app",
     input: z.object({ scopeId: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ deleted: z.string() }),
+    output: z.object({ deleted: z.string(), removedFromApp: z.boolean(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/env/{key}' },
   },
 
@@ -1981,6 +2034,8 @@ export const dashboardRoutes = defineRoutes({
       // #3221: for a payment provider, the connection this app's checkouts go through; null when none
       // is, or several are and a choice is owed. Absent when the plane could not say.
       paysThrough: z.object({ chosen: z.string().nullable(), bound: z.array(z.string()) }).optional(),
+      // #4315: present for a provider the app connects from inside, per scope.
+      perSpace: integrationPerSpace.optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/integrations' },
   },
@@ -2012,10 +2067,13 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ providers: z.array(integrationProviderForm.extend({
       connections: z.array(integrationConnection.extend({
         vertical: z.string(),
-        apps: z.array(z.object({ scopeId: z.string(), name: z.string() })),
+        // `hostname`: the app's own address, where a person goes to connect a lapsed connection again (#4806).
+        apps: z.array(z.object({ scopeId: z.string(), name: z.string(), hostname: z.string().nullable() })),
         sweepRuns: z.array(integrationSweepRun),
       })),
       connectTargets: z.array(z.object({ scopeId: z.string(), name: z.string(), vertical: z.string(), connected: z.boolean() })),
+      // #4315 (rfc §25): the connector takes uploads, so the page offers its folders' list.
+      takesUploads: z.boolean().optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/integrations' },
   },
@@ -2024,6 +2082,38 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ connectionId: z.string().min(1) }),
     output: z.object({ disconnected: z.string() }),
     http: { method: 'DELETE', path: '/integrations/connections/{connectionId}' },
+  },
+  'dashboard/connection-folders': {
+    summary: "Which of the team's apps one storage connection is bound into, and whether each may upload, without the folders' names",
+    input: z.object({ provider: z.string().min(1), connectionId: z.string().min(1) }),
+    // #4315 (rfc §25): `offered` is false where the platform takes no uploads, or the connector declares none. A folder's name and its binding's
+    // options are never answered: they come from what the app supplied. `elsewhere` counts folders in scopes this
+    // page does not list (previews, forks, other spaces); `beyond` those past the 200 the control plane answers.
+    output: z.object({
+      offered: z.boolean(),
+      folders: z.array(z.object({ scopeId: z.string(), name: z.string(), mode: z.string(), setAt: z.string().nullable(), boundAt: z.string() })),
+      elsewhere: z.number(),
+      beyond: z.number(),
+    }),
+    http: { method: 'GET', path: '/integrations/{provider}/connections/{connectionId}/folders' },
+  },
+  'dashboard/connection-shares': {
+    summary: "The apps one of the team's connections is shared with, and, to the person who connected it, the apps it could be shared with",
+    input: z.object({ connectionId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'GET', path: '/integrations/connections/{connectionId}/shares' },
+  },
+  'dashboard/share-connection': {
+    summary: "Let one more app use the team's connection; only the person who connected it may",
+    input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'PUT', path: '/integrations/connections/{connectionId}/shares/{scopeId}' },
+  },
+  'dashboard/unshare-connection': {
+    summary: "End one app's use of the team's connection at once; what it already landed stays",
+    input: z.object({ connectionId: z.string().min(1), scopeId: z.string().min(1) }),
+    output: connectionShareView,
+    http: { method: 'DELETE', path: '/integrations/connections/{connectionId}/shares/{scopeId}' },
   },
   'dashboard/connect-app-integration': {
     summary: 'Connect or rotate one provider credential for an app',
@@ -2179,9 +2269,9 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   'dashboard/delete-app-environment-setting': {
-    summary: "Stop delivering a named environment's own value for one setting. The running app keeps it until another delivery replaces it, which a serve does only for a key the app carries from production",
+    summary: "Stop delivering a named environment's own value for one setting, and take it off the running app: production's value in its place for a key the app carries from production, otherwise removed",
     input: z.object({ scopeId: z.string().min(1), name: z.string().min(1), key: z.string().min(1) }),
-    output: z.object({ key: z.string(), changed: z.boolean(), note: z.string().optional() }),
+    output: z.object({ key: z.string(), changed: z.boolean(), removedFromApp: z.boolean().optional(), fromProduction: z.boolean().optional(), note: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/environments/{name}/settings/{key}' },
   },
   // #3530 step 6: the connections a named environment's own scope holds, read-only. Never the team's,
@@ -2481,10 +2571,12 @@ export const dashboardRoutes = defineRoutes({
     }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200. K-79: the
     // installs it took no safety copy of, each with why; the migration runs on them without one.
+    // `heldInstalls`: the suspended and archived ones it did not copy, in counts.
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
       installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
+      heldInstalls: z.object({ suspended: z.number().int(), archived: z.number().int(), otherTeams: z.number().int() }).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },
@@ -2569,10 +2661,17 @@ export const dashboardRoutes = defineRoutes({
       scopeIds: z.array(z.string().min(1)).min(1).max(100),
       // What the caller TYPED, verbatim — checked server-side against how many scopes are retired.
       confirm: z.string(),
+      // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
+      // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
+      exportOffered: z.boolean().optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // The retired installs some of whose stored data could not be deleted (recorded by the plane).
+      dataLeft: z.array(z.string()).optional(),
+      // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
+      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/scopes/retire' },
   },

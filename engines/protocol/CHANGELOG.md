@@ -1,5 +1,11 @@
 # @substrat-run/engine-protocol
 
+## 0.19.0
+
+### Minor Changes
+
+- b1125b5: A vertical can ask for the parties who have not signed to be reminded: `protocol/remind-signatures` (key `protocol:request-signature`) emits `protocol.signatures-reminded` for the pending parties whose step has begun, at most once a day per instance (migration `0008-reminded-at`).
+
 ## 0.18.0
 
 ### Minor Changes

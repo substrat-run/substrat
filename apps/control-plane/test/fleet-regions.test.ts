@@ -67,7 +67,7 @@ it('records nodes and derived secret references, preserving the original registr
   expect(await health.json()).toEqual({ state: 'unconfigured' });
   const { regions } = await (await request()).json<FleetRegistry>();
   expect(regions.find(r => r.id === input.id)).toEqual({
-    ...input, status: 'registered', deployment: null, bucketKeyRef: 'REGION_NORTH_BUCKET_KEY', platformSecretRef: 'REGION_NORTH_PLATFORM_SECRET',
+    ...input, status: 'registered', deployment: null, report: null, bucketKeyRef: 'REGION_NORTH_BUCKET_KEY', platformSecretRef: 'REGION_NORTH_PLATFORM_SECRET',
   });
 });
 
@@ -92,7 +92,7 @@ it('shows only public deployment fields to staff and keeps credentials out of re
   const input = { ...region('sealed'), credentials };
   const master = { version: 1, key: random() };
   const bindings = { [masterBinding]: JSON.stringify(master), PLATFORM_DRAIN_KICK: undefined };
-  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined });
+  const app = fleetRegionRoutes({ db, bindings, staff: async () => actor, scope: async () => undefined, releaseOf: async () => undefined, manifestOf: async () => null });
   const register = () => app.request('/', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
@@ -165,4 +165,45 @@ it('shows only public deployment fields to staff and keeps credentials out of re
   } finally {
     logs.forEach(log => log.mockRestore());
   }
+});
+
+it('does not place an app whose release uses what regions do not support yet, and says which', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const { admin } = host;
+  const team = tenantId.parse(ulid());
+  await admin.createTenant(actor, { id: team, slug: 'region-held', name: 'Held' });
+  const install = async (vertical: string, manifestJson: string | null) => {
+    const versionId = ulid();
+    const ref = `${vertical}-serving`;
+    const scope = scopeId.parse(ulid());
+    await admin.registerVertical(actor, { slug: vertical, name: vertical, source: 'cli' });
+    await admin.publishVersion(actor, {
+      id: versionId, verticalSlug: vertical, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: ref, manifestJson,
+    } as never);
+    await admin.setVerticalServing(actor, vertical, { versionId, ref, doClasses: [], migrationTag: 'v1' });
+    await host.provisionScope(actor, { tenantId: team, scopeId: scope, vertical });
+    await admin.activateScope(actor, team, scope);
+    const hostname = `${vertical}-${scope.toLowerCase()}.region.example.test`;
+    await admin.bindHostname(actor, { hostname, tenantId: team, scopeId: scope, surface: 'app', region: null, canonical: true });
+    await admin.setHostnameStatus(actor, hostname, 'active');
+    return { regionId: 'west', tenantId: team, scopeId: scope, vertical };
+  };
+  const scheduled = await install('region-scheduled', JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }));
+  const refused = await request('/placements', scheduled);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('Not supported in regions yet: it declares schedules') });
+  expect(await env.AUTH_DB.prepare('SELECT 1 FROM fleet_app_placements WHERE tenant_id = ?').bind(team).first()).toBeNull();
+  // No manifest is a refusal, never a pass.
+  expect((await request('/placements', await install('region-bare', null))).status).toBe(409);
+  const plain = await install('region-plain', '{"declaredEvents":[]}');
+  expect((await request('/placements', plain)).status).toBe(201);
+  // Where the region said, within the quarter hour, that its build runs schedules, the same release is placed.
+  const answer = (at: number) => env.AUTH_DB.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
+    ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
+    .bind(JSON.stringify({ version: '2.0', runs: ['schedules'], runsBy: { schedules: ['n1'] }, nodes: 1, registered: ['n1'], held: [] }), new Date(at).toISOString()).run();
+  await env.AUTH_DB.batch([env.AUTH_DB.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'"), env.AUTH_DB.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'n1')")]);
+  await answer(Date.now() - 20 * 60_000);
+  expect((await request('/placements', scheduled)).status).toBe(409);
+  await answer(Date.now());
+  expect((await request('/placements', scheduled)).status).toBe(201);
 });

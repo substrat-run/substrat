@@ -195,7 +195,7 @@ async function pass(env: ReturnType<typeof envWith>) {
       binders: {},
       binderFor: verticalConnectorBinderFor(env, host as never, staff),
     },
-    recordSweepRun: (run) => void runs.push(run),
+    recordSweepRun: async (run) => void runs.push(run),
   });
   expect(report.errors).toEqual([]);
   return { report, outcomes: runs.map((r) => [r.tenantId, r.connectionId, r.outcome]).sort() };
@@ -220,9 +220,9 @@ it.each([
   expect([...sent].sort()).toEqual([A, B, DECLARED, DECLARED].sort());
 });
 
-it('reaches no typed address from a sweep where the control plane sends none', async () => {
+it('reaches no typed address from a sweep where the control plane is told to send none', async () => {
   const one = await team(await publish(false), A, [A, DECLARED]);
-  await pass(envWith());
+  await pass(envWith('off'));
   expect(await host.admin.getConnectorState(one.connection, verticalConnectorStateKey(one.s, 'seen'))).toEqual({ [A]: REFUSED, [DECLARED]: '200' });
   expect(sent).toEqual([DECLARED]);
 });

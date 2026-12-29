@@ -16,8 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     # The publish waits, before each of its topological waves (four today), until npm serves
     # what the wave pins, at most ten minutes a wave (tools/publish-packages.mjs, #3260).
-    # Usually seconds; the bound is what this leaves room for, beside the deploys below.
-    timeout-minutes: 60
+    # Usually seconds; the bound is what this leaves room for, beside the deploys below, of which
+    # the builder's may take up to 35 minutes (two tries of 15).
+    timeout-minutes: 75
     outputs:
       # The same signal the prod-deploy steps below gate on, exported so the scaffold
       # checkpoint can be its own job rather than another `if:` on every step.
@@ -53,6 +54,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ steps.app-token.outputs.token || github.token }}
+      # The checkout is shallow, and `changeset version` deepens it (`git fetch --deepen=50`, in
+      # @changesets/git) to find the commit that added each changeset. checkout leaves the remote's
+      # fetch rule at every branch, so that one fetch pulled every branch of the repository: about
+      # 80 s measured against 7 s for main alone, and growing with the number of branches. Main is
+      # the only history it needs. Only this workflow runs changesets on a shallow checkout.
+      - name: Deepen from main only
+        run: git config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -150,10 +158,28 @@ jobs:
       - name: Build for prod deploy
         if: steps.gate.outputs.release == 'true'
         run: pnpm -r build
-      # Every push uses the source build service (D-66); deploy it before its caller.
-      - name: Deploy builder studio
+      # A person may hold the builder's deploy for one version (tools/builder-hold.mjs, which lists what
+      # to check before setting BUILDER_DEPLOY_HELD_FOR). Held, the builder step below is skipped whole.
+      - name: Builder deploy held?
+        id: hold
         if: steps.gate.outputs.release == 'true'
-        run: pnpm --filter @substrat-run/builder cf:deploy
+        run: node tools/builder-hold.mjs
+        env:
+          BUILDER_DEPLOY_HELD_FOR: ${{ vars.BUILDER_DEPLOY_HELD_FOR }}
+      # Every push uses the source build service (D-66); deploy it before its caller.
+      # Its image push is slow: on 2026-12-26 a good try spent about 4 minutes building and 3 min 36 s
+      # pushing the 2.32 GB install layer alone, and other tries made no progress until stopped. So each
+      # try is stopped after 15 minutes, with its docker child, and only a stopped try is tried once
+      # more, a minute later. A deploy failing for any other reason fails at once
+      # (tools/deploy-try-twice.sh says why the second try is safe). Two tries (2 x 900 + 2 x 20 + 60 s,
+      # about 32 minutes) fit the step's 35 minutes. The step's own limit is the backstop if the
+      # script itself hangs.
+      # The image is built and pushed by tools/builder-deploy.sh, reading its cache from the image
+      # the last deploy pushed, and the deploy names it by digest.
+      - name: Deploy builder studio
+        if: steps.gate.outputs.release == 'true' && steps.hold.outputs.held != 'true'
+        run: bash tools/deploy-try-twice.sh 900 bash tools/builder-deploy.sh prod
+        timeout-minutes: 35
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

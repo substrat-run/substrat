@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/builder",
-  "version": "0.21.10",
+  "version": "0.21.17",
   "private": true,
   "description": "The builder studio — chat → vertical. Terminal driver today; Worker + chat pane to come (builder-studio.md §7).",
   "type": "module",
@@ -13,9 +13,9 @@
     "models": "tsx src/models-cli.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json",
-    "cf:deploy": "pnpm --filter @substrat-run/builder-web build && node src/held-store.mjs index ../.. web/dist/_held/index.json && node ../../tools/wrangler-config.mjs --app builder && wrangler deploy -c wrangler.generated.jsonc",
+    "cf:deploy": "pnpm --filter @substrat-run/builder-web build && node src/held-store.mjs index ../.. web/dist/_held/index.json && node ../../tools/wrangler-config.mjs --app builder ${BUILDER_IMAGE:+--image \"$BUILDER_IMAGE\"} && wrangler deploy -c wrangler.generated.jsonc",
     "test": "vitest run",
-    "cf:deploy:test": "pnpm --filter @substrat-run/builder-web build && node src/held-store.mjs index ../.. web/dist/_held/index.json && node ../../tools/wrangler-config.mjs --app builder --env test && wrangler deploy -c wrangler.generated.jsonc --env test"
+    "cf:deploy:test": "pnpm --filter @substrat-run/builder-web build && node src/held-store.mjs index ../.. web/dist/_held/index.json && node ../../tools/wrangler-config.mjs --app builder --env test ${BUILDER_IMAGE:+--image \"$BUILDER_IMAGE\"} && wrangler deploy -c wrangler.generated.jsonc --env test"
   },
   "dependencies": {
     "@cloudflare/sandbox": "0.12.14",

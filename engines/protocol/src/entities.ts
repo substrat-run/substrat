@@ -65,6 +65,8 @@ export const protocolEntities = defineEntities({
       /** Set when content freezes — the hash every signature must match. */
       frozen_hash: z.string().nullable(),
       frozen_at: z.string().nullable(),
+      /** When the parties who have not signed were last reminded (#5268); null when never. */
+      reminded_at: z.string().nullable(),
     }),
     /**
      * No `parent`. This engine is entity-agnostic: an instance binds to whatever

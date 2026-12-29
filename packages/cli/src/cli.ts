@@ -27,7 +27,7 @@
  * session saved with no new default and a hint printed.
  */
 import { spawnSync } from 'node:child_process';
-import { bindConnectionScope, listConnectionBindings, removeConnectionBinding } from './connections.js';
+import { bindConnectionScope, printConnectionBindings, removeConnectionBinding } from './connections.js';
 import { join, resolve as resolvePath } from 'node:path';
 import { readFileSync, rmSync } from 'node:fs';
 import { ask, readHidden } from './prompt.js';
@@ -72,7 +72,6 @@ import {
   formatDeclaredModel,
   formatPermissionSurface,
   readDeclaredModel,
-  asyncBuildAsked,
   followSourceBuild,
   followTarget,
   type PushedRelease,
@@ -95,14 +94,15 @@ import { planeFor } from './plane.js';
 import { assertCleanReviewTree, reviewUploadForm } from './review-archive.js';
 import { formatReview, type ReviewRecordView } from './review-report.js';
 import { failureMessage } from './problem.js';
-import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js';
+import { dataLossCheckRequired, formatDataLossCheck, lostObjectWarnings } from './data-loss-check.js';
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { confirmDeleteData } from './environment-rm.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting, unsetMessage } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -325,9 +325,8 @@ Usage:
                                                The platform accepts the build and answers
                                                at once, and the push follows it to the
                                                version, so one that stops first loses
-                                               nothing. A platform that cannot builds
-                                               while the push waits, and so does one told
-                                               to with SUBSTRAT_ASYNC_BUILD=0
+                                               nothing. An older CLI that asks to wait may
+                                               be refused (426)
                                                --follow <buildId> picks up a build the
                                                platform accepted, when the push that asked
                                                stopped following it: builds and uploads
@@ -470,10 +469,14 @@ Usage:
                                               take one scope off a connection: the connection,
                                               its other bindings and what landed all stay
   substrat connection bindings <id>          read the connection's configured landing targets
-  substrat scope restore <scopeId> --file <backup>
+  substrat scope restore <scopeId> --file <backup> [--accept-schema-loss <reason>]
                                               load a backup into an existing hosted scope,
                                               REPLACING its data (a pull's .sqlite, a local
-                                              adapter-sqlite scope file, or a .dump.json)
+                                              adapter-sqlite scope file, or a .dump.json);
+                                              --accept-schema-loss (platform staff only)
+                                              loads one the platform refuses for its
+                                              indexes, triggers or views, and the admin
+                                              log records the reason
   substrat scope adopt-serving <scopeId>      migrate a legacy scope onto its app's
                                               stable serving script so promotes stop
                                               stranding its data (idempotent). The old
@@ -589,9 +592,11 @@ Usage:
                                               an environment (create it first with
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
-                    [--delete-data]           with --delete-data, reap the preview first: the
+                    [--delete-data [--yes]]   with --delete-data, reap the preview first: the
                                               way to remove one serving from its own script,
-                                              which is then deleted too
+                                              which is then deleted too. It says what it will
+                                              delete and asks for the name; --yes (scripts) skips
+                                              the question, never the list
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -628,8 +633,9 @@ Usage:
                                               =<value>: it is asked for without echo, or read
                                               from stdin, stored sealed and never shown again
   substrat environment unset <name> <KEY> [--slug <s>]
-                                              stop delivering it; the app keeps its last value
-                                              until a serve carries production's or none
+                                              stop delivering it and take it off the running
+                                              app: production's value for a key it carries,
+                                              otherwise removed. Says if the app did not confirm
   substrat model view [dir|model.json]        render the entity model as a self-contained
                     [--out <file>]            HTML page — entities, keys, parent edges,
                                               erasable fields flagged — and print its path;
@@ -1081,8 +1087,6 @@ async function cmdPush(): Promise<void> {
     storeDrivers,
     // A data-loss replay (#2321) that was skipped or incomplete is a loud warning; this makes it a refusal.
     requireDataLossCheck: dataLossCheckRequired(argv),
-    // The platform accepts the build and the push follows it, unless told to hold the request (#2951).
-    asyncBuild: asyncBuildAsked(argv),
     envSpec: meta.envSpec,
     ownerGrants: meta.ownerGrants,
     entitlements: meta.entitlements,
@@ -1145,6 +1149,7 @@ async function reportPushed(
   }
   pushLog(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
   pushLog(`  ${formatDataLossCheck(v.dataLoss)}`);
+  for (const warning of lostObjectWarnings(v.dataLoss)) console.error(`  ${warning}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
   for (const w of v.warnings ?? []) console.warn(`⚠ ${w}`);
@@ -1750,7 +1755,7 @@ async function cmdConnection(): Promise<void> {
   const tenantId = await resolveTenantId(controlPlaneUrl, header, auth.tenant);
   const opts = { controlPlaneUrl, header, tenantId, connectionId };
   if (sub === 'bindings') {
-    console.log(JSON.stringify(await listConnectionBindings(opts), null, 2));
+    await printConnectionBindings(opts);
     return;
   }
   if (sub === 'unbind') {
@@ -1787,7 +1792,7 @@ async function cmdScope(): Promise<void> {
   const scope = argv[2];
   const usage =
     'usage: substrat scope pull <scopeId> [--full] [--out <dir>] [--tenant <id-or-slug>]\n' +
-    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--tenant <id-or-slug>]\n' +
+    '       substrat scope restore <scopeId> --file <backup.sqlite|.dump.json> [--accept-schema-loss <reason>] [--tenant <id-or-slug>]\n' +
     '       substrat scope status <scopeId> [--tenant <id-or-slug>]\n' +
     '       substrat scope seats <scopeId> [--role <key>] [--json] [--tenant <id-or-slug>]\n' +
     '       substrat scope unseat <scopeId> --principal <id> --role <key> [--system-held] [--tenant <id-or-slug>]\n' +
@@ -1927,7 +1932,12 @@ async function cmdScope(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    await restoreScope({ controlPlaneUrl, header, tenantId, scopeId: scope, file });
+    const reason = flag('accept-schema-loss');
+    if (reason !== undefined && reason.trim() === '') {
+      console.error('--accept-schema-loss takes the reason the admin log records');
+      process.exit(1);
+    }
+    await restoreScope({ controlPlaneUrl, header, tenantId, scopeId: scope, file, ...(reason === undefined ? {} : { acceptSchemaLoss: { reason } }) });
     return;
   }
   await pullScope({
@@ -2221,8 +2231,6 @@ async function cmdPreview(): Promise<void> {
         allowUnsweptSchedules: argv.includes('--allow-unswept-schedules'),
         // …and the same data-loss replay (#2321), which a preview's migrations meet too.
         requireDataLossCheck: dataLossCheckRequired(argv),
-        // …and follows an accepted build as a push does (#2951).
-        asyncBuild: asyncBuildAsked(argv),
         linted: lintReceipt,
         preparedWorker,
         envSpec: meta.envSpec,
@@ -2246,6 +2254,7 @@ async function cmdPreview(): Promise<void> {
         controlPlaneUrl, authHeader: header,
       });
       console.log(`  ${formatDataLossCheck(out.dataLoss)}`);
+      for (const warning of lostObjectWarnings(out.dataLoss)) console.error(`  ${warning}`);
       return out;
     };
     const pushed = pushedId ? { id: pushedId, verticalSlug: undefined as string | undefined } : await pushForPreview(linted!);
@@ -2315,7 +2324,7 @@ async function cmdEnvironment(): Promise<void> {
   const usage =
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
-    '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
+    '       substrat environment rm <name> [--slug <slug>] [--delete-data [--yes]]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
@@ -2456,11 +2465,7 @@ async function cmdEnvironment(): Promise<void> {
     const r = await setEnvironmentSetting({ controlPlaneUrl, header, slug, name, key, value, typed: eq >= 0 });
     console.log(
       isUnset
-        ? r.changed
-          ? r.secret
-            ? `✓ '${name}' no longer has its own secret '${key}'. ${r.note ?? ''}`.trimEnd()
-            : `✓ '${name}' no longer has its own '${key}'. The app keeps the value it was last given until a serve carries production's, if the app carries it`
-          : `'${name}' had no '${key}' of its own`
+        ? unsetMessage(r)
         : `${r.changed ? '✓' : '='} '${name}' holds its own ${r.secret ? 'secret ' : ''}'${key}'${r.secret ? ', sealed and never shown again' : ''}` +
           (r.delivered ? ', delivered to it now' : `. ${r.note ?? 'Not delivered yet: its next serve delivers it'}`),
     );
@@ -2513,6 +2518,22 @@ async function cmdEnvironment(): Promise<void> {
     return;
   }
   const deleteData = argv.includes('--delete-data');
+  if (deleteData) {
+    // The data goes with no copy and no way back: the guard lists it and asks, and nothing is sent without it.
+    const guard = await confirmDeleteData(
+      { slug, name, yes: argv.includes('--yes') },
+      {
+        list: () => listEnvironments({ controlPlaneUrl, header, slug }),
+        print: (line) => console.log(line),
+        ask,
+        isTerminal: Boolean(process.stdin.isTTY),
+      },
+    );
+    if (!guard.go) {
+      console.error(guard.message);
+      process.exit(1);
+    }
+  }
   const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
   if (deleteData) {
     console.log(r.removed

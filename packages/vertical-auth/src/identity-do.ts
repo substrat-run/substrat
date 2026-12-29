@@ -71,6 +71,9 @@ import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
  * the configured OIDC issuer; this DO maps verified subjects to scope principals
  * and retains ownership, invites, sites, and the relying party's session secret.
  */
+/** An app setting's own name, the only kind of delivered setting the platform removes. */
+const REMOVABLE_SETTING = /^[A-Z][A-Z0-9_]*$/;
+
 const SCHEMA_STATEMENTS: string[] = [
   // The PROVIDER-AGNOSTIC identity directory (`identity`: a verified `sub` → the Substrat
   // PrincipalId it maps to, per scope — K-22, the same login is a different principal in each
@@ -140,6 +143,18 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
         'INSERT OR REPLACE INTO scope_config (scope_id, key, value) VALUES (?, ?, ?)',
         scopeId, key, value,
       );
+    }
+  }
+
+  /**
+   * Remove settings the platform delivered to one scope (the dashboard's Env tab removing a value), so
+   * `getScopeConfig` no longer carries them and the app reads each as unset. Only an app setting's own
+   * name is removed: a `substrat:` entry, or any key that is not one, is left as it is, whoever asks.
+   */
+  async removeScopeConfig(scopeId: string, keys: string[]): Promise<void> {
+    for (const key of keys) {
+      if (!REMOVABLE_SETTING.test(key)) continue;
+      this.ctx.storage.sql.exec('DELETE FROM scope_config WHERE scope_id = ? AND key = ?', scopeId, key);
     }
   }
 
@@ -582,6 +597,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
 export type IdentityStub = {
   setScopeConfig(scopeId: string, entries: Array<{ key: string; value: string }>): Promise<void>;
   getScopeConfig(scopeId: string): Promise<Record<string, string>>;
+  removeScopeConfig(scopeId: string, keys: string[]): Promise<void>;
   deleteScopeConfig(scopeId: string): Promise<void>;
   authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy: string[] }>;
   recordSite(scopeId: string, slug: string, name: string): Promise<void>;

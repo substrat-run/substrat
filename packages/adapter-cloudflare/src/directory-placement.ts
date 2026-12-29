@@ -24,7 +24,7 @@
  * The PR lists every one of them for the owner.
  */
 import { APP_ENVIRONMENT_CONNECTOR_RECORDINGS_COLUMNS, APP_ENVIRONMENT_EARLIER_MAJORS_COLUMNS, APP_ENVIRONMENT_EFFECTS_COLUMNS, APP_ENVIRONMENT_PEER_PAIRS_COLUMNS, APP_ENVIRONMENT_PEER_RECORDINGS_COLUMNS, APP_ENVIRONMENT_SERVING_COLUMNS, APP_ENVIRONMENT_SETTINGS_COLUMNS, DIRECTORY_CLAIMS_DDL, DIRECTORY_CROSSINGS_DDL, executableSqlStatements } from '@substrat-run/kernel';
-import { DIRECTORY_DDL_PLAN } from './control-plane-do.js';
+import { ACCESS_LOG_ACTOR_INDEX_DROP, DIRECTORY_DDL_PLAN } from './control-plane-do.js';
 
 export type DirectoryObjectKind = 'registry' | 'tenant';
 export type Placement = DirectoryObjectKind | 'both' | 'lake';
@@ -210,6 +210,16 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     to: 'tenant',
     rfc: 'not in the rfc (K-63, #3624, after it)',
     ambiguous: 'An erasure owed to a dependent scope of the erased person’s tenant: both scopes are that tenant’s, so D.',
+  },
+  _substrat_owed_erasures: {
+    to: 'tenant',
+    rfc: 'not covered (#37, after the RFC)',
+    ambiguous:
+      'A subject erasure the platform owes at one of the tenant’s scopes, until every copy has answered: D, beside the dependents’ ' +
+      'ledger. Mirrored as a copy only, and in no cut-over family yet: it is held, tried, claimed and read in the directory alone, and ' +
+      'the tenant’s object copy is read by nothing, so that no reader of it is added before its writer moves. Each try is written with ' +
+      'its admin row in one unit, so it moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before, from a ' +
+      'copy step 3d has compared. It holds only what is owed, so it does not grow with time.',
   },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
   _substrat_membership_copies: {
@@ -425,6 +435,8 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['peer_bindings', 'contracts TEXT'],
   // K-63: the tenant bound the target as the caller's people master.
   ['peer_bindings', 'people INTEGER'],
+  // #5537: the storage class of the script a stranded copy is in.
+  ['scope_script_copies', 'stranded_class TEXT'],
 ];
 /** Added by `buildDirectorySchema` after #1764's held-back statements, which create the first table. */
 const COLUMNS_ADDED_AFTER_HELD: readonly (readonly [string, string])[] = [
@@ -442,6 +454,15 @@ const INDEXES_ADDED: readonly string[] = [
   "CREATE UNIQUE INDEX IF NOT EXISTS scopes_tenant_slug ON scopes (tenant_id, slug) WHERE status NOT IN ('archived', 'reaped')",
   'CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug ON tenants (slug)',
   'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',
+];
+
+/**
+ * The indexes `ensureDirectoryColumns` drops, by table, so an object built before the drop loses them too.
+ * K-73: the access log's index by actor, which no read outside the tests filtered on. A function, since
+ * `control-plane-do.ts` imports this module too and its constants are not there yet when this one loads.
+ */
+const indexesDropped = (): readonly (readonly [table: string, statement: string])[] => [
+  ['_substrat_access_log', ACCESS_LOG_ACTOR_INDEX_DROP],
 ];
 
 /**
@@ -486,6 +507,7 @@ export function directoryObjectSchema(object: DirectoryObjectKind): SchemaStep[]
     ...statements(DIRECTORY_DDL_PLAN.afterColumns),
     ...columns(COLUMNS_ADDED_AFTER_HELD),
     ...statements(INDEXES_ADDED),
+    ...indexesDropped().filter(([t]) => placed(t)).map(([, exec]) => ({ exec })),
     ...executableSqlStatements(DIRECTORY_CROSSINGS_DDL).map((exec) => ({ exec })),
     ...(object === 'registry' ? executableSqlStatements(DIRECTORY_CLAIMS_DDL).map((exec) => ({ exec })) : []),
   ];

@@ -51,6 +51,7 @@ src/routes.ts          the routes, DERIVED from the operations     ← harness
 src/world.ts           the sample world seated by the worker       ← harness
 src/worker.generated.ts  the deployable worker, GENERATED from `substrat.entry` ← harness
 src/entry-routes.ts    the worker's routes of its own (`/api/invoke`) ← harness
+src/door.ts            the door's own options (`unbound`: the three `/api/me` answers) ← harness
 test/scenario.test.ts  the scenario — including the denials
 test/entities.test.ts  the registry, held to the tables it migrates
 test/setup.ts          the 50-byte LIKE/GLOB pattern limit, on by default (vitest setupFiles)
@@ -95,7 +96,21 @@ joined. Anything else you decide about your people, such as member invites by ad
 (`invites`: the roles, and your own operations to send and cancel one), goes in a module
 exporting `DOOR`, named by `substrat.entry.door`. A route an operation cannot express goes in
 `src/entry-routes.ts` (`substrat.entry.routes`); it runs as the person signed in. There is no dev
-header to forget to turn off. `pnpm dev` runs the generated entry in workerd via
+header to forget to turn off.
+
+**A page reads the session before it offers a sign-in, and shows three states.** `src/door.ts`
+sets `unbound`, so `/api/me` answers signed in (`{ principal, display, email? }`), signed in
+without access here (`{ status: 'no-access', principal: null, display, email? }`), or signed
+out (`{ status: 'signed-out' }`), and `{ status: 'needs-setup', … }` while the owner seat is
+unclaimed. Offer "sign in" for signed out only: someone the issuer has already signed in who is
+sent to sign in again comes straight back, signed in as the same account. Show them who they
+are signed in as, with "use another account" (`/api/auth/login?prompt=select_account`) and
+"sign out" (`/api/auth/logout?federated`). `<sub-auth-gate>` and `<sub-user-menu>` from
+`@substrat-run/elements` do all of it. A sign-in that gives someone no access ends on the
+host's own page whatever your pages do; an app that shows that case itself sets
+`noAccessPage: false` in `src/door.ts`.
+
+`pnpm dev` runs the generated entry in workerd via
 `substrat serve` and starts the local OIDC issuer for sign-in. Set `PORT` to move
 the API from 8891 or `ISSUER_PORT` to move the issuer from 8879.
 
@@ -453,6 +468,7 @@ debugging from first principles walks away from the answer.
 | `expected a Zod schema` at runtime, pointing nowhere useful | Two copies of Zod. Never add `zod` to `package.json` — import `z` from `@substrat-run/contracts`, so the schema you build and the one the host validates with are the same class. |
 | Killing the dev server kills unrelated ones too | `pkill -f 'substrat serve'` matches every Substrat project running on the machine, not just yours. Kill by port instead: `kill $(lsof -ti :<port>)`. |
 | Green locally, red in CI, with nothing in the diff that explains it | A warm build output hides it. Delete `dist`, reinstall from the lockfile (`--frozen-lockfile`), and re-run the gates before believing a local green. |
+| Signed in, landed back on the app, and it still says "sign in" | The person has no seat here — most often an owner whose sign-in account has another address than the one the app was installed with, so the owner seat reserved for that address stays unclaimed. A page that only offers "sign in" sends them to the issuer, which signs them straight back in. Keep `unbound: true` in `src/door.ts`, show the `no-access` answer (`<sub-auth-gate>` does), and sign in with the account that has the reserved address. |
 | Green test suite, broken app | The scenario calls operations directly and never reaches the generated entry, its routes, or the issuer. Boot the server and drive the flow over HTTP as two personas — one who should succeed and one who should be denied. |
 | Permission denied after you widened a role | Roles are projected into a scope when that scope is provisioned, from `ROLES` in `src/provision.ts`. An existing scope keeps the projection it was born with — re-provision it (or re-seed onto a fresh data directory), then present the permission diff below. |
 | `pnpm install` dies compiling `better-sqlite3` | Take `better-sqlite3` out of `pnpm.onlyBuiltDependencies`. Since 13.x it ships prebuilt binaries and no install script, but it still ships a `binding.gyp` — so an allowlist entry makes pnpm run a `node-gyp rebuild` that nothing here needs. |

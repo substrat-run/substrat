@@ -45,6 +45,7 @@ import {
   type SignedRelayProof,
   type VerticalCaller,
   entityObjectRef,
+  jsonTables,
   scopeLifecycle,
   importCursorMoveAt,
   readScopeTableInput,
@@ -345,6 +346,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/restore': ['importDumpChecked', 'importDumpJudged'],
   '/internal/rewind': ['rewindToBookmark'],
   '/internal/redact-subject': ['redactSubject'],
+  // A page of the subjects a coming restore owes, staged ahead of it (`owedStage`).
+  '/internal/owe-erasures': ['stageOwedErasures'],
   '/internal/delete-scope': ['destroyStorage'],
   // #5260: the attachment text of a scope carried onto another script, read and taken.
   '/internal/attachment-text': ['exportAttachmentTextPlatform', 'takeAttachmentTextPlatform'],
@@ -366,6 +369,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/read-subject': ['readSubjectPlatform'],
   '/internal/tables': ['introspectTablesIfHeldPlatform'],
   '/internal/tables/:table': ['introspectTableIfHeldPlatform'],
   '/internal/query': ['introspectQueryIfHeldPlatform'],
@@ -392,6 +396,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/mark-copy': ['markCopyPlatform'],
   '/internal/clear-copy-mark': ['clearCopyMarkPlatform'],
   '/internal/mark-drained': ['markEventsDrainedPlatform'],
+  '/internal/prune-report-ack': ['acknowledgeOutboxPruneReport'],
   '/internal/redrain-events': ['redrainEventsPlatform'],
   '/internal/platform-requests/retry': ['retryPlatformRequestPlatform'],
   '/internal/executor-deliveries/retry': ['retryExecutorDeliveryPlatform'],
@@ -417,6 +422,7 @@ export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.free
  * keep their plain names.
  */
 export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.freeze({
+  readSubject: 'readSubjectPlatform',
   introspectTablesIfHeld: 'introspectTablesIfHeldPlatform',
   introspectTableIfHeld: 'introspectTableIfHeldPlatform',
   introspectQueryIfHeld: 'introspectQueryIfHeldPlatform',
@@ -524,15 +530,39 @@ function exactKeys(value: unknown, keys: readonly string[]): boolean {
 }
 
 /** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
-const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
+const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'objectKinds', 'rowids', 'deleted'] as const;
 function doorFragment(table: unknown): unknown {
   if (table === null || typeof table !== 'object') return table;
   const t = table as Record<string, unknown>;
   return Object.fromEntries(FRAGMENT_KEYS.filter((k) => t[k] !== undefined).map((k) => [k, t[k]]));
 }
 
+/**
+ * Staged fragments as the signed body writes them, their cells tagged: `canonical` tells no two buffers
+ * apart, takes an infinite number for null and throws on a bigint. Undefined, which equals no signed list,
+ * where one does not hold rows of cells.
+ */
+function fragmentsAsSigned(tables: unknown): unknown {
+  const holdsRows = (t: unknown): t is { rows: unknown[][] } => {
+    const rows = (t as { rows?: unknown } | null | undefined)?.rows;
+    return Array.isArray(rows) && rows.every((row) => Array.isArray(row));
+  };
+  return Array.isArray(tables) && tables.every(holdsRows) ? jsonTables(tables) : undefined;
+}
+
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText', 'owedErasures', 'owedStage', 'acceptSchemaLoss']);
+
+/**
+ * The owed erasures a restore's body asks for, as the host hands them on (`owedLoadOptions`): the stage
+ * the body names, else its list when it has one, else none. A list longer than one call is staged by the
+ * platform before the restore, so the body names its stage; one the host would stage itself under an id
+ * of its own matches no body, and is refused.
+ */
+function signedOwed(body: Record<string, unknown>): { owedErasures?: unknown; owedStage?: unknown } {
+  if (typeof body.owedStage === 'string') return { owedStage: body.owedStage };
+  return Array.isArray(body.owedErasures) && body.owedErasures.length > 0 ? { owedErasures: body.owedErasures } : {};
+}
 
 /**
  * A restore's arguments against its signed body: the scope and the load options the door derives, and
@@ -573,6 +603,10 @@ function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>
       fence: body.fence,
       // #5260: present only when the door was told the text follows the load.
       ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
+      // The subjects the directory has erased, owed by the load: the signed list or stage, and no other.
+      ...signedOwed(body),
+      // A person's reason to load past a schema loss, word for word as the control plane signed it.
+      ...(body.acceptSchemaLoss !== undefined ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
     })
   ) {
     return false;
@@ -609,6 +643,12 @@ export function signedArguments(
       return held(args.length === 0);
     case 'redactSubject':
       return held(args.length === 1 && typeof body.subjectId === 'string' && args[0] === body.subjectId);
+    case 'stageOwedErasures':
+      return held(
+        args.length === 2 &&
+        typeof body.stageId === 'string' && args[0] === body.stageId &&
+        Array.isArray(body.subjects) && same(args[1], body.subjects),
+      );
     case 'rewindToBookmark': {
       const opts = args[1] as { force?: unknown } | undefined;
       return held(
@@ -679,7 +719,7 @@ export function signedArguments(
         args.length === 3 &&
         typeof body.stageId === 'string' && args[0] === body.stageId &&
         typeof body.seq === 'number' && args[1] === body.seq &&
-        Array.isArray(body.tables) && same(args[2], body.tables.map(doorFragment)),
+        Array.isArray(body.tables) && same(fragmentsAsSigned(args[2]), body.tables.map(doorFragment)),
       );
     case 'commitStagedDumpCheckedPlatform':
       return sameStagedLoad(args, body, scopeId, false, nowMs, skew);
@@ -895,12 +935,21 @@ export function signedArguments(
         writer.actor === 'unattributed',
       );
     }
+    case 'readSubjectPlatform':
+      return held(
+        args.length === 2 &&
+          typeof body.subjectId === 'string' &&
+          args[0] === body.subjectId &&
+          same(args[1], { ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}) }),
+      );
     case 'markCopyPlatform':
       return held(args.length === 0);
     case 'clearCopyMarkPlatform':
       return held(body.expect === undefined || body.expect === null ? args.length === 0 : args.length === 1 && same(args[0], body.expect));
     case 'markEventsDrainedPlatform':
       return held(args.length === 2 && Array.isArray(body.eventIds) && same(args[0], body.eventIds) && args[1] === body.drainedAt);
+    case 'acknowledgeOutboxPruneReport':
+      return held(args.length === 1 && typeof body.upTo === 'number' && args[0] === body.upTo);
     case 'redrainEventsPlatform':
       return held(args.length === 1 && typeof body.drainedBefore === 'string' && args[0] === body.drainedBefore);
     case 'retryPlatformRequestPlatform':

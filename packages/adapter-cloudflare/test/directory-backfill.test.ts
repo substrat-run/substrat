@@ -106,15 +106,18 @@ describe('directory backfill (K-68 step 3c)', () => {
       [`tenant:${world.other}`, `tenant:${world.t}`, 'registry'].sort().map((o) => [o, true]),
     );
 
-    for (const table of ['tenants', 'scopes', 'hostnames', 'orgs', '_substrat_connections', '_substrat_connector_state', 'scope_lifecycle_receipts', 'lifecycle_revisions', '_substrat_admin_log']) {
+    for (const table of ['tenants', 'scopes', 'hostnames', 'orgs', '_substrat_connections', '_substrat_connector_state', 'scope_lifecycle_receipts', 'lifecycle_revisions']) {
       const { fromDirectory, fromObject } = await bothSides(directory, world.t, table);
       expect({ table, rows: fromObject }).toEqual({ table, rows: fromDirectory });
     }
     expect(await rowsOf(tenantObject(world.other), `SELECT org_id FROM orgs`)).toEqual([{ org_id: expect.any(String) }]);
-    // The registry's own rows: every tenant's projection, and the platform's log row.
+    // The registry's own rows: every tenant's projection. The logs are not mirrored (RETIRED_MIRROR_ROUTES):
+    // no fill sends one, to the registry or to a tenant, and the directory keeps them whole.
     const registry = registryStub(env.DIRECTORY_REGISTRY);
     expect(await rowsOf(registry, `SELECT tenant_id FROM tenants WHERE tenant_id IN (?, ?) ORDER BY tenant_id`, world.t, world.other)).toHaveLength(2);
-    expect(await rowsOf(registry, `SELECT id FROM _substrat_admin_log WHERE id = ?`, world.platformLog)).toEqual([{ id: world.platformLog }]);
+    expect(await rowsOf(registry, `SELECT id FROM _substrat_admin_log WHERE id = ?`, world.platformLog)).toEqual([]);
+    expect(await rowsOf(tenantObject(world.t), `SELECT id FROM _substrat_admin_log`)).toEqual([]);
+    expect(await rowsOf(directory, `SELECT id FROM _substrat_admin_log WHERE id = ?`, world.platformLog)).toEqual([{ id: world.platformLog }]);
     // A backfilled `tenants` or `hostnames` row claims in the registry, as a mirrored one does.
     for (const [namespace, key] of [['tenant-id', world.t], ['tenant-slug', `b-${world.t.toLowerCase()}`], ['hostname', world.hostname]] as const) {
       expect(await registry.readClaim(namespace, key)).toMatchObject({ holder: world.t, state: 'confirmed' });
@@ -122,9 +125,17 @@ describe('directory backfill (K-68 step 3c)', () => {
     expect(await directory.directoryMirrorStatus()).toMatchObject({ queued: 0, claimsDue: 0 });
 
     // A restore replaces the directory: the next pass starts a new run and fills every owner again.
+    const epochsBefore = await rowsOf(directory, `SELECT scope_id, COALESCE(erasure_epoch, 0) AS e FROM scopes WHERE tenant_id = ? ORDER BY scope_id`, world.t);
     await directory.importDump(await directory.exportDump());
     await directory.settleDirectoryBackfill();
     expect(await directory.directoryBackfillStatus()).toMatchObject({ run: 2, phase: 'done', registryFilled: true, filled: 3 });
+    // #37: the restore raised every scope's erasure epoch, outside the triggers; this refill is what carries
+    // the raised epochs to the tenant's object, so its copy of the fence never trails the directory's.
+    expect(epochsBefore.length).toBeGreaterThan(0);
+    const epochs = await rowsOf(tenantObject(world.t), `SELECT scope_id, COALESCE(erasure_epoch, 0) AS e FROM scopes ORDER BY scope_id`);
+    expect(epochs).toEqual(epochsBefore.map((r) => ({ ...r, e: Number(r.e) + 1 })));
+    const { fromDirectory, fromObject } = await bothSides(directory, world.t, 'scopes');
+    expect(fromObject).toEqual(fromDirectory);
   });
 
   it('a row that changes mid-fill is carried by the dual-write, and the fill never brings back an older copy', async () => {
@@ -214,14 +225,14 @@ describe('directory backfill (K-68 step 3c)', () => {
     const directory = backfillDirectory();
     const world = await runInDurableObject(directory, (_i, state) => {
       const world = seed(state.storage.sql);
-      state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl IN ('orgs', '_substrat_admin_log')`);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_tables WHERE tbl IN ('orgs', 'hostnames')`);
       return world;
     });
     await directory.settleDirectoryBackfill();
     const count = async (sql: string) => Number((await rowsOf(directory, sql))[0]!.n);
-    const [orgRows, logRows, everyRow] = [
+    const [orgRows, hostRows, everyRow] = [
       await count(`SELECT COUNT(*) AS n FROM orgs`),
-      await count(`SELECT COUNT(*) AS n FROM _substrat_admin_log`),
+      await count(`SELECT COUNT(*) AS n FROM hostnames`),
       (await filledStatus(directory)).rows,
     ];
     const add = (table: string) => runInDurableObject(directory, (_i, state) => {
@@ -231,16 +242,16 @@ describe('directory backfill (K-68 step 3c)', () => {
     // holding their `orgs` (how many depends on the directory's alarm, which drives the fill too).
     await add('orgs');
     await directory.settleDirectoryBackfill(1);
-    await add('_substrat_admin_log');
+    await add('hostnames');
     await directory.settleDirectoryBackfill();
     const last = await filledStatus(directory);
     expect(last).toMatchObject({ run: 3, phase: 'done', filled: 3, failing: 0 });
     // The last run sends each owner what it lacks: never the tables filled before, never an `orgs` row an
     // owner already finished.
-    expect(last.rows).toBeGreaterThanOrEqual(logRows);
-    expect(last.rows).toBeLessThanOrEqual(orgRows + logRows);
-    expect(everyRow).toBeGreaterThan(orgRows + logRows);
-    for (const table of ['orgs', '_substrat_admin_log']) {
+    expect(last.rows).toBeGreaterThanOrEqual(hostRows);
+    expect(last.rows).toBeLessThanOrEqual(orgRows + hostRows);
+    expect(everyRow).toBeGreaterThan(orgRows + hostRows);
+    for (const table of ['orgs', 'hostnames']) {
       const { fromDirectory, fromObject } = await bothSides(directory, world.t, table);
       expect({ table, rows: fromObject }).toEqual({ table, rows: fromDirectory });
     }

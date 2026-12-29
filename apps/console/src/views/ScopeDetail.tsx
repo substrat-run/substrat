@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
-import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import { retireOutcomeOf, retireOutcomeWords } from '../lib/retire';
+import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
-import type { HostnameBinding, Scope, Tenant, TenantId } from '@substrat-run/contracts';
+import { archiveWindowNote, ownExpiryNote } from '../lib/scope-list';
+import { heldScopeAsks, type HeldScopeAcknowledgement, type HeldScopeCopy, type HostnameBinding, type Scope, type Tenant, type TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
   availableActions,
+  copyWords,
+  goOnWords,
   canReprovision,
   effectiveStatus,
   migrationSummary,
@@ -30,6 +34,7 @@ import {
 } from '../lib/cf-links';
 import { walkAll, type Api } from '../lib/api';
 import { CapabilitiesCard } from '../patterns/CapabilitiesCard';
+import { EntityGrantsCard } from '../patterns/EntityGrantsCard';
 import { DenialLog } from '../patterns/DenialLog';
 import { PeersCard } from '../patterns/PeersCard';
 import { EdgesCard } from '../patterns/EdgesCard';
@@ -92,7 +97,11 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
 export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
+  // #4696: the plan read when the reap dialog opens. The reap is held to it, and releases its names itself after its copy.
+  const [reapPlan, setReapPlan] = useState<{ plan: RetirePlan; names: number } | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  /** K-79: the copy taken before a suspended or archived app migrates failed, and a person may go on without it. */
+  const [goOn, setGoOn] = useState<{ action: 'unsuspend' | 'unarchive'; said: string; asks: HeldScopeAcknowledgement[] } | null>(null);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
   // roles" condition. Null = not-yet/unavailable (degrades to nothing shown).
@@ -215,15 +224,38 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   // scope's data. Nothing resolved ⇒ null ⇒ the DO link falls back to the list.
   const scopeNamespace = doNamespaces?.[0] ?? null;
 
-  async function run<T>(fn: () => Promise<T>, title: string, detail?: string | ((result: T) => string)) {
+  // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
+  async function run<T>(
+    fn: () => Promise<T>,
+    title: string,
+    detail?: string | ((result: T) => string),
+    notClean?: (result: T) => { title: string; detail: string } | null,
+  ) {
     try {
       const result = await fn();
       onChanged();
-      onToast(title, typeof detail === 'function' ? detail(result) : detail);
+      const words = notClean?.(result) ?? null;
+      if (words) onToast(words.title, words.detail, 'danger');
+      else onToast(title, typeof detail === 'function' ? detail(result) : detail);
     } catch (e) {
       onToast('Refused', (e as Error).message, 'danger');
     }
   }
+
+  const activeAgain = (action: 'unsuspend' | 'unarchive', accepted?: HeldScopeAcknowledgement[]) =>
+    run(
+      async () => {
+        try {
+          return await (action === 'unsuspend' ? api.unsuspendScope : api.unarchiveScope)(scope.tenantId, scope.id, accepted && Object.fromEntries(accepted.map((a) => [a, true])));
+        } catch (e) {
+          const asks = heldScopeAsks((e as { body?: unknown }).body);
+          if (asks) setGoOn({ action, said: (e as Error).message, asks });
+          throw e;
+        }
+      },
+      action === 'unsuspend' ? 'Scope unsuspended' : 'Scope restored',
+      ({ copy }) => `${scope.slug}${copyWords(copy)}`,
+    );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -243,12 +275,12 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
               </a>
             )}
             {actions.includes('unsuspend') && (
-              <Button onClick={() => run(() => api.unsuspendScope(scope.tenantId, scope.id), 'Scope unsuspended', scope.slug)}>
+              <Button onClick={() => activeAgain('unsuspend')}>
                 Unsuspend
               </Button>
             )}
             {actions.includes('unarchive') && (
-              <Button onClick={() => run(() => api.unarchiveScope(scope.tenantId, scope.id), 'Scope restored', `${scope.slug} · migrations replay on next access`)}>
+              <Button onClick={() => activeAgain('unarchive')}>
                 Restore scope
               </Button>
             )}
@@ -287,7 +319,18 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
             {/* Reap frees the scope's DO storage for good — the one unrestorable action,
                 so it opens the type-to-arm dialog instead of acting on click. */}
             {actions.includes('reap') && (
-              <Button variant="danger" onClick={() => { setReapArmed(''); setConfirmReap(true); }}>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setReapArmed('');
+                  setReapPlan(null);
+                  setConfirmReap(true);
+                  api.retirePlan(scope.tenantId, scope.id).then(
+                    (p) => setReapPlan({ plan: p, names: p.hostnames.length }),
+                    (e: unknown) => onToast('Could not read what the reap would change', e instanceof Error ? e.message : String(e), 'danger'),
+                  );
+                }}
+              >
                 Reap storage
               </Button>
             )}
@@ -403,8 +446,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         {eff === 'reaped' && (
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
             Storage reaped — this scope's Durable Object was wiped (§4.4). The row is kept
-            as a tombstone for the audit trail and to keep its slug burned; there is no
-            restore.
+            as a tombstone for the audit trail and to keep its slug burned. A copy may exist
+            (see Backups): one taken before the wipe is kept for up to 30 days and restores into a new
+            scope. A reap by the retention sweep takes none.
           </p>
         )}
         {scope.migrationFailure && (
@@ -506,6 +550,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           only — never a secret, never a hash — and the revoke for a leaked link. */}
       <CapabilitiesCard api={api} scope={scope} onToast={onToast} />
 
+      {/* #4586: who holds what on one record of this scope, and the staff revoke of a per-entity grant. */}
+      <EntityGrantsCard api={api} scope={scope} onToast={onToast} />
+
       {/* The #1666 kill switch (#1675): one module's scheduled work, on or off, on
           THIS scope — pulled today by a curl on staff routes the console now fronts. */}
       <SchedulesCard api={api} scope={scope} onToast={onToast} />
@@ -516,32 +563,31 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       <EdgesCard api={api} scope={scope} onToast={onToast} />
 
       {/* Reap confirmation — the type-to-arm gate (TenantDetail suspend precedent). Reap
-          is the one scope action with no restore: it wipes the DO storage for good. The
+          is the one scope action that cannot be undone: it wipes the DO storage for good. The
           slug must be typed to enable Confirm; an unarmed dialog passes onConfirm=undefined,
           which the Dialog renders as a disabled button. */}
       <Dialog
         open={confirmReap}
         title={`Reap ${scopeHandle(scope, tenants)}?`}
         danger
-        confirmLabel={bound.length > 0 ? `Unbind ${bound.length} & reap` : 'Reap storage'}
+        confirmLabel={(reapPlan?.names ?? bound.length) > 0 ? `Unbind ${reapPlan?.names ?? bound.length} & reap` : 'Reap storage'}
         width={520}
         onConfirm={
-          reapArmed === scope.slug
+          reapArmed === scope.slug && reapPlan
             ? () => {
                 setConfirmReap(false);
                 setReapArmed('');
-                // The reap guard refuses while any hostname is bound, so release them
-                // first — the same unbind→reap order the bulk Prune lever runs. With no
-                // bindings this loop is empty and it is a plain reap.
+                // #4696: the plan read when this dialog opened. The plane refuses the reap if the family, a
+                // state or a name moved since, and releases the names itself only once its copy is whole, so
+                // a copy that fails leaves the names bound.
+                const { plan, names } = reapPlan;
                 void run(
-                  async () => {
-                    for (const h of bound) await api.unbindHostname(h.hostname);
-                    await api.reapScope(scope.tenantId, scope.id);
-                  },
+                  () => api.reapScope(scope.tenantId, scope.id, { backup: true, plan, releaseNames: true }),
                   'Storage reaped',
-                  bound.length > 0
-                    ? `${scope.slug} · ${bound.length} hostname${bound.length === 1 ? '' : 's'} released, Durable Object wiped`
+                  names > 0
+                    ? `${scope.slug} · ${names} hostname${names === 1 ? '' : 's'} released, Durable Object wiped`
                     : `${scope.slug} · Durable Object wiped, tombstone kept`,
+                  (answer) => retireOutcomeWords(retireOutcomeOf(answer, scope.id, 'reaped'), scope.slug),
                 );
               }
             : undefined
@@ -554,8 +600,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
             This permanently wipes the scope's Durable Object storage — every table, event,
-            and migration record. It <strong>cannot be undone</strong>: unlike archive, there
-            is no restore. The directory row is kept as a tombstone (audit trail + burned slug).
+            and migration record. A copy is taken first and kept for up to
+            30 days; staff can restore it into a new scope of this tenant (uploaded files are not in it), and if it cannot be taken the scope is left
+            archived. The reap itself <strong>cannot be undone</strong>: unlike archive, this
+            scope does not come back. The directory row is kept as a tombstone (audit trail + burned slug).
           </p>
           {/* A serving scope can't be reaped while bound (#500/#501). Rather than let the
               operator hit a raw 409, name the hostnames this will release first — taking
@@ -604,6 +652,22 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           access), but a serving scope stops resolving the moment it archives. Name the
           hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
       <Dialog
+        open={goOn !== null}
+        title={`${goOn?.action === 'unarchive' ? 'Restore' : 'Unsuspend'} ${scopeHandle(scope, tenants)} all the same?`}
+        danger
+        confirmLabel={goOnWords(goOn?.asks ?? []).confirm}
+        width={520}
+        onConfirm={() => {
+          const accepted = goOn;
+          setGoOn(null);
+          if (accepted) void activeAgain(accepted.action, accepted.asks);
+        }}
+        onCancel={() => setGoOn(null)}
+      >
+        <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{goOnWords(goOn?.asks ?? []).says}</p>
+        <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>{goOn?.said}</p>
+      </Dialog>
+      <Dialog
         open={confirmArchive}
         title={`Archive ${scopeHandle(scope, tenants)}?`}
         confirmLabel={bound.length > 0 ? 'Take offline & archive' : 'Archive'}
@@ -616,9 +680,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Archiving suspends the scope and starts its auto-reap clock (§4.4). It is{' '}
-            <strong>reversible</strong> — Restore brings it back and replays migrations on next
-            access — but the app goes offline until then.
+            Archiving suspends the scope (§4.4). It is <strong>reversible</strong> — Restore brings it back
+            and replays migrations on next access — but the app goes offline until then.{' '}
+            {archiveWindowNote(retention?.archivedScopeDays)} {ownExpiryNote(scope)}
           </p>
           {bound.length > 0 ? (
             <div

@@ -1,5 +1,105 @@
 # @substrat-run/cli
 
+## 0.112.4
+
+### Patch Changes
+
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [7d695f3]
+- Updated dependencies [8393ef7]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/contracts@0.295.0
+
+## 0.112.3
+
+### Patch Changes
+
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [79ed376]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/model-view@0.20.0
+
+## 0.112.2
+
+### Patch Changes
+
+- bed6fcd: A connection whose provider holds no scope bindings (mail, e-signing) reads its bindings as an empty list instead of a 501, and a binding write to one is refused as a `conflict` with reason `no_scope_bindings` (`NO_SCOPE_BINDINGS_REASON`). `substrat connection bind` and `bindings` say so in words.
+- Updated dependencies [bed6fcd]
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [64771e3]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/control-plane-client@0.31.0
+  - @substrat-run/contracts@0.293.0
+
+## 0.112.1
+
+### Patch Changes
+
+- Updated dependencies [761b652]
+- Updated dependencies [97be55e]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+  - @substrat-run/contracts@0.292.0
+
+## 0.112.0
+
+### Minor Changes
+
+- 8c0ced8: `substrat environment rm --delete-data` lists what it will delete and asks for the environment's name; `--yes` skips the question for scripts.
+
+### Patch Changes
+
+- Updated dependencies [da86dc0]
+  - @substrat-run/contracts@0.291.0
+
+## 0.111.0
+
+### Minor Changes
+
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 22e6418: A version records which platform packages it was built with (`kernel`, `adapter-cloudflare`, `vertical-host`, `contracts`), as resolved at push and beside the version's origin. `substrat push` sends the installed versions, the platform's own build sends what it resolved in its workspace, and the control plane reads the list as data: names from a fixed list, a version's shape, anything else read as absent. A version that recorded none reads `unknown`. Older clients keep working.
+
+### Patch Changes
+
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [22eb489]
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
 ## 0.110.0
 
 ### Minor Changes

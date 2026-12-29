@@ -1,3 +1,4 @@
+import { RetryRefused } from '../src/retry-ground.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -342,9 +343,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
 
     it('stops at the first failure and leaves the rest serving', async () => {
       const ids = await threeInstalls();
-      // A plane with no backup store answers reap 501 and leaves the scope intact — but by
-      // then its names are released and it is archived. Carrying on would take the NEXT
-      // scope offline into the same refusal.
+      // A plane with no backup store refuses the archive that asks for a copy first (501), so the
+      // scope is not taken offline, its names are kept, and the NEXT one is not tried.
       const noBackups = createControlPlaneApi(tenantPlane());
       const cp = new TenantNarrowedControlPlane({
         baseUrl: 'http://cp',
@@ -358,10 +358,27 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const outcome = await retireBoundScopes(cp, { vertical: 'acme/courses', scopeIds: ids, confirm: '3' });
       expect(outcome.retired).toEqual([]);
       expect(outcome.failure).toMatchObject({ scopeId: expect.any(String), message: expect.stringMatching(/backup/i) });
-      // Exactly one scope was taken as far as archived; the other two never left `active`.
+      // None was taken offline: the copy is asked for before the archive.
       const states = await Promise.all(ids.map((id) => statusOf(A, id)));
-      expect(states.filter((s) => s === 'archived')).toHaveLength(1);
-      expect(states.filter((s) => s === 'active')).toHaveLength(2);
+      expect(states).toEqual(['active', 'active', 'active']);
+    });
+
+    it('an install that is already archived is not wiped without a copy where the plane has no store', async () => {
+      const ids = await threeInstalls();
+      await host.admin.archiveScope(staff, A, scopeId.parse(ids[0]!));
+      const noBackups = createControlPlaneApi(tenantPlane());
+      const cp = new TenantNarrowedControlPlane({
+        baseUrl: 'http://cp',
+        credential: tokenFor(A),
+        tenantId: A,
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          const u = new URL(String(url));
+          return noBackups.request(u.pathname + u.search, init);
+        }) as typeof globalThis.fetch,
+      });
+      const outcome = await retireBoundScopes(cp, { vertical: 'acme/courses', scopeIds: [ids[0]!], confirm: '1' });
+      expect(outcome.retired).toEqual([]);
+      expect(await statusOf(A, ids[0]!)).toBe('archived');
     });
 
     it('tells the caller about each scope once it is gone — never one that failed, never before the reap', async () => {
@@ -387,6 +404,19 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       const heard: string[] = [];
       await retireBoundScopes(cp, { vertical: 'acme/courses', scopeIds: [more], confirm: '1' }, async (id) => void heard.push(id));
       expect(heard).toEqual([]);
+    });
+
+    it('names the installs whose storage the plane answered as stranded, install and fork alike, and still counts them retired', async () => {
+      await vertical('acme/pilot');
+      const [kept, left] = [await install(A, 'acme/pilot', 'main'), await install(A, 'acme/pilot', 'other')];
+      const fork = await install(A, 'acme/pilot', 'copy', { forkOf: kept });
+      // The plane's answer when a script too old for the delete left some storage behind (#5537).
+      intercept = (method, path) =>
+        (method === 'POST' && path.endsWith(`/scopes/${left}/reap`)) || (method === 'DELETE' && path.endsWith(`/scopes/${fork}`))
+          ? Response.json({ status: 'reaped', storageStranded: true })
+          : null;
+      const outcome = await retireBoundScopes(planeFor(A), { vertical: 'acme/pilot', scopeIds: [kept, left, fork], confirm: '3' });
+      expect(outcome).toEqual({ retired: [kept, left, fork], failure: null, dataLeft: [left, fork] });
     });
 
     it('deletes a snapshot fork outright rather than archiving it', async () => {
@@ -466,11 +496,24 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect([await listed(), await names(), await statusOf(T, shelf)]).toEqual([apps, hostnames, 'active']);
       expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
 
-      // A retry of it is refused the same way, rather than leaving the plugin on the old scope.
+      // A retry of it is refused too, rather than leaving the plugin on the old scope: the shelf is running, so
+      // Retry stops at its re-read of the scope, before any teardown.
       await expect(
         retryApp(host, { node, failedScopeId: shelf, newScopeId: scopeId.parse(ulid()), verticalSlug: 'bound/shelf', name: 'shelf', controlPlane: cp }),
-      ).rejects.toMatchObject({ message: refusal(label) });
+      ).rejects.toBeInstanceOf(RetryRefused);
       expect(await listed()).toEqual(apps);
+
+      // And one that WOULD be replaced, a scope that never ran, is refused by the install bound to it, before
+      // anything is torn down: the plane answers that the shelf never ran.
+      const neverRan = Object.assign(Object.create(cp), {
+        scopeRecord: async () => ({ id: shelf, status: 'provisioning', verticalVersionId: null }),
+      }) as typeof cp;
+      calls.length = 0;
+      await expect(
+        retryApp(host, { node, failedScopeId: shelf, newScopeId: scopeId.parse(ulid()), verticalSlug: 'bound/shelf', name: 'shelf', controlPlane: neverRan }),
+      ).rejects.toMatchObject({ message: refusal(label) });
+      expect([await listed(), await statusOf(T, shelf)]).toEqual([apps, 'active']);
+      expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
 
       await deleteApp(host, { node, appScopeId: label, controlPlane: cp });
       await deleteApp(host, { node, appScopeId: shelf, controlPlane: cp });
@@ -528,6 +571,38 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
         method === 'GET' && path.endsWith(`/scopes/${label}`) ? new Response(JSON.stringify({ error: 'down' }), { status: 503 }) : null;
       await expect(deprovisionApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toMatchObject({ status: 503 });
       expect([(await listed()).includes(label), await statusOf(T, label), await names()]).toEqual([true, 'active', hostnames]);
+    });
+
+    it('Delete asks for the copy before the archive, and a refused copy leaves the app serving with its record and names', async () => {
+      const { node, T, label, listed, names, cp } = await boundPair();
+      const hostnames = await names();
+      const archives: unknown[] = [];
+      intercept = (method, path) => {
+        if (method !== 'POST' || !path.endsWith(`/scopes/${label}/archive`)) return null;
+        return new Response(JSON.stringify({ status: 502, detail: 'staff words', reason: 'backup_failed' }), { status: 502, headers: { 'content-type': 'application/problem+json' } });
+      };
+      const real = cp.archiveScope.bind(cp);
+      cp.archiveScope = ((id: ScopeId, opts?: { backup?: boolean }) => (archives.push(opts), real(id, opts))) as typeof cp.archiveScope;
+      await expect(deleteApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toThrow(/not deleted.*still running/s);
+      expect(archives).toEqual([{ backup: true }]);
+      expect([(await listed()).includes(label), await statusOf(T, label), await names()]).toEqual([true, 'active', hostnames]);
+    });
+
+    it.each([
+      ['the archive times out before it did anything', false, /nothing was changed/i],
+      ['the archive happened and its answer was lost', true, /taken offline/i],
+    ])('Delete never removes the record after an archive that did not answer ok: %s', async (_case, happened, words) => {
+      const { node, T, label, listed, names, cp } = await boundPair();
+      const hostnames = await names();
+      intercept = async (method, path) => {
+        if (method !== 'POST' || !path.endsWith(`/scopes/${label}/archive`)) return null;
+        if (happened) await host.admin.archiveScope(staff, T, label);
+        return new Response('{}', { status: 503 });
+      };
+      await expect(deleteApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toThrow(words);
+      expect((await listed()).includes(label)).toBe(true);
+      expect(await statusOf(T, label)).toBe(happened ? 'archived' : 'active');
+      expect(await names()).toEqual(hostnames);
     });
 
     it('Delete keeps the app listed when a bind lands between its check and the archive', async () => {
@@ -787,6 +862,13 @@ describe('the browser helpers agree with the worker’s guard', () => {
     expect(web.reviewsToShow([r('S4', 'd3', true)])).toEqual([]);
     expect(Object.keys(web.moveBindings(rows))).toEqual(['S1', 'S2', 'S3', 'S4']);
     expect(['rebind_review_stale', 'rebind_review_unbound', 'promote_review_stale', undefined].map(web.reviewMoved)).toEqual([true, true, false, false]);
+  });
+
+  it('dataLeftWords names the installs left with data, by slug, and promises only that it is recorded', () => {
+    const scopes = [{ id: 'S1', slug: 'hr' }, { id: 'S2', slug: 'sales' }];
+    expect(web.dataLeftWords(undefined, scopes)).toBe('');
+    expect(web.dataLeftWords([], scopes)).toBe('');
+    expect(web.dataLeftWords(['S1', 'S9'], scopes)).toBe(' Some stored data of hr, S9 could not be deleted; we have recorded it.');
   });
 
   it('isRetireArmed is the same rule on both sides of the wire', () => {

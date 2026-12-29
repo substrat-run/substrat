@@ -27,6 +27,17 @@ describe('the pass check', () => {
     });
     expect(scopeWakeCheckLogOf(null)).toBeNull();
   });
+
+  it('names the scopes it rescued, ten at most, and only when it rescued one', () => {
+    const tally = intentCheckTally();
+    tally.add({ overdue: 1 }, 'quiet-before');
+    expect(scopeWakeCheckLogOf(intentCheckTally())!.platformRequests).not.toHaveProperty('rescuedScopes');
+    for (let i = 0; i < 12; i++) tally.add({ overdue: 2 }, `scope-${i}`);
+    tally.add({ leftToScope: 1 }, 'held-not-named');
+    const line = scopeWakeCheckLogOf(tally)!.platformRequests as { rescued: number; rescuedScopes: string[] };
+    expect(line.rescued).toBe(13);
+    expect(line.rescuedScopes).toEqual(['quiet-before', ...Array.from({ length: 9 }, (_, i) => `scope-${i}`)]);
+  });
 });
 
 /**

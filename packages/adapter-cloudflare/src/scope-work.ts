@@ -59,8 +59,9 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  * so a renamed entry cannot quietly fall to `unattributed`.
  *
  * `operation` is the vertical's own work as a person or a connection calls it; `schedule` and
- * `purge` are the vertical's declared schedules, which the platform's sweeper runs (`invoke` is
- * split between the three by its arguments, in the scope DO). `load` is any dump loaded INTO this
+ * `purge` are the vertical's declared schedules, which the platform's sweeper or the scope's alarm
+ * runs; `system` is any other call through a system door, such as the app's own sweep acting as a
+ * module (`invoke` is split between the four by its arguments, in the scope DO). `load` is any dump loaded INTO this
  * object — a preview fork's copy when the script is a preview, a restore or a carry when it is
  * live — and `export` is a dump read OFF it, the source side of a fork or a backup.
  */
@@ -73,7 +74,7 @@ export const SCOPE_WORK_ORIGINS = {
   rewind: ['rewindToBookmark', 'rewindProbe'],
   drain: [
     'undrainedEvents', 'undrainedEventsRead', 'undrainedEventsReadIfHeld', 'markEventsDrained', 'pruneDrainedEvents',
-    'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
+    'pruneDrainedEventsReporting', 'acknowledgeOutboxPruneReport', 'pruneDrainedEventsCompared', 'takeOutboxPruneHandOff', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
     'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
@@ -81,7 +82,7 @@ export const SCOPE_WORK_ORIGINS = {
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
   'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],
-  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'endDumpCapturePlatform'],
+  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'endDumpCapturePlatform', 'unreadableIndexesHere'],
   load: [
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
@@ -94,7 +95,7 @@ export const SCOPE_WORK_ORIGINS = {
   sweep: [
     'enqueueSweepRuns', 'sweepFenceFacts', 'orphanAttachmentsReply', 'orphanSweepLicenceReply', 'jobRunStartOrJoin',
     'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim', 'jobRunMiss',
-    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassEgress',
+    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassSlot', 'jobSlotsRelease', 'jobPassEgress',
     'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'recordScheduleRun',
     'systemScheduleState', 'switchSystemSchedules', 'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin',
     'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
@@ -134,12 +135,14 @@ export const SCOPE_WORK_ORIGINS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
- * An origin a scope object's rows are counted under: the table's, plus `schedule` (an `invoke` the
- * sweeper makes), `wake` (the constructor) and `unattributed` (what no entry ran). `platform` is a
+ * An origin a scope object's rows are counted under: the table's, plus `schedule` (an `invoke` of a
+ * declared schedule, as its own module), `system` (any other `invoke` through a system door: the app's
+ * own host code or sweep acting as a module, a job pass, a contract offer's answer), `wake` (the
+ * constructor) and `unattributed` (what no entry ran). `platform` is a
  * platform object's own (`platform-object-work.ts`): the control plane's, whose entries are every RPC
  * method its class has, so no table names them.
  */
-export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'wake' | 'unattributed' | 'platform';
+export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'system' | 'wake' | 'unattributed' | 'platform';
 
 /**
  * Where each field lands in an Analytics Engine data point. **A published shape** — a reader
@@ -218,6 +221,7 @@ const SCOPE_WORK_ENTRY_NAMES: ReadonlySet<string> = new Set<string>([
 const SCOPE_WORK_ORIGIN_NAMES: ReadonlySet<string> = new Set<string>([
   ...Object.keys(SCOPE_WORK_ORIGINS),
   'schedule',
+  'system',
   'wake',
   'unattributed',
 ]);

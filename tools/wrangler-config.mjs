@@ -28,6 +28,12 @@
  * binding reviewable — it is committed, in its own named file — without handing it to a
  * parser that cannot read it.
  *
+ * `--image <registry>/<account>/<repository>@sha256:<digest>` names a pushed image in place of every
+ * container `image` that points at a Dockerfile, so `wrangler deploy` builds and pushes nothing and
+ * the container applications run exactly that digest (the builder's deploy, tools/builder-deploy.sh).
+ * Without the flag the Dockerfile stays, and a deploy by hand builds the image as before. Only a
+ * digest is accepted: a tag can move between the push and the deploy.
+ *
  * It never emits a config with an unresolved placeholder in it. A `${…}` reaching
  * `wrangler deploy` is not an error wrangler can explain — `database_id` would simply be
  * a string that matches no database — so the refusal has to happen here.
@@ -48,6 +54,8 @@ const has = (n) => argv.includes(`--${n}`);
 const app = flag('app');
 const env = flag('env') ?? 'prod';
 const check = has('check');
+const image = flag('image');
+const DIGEST_REF = /^[a-z0-9.-]+\/[a-f0-9]{32}\/[a-z0-9]+(?:[._-][a-z0-9]+)*@sha256:[a-f0-9]{64}$/;
 
 function fail(msg) {
   console.error(`✗ wrangler-config: ${msg}`);
@@ -55,6 +63,9 @@ function fail(msg) {
 }
 
 if (!app) fail('--app <name> is required (the directory under apps/)');
+if (image !== undefined && !DIGEST_REF.test(image)) {
+  fail(`--image must be <registry>/<account-id>/<repository>@sha256:<64 hex>, got ${JSON.stringify(image)}`);
+}
 
 /** Same flat-env parse as scripts/secrets.mjs — KEY=VALUE, `#` comments, optional quotes. */
 function envFileValues(path) {
@@ -132,7 +143,14 @@ if (check) {
   process.exit(0);
 }
 
-const resolved = template.replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => resolve(k));
+let resolved = template.replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => resolve(k));
+if (image !== undefined) {
+  const DOCKERFILE_IMAGE = /("image"\s*:\s*)"[^"]*Dockerfile"/g;
+  const named = resolved.match(DOCKERFILE_IMAGE)?.length ?? 0;
+  if (named === 0) fail(`--image given, but apps/${app}/wrangler.jsonc names no container image built from a Dockerfile`);
+  resolved = resolved.replace(DOCKERFILE_IMAGE, (_, key) => `${key}${JSON.stringify(image)}`);
+  console.log(`wrangler-config: ${named} container image(s) named by digest`);
+}
 // Belt and braces: the substitution above cannot leave one behind given the check, but a
 // config that silently deploys `${…}` as a database id is worth two lines to make impossible.
 if (resolved.includes('${')) fail('an unresolved placeholder survived substitution — refusing to write');

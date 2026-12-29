@@ -7,7 +7,7 @@ import { PAYMENT_METHOD_ENTITLEMENT, platformActorId, scopeId, tenantId, type Te
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { readTeamAllowanceOf } from '../src/api.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
-import { checkServingCeiling, servingCeilingCheck, type ServingCeilingOptions, type ServingNotice } from '../src/serving-ceiling.js';
+import { checkServingCeiling, servingCeilingCheck, servingWalkOrder, type ServingCeilingOptions, type ServingNotice } from '../src/serving-ceiling.js';
 
 /**
  * D-88's serving ceiling (#3186) on the real directory: a team with no card is told once past 80% of
@@ -77,7 +77,7 @@ describe('the serving ceiling (D-88)', () => {
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, service),
-      billingAllowance: 'on', billingServingCeiling: 'on', billingServingCeilingUsd: CEILING, billingAllowancePause: 'on',
+      billingServingCeiling: 'on', billingServingCeilingUsd: CEILING, billingAllowancePause: 'on',
     });
   });
 
@@ -288,7 +288,10 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
    * One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers
    * it read, in order. `unbilled` tenants have cost that day only under attributions that bill no one.
    */
-  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId, unbilled: TenantId[] = []): Promise<TenantId[]> => {
+  const walk = async (
+    fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId, unbilled: TenantId[] = [],
+    rowsWritten: Partial<Record<TenantId, string>> = {}, extra: Partial<HostAdmin> = {},
+  ): Promise<TenantId[]> => {
     const visited: TenantId[] = [];
     let ms = FIRST_DAY + n * 86_400_000;
     const admin: HostAdmin = {
@@ -296,10 +299,11 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
       sumCostDays: async () =>
         ({
           totals: [
-            ...fleet.map((t) => ({ tenantId: t, attribution: 'scope' })),
+            ...fleet.map((t) => ({ tenantId: t, attribution: 'scope', dimension: 'do_rows_written', quantity: rowsWritten[t] ?? '0' })),
             ...unbilled.flatMap((t) => [{ tenantId: t, attribution: 'object' }, { tenantId: t, attribution: 'installation' }]),
           ],
         }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
+      ...extra,
     };
     const hook = servingCeilingCheck({
       ceilingUsd: '10',
@@ -355,6 +359,63 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     const idle = [await create(), await create()];
     const payer = await create();
     expect(await walk([payer], 0, { payers: 1 }, 0, undefined, idle)).toEqual([payer]);
+  });
+
+  it('visits the biggest spender of the day second, every day, whatever the cap leaves out', async () => {
+    // Never checked, so oldest first in id order. The last one writes a million rows that day (1 USD at list).
+    const fleet = [await create(), await create(), await create(), await create(), await create()];
+    const runaway = fleet[4]!;
+    const days = [];
+    for (let day = 0; day < 4; day += 1) days.push(await walk(fleet, day, { payers: 2 }, 0, undefined, [], { [runaway]: '1000000' }));
+    // The first visit of each day is the payer checked longest ago, so the others are reached one a day.
+    expect(days).toEqual([[fleet[0], runaway], [fleet[1], runaway], [fleet[2], runaway], [fleet[3], runaway]]);
+  });
+
+  it('reaches the payer checked longest ago first even when the budget allows one visit, so none waits for ever', async () => {
+    const fleet = [await create(), await create(), await create()];
+    const spenders = { [fleet[1]!]: '5000000', [fleet[2]!]: '9000000' };
+    const days = [];
+    // 10 ms a visit against a 5 ms budget: one visit a day.
+    for (let day = 0; day < 3; day += 1) days.push(await walk(fleet, day, { budgetMs: 5 }, 10, undefined, [], spenders));
+    expect(days).toEqual([[fleet[0]], [fleet[1]], [fleet[2]]]);
+  });
+
+  it("ranks no payer by a cost the day bills nobody, however large", async () => {
+    const [oldest, padded, bigger] = [await create(), await create(), await create()];
+    const line = (tenantId: TenantId, attribution: string, quantity: string) => ({ tenantId, attribution, dimension: 'do_rows_written', quantity });
+    // `padded` bills 0.1 USD at list and has a billion rows under attributions that bill no one; `bigger` bills 1 USD.
+    const sumCostDays = (async () => ({
+      totals: [
+        line(oldest, 'scope', '0'), line(padded, 'scope', '100000'), line(bigger, 'scope', '1000000'),
+        line(padded, 'object', '1000000000'), line(padded, 'installation', '1000000000'),
+      ],
+    })) as unknown as HostAdmin['sumCostDays'];
+    expect(await walk([], 0, { payers: 2 }, 0, undefined, [], {}, { sumCostDays })).toEqual([oldest, bigger]);
+  });
+
+  it('walks the day in the old order, not skipping it, when the directory cannot answer who pays', async () => {
+    const fleet = [await create(), await create(), await create()];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // A directory still on code without the method, mid-deploy: the call rejects.
+      const older = { servingPayersDueOf: async () => { throw new Error('no such method'); } };
+      expect(await walk(fleet, 0, { payers: 2 }, 0, undefined, [], { [fleet[2]!]: '9000000' }, older)).toEqual([fleet[0], fleet[1]]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('serving-ceiling.walk-order-failed'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("weighs a payer by every tenant it pays for, and asks the directory who pays", async () => {
+    const [root, small] = [await create(), await create()];
+    const [m1, m2] = [await create(root), await create(root)];
+    const stranger = tenantId.parse(ulid());
+    expect(new Set(await host.admin.servingPayersDueOf!(actor, [m1, m2, small, stranger, m1], new Date().toISOString())))
+      .toEqual(new Set([{ tenantId: m1, payer: root }, { tenantId: m2, payer: root }, { tenantId: small, payer: small }]));
+    // 0.6 + 0.6 at list for the root's two managed tenants outranks 1.0 for the single one.
+    const cost: Record<string, string> = { [m1]: '0.6', [m2]: '0.6', [small]: '1.0' };
+    const due = [{ tenantId: small, payer: small }, { tenantId: 'x', payer: stranger }, { tenantId: m1, payer: root }, { tenantId: m2, payer: root }];
+    expect(servingWalkOrder(due, (t) => cost[t] ?? '0')).toEqual([small, root, stranger]);
   });
 
   it("reads a payer's month once however many of its tenants have cost", async () => {

@@ -79,6 +79,7 @@ jobs:
       woocommerce_live: ${{ steps.corners.outputs.woocommerce_live }}
       plugin_hooks: ${{ steps.corners.outputs.plugin_hooks }}
       cold_app_build: ${{ steps.corners.outputs.cold_app_build }}
+      builder_image: ${{ steps.corners.outputs.builder_image }}
     steps:
       # Full history, not the default depth-1. Two checks read it: docs-drift
       # measures how far a page has fallen behind its source, and lint:changelog
@@ -88,9 +89,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Which of the five jobs that test one corner of the repo this run needs: celld, mtls-wasm,
-      # woocommerce-live, plugin-hooks and cold-app-build, each run only when its own files changed, and all five
-      # on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
+      # Which of the six jobs that test one corner of the repo this run needs: celld, mtls-wasm,
+      # woocommerce-live, plugin-hooks, cold-app-build and builder-image, each run only when its own files
+      # changed, and all but builder-image on a push to main. Decided here, not in each job, because a job skipped by its `if:` takes
       # no runner: each used to start on every PR to find out it had nothing to do, and so queued
       # for a runner three times a run (in a queue of ~20 runners, often for half an hour). First in
       # the job, so a red step later on still hands the answer on.
@@ -110,6 +111,15 @@ jobs:
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
           corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
+          # On a push it is skipped on purpose, a builder.Dockerfile change included: deploy-test builds the same
+          # image and checks it before pushing it (tools/builder-deploy.sh), so this job is the PR's only.
+          # The image installs only some members, so it also runs on a change to what the image check's
+          # step 5 bundles (tools/builder-image-corner.test.mjs holds this pattern to that list).
+          if [ "$EVENT" = "pull_request" ]; then
+            corner builder_image '^(builder\.Dockerfile|\.dockerignore|apps/builder/src/(install-inputs|held-store)\.mjs|apps/builder/src/.+\.ts|tools/(model-diff|migrations-emit|permission-diff|api-diff|reserved-keys)\.mts|tools/(template-sync|repo-path)\.mjs|tools/builder-(deploy|image-check)\.sh|tools/builder-image-(layers|corner)\.m?js|pnpm-(lock|workspace)\.yaml)$'
+          else
+            echo "builder_image=false" | tee -a "$GITHUB_OUTPUT"
+          fi
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -233,6 +243,14 @@ jobs:
           # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
           # sources here, so renaming one reddens the PR that renames it, not the next deploy.
           node --test tools/wire-release-gate.test.mjs
+          # The builder deploy's registry sign-in (tools/registry-login.mjs): the password is masked before
+          # anything else is written and never appears in its output, whatever it is handed.
+          node --test tools/registry-login.test.mjs
+          # The builder's deploy held for one version by BUILDER_DEPLOY_HELD_FOR (tools/builder-hold.mjs): held only
+          # for the exact version, and the toolchain wait stops at once under the hold.
+          node --test tools/builder-hold.test.mjs
+          # The builder image's PR job runs on a change to anything its check's step 5 bundles.
+          node --test tools/builder-image-corner.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
@@ -990,6 +1008,44 @@ jobs:
           wait "$second" || result=1
           exit "$result"
 
+  # The same scope-host contract against the runtime a region moves to (#4643): one `workerd serve`
+  # instance of the pinned workerd package, no bucket and no cluster, over the config
+  # tools/local-env/capnp.mjs writes. Beside the celld job, which stays until this one carries the whole
+  # suite on every PR; not yet in the `test` verdict below. The takeover case (two instances, MinIO) is
+  # opt-in, never here.
+  workerd-contract:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.celld == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '@substrat-run/adapter-cloudflare^...' build
+      - name: Run the scope-host contract against workerd serve
+        env:
+          TMPDIR: /dev/shm
+          CONTRACT_RUNTIME: workerd
+        run: |
+          export NODE_OPTIONS="$(node tools/vitest/node-options.mjs)"
+          suite() {
+            pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs --testNamePattern "$1"
+          }
+          heavy='a version that strands people|one undecodable (intent|spine) row|the stored storage gauge|a copy never runs|the daily (meter snapshot|stale-scopes report)|snapshot retention'
+          suite "$heavy" &
+          first=$!
+          suite "^(?!.*($heavy))" &
+          second=$!
+          result=0
+          wait "$first" || result=1
+          wait "$second" || result=1
+          exit "$result"
+
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
   # versions in Docker (connectors/woocommerce/docker/), seeded with a small catalogue, two orders,
   # a Read API key and a Read/Write one with records of its own for the write-back case (#3136),
@@ -1090,14 +1146,35 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:cold-app-build
 
+  # The builder's container image (builder.Dockerfile), built as its deploy builds it and checked for
+  # what source builds rely on (tools/builder-image-check.sh), on a pull request that changes the
+  # Dockerfile, the scripts it runs, the image's deploy script, the lockfile or the workspace file.
+  # Nothing is pushed and no secret is read, so it builds with no cache. The last step prints each
+  # layer's size, as stored and gzipped, and where the install's bytes sit (tools/builder-image-layers.mjs). On main the deploy builds and checks the image itself (tools/builder-deploy.sh).
+  builder-image:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.builder_image == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Docker's image store
+        run: docker info --format '{{json .DriverStatus}}'
+      - name: Build the builder image
+        run: docker build --file builder.Dockerfile --platform linux/amd64 --provenance=false --tag substrat-builder-image-check --load .
+      - name: Check the builder image
+        run: bash tools/builder-image-check.sh substrat-builder-image-check
+      - name: Where the image's bytes are
+        run: node tools/builder-image-layers.mjs substrat-builder-image-check
+
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner
-  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build) that checks' `corners` step said this run does
+  # job (celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, builder-image) that checks' `corners` step said this run does
   # not need is skipped by design, and counts as done. Only `false` excuses it; an answer that never
   # arrived does not. Named `test` because that is the job name deploy-test waits on and the one a
   # merge has always been judged by.
   test:
-    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build]
+    needs: [checks, test-shard, test-windows, celld, mtls-wasm, woocommerce-live, plugin-hooks, cold-app-build, builder-image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1164,13 +1241,15 @@ jobs:
           PLUGIN_HOOKS_NEEDED: ${{ needs.checks.outputs.plugin_hooks }}
           COLD_APP_BUILD: ${{ needs.cold-app-build.result }}
           COLD_APP_BUILD_NEEDED: ${{ needs.checks.outputs.cold_app_build }}
+          BUILDER_IMAGE: ${{ needs.builder-image.result }}
+          BUILDER_IMAGE_NEEDED: ${{ needs.checks.outputs.builder_image }}
         run: |
-          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED)"
+          echo "checks: $CHECKS, test shards: $SHARDS, windows cli: $WINDOWS, celld: $CELLD (needed: $CELLD_NEEDED), mtls wasm: $MTLS_WASM (needed: $MTLS_WASM_NEEDED), woocommerce live: $WOOCOMMERCE (needed: $WOOCOMMERCE_NEEDED), plugin hooks: $PLUGIN_HOOKS (needed: $PLUGIN_HOOKS_NEEDED), cold app build: $COLD_APP_BUILD (needed: $COLD_APP_BUILD_NEEDED), builder image: $BUILDER_IMAGE (needed: $BUILDER_IMAGE_NEEDED)"
           corner() { [ "$1" = "success" ] || { [ "$1" = "skipped" ] && [ "$2" = "false" ]; }; }
           [ "$CHECKS" = "success" ] && [ "$SHARDS" = "success" ] && [ "$WINDOWS" = "success" ] \
             && corner "$CELLD" "$CELLD_NEEDED" \
             && corner "$MTLS_WASM" "$MTLS_WASM_NEEDED" && corner "$WOOCOMMERCE" "$WOOCOMMERCE_NEEDED" && corner "$PLUGIN_HOOKS" "$PLUGIN_HOOKS_NEEDED" \
-            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED"
+            && corner "$COLD_APP_BUILD" "$COLD_APP_BUILD_NEEDED" && corner "$BUILDER_IMAGE" "$BUILDER_IMAGE_NEEDED"
 
   # Deploy the prod apps to the shared TEST environment after every green run of main
   # (a merge overtaken while it waited is in the next run's tree). Prod itself is deployed
@@ -1192,9 +1271,11 @@ jobs:
   deploy-test:
     needs: test
     # A push, not the nightly run: that one tests main again, it deploys nothing new.
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
+    # `test` is the verdict, and a corner job it needs (builder-image) is skipped on every push. An `if:`
+    # with no status function gets success(), which a skipped ancestor fails, so the check is written out.
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     concurrency: deploy-test # never overlap two test deploys
     env:
       # The deploy token `pnpm env:provision --env test` mints, else the shared one release.yml
@@ -1233,8 +1314,26 @@ jobs:
           TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # control-plane owns the dispatch namespace the router/dashboard read, so it
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
+      # A person may hold the builder's deploy for one version (tools/builder-hold.mjs, which lists what
+      # to check before setting BUILDER_DEPLOY_HELD_FOR). Held, the builder step below is skipped whole.
+      - name: Builder deploy held?
+        id: hold
+        run: node tools/builder-hold.mjs
+        env:
+          BUILDER_DEPLOY_HELD_FOR: ${{ vars.BUILDER_DEPLOY_HELD_FOR }}
       # Source builds are required by every push (D-66). Deploy the test builder first.
-      - run: pnpm --filter @substrat-run/builder cf:deploy:test
+      # Its image push is slow: on 2026-12-26 a good try spent about 4 minutes building and 3 min 36 s
+      # pushing the 2.32 GB install layer alone, and other tries made no progress until stopped. So each
+      # try is stopped after 15 minutes, with its docker child, and only a stopped try is tried once
+      # more, a minute later. A deploy failing for any other reason fails at once
+      # (tools/deploy-try-twice.sh says why the second try is safe). Two tries (2 x 900 + 2 x 20 + 60 s,
+      # about 32 minutes) fit the step's 35 minutes and the job's 45. The step's own limit is the
+      # backstop if the script itself hangs.
+      # The image is built and pushed by tools/builder-deploy.sh, reading its cache from the image
+      # the last deploy pushed, and the deploy names it by digest.
+      - run: bash tools/deploy-try-twice.sh 900 bash tools/builder-deploy.sh test
+        if: steps.hold.outputs.held != 'true'
+        timeout-minutes: 35
       # The two signers' deploys (control plane, router) run the signers' release gate first
       # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
       # signed-only, a signer that would stop signing is refused.

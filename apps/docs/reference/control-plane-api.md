@@ -190,7 +190,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   entries: its pages, and the writes caught while it was taken. `POST
   /scopes/:s/backups/:capturedAt/restore` loads one back into the scope, entry by entry, and
   is what a reap's `backupRef` names. With `{ "sourceScopeId" }` it loads a backup of another
-  scope of the tenant instead, so a reaped scope's backup lands in a new scope. Deleting a scope gives every backup of it an
+  scope of the tenant instead, so a reaped scope's backup lands in a new scope. A backup that does not say which indexes, triggers and views the scope had is refused; `{ "acceptSchemaLoss": { "reason" } }` loads it anyway, as it does on `POST /scopes/:s/restore`, and the admin row records the reason. A restore whose stores a job stages carries it again on the call that finishes it. Deleting a scope gives every backup of it an
   `expiresAt` 30 days on, unless it already has a sooner one, and the list shows it; an operator's
   retention window can delete a backup before that. `GET /scopes/:s/backups/:capturedAt` returns the whole
   dump only for a backup stored in one entry, and answers `413` for one stored in several. Then there is
@@ -204,7 +204,22 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   plane finds them itself: the issuer the platform records for the scope, and each login the app's
   own directory binds to the person there. For a child scope it looks at the parent too, since the
   parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
-  lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
+  lookup existed) leaves the erasure owed, with nothing erased; naming the sign-ins skips the lookup.
+  An erasure that cannot finish for a reason that passes (a move or rollback holding the scope, a
+  copy move in flight, a deployment or store out of reach) is **owed**: held before anything is
+  erased, answered `202` with `{ owed, status }`, and tried again by the scheduled pass (15 minutes
+  on, doubling, at most a day apart, never given up) until every copy has answered. A second request
+  for the same person and scope answers the same row and tries at once. The request's own refusals (a
+  malformed body or subject id, an unknown scope) are answered before anything is held and owe nothing.
+  A refusal met once the erasure is under way is a copy's, a store's or a dependent's, so it never ends
+  the erasure: the row settles only when the erasure lands or the scope is gone, and a refusal such as a
+  copy's `403` or `404` files one ops failure at once. The row's reason is the status and the
+  platform's own phrase for it, never the words a deployment or a store answered with. Once the scope's
+  own erasure has landed, a dependent the try could not reach is on the receipt as `outstanding` and is
+  finished by the dependents' own pass. `GET` on the same path answers `owed` with the row, `done` with
+  the receipt (never an earlier erasure's, for one settled with its scope gone), or `none`; `GET /tenants/:t/erasures/owed` lists
+  everything the tenant is owed, at its scopes and at its masters' dependents. Both are staff-only,
+  and an erasure owed longer than a week files one ops failure, which the staff digest carries.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under
@@ -239,7 +254,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   this read charges nothing. Usage over the allowance is charged monthly from January 2027. A team's month counts every tenant below it (D-80), the ones its
   managed tenants provisioned included: `managed` lists each one's `usedUsd`, already in the team's `usedUsd`, with `truncated` past 50 of them. A
   managed tenant's own read names the team at the root of its chain, which pays for it (`billedThrough`) and has no
-  allowance of its own. Behind the control plane's `BILLING_ALLOWANCE=on`; unset, it answers 501.
+  allowance of its own.
 - **Changes past the allowance** (D-88) — while a team is past its current month's free allowance
   and holds no `payment-method` entitlement (a card on file), its own credential's push, deploy,
   promote, preview, environment, app registration, install (a new scope it creates, `POST /scopes`

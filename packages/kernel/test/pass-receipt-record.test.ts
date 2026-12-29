@@ -8,6 +8,7 @@ import {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
   WIRE_WALK_PASSES_DDL,
+  adminRecordCatchUpsAfter,
   adminRecordCatchUpsOf,
   readPassReceiptPrior,
   type SwitchSql,
@@ -167,5 +168,44 @@ describe('the pass receipt prior record (K-70)', () => {
     expect(plans.length).toBe(4);
     // A walk of a whole table is a SCAN; a one-row subquery's result is the only thing scanned.
     for (const plan of plans) expect(plan.filter((d) => /^SCAN (?!\(subquery)/.test(d))).toEqual([]);
+  });
+
+  it('a start that catches up only the rows after a stamp leaves every record as a whole catch-up does', () => {
+    // Two directories with one history: rows caught up in their unit, a start's whole pass, then rows
+    // written by code that ran no catch-up of its own (a rollback), one of them late with an older id.
+    const history = (d: ReturnType<typeof fresh>, upTo: 'stamp' | 'all') => {
+      const raw = (id: string, action: string, scope: string, after: Record<string, unknown>) =>
+        d.db.prepare(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES (?, 'staff', ?, 't1', ?, ?, 'x')`)
+          .run(id, action, scope, JSON.stringify(after));
+      d.receipt('01JS01', 's1', 'v1');
+      d.receipt('01JS02', 's2', 'v1');
+      d.write('01JS04', 'revokeFromSystem', 's1', { phase: 'applied' });
+      d.receipt('01JS06', 's1', 'v2');
+      d.catchUpAll();
+      const stamp = Number((d.db.prepare('SELECT MAX(rowid) AS r FROM _substrat_admin_log').get() as { r: number }).r);
+      raw('01JS08', 'markScopeProvisioned', 's1', { versionId: 'v3' });
+      raw('01JS09', 'markScopeProvisioned', 's3', { versionId: 'v1' });
+      // Late: an older id than the receipt 01JS06 it comes before.
+      raw('01JS05', 'revokeFromPeer', 's1', { phase: 'intent' });
+      raw('01JS10', 'markScopeProvisioned', 's2', { versionId: 'v2' });
+      if (upTo === 'all') d.catchUpAll();
+      else for (const stmt of adminRecordCatchUpsAfter(stamp)) d.db.exec(stmt);
+      return stamp;
+    };
+    const records = (d: ReturnType<typeof fresh>) => ({
+      marks: d.db.prepare('SELECT * FROM scope_reconcile_marks ORDER BY scope_id').all(),
+      priors: d.db.prepare('SELECT * FROM pass_receipt_priors ORDER BY receipt_admin_id').all(),
+    });
+    const whole = fresh();
+    history(whole, 'all');
+    const after = fresh();
+    expect(history(after, 'stamp')).toBe(4);
+    expect(records(after)).toEqual(records(whole));
+    // The late row moved the prior of the receipt it comes before, and the rows after the stamp have theirs.
+    expect(after.prior('01JS06')?.prior?.adminId).toBe('01JS05');
+    expect(after.prior('01JS08')?.prior?.adminId).toBe('01JS06');
+    expect(after.prior('01JS10', 's2')?.prior?.adminId).toBe('01JS02');
+    expect(adminRecordCatchUpsAfter(4)).toHaveLength(ALL_ADMIN_RECORD_CATCH_UPS.length);
+    expect(() => adminRecordCatchUpsAfter(-1)).toThrow(/whole number/);
   });
 });

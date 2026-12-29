@@ -20,6 +20,7 @@
  */
 import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { DurableObject } from 'cloudflare:workers';
+import { runAlarm } from '@substrat-run/kernel/alarm';
 import type { Jurisdiction } from '@substrat-run/contracts';
 import {
   claimIn,
@@ -145,6 +146,7 @@ import {
   rewindDirectoryObjectStorage,
   schemaDigestOf,
   DIRECTORY_OBJECT_REWIND_REFUSED,
+  type DirectoryObjectBookmarkForTime,
   type DirectoryObjectBookmarks,
   type DirectoryObjectRewindInput,
   type DirectoryObjectRewound,
@@ -277,8 +279,9 @@ abstract class DirectoryObjectBase extends DurableObject {
   }
 
   /** D-78: the bookmarks this object recorded before its schema changes, and its storage's bookmark now. */
-  bookmarks(): Promise<DirectoryObjectBookmarks> {
-    return listDirectoryObjectBookmarks(this.ctx.storage);
+  /** With `at`: also what Cloudflare answers for that time, restoring nothing (`listDirectoryObjectBookmarks`). */
+  bookmarks(at?: string): Promise<DirectoryObjectBookmarks & { forTime?: DirectoryObjectBookmarkForTime }> {
+    return listDirectoryObjectBookmarks(this.ctx.storage, at);
   }
 
   /**
@@ -371,7 +374,12 @@ abstract class DirectoryObjectBase extends DurableObject {
    * The object's alarm runs its D-78 export and, in a tenant object, its K-68 projection of its summary
    * into the registry; each runs only when owed, and the alarm is then set to the earlier of the two.
    */
-  override async alarm(): Promise<void> {
+  /** The handler's sets know the time it runs for (`runAlarm`): a next alarm is always later than it. */
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    await runAlarm(this.ctx.storage, info, () => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
     // Switched off since it was armed: nothing is due, and a later switch on arms afresh.
     if (!this.exportConfig) clearDirectoryObjectExportDue(this.sql);
     else {
@@ -491,7 +499,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     return applyMirrorBatch(
       {
         sql: this.sql, transaction: (fn) => this.tx(fn), tables: this.placed, now: () => Date.now(),
-        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
+        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET, removesOutsideRanges: true } : {}),
       },
       batch,
     );
@@ -509,6 +517,8 @@ abstract class DirectoryObjectBase extends DurableObject {
     // Step 3e: a key this object wrote first and still owes the directory is in flight, like a parked one.
     const owed = owedKeysIn(this.sql, req.table, [...result.missing, ...result.differs, ...result.extra]);
     if (owed.length > 0) result.parked = [...new Set([...result.parked, ...owed])];
+    const removed = this.sql.exec('SELECT removed FROM directory_mirror_removed WHERE tbl = ?', req.table).toArray()[0] as { removed: number } | undefined;
+    if (removed) result.removed = Number(removed.removed);
     return result;
   }
 

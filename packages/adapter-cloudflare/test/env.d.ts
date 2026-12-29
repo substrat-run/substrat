@@ -42,6 +42,7 @@ declare namespace Cloudflare {
     TICK_SWEEPER: DurableObjectNamespace;
     /** K-69: the sweeper's net over a fake host (sweep-net.test.ts), and over the first-due scopes (cadence-due.test.ts). */
     NET_SWEEPER: DurableObjectNamespace;
+    SLEEP_NET_SWEEPER: DurableObjectNamespace;
     FIRST_DUE_NET_SWEEPER: DurableObjectNamespace;
     /** …and its own scope namespace (same ScopeDO class, no directory). */
     LOCAL_SWEEP_SCOPE: DurableObjectNamespace;
@@ -64,6 +65,8 @@ declare namespace Cloudflare {
     PC_V1_SCOPE: DurableObjectNamespace;
     PC_V2_SCOPE: DurableObjectNamespace;
     PC_V3_SCOPE: DurableObjectNamespace;
+    /** #2450: a module whose erasure hook leaves a read open (capture-catchup.test.ts). */
+    EC_SCOPE: DurableObjectNamespace;
     PC_CONTROL_PLANE: DurableObjectNamespace;
     /** The preview directory's own scopes (#1899). */
     PC_SCOPE: DurableObjectNamespace;
@@ -116,6 +119,7 @@ declare namespace Cloudflare {
     METERED_SCOPE: DurableObjectNamespace;
     UNMETERED_SCOPE: DurableObjectNamespace;
     METER_PROBE: DurableObjectNamespace;
+    METERED_BROKER: DurableObjectNamespace;
     UNBOUND_PROBE: DurableObjectNamespace;
     METERED_REGISTRY: DurableObjectNamespace;
     METERED_CP: DurableObjectNamespace;
@@ -124,6 +128,7 @@ declare namespace Cloudflare {
     /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */
     PURGE_DUE_SCOPE: DurableObjectNamespace;
     PURGE_DUE_SWEEPER: DurableObjectNamespace;
+    SEARCH_PROOF_SCOPE: DurableObjectNamespace;
     /** K-69: `CadenceDueScopeDO` and `CadenceDueSweeperDO` — cadence-due.test.ts. */
     CADENCE_DUE_SCOPE: DurableObjectNamespace;
     CADENCE_DUE_SWEEPER: DurableObjectNamespace;

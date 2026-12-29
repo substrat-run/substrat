@@ -49,3 +49,39 @@ it('recordScheduleRun writes a row only when the time, the status or the call ch
     await host.close();
   }
 });
+
+it('a schedule run is recorded without moving the write revision only when nothing was written since its claim and its status stayed', async () => {
+  interface Scope {
+    sql: SqlStorage;
+    revision: { revisionNow(): number };
+    claimScheduleRun(op: string, ms: number): Promise<{ token: string; lastRunAt: string | null } | null>;
+    releaseScheduleRun(op: string, token: string): Promise<void>;
+    recordScheduleRun(...a: unknown[]): Promise<void>;
+  }
+  const stub = env.SCOPE.get(env.SCOPE.idFromName(scopeId.parse(ulid())));
+  const result = await runInDurableObject(stub, async (instance) => {
+    const scope = instance as unknown as Scope;
+    scope.sql.exec('CREATE TABLE IF NOT EXISTS t_effect (n INTEGER)');
+    let n = 0;
+    /** One run: claim, what the run did, a copy taken in between (its revision), the record. Answers whether the record moved the revision past that copy. */
+    const run = async (status: 'ok' | 'failed', effect: 'nothing' | 'a row') => {
+      await Promise.resolve();
+      const claim = (await scope.claimScheduleRun('t/op', 60_000))!;
+      if (effect === 'a row') scope.sql.exec('INSERT INTO t_effect VALUES (1)');
+      await Promise.resolve();
+      const copy = scope.revision.revisionNow();
+      await scope.recordScheduleRun('t/op', new Date(Date.UTC(2026, 0, 1, 0, ++n)).toISOString(), status, 'schedule', `c${n}`);
+      await scope.releaseScheduleRun('t/op', claim.token);
+      return scope.revision.revisionNow() !== copy;
+    };
+    return {
+      first: await run('ok', 'nothing'), // no row yet: the record is a first, and moves it
+      idle: await run('ok', 'nothing'),
+      idleAgain: await run('ok', 'nothing'),
+      wrote: await run('ok', 'a row'), // a copy between the run and its record would lack the record
+      statusMoved: await run('failed', 'nothing'),
+      failedAgain: await run('failed', 'nothing'),
+    };
+  });
+  expect(result).toEqual({ first: true, idle: false, idleAgain: false, wrote: true, statusMoved: true, failedAgain: false });
+});

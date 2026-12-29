@@ -313,6 +313,25 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
   });
 
   describe('the status guards of the cookie routes still hold', () => {
+    it('an app whose deletion did not finish is marked once, shows as such, and is never retried or resumed', async () => {
+      const dash = handle[tenant]!;
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: mine.active, deleting: true });
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: mine.active, deleting: true });
+      const row = await byScope(tenant, mine.active);
+      expect([row?.status, row?.provision_result]).toEqual(['failed', 'delete_unfinished']);
+      const events = (await dash.invoke('dashboard/app-events', { appScopeId: mine.active, limit: 50 })) as { entries: { kind: string }[] };
+      expect(events.entries.filter((e) => e.kind === 'failed')).toHaveLength(1);
+      // Nothing brings it back to active: not a recovery of a finished install, not a direct activation.
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: mine.active });
+      expect((await byScope(tenant, mine.active))?.status).toBe('failed');
+      const before = await appsOf(tenant);
+      const retried = await send('POST', `/api/teams/${tenant}/apps/${mine.active}/retry`);
+      expect(retried.status).toBe(409);
+      expect(await retried.text()).toMatch(/press Delete/);
+      expect((await send('POST', `/api/teams/${tenant}/apps/${mine.active}/resume`)).status).toBe(409);
+      expect(await appsOf(tenant)).toEqual(before);
+    });
+
     it('retry takes only a failed app, resume only one stuck provisioning (409, nothing written)', async () => {
       const before = await appsOf(tenant);
       for (const s of [mine.active, mine.stuck]) {
@@ -325,16 +344,19 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
     });
 
     it('a delete whose data was kept says so again on a second delete, and is plain once the data is gone', async () => {
-      // This plane has no backup store (#493), so it refuses the wipe.
+      // This plane has no backup store (#493), so it refuses the wipe. The app is offline already (a delete
+      // that asks for its copy first would have been refused while it still ran, below).
       const id = mine.active;
       await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: VERTICAL });
       await host.admin.activateScope(staff, tenant, id);
+      await host.admin.archiveScope(staff, tenant, id);
       const path = `/api/teams/${tenant}/apps/${(await byScope(tenant, id))!.id}`;
       const kept = { removed: true, dataKept: `No backup could be made before the delete, so the data was kept. Contact Substrat support to finish it, and quote this app id: ${id}` };
       for (const attempt of ['first', 'second']) {
         const res = await send('DELETE', path);
         expect([res.status, await res.json()], attempt).toEqual([200, kept]);
-        expect(await byScope(tenant, id)).toBeUndefined();
+        // Offline and still listed: the record goes after the wipe, so the next Delete finds the app and asks again.
+        expect(await byScope(tenant, id)).toBeDefined();
       }
 
       await host.admin.reapScope(staff, tenant, id);
@@ -359,11 +381,13 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect(first.status).toBe(503);
       expect([await byScope(tenant, id) !== undefined, (await host.admin.getScopeRecord(staff, tenant, id))!.status]).toEqual([true, 'active']);
 
-      // Read again, the second delete archives it and reaches the wipe, which this plane refuses.
+      // Read again, the second delete asks for its copy before the archive; this plane has no store, so it is
+      // refused with the app still running, listed and routed, and the words say so.
       failStatusReads = 0;
       const second = await send('DELETE', path);
-      expect(await second.json()).toMatchObject({ dataKept: expect.stringContaining('No backup could be made') });
-      expect((await host.admin.getScopeRecord(staff, tenant, id))!.status).toBe('archived');
+      expect(second.status).toBeGreaterThanOrEqual(400);
+      expect(await second.text()).toContain('still running');
+      expect([await byScope(tenant, id) !== undefined, (await host.admin.getScopeRecord(staff, tenant, id))!.status]).toEqual([true, 'active']);
     });
 
     // D-84, plugin-listing.md §7 (#3616): a plugin's data goes with its scope, so the retire carries the

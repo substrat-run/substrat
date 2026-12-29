@@ -1,5 +1,279 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.307.0
+
+### Minor Changes
+
+- 25602b3: - adapter-cloudflare: `registerSupervisedDeliveryBroker(supervisor, { keepObjectBrokers: true })` runs each broker object in one form, chosen when it is constructed (`chooseBrokerForm`): one already holding rows stays the object broker, and every other runs through the supervisor.
+  - control-plane-api: the push refuses a two-class bundle whose adapter does not keep those brokers, and records `platformBrokerFacet`. A promote, a serve in place or an environment serve of a version without the broker facet, onto a script whose current version has it, is refused.
+  - contracts: `platformBrokerFacet` on the stored manifest, and `PLATFORM_BROKER_TWO_FORMS_KEY`.
+- 9b5c53c: A scope whose lake its broker owns asks the control plane to ship an event only once its oldest unshipped one is past the broker's hold.
+- 0e6addb: contracts: `PLATFORM_LAKE_PRUNE_HANDOFF_MARK` and the stored manifest's `platformLakePruneHandOff`, which a push records for a bundle that can take its outbox prune from the pass.
+  kernel: `outboxPruneHandOffAnswer`, `lateDays` and `lapDays` on the alarm prune's answer, and the sweep hands `eventDrainDelegate` the prune's own `due`, judged once.
+  adapter-cloudflare: a scope takes its outbox prune from the pass (`takeOutboxPruneHandOff`) in its own prune hour, for the version the pass saw and with the pass's subscribers, under a lease its own clock caps; its alarm then deletes, re-checking all of it in the delete's transaction, and a plain prune takes the job back in its own. A facet, a copy carried to another script, a scope that is not active and one that has just loaded take none.
+  control-plane-api: `LAKE_PASS_NET=on:<apps>`, honoured beside `LAKE_PASS_NET_COMPARED_SINCE` a week back, and `VerticalClient.takeOutboxPruneHandOff`.
+  vertical-host: `/internal/prune-drained` hands the prune to the scope when the pass asks (`handOff`).
+  kernel, adapter-cloudflare, control-plane-api, vertical-host: the hand-over carries the pass's retention (`retentionDays`; a scope handed none deletes nothing), and what the alarm deleted is written beside the delete and answered by the scope's visits (`alarmPruned`: how many, up to when, at when, and `upTo`, the rows deleted in all). The host records it as its own `pruneEvents` admin row and only then acknowledges it (`/internal/prune-report-ack`); the scope removes just the part acknowledged, and a report whose acknowledgement was lost or never heard is answered, and so recorded, again: a repeat is possible and a loss is not. A scope whose alarm never deleted reads and writes nothing more than before.
+- 686437a: A version whose upload carries no kernel scope passes the delivery-broker gate: it has nothing to deliver. The platform decides it from every uploaded module (the spine's CREATE statement is the mark), records it with the version, and the fleet census gives such a version its own line. A version it cannot read is refused, and so is a kernel-free version over installs that run one.
+
+### Patch Changes
+
+- adc5505: Where the delivery broker carries a scope's queued peer calls, a call held by its team's pause or its tenant's hold now waits at the broker, without spending an attempt, until the pause ends (asked again no sooner than a minute later), and a queued call whose stored row cannot be read is refused by the broker's delivery as the drain refuses it. The control plane's answer to the broker can say when a pause ends. The hosted broker's override for peer delivery takes the stored row as read, decoded or not.
+- ab0b09f: A permission check no longer reads every record shared with the person asking: it looks up their roles and the one grant that decides.
+- 34f87ae: A call no longer reads every kept event to find what its module consumers are owed: it reads the recent ones, all of them once a day, and none after a call that wrote nothing.
+- 1736fe1: An erasure held for a dependent's people door is due at the first retry (15 minutes on), not at once. The request asks each door itself straight after the hold, so a scheduled pass or tenant alarm that read the row in between no longer asks the same door beside it. The owed subject erasure already held this way. `dependentErasureContractSuite` holds it on both adapters.
+- ef7c1eb: A directory object's rewind to a time is held: the rewind names a bookmark, which the bookmarks read for a time shows beside the recorded bookmarks it sorts before.
+- ef7c1eb: A directory object's rewind to a time refuses a bookmark that sorts before one the object recorded at or before that time, since it lies earlier than the time asked for. The bookmarks read takes a time and shows the bookmark Cloudflare gives for it and the recorded ones it sorts before, restoring nothing. A rewind's answer says when the object recorded the bookmark it restores to, or null where nothing records it. On a host without point-in-time recovery, the rewind and the read for a time refuse in those words instead of failing.
+- be85fdd: A watched read and an open socket no longer read every grant and parent link of the scope to find the next one that expires. A new partial index holds only the ones that do, and an existing scope builds it once, the next time it wakes.
+- a95cbfe: The uploader binds `SUBSTRAT_INTENT_CAPS=broker` on every app's script but the issuer whose mail the broker carries; the `intentCapsBrokerApps` upload option, `intentCapsBrokerApps` and `INTENT_CAPS_SETTING` are gone, and so is the control plane's `VERTICAL_INTENT_CAPS_BROKER`.
+- be85fdd: A scope's start looks up the one column it needs in two of its own tables, instead of reading all of their columns.
+- 95ec55a: A scope's wake reads its delivery mode only when its events are due and either one waits undrained or a last lake ask is kept, so an empty wake no longer reads it.
+- Updated dependencies [d54fb0e]
+- Updated dependencies [adc5505]
+- Updated dependencies [25602b3]
+- Updated dependencies [ab0b09f]
+- Updated dependencies [34f87ae]
+- Updated dependencies [7d695f3]
+- Updated dependencies [77b86f0]
+- Updated dependencies [1736fe1]
+- Updated dependencies [338a7dc]
+- Updated dependencies [6ddc333]
+- Updated dependencies [8393ef7]
+- Updated dependencies [be85fdd]
+- Updated dependencies [a95cbfe]
+- Updated dependencies [686437a]
+- Updated dependencies [0e6addb]
+- Updated dependencies [686437a]
+- Updated dependencies [8393ef7]
+- Updated dependencies [7b36667]
+- Updated dependencies [d57ed61]
+  - @substrat-run/kernel@0.307.0
+  - @substrat-run/contracts@0.295.0
+
+## 0.306.0
+
+### Minor Changes
+
+- 8402f91: The platform's file events (an attachment added or removed, an upload or download link minted, redeemed or revoked) are classified as they are written: to the record's first named person; else a removal follows its upload's event (its person, or the person who uploaded) and names nobody when that event cannot be found, and any other file event goes to the person it names (the uploader, or the link's minter or revoker) when that person acted; else to nobody. A process run's end (`job.run-ended`) is classified to the run's subject or the person who started it. A classified event is emptied when its person is erased, and the lake seals it. A host that ships to a lake needs its wrapping key, or sealing turned off on purpose: without either, its lake waits and nothing is lost meanwhile, and the drain's error now says so. A consumer handed an event erased before its delivery gets no payload, and a strict parse dead-letters that delivery alone. `fileEventSubjectContractSuite` holds the rule on both adapters. Every erasure receipt now says that a copy of an event shipped to the lake in the clear is not reached by the erasure, and the count of kept file events leaves out one classified to the person, which the erasure empties.
+- e0b18eb: K-68: `DIRECTORY_INSTALL_INDEX_READS=index` has an app's install index answer one app's fleet list, the scope types its installs hold and a promote's reconcile count alone, with the directory's copy compared in shadow by counts. The read is refused as `unavailable` rather than answered from the copy when `DIRECTORY_INSTALL_INTENTS` is off or the index cannot be read, and, while an install of the app is being added, every read of one app's installs naming no tenant is refused unless it names itself a display read (`ScopeFilter.unsettled`). A walk over an app's installs in pages (a push's bound-use checks, the fleet walk's inventory) compares `HostAdmin.appInstallsMark` before its first page and after its last, and reads its pages again up to three times while the mark moves before it is refused. Off unless set.
+- 29dd4a2: A person's access package now carries the file events that are theirs and not keyed to them: one on their own record, read whole, and one naming them as uploader, minter or revoker on a record not matched to them, as their act, the file's facts and the record's type, never that record's id, its file name marked for the controller to judge. Both are bounded walks, at most 2000 rows a page by default (`subjectScanRows` on either host), and each page says how far it got. The access request reads at most 150 walk pages by default (`subjectAccess.walkPages`); past it the package is still returned and says, in the package, its HTML page and the receipt (`notSearched`), which walk stopped at which event type and time. It also names the person's record types whose file events were not read because they have no single-column key. The limit of 50 pages counts the items the package carries, not the pages read, and the access log counts file events too. A file event on the person's record that is classified to another person is marked for the controller to judge its file name. A colleague a file event names is masked in the package as their actor is. `subjectFileAccessContractSuite` holds the read on both adapters.
+
+### Patch Changes
+
+- 4302059: K-68: the directory's grant and revoke of a connection's grant, and a connection's release selection, name the connection's tenant, so a call naming another tenant is refused before anything is written, as every other connection call already is.
+- 56eed52: A copy a scope's move or rollback left unserved, which no run will continue, is wiped by the scope's own wake once it has been left for a window (`facetMoveWake.keptCopyMs`, 15 minutes by default), under the scope's transition claim; a wipe that cannot run is retried with a growing wait and a bound.
+- 1d60eb9: A moved scope starts with no rewind points of its own: the object that holds it refuses a rewind to a bookmark from before the move, and lists none of them.
+- 4877535: A supervised scope's alarm whose closing settle does not finish now fails its run, so the runtime runs it again.
+- Updated dependencies [8402f91]
+- Updated dependencies [255c2cf]
+- Updated dependencies [a28b7fd]
+- Updated dependencies [b1501d1]
+- Updated dependencies [b215de7]
+- Updated dependencies [e0b18eb]
+- Updated dependencies [bce8bbd]
+- Updated dependencies [79ed376]
+- Updated dependencies [c7bcf32]
+- Updated dependencies [f8504f4]
+- Updated dependencies [29dd4a2]
+- Updated dependencies [33199d9]
+- Updated dependencies [60eaa24]
+  - @substrat-run/kernel@0.306.0
+  - @substrat-run/contracts@0.294.0
+  - @substrat-run/model-view@0.20.0
+
+## 0.305.0
+
+### Minor Changes
+
+- fa0059f: A connection read can ask for a scope's own connections and the tenant's together (`ownerScopeOrTenant`), never another scope's; a routed event to an app-defined connector reads its connections with it once.
+- 0f4d7e0: A scope copy records the scope's erasure epoch, read before its first page (`scopeBackup.erasureEpoch`, optional). `HostAdmin.bumpScopeErasureEpoch` moves the epoch by one, and an unfenced `shredSubject` calls it after the rows changed. `wholeCopySinceArchive` takes the epoch and counts only a copy carrying it.
+- 76b91ff: A subject erasure reaches the copies forked from its scope: every scope of the tenant whose `forkedFrom` chain reaches it (`forksReaching`, through a copy deleted between, read from the admin log; archived ones count) is held as owed before the erased scope's own hold, tried once, and finished by the owed-erasure pass. The forks are searched again once the scope's redaction lands, before its row settles, and again when the pass lands an erasure that was owed, so a fork made in between is held too. The receipt gains `forks` (an outcome each) and `forkNotes` (what was not searched, `FORK_NOT_SEARCHED_NOTE`, and each fork still owed, `forkNotesOf`), kept in their own `eraseAtForks` admin row (`recordForkErasures`) and answered as they stand now by the status read; an owed answer (`202`) carries them too.
+- 60cddc2: A load in pieces can keep each row's staged rowid (`keepRowids`) and take rounds of a capture's later changes before its last step (`applyLoadedChanges`), applied exactly by rowid and unique key and kept in a chain; `dumpRowsInsert` takes a `rowid` option.
+- bcd6b68: A scope facet's executor retries, first attempts and freshness checks run from its supervisor's alarm, as the object form's run from its own: the supervisor forwards `SUBSTRAT_EXECUTOR_FIRST_DUE`, and the facet's alarm asks the sweeper to run that work and is told which it took. The platform entry is re-emitted for the sweeper's new argument.
+- 98d7898: A scope's move into a facet follows its source round by round, counts the rows once before it holds the scope's calls, and holds them only from a round that caught up to the seal. A source that cannot be followed takes the frozen load as before. A move whose last steps outlast the hold a second time in one try stops, with both numbers in its detail, and the platform's served note waits at the scope's door like any call. AUTOINCREMENT counters move with the rounds and with the frozen load, and the move's check compares them. A followed change batch can say it stayed open (`followed`) and carry the rows per table (`counts`) and the AUTOINCREMENT counters (`sequences`), all optional.
+- abd45a0: A scope's move into a facet takes its attachment text into the load before the rounds, each row under its rowid, and the rounds carry the text written, changed or deleted since, so the move's window reads no text. The text's census is compared with the row counts before the hold. A source or target built before this carries the text after the load as before. A text carry row can name its rowid (`rid`), a text page can say the capture logs the text (`followed`), and a followed change batch can carry the text's changes (`attachmentText`) and, with the counts, its census (`attachmentTextCensus`), all optional.
+- 00977f4: An owed subject erasure (#37) is tried from its tenant's alarm too (K-69's `erasures` item), armed when the erasure is held or kept owed. `HostAdmin.dueOwedErasures` takes an optional tenant, and the new optional `HostAdmin.claimOwedErasure` claims a due row before each try, counting it, so the scheduled pass and the alarm running at once try a row once, and a try that dies after its claim keeps its count and the week alert. `OwedErasureAttempt` takes `claimed`, so the try's record does not count it twice. The pass arms the item for each tenant whose due row it meets.
+- 0f4d7e0: A subject erasure that cannot finish when it is asked for is owed by the platform: held before anything is erased, answered `202` with its row and a status URL, and tried again by the scheduled pass until every copy has answered. A refusal of the request itself is answered as before and leaves nothing owed. Staff read one erasure's status, and every erasure a tenant is owed, and an erasure owed longer than a week files one ops failure for the staff digest.
+- 0f4d7e0: A restore, an import or a copy into a scope runs the recorded erasures again before the scope serves: each subject erased in the scope or in the copy's source, or still owed an erasure there, is owed before the load (`listShreddedSubjects` answers them with the tombstoned ones when asked with `{ owed: true }`, `OWED_ERASURE_SUBJECTS_SQL`) and erased again in the scope's own tables and spine copies, one transaction each, and until that is done nothing restored leaves the scope by any path (a call, the drain to the lake, a delivery, a job, an export, a snapshot or a move). The restore reports `erasuresReapplied`, `incomplete` with one `restore.erasure` ops-failure entry when erasing again failed, and `erasuresAfterServing` when an older deployment was erased after its load; the next call, wake or restore finishes an incomplete one. While it is unfinished every caller is told one fixed sentence (`OWED_ERASURE_REFUSAL`), the cause reaching only the scope's log and the ops entry as a code or class (`erasureFailure`, `erasureFailureClass`); calls inside `OWED_ERASURE_RETRY_GAP_MS` after a failed pass are refused without trying again, and the Durable Object retries on a back-off from 60 s to an hour (`owedErasureBackoffMs`) that starts over under other code. A list longer than one call is staged in pages (`OWED_ERASURE_STAGE_MAX`, `stageOwedErasuresLocal`, `/internal/owe-erasures`). `restoreErasureContractSuite` holds every adapter to it, and `erasureMod` is exported.
+- f09b9f5: A rewind across a subject erasure is refused, whatever `force` says: when an erasure reached the scope at, after or shortly before the bookmark's recorded time (`REWIND_ERASURE_MARGIN_MS`), when one is owed there, or, for a bookmark of no known time, when the scope ever had one. The control plane's `rewindScope` judges by the admin log, the scope's tombstones (one whose erasure the log does not hold has no known time, and refuses) and the owed ledgers, and refuses when it cannot read them (`rewindErasureRefusal`), with the bookmark's time and the copy taken before the promote passed by the route (`bookmarkTakenAt`, `promoteCopy`); the scope object judges its own last erasure and owed flag on every call (`rewindCrossesErasure`), and while a rewind is armed it refuses an erasure, direct or owed, as `unavailable`, so the erasure stays owed and is tried on the rewound scope. The refusal names both ways out, and says when no copy from before the promote is held (`rewindErasureRefusalText`).
+- bcd6b68: A supervised scope writes its alarm at most twice for a sweeper's visit and never for a call that only reads: a read on a warm facet is not armed, a pre-arm already due covers the calls behind it, only the alarm's own run moves the alarm later, and that run arms only when the runtime retries it.
+
+### Patch Changes
+
+- 33bf5d6: A scope's alarm step whose first read throws now arms the recovery look, so the scope is not left with no alarm.
+- 6fba8d2: A delivery broker whose pass throws still re-arms its alarm, after a wait that doubles from two seconds to five minutes, instead of staying unset until the next handoff. The count of failed passes is kept in storage on the failure path only, so it survives an eviction between tries. The throw is still thrown, and a pass that runs through arms as before, reading and writing nothing more.
+- 04d87c0: A delivery broker's rows read and written are counted per call, as points in the dataset an app's scopes already write to, where its script binds one.
+- e702535: A container job's passes that wait for a slot (its `maxConcurrent`, five when it declares none) are now parked an hour at no cost while they wait, where each look wrote every waiter a minute ahead, and they start in the order the runs asked: the write that ends a pass makes the oldest waiting runs that fit the free slots due, in its own transaction. The wait is kept on the run (a new empty column `queued_at` on the scope's job runs, added when a scope next opens). A run is never left for good: it is due by itself within the hour, so an app rolled back to code that does not know the queue runs it, and a job removed by a promote ends it as any run of a job nobody places. A job that declares nothing behaves as before, except that its waiting runs no longer cost a write each minute and no longer overtake each other.
+- f09b9f5: A whole-directory restore keeps every subject key and admin-archive key the directory holds as shredded, including one shredded after the copy was taken, and every subject erasure it holds as owed, at a scope or at a dependent app, as it holds it (on the pure host also the erasures a load left a scope owing). No scope's erasure epoch falls: each is raised one past both the copy's and the directory's, so no copy taken before the restore counts as taken after an erasure it may predate. New kernel exports: `reapplyKeyTombstones`, `HELD_SUBJECT_KEY_TOMBSTONES_SQL`, `HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL`, `HELD_OWED_ERASURES_SQL`, `HELD_DEPENDENT_ERASURES_SQL` and `HELD_SCOPE_EPOCHS_SQL`.
+- 6d3e5ff: A directory start catches up its admin records over the rows written since its last start rather than over the whole admin log (`adminRecordCatchUpsAfter`).
+- e505a02: The directory builds its slug index only when the one it holds is not the partial one, so a wake writes no row for it.
+- 81ca3be: A tenant's due-work run may answer `{ at, held: reason }`: refused on purpose until then, so the pass handing the same item over again does not pull it earlier. The row counts the held answers in a row for one reason, which a fresh hand-over, another reason or any other answer restarts.
+- 0f4d7e0: An erasure receipt says what the erasure left in the scope: the files on the records it blanked or deleted, the files uploaded under the person's id on other records, and the kept columns that can hold text, by name, with the rule they are chosen by. Record types the count does not look at (a custom erasure, or none) are named as not counted. Counted before the erasure writes, and never a reason for the erasure or its receipt to fail: `remaining` is absent and `remainingNotes` says "not counted" when the app answers without a count or a read of it fails, and a count that cannot be made is `null`, never zero.
+- 64771e3: A scope files a schedule's idle ok run at most once an hour instead of once in ten minutes when its sweeper says it pulses a scope whose pass ran only such runs, and ten minutes otherwise. A scope whose pass ran only idle runs is named in the script's liveness pulse, so the sweeper's liveness no longer depends on the filed row. A failed run, a run that did something and a new version are still filed at once.
+- 7a698c3: The sweeper's drain kick cancels the control plane's answer body, which it never reads, instead of leaving the request open.
+- 6fba8d2: A kick coalescer whose pass throws keeps what that pass was asked for and tries it again after a window that doubles with each failure in a row (up to 15 minutes), instead of losing it until the next sweep.
+- 76b91ff: A load owes every subject the scope redacted in the last day, in its own transaction, beside the restore's list, and erases them again before the scope serves.
+- bb4139c: A scope that was loaded into its own object before (a restore, a copy) can be moved into its facet: the move's load keeps this store's own revision row at a rowid no source row can hold, so a source metadata row on the same rowid no longer stops it, and a round that deletes by rowid never removes the row.
+- dd40992: A move into a scope facet, and a rollback out of one, refuse a source whose module has a trigger a load leaves out (any but a guard), before the first page, naming the trigger and its table; one the load leaves out anyway refuses the try before the seal. A source whose dump the load would refuse whole is refused before the first page too.
+- 8e24d8a: A scope in a facet behind an older supervisor no longer fails a schedule pass or a subject read on a method the supervisor lacks: it answers as an older object does.
+
+  Until the app is redeployed, overlapping callers may run such a scope's schedule or executor attempt twice, as before the claim existed.
+
+- d3ade22: A time window of the failure ledger is read through its index on time, so it costs the window's rows rather than the ledger's.
+- 1464ed6: A scope's liveness pulse that finds the scope's newest pulse row for the same app, version and operation at least eight minutes old, and that row also the scope's newest schedule row, moves that row's time on instead of adding a row and its five indexes. Once any later row of the scope's exists (a real run), the next pulse is a row of its own, so a reader that takes the scope's newest row by id still finds it. In the lake a moved row ships as a new version of the same id with a later time. The SQLite host keeps the same one row.
+- 9ab57f5: A page behind a scope that keeps failing settles: after three failed signal passes or calls in a row, the scope closes its signal sockets with `poll`, so an open page no longer keeps the object awake on the pass timer.
+- 9ccfe78: A schedule run's record of when it ran leaves the scope's write revision alone when nothing at all was written in the scope since the run was claimed and its status is the one already recorded: one row less written on every idle run of every schedule.
+- ceb65f8: A clear of a scope's row in the tenant due index, decided from a read, also carries the oldest and the script it read, and the index removes a row of the same stamp only while it still holds both. A newer note written in the same millisecond is no longer removed with it. A clear that carries no oldest removes as before.
+- d68703d: The tenant due index's overdue read returns each scope row's stamp, and a clear decided from that read is sent under it (`noteScopeDue`'s `decidedAt`), so the index keeps a note written after the read instead of removing it with the clear.
+- a452946: A scope's work meter counts a call through a system door as `schedule` only when it runs a schedule its module declares; any other system-door call, such as an app's own sweep or host code acting as a module, is counted `system`, with no trigger, and is no fixed cadence's cost.
+- 6c90628: The D-88 check that follows a recorded cost day now visits that day's payers by their cost, largest first, with every fifth visit going to the payer checked longest ago. The walk's bounds no longer leave out the team spending fastest, and every payer is still reached within a bounded number of days. Hosts answer `servingPayersDueOf` (each tenant with its payer), which reads the same rows as `servingPayersDue`.
+- bcd6b68: A supervised scope that was deleted or never provisioned is no longer woken: a call that finds no scope takes back the alarm it wrote itself, and a completed deletion drops the alarm that stands.
+- 53b6465: The platform's scope sweeper, under the net's `on`, sleeps to its earliest net mark once every scope on its roster holds one, instead of waking every two minutes only to skip them all. A scope noted meanwhile, a pass that was running then included, brings it back within two minutes, and so does the first call into an instance whose version, net switches or net mode differ from the ones it slept under. A sweeper a vertical wires itself keeps its interval (`sleepToNet`, off unless said).
+- be108bd: A scope holding a text index whose content table is gone can be listed, exported, backed up, copied, moved and restored again. The index is left out and named (`unreadable` on the table listing, `unreadableIndexes` on a dump, a dump page and a copy estimate) and logged once; every other table is copied in full, and a table that cannot be read still fails the read, and so does an index whose content table is still there. A backup's record and listing (`unreadableIndexes`), the copy's and the restore's audit rows name what was left out, so a copy is not read as whole.
+- 6c61b1a: A scope's alarm steps arm their own recovery when they throw, instead of leaving the scope to wait for the control plane's pass. The wake stores and arms its next look before it applies what the answer asks of the scope, and a call to a scope whose stored look is already due with no alarm behind it arms the alarm for it (no state is written), so a stuck scope asks at its next call. A due alarm that throws before it keeps its record, a handoff retry that throws, and an alarm prune that cannot judge each arm their next look; arming the live expiry has its own catch, so a throw there no longer skips the other steps. A handoff retry that throws after a round was acknowledged keeps the acknowledged mark. Each failure line names the scope, and the pass's check line names up to ten scopes it rescued. Takes effect with the next platform release (control plane) and each app's next version built on it (adapter).
+- 6c49444: A scope's wake that throws before it has stored its next look (reading the work it asks about, or storing the look) now arms a recovery 15 minutes out for the look it held, as the alarm's other steps do, so a scope nobody calls no longer waits for the control plane's pass. A retried alarm (one the runtime ran again because its run did not finish) arms the next look first, so a scope whose alarm keeps ending where no catch sees it is not left to the runtime's cap on retries. Takes effect with each app's next version built on the new adapter.
+- a117541: An app-defined connector's webhook route reads the one connection its id names, not every connection of the tenant (#4806). `listConnections` takes a `connectionId` filter on both adapters.
+- 2a2f9b6: A plain INSERT, UPDATE or DELETE that wrote no row no longer advances the scope's write revision: a schedule or a sweep that finds nothing to do writes one row less for it. The revision still moves before any write whose rows are not known when it runs (RETURNING, several statements, schema changes).
+- Updated dependencies [2840c18]
+- Updated dependencies [fa0059f]
+- Updated dependencies [e702535]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6d3e5ff]
+- Updated dependencies [9ccfe78]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [76b91ff]
+- Updated dependencies [aa84aa8]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [60cddc2]
+- Updated dependencies [99c4ba8]
+- Updated dependencies [64771e3]
+- Updated dependencies [e1ce495]
+- Updated dependencies [0be1dcd]
+- Updated dependencies [98d7898]
+- Updated dependencies [abd45a0]
+- Updated dependencies [00977f4]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [9ab57f5]
+- Updated dependencies [ac1843a]
+- Updated dependencies [a2fd25f]
+- Updated dependencies [c241505]
+- Updated dependencies [0f4d7e0]
+- Updated dependencies [f09b9f5]
+- Updated dependencies [6c90628]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [76b91ff]
+- Updated dependencies [be108bd]
+- Updated dependencies [a117541]
+  - @substrat-run/contracts@0.293.0
+  - @substrat-run/kernel@0.305.0
+
+## 0.304.0
+
+### Patch Changes
+
+- 832af12: A subject erasure restarts the copies of the scope in flight: each one's next page or batch is refused as gone, and the copy starts again from the scope as erased.
+- 6b91fd3: A call the object form sends on to a scope's facet carries the last transition token the object form had issued, and a facet loaded since under a later token answers that the scope moved instead of serving it. An erasure and a deletion are held to the same token. Such a call is asked once more from the object form, and a call that still meets a moved scope is refused as `unavailable`, so its caller makes it again. An object form or supervisor without the field behaves as before.
+- 32cc430: A scope move whose paused copy gets no further for 15 minutes counts as a failed try. A second stall in a row stops the move. Each stop is logged once, and the next call arms a registered move that no alarm covers.
+- 1d4b896: A scope's freshness check finds the newest event of each type with one index seek, instead of reading every event the type has had.
+- 97be55e: A schedule run that went ok and did nothing is named in the run report's new `idleRuns` (its `runs` entries are unchanged), and a Durable Object scope files at most one sweep row per schedule per ten minutes for such runs; a failure, the first ok after one, a new version and a run that did something are filed at once.
+- e621ae5: A piece of a load in pieces writes in a transaction of its own and turns foreign keys back on once it has committed, read back.
+- 43e99d1: A move into a scope facet pins the supervisor's tenant on its final load step, from the tenant it read from the source's receipt, so a scope that is idle when it moves runs its due work; a scope moved earlier is pinned by the sweeper's next pass. `moveScopeIntoFacetLocal` no longer takes a `tenantId` option: the move's tenant is always the source's own receipt.
+- 9f153da: A call that meets a scope's rollback between the facet's seal and the route back is served once the route is back: on the route's second ask the object form finishes the route back as the scope's wake does, or waits for the rollback to move it, and refuses the call in words that say so when it cannot.
+- e963f85: An archive retention window of `0` days reads as no window, in the sweep and in the directory that arms the reap alike (`scopeRetentionDays`), as the sweep takes no copy.
+
+  A retention window now reads only whole decimal digits within what a date holds (`retentionWindowDays`): `0x1e`, `1e1`, `+5`, `1.0` and a value past ten thousand years are no window, for the archive, tenant, backup and access-log windows alike. `0` keeps its meaning for the tenant, backup and access-log windows.
+
+- 3c69403: A script's sweeper reports the scopes it reached with nothing due in one report a window, naming each, instead of one report, one drain and one access-log read per scope; the control plane holds each as its liveness stamp.
+- ec31273: A scope that last passed its migration pass with nothing to apply and nothing to repair leaves a stamp, and a wake of the same script over the same journal, within the hour, reads neither the whole journal nor the whole schema catalogue. A changed migration or plan, a moved journal, a missing search index, another script having woken the scope since, or a stamp an hour old runs the whole pass as before; a script with no version id neither writes nor trusts one. The stamp is store-local, so a dump does not carry it. What a round trip through code that ignores the stamp can leave, such as older guard triggers, is repaired within the hour. The kernel exports `entityStateGuardVersion`.
+- Updated dependencies [761b652]
+- Updated dependencies [59c46c2]
+- Updated dependencies [97be55e]
+- Updated dependencies [59c46c2]
+- Updated dependencies [e963f85]
+- Updated dependencies [3c69403]
+- Updated dependencies [a3cf95f]
+- Updated dependencies [e7fb2d3]
+- Updated dependencies [e0e7f2a]
+- Updated dependencies [ec31273]
+  - @substrat-run/contracts@0.292.0
+  - @substrat-run/kernel@0.304.0
+
+## 0.303.0
+
+### Minor Changes
+
+- 51781c5: A table with generated columns (VIRTUAL or STORED) is exported and copied as the columns it stores, and a restore computes the generated ones again; a dump that names them still loads.
+
+### Patch Changes
+
+- df8ed0d: An erasure or a scope deletion and a facet move take turns: a move woken during one waits for it to finish.
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
+## 0.302.0
+
+### Minor Changes
+
+- 39f265a: The directory's dual-write no longer copies the access log or the admin log into the tenant objects and the registry: each is written once, in the directory, which still ships it to the lake. Verify, the cut-over preflight and the mirror's status name both tables as not mirrored, and a directory that copied them drops their triggers on its next start, sends what was already queued once, and deletes nothing.
+- 0d18729: A moved scope's rollback can be registered on the scope and run by its own wakes, paused at each wake's budget and continued by the next, for a scope whose rollback does not fit one call. A withdrawal, an erasure and a deletion take the scope from such a wake at once, and the single rollback call is refused while one is registered.
+- da86dc0: A rollback whose route back is refused after the facet's seal answers `conflict` with the reason `facet_route_refused`; a scope's move state says why (`routeBack`), and shows the route's last move by the scope's own wake (`lastWakeRoute`).
+- ee65afc: The tenant due index keeps one row per scope with a platform request pending (`noteScope`, `overdueScopes`, capped and oldest first), and a kick's pass is handed its object's storage. `INTENT_DRAIN_NET=compare:<apps>` notes each selected scope's oldest pending request there from its drain object and compares it with the scheduled pass's walk, which it leaves unchanged; `reportOldest` adds the oldest listed and pending request times to a drain's report.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+- 2ee90bf: Behind `DIRECTORY_REFILL_REMOVE` (off by default), the directory split's refill removes from a tenant's directory object a copy the directory no longer holds: a page names the key ranges it read whole, and the object deletes the other keys there at the page's version, at most 100 a page, never in a family the tenant writes first and never in the shared registry. Each tenant object counts what it removed, per table, in the same transaction (a new table, `directory_mirror_removed`), its mirror status shows that count, and the comparison carries it per owner (`removedByTable`) beside the extra keys by table (`extraByTable`). A removal the object could not write parks, and is retried only after a batch from a directory with the switch on; with it off, the parked removal is dropped and the copy stays.
+
+### Patch Changes
+
+- 9e172b3: The directory's access log no longer keeps an index by actor, which no read outside the tests used: each logged read writes one row fewer.
+- 231b594: A connection's health line is written on change: an OK the line already says is stamped at most once every five minutes (`CONNECTION_USE_WINDOW`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- a468dc3: An executor drain reads the last day's events for first attempts and walks every kept event once a day, and finds due retries through a new partial index on the delivery journal, so an idle scope's drain no longer reads more as its history grows.
+- f1d77c4: A sweep-run entry that repeats its unit's newest row writes nothing while that row is younger than its window, on both hosts, by one rule (`SWEEP_REPEAT` in the kernel): a schedule a scope cannot run (held, switched off or deferred, twenty minutes; failing the same way, ten), a scope's liveness pulse (eight), and a connector sweep's OK its sender marked `mayRepeat` (an hour). Any change, or a run that fired, is written at once.
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.301.0
+
+### Minor Changes
+
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 312e42f: The control plane's directory counts its access rows per (who, method), with who a code from a closed list of the platform's own actors or `person`/`other`, and writes one point per pair each minute to the platform object meter's dataset.
+- 3324fde: The control plane's own objects (`ControlPlaneDO`, `TenantDirectoryDO`, `DirectoryRegistryDO`) count the rows each RPC method, alarm and cold start reads and writes, as points in the scope-work dataset, so Cloudflare's per-class totals can be split by method. An object counts nothing without a `PLATFORM_OBJECT_WORK` dataset binding, writes no row of its own and never waits for or fails on a point. `meterPlatformEntries`, `platformObjectWork` and `ASYNC_LOCAL_STORAGE_GLOBAL` are exported for an object of the platform's own.
+
+### Patch Changes
+
+- b1ea25e: The directory copy reads the admin log as a log table, not an append-only one: the K-70 prune can remove its rows, and a copy a prune overlapped was refused. A test holds every table a prune can name to the same.
+- b095269: The directory and a tenant's directory object look a table up by name (`pragma_table_info`, which every Durable Object runtime allows) instead of reading their whole schema each time. With the tenant summary or the install index on, a tenant's directory object made four such lookups after every write (each mirrored row included) and six in every alarm. A directory with the mirror or the cut-over on read every trigger's definition one lookup at a time each time it started, some 300,000 rows a start. Each installer now reads its triggers once.
+- 134aceb: The route that reads one person's data in a scope (`read-subject`) is held by the supervisor like the other routes. The platform's calls to it are held: with the signed relay on, it is admitted only for the arguments it was signed for.
+- d96d6b7: A scope looks its own tables up by name instead of scanning `sqlite_master`, so a wake, a sweeper visit and the control plane's pass read a handful of rows rather than the whole schema each time.
+- 6f91101: A container pass's public read counts its bytes in memory while the body streams and writes them to the pass record once per host: when the last open body ends, just before the pass commits or fails, at the read's time limit, or whenever 8 MiB of a host are unwritten, instead of once per chunk. A write that throws is not retried, and every wait on the record is bounded.
+- edbf3f3: A scope's liveness pulse writes no sweep-run row while the scope's newest one is under eight minutes old, so an adapter that pulses on every pass of a window writes one row a window.
+- c328ce1: A rollback out of a facet shows its claim's token to the facet before it touches it, so only the newest holder can seal the facet, and the route moves back only to the load the facet's seal names.
+- 01a5799: The sweeper's net holds a scope's mark only up to one interval ahead, so a clock that stepped back does not leave the scope longer.
+- 22eb489: A skipped schedule run says why it was skipped, each run by its own reason (`ScheduleRunReport.runs[].reason`), and names the full platform-request queue only for a purge deferred because it was full; a skip no reason covers writes no row. The sweeper's schedule reports have a room of their own: a scope whose module intents fill `MAX_PENDING_PLATFORM_REQUESTS` still reports how its schedules ran, and the reports no longer take places a module intent needs (`MODULE_INTENT_ROOM_SQL`, one count for both hosts). A scheduled pass's `purgeRequests` counts only the module intents its purges enqueued, not the deliveries their events route, which have a room of their own. Routed rows are told apart by more than the requester: the module count leaves out a row only when it carries the routing's requester and a `connector:` kind, and a module may not take the routing's name as its id (`assertModuleIdNotReserved`, on both hosts).
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+
 ## 0.300.0
 
 ### Minor Changes

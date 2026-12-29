@@ -8,7 +8,11 @@
  *   (`PLATFORM_DRAIN_KICK`). It ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from
  *   2026-12-11, and that switch was removed after the wait with no rollback.
  * - The lake drain is the pass's ({@link LAKE_DRAIN_OWNER}). A scope's own kick for its lake is
- *   answered `pass` and ships nothing, and the pass ships every scope's events, as it always has.
+ *   answered `pass` and ships nothing, and the pass ships every scope's events, as it always has;
+ *   but under `LAKE_PASS_NET=on` (#3540 c), for a scope the pass leaves outside its own hour, the answer
+ *   is `scope` while its drain can ship (`lakeBackstopAsk` in the control plane), so the scope asks again
+ *   on its back-off until nothing is left, and `pass` again when its drain is retired or only rows the
+ *   lake refuses remain (`LAKE_REFUSED_ONLY_KEY`).
  *   `SCOPE_WAKE_PHASES` named whether the scopes owned it (`events`); it is no longer read, so nothing
  *   depends on a value no one can read back. The lake leaves the pass per install through its broker
  *   instead (K-74, A6: `DELIVERY_BROKER_LAKE`), which never read this switch.
@@ -30,8 +34,11 @@
  * cap (`PLATFORM_REQUEST_HOLD_CEILING`), counted `crowded`: `ctx.requestPlatform` refuses at the
  * cap, and a hold must not be what fills it.
  *
- * The pass's walk is unchanged in this phase: replacing it with the safety net's query over a due
- * index is the next PR, once the `rescued` counts have been watched.
+ * The pass's walk is unchanged in this phase. The due index it would be replaced by is noted and
+ * compared behind `INTENT_DRAIN_NET=compare` (#3540, `intent-drain-net.ts` in control-plane-api): each
+ * selected scope's drain object notes its oldest pending intent, and the pass logs what a read of the
+ * index would have found beside its walk. `on` replaces the walk's intent half for the apps it names: the pass
+ * asks only the scopes the index lists overdue past the grace (`platformRequestsLeftToNet`).
  */
 
 /**
@@ -39,7 +46,8 @@
  * setting. Handing it to the scopes' own wakes is a code change, and it would first need what #3461
  * gave the intents: a scope on an adapter that does not wake itself would otherwise have its events
  * held for the check's hour before the pass rescued them. A scope whose lake its broker owns (A6) is
- * shipped by its drain object whoever this names.
+ * shipped by its drain object whoever this names. Under `LAKE_PASS_NET=on` a scope the pass leaves outside its
+ * own hour is asked for by its own wake instead (see the header).
  */
 export const LAKE_DRAIN_OWNER = 'pass';
 
@@ -70,6 +78,13 @@ export const SCOPE_WAKE_EVENT_BATCH = 200;
  */
 export const LAKE_BACKLOG_KICK = 'lake-backlog';
 
+/**
+ * #3540 (c): the storage key of the scope's drain object that exists while the lake's last run found only rows
+ * it refuses (nothing shipped, nothing held): the scope's own ask is then answered `pass`, since asking again
+ * ships nothing. Written when such a run begins (and logged once), removed by the next run that ships or holds.
+ */
+export const LAKE_REFUSED_ONLY_KEY = 'lake-refused-only';
+
 /** #4364: the storage key of the scope's drain object that holds when it last worked on a handed-over backlog (ISO 8601). */
 export const LAKE_BACKLOG_AT_KEY = 'lake-backlog-at';
 
@@ -90,8 +105,9 @@ export interface ScopeWakeAnswer {
 /**
  * The answer to a scope's kick. The intent drain is the scope's wherever this deployment can run it
  * from the scope's drain object (the object bound); otherwise the pass keeps it, and the scope asks no
- * more. The lake drain is always the pass's ({@link LAKE_DRAIN_OWNER}), so a scope that asked for it
- * leaves it to the pass for the hour its adapter holds it (`SCOPE_WAKE_PASS_HOLD_MS`).
+ * more. The lake drain is the pass's ({@link LAKE_DRAIN_OWNER}), so a scope that asked for it
+ * leaves it to the pass for the hour its adapter holds it (`SCOPE_WAKE_PASS_HOLD_MS`), except where the
+ * route answers `scope` for it under `LAKE_PASS_NET=on`.
  */
 export function scopeWakeAnswerOf(can: { kick: boolean }): ScopeWakeAnswer {
   return {
@@ -111,6 +127,8 @@ export interface IntentCheckTally {
    */
   rescued: number;
   rescuedIntents: number;
+  /** The first {@link RESCUED_SCOPES_NAMED} of them, by id, so a scope rescued pass after pass can be found. */
+  rescuedScopes: string[];
   /**
    * #3461: scopes with intents no ask of their own wake covered, run by the pass as before check
    * mode. Mostly verticals on an adapter that does not wake itself: what has to reach about zero
@@ -131,18 +149,22 @@ export interface IntentCheckReport {
   crowded?: number;
 }
 
-/** A counter the pass's intent drain adds each scope's answer to. */
-export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckReport): void } {
+/** How many rescued scopes the check line names. */
+export const RESCUED_SCOPES_NAMED = 10;
+
+/** A counter the pass's intent drain adds each scope's answer to; `scopeId` names it if the pass rescued it. */
+export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckReport, scopeId?: string): void } {
   const tally = {
     held: 0,
     heldIntents: 0,
     rescued: 0,
     rescuedIntents: 0,
+    rescuedScopes: [] as string[],
     unwoken: 0,
     unwokenIntents: 0,
     crowded: 0,
     crowdedIntents: 0,
-    add(r: IntentCheckReport) {
+    add(r: IntentCheckReport, scopeId?: string) {
       const count = (n: number | undefined, scopes: 'held' | 'rescued' | 'unwoken' | 'crowded') => {
         if (!n) return;
         tally[scopes] += 1;
@@ -150,6 +172,7 @@ export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckRepor
       };
       count(r.leftToScope, 'held');
       count(r.overdue, 'rescued');
+      if (r.overdue && scopeId !== undefined && tally.rescuedScopes.length < RESCUED_SCOPES_NAMED) tally.rescuedScopes.push(scopeId);
       count(r.unwoken, 'unwoken');
       count(r.crowded, 'crowded');
     },
@@ -171,6 +194,8 @@ export function scopeWakeCheckLogOf(intents: IntentCheckTally | null): Record<st
       heldIntents: intents.heldIntents,
       rescued: intents.rescued,
       rescuedIntents: intents.rescuedIntents,
+      // Only when there is one: the line of a pass with none reads as it always did.
+      ...(intents.rescuedScopes.length > 0 ? { rescuedScopes: intents.rescuedScopes } : {}),
       unwoken: intents.unwoken,
       unwokenIntents: intents.unwokenIntents,
       crowded: intents.crowded,

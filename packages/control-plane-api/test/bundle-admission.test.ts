@@ -9,6 +9,7 @@ import { ulid } from '@substrat-run/kernel';
 import {
   BUNDLE_NOT_ADMITTED_REASON,
   bundleDigestOf,
+  deploymentRefFor,
   DEV_ACTOR_HEADER,
   PLATFORM_ENTRY_MODULE,
   UNSAFE_devPlatformActorAuth,
@@ -148,7 +149,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
         manifestDigest: 'm0',
         permissionDigest: 'p1',
         migrationDigest: 'g1',
-        deploymentRef: first.deploymentRef,
+        deploymentRef: deploymentRefFor(slug, id),
         // A real digest of real bytes, named by the caller: the control plane did not take it here.
         bundleDigest: first.bundleDigest,
       }),
@@ -184,7 +185,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
       headers: json,
       body: JSON.stringify({
         id, verticalSlug: slug, version: `0.0.${id.toLowerCase()}`, manifestDigest: 'm0', permissionDigest: 'p1',
-        migrationDigest: 'g1', deploymentRef: first.deploymentRef,
+        migrationDigest: 'g1', deploymentRef: deploymentRefFor(slug, id),
       }),
     });
     expect(registered.status, await registered.clone().text()).toBe(201);

@@ -64,6 +64,8 @@ export const STORE_LOCAL_META_KEYS: readonly string[] = [
   PARENT_SCOPE_META_KEY,
   // D-83: and a named environment's peer cap: an install loaded from an environment's data takes none.
   ENVIRONMENT_PEER_CAP_META_KEY,
+  // A wake's proof that nothing needs migrating or repairing describes this store's own catalogue.
+  'migration-proof',
 ];
 
 /** What a kept copy records about itself: where the scope's data went, when, and its revision then. */

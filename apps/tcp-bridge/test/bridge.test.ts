@@ -10,11 +10,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { importSigningKey, signClaim, type Claim } from '../src/wire.js';
 import { boot, until, type World } from './harness.js';
 
+const LIMITS = { perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150 };
 let w: World;
 beforeAll(async () => {
   // Small numbers, so each limit is reached in milliseconds; the ratios are the production ones'.
   // The rate is limits.test's: a refill this fast keeps the burst of 3 (perAddress) from binding here.
-  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 300 });
+  // The upgrade limit is generous here: a busy runner cut healthy upgrades at 300 ms. The one test that needs it short boots its own.
+  w = await boot({ ...LIMITS, upgradeMs: 5000 });
 });
 afterAll(() => w?.stop());
 
@@ -62,12 +64,12 @@ interface Raw {
   ended: Promise<void>;
 }
 
-function raw(): Promise<Raw> {
+function raw(port = w.bridgePort, ca = w.ca): Promise<Raw> {
   return new Promise((resolve, reject) => {
     let buf = '';
     let ended!: () => void;
     const endedP = new Promise<void>((r) => (ended = r));
-    const s = tls.connect({ host: '127.0.0.1', port: w.bridgePort, ca: w.ca, servername: 'localhost' }, () =>
+    const s = tls.connect({ host: '127.0.0.1', port, ca, servername: 'localhost' }, () =>
       resolve({ s, text: () => buf, ended: endedP }),
     );
     s.on('data', (d) => (buf += d.toString()));
@@ -109,20 +111,30 @@ describe('who may open the app WebSocket', () => {
 
 describe('a connection', () => {
   it('ends with the client half-closing after LOGOUT, outliving the upgrade limit and pings', async () => {
-    const c = await raw();
-    await until(() => c.text().includes('* OK'));
-    await new Promise((r) => setTimeout(r, 450)); // past the upgrade limit, through two pings
-    c.s.end('a LOGOUT\r\n');
-    await c.ended;
-    expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
+    // Its own world, with the upgrade limit short: the connection has to outlive it.
+    const short = await boot({ ...LIMITS, upgradeMs: 300 });
+    try {
+      const c = await raw(short.bridgePort, short.ca);
+      await until(() => c.text().includes('* OK'));
+      await new Promise((r) => setTimeout(r, 450)); // past the upgrade limit, through two pings
+      c.s.end('a LOGOUT\r\n');
+      await c.ended;
+      expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
+    } finally {
+      await short.stop();
+    }
   });
 
-  // About 1 s: the idle limit (800 ms) plus the check interval, which is the thing under test.
+  // About 1.4 s: the idle limit (800 ms) plus the check interval (600 ms), which is the thing under test.
+  // It is judged on this connection's own close, not on a count of every idle close in the file.
   it('is closed when both directions stay silent past the idle limit', async () => {
-    const before = closes('idle');
+    const known = new Set(w.logs().map((l) => l.connection));
     const c = await raw();
     await c.ended;
-    await until(() => closes('idle') === before + 1);
+    const closed = await until(() => w.logs().find((l) => l.event === 'close' && !known.has(l.connection)));
+    expect(c.text(), 'the app greeted the connection').toContain('* OK');
+    const why = w.logs().filter((l) => l.connection === closed.connection && l.event === 'error').map((l) => l.error);
+    expect(closed.reason, `closed after the greeting: ${why.join('; ')}`).toBe('idle');
   });
 
   // About 1.2 s: 16 MiB has to be appended first, and asked for four times over: loopback buffers can take a lot.
@@ -160,7 +172,11 @@ describe('limits and drain', () => {
     // The tests before close their connections without waiting for the bridge to release them.
     await noneOpen();
     const held = await Promise.all([raw(), raw(), raw()]);
-    for (const h of held) await until(() => h.text().includes('* OK'));
+    // A connection that never greets is told with the bridge's own lines: which was refused, which was late.
+    for (const h of held) await until(() => h.text().includes('* OK')).catch((e) => {
+      console.error(`no greeting; bridge lines:\n${w.logs().map((l) => JSON.stringify(l)).join('\n')}`);
+      throw e;
+    });
     const fourth = await raw();
     await fourth.ended;
     expect(fourth.text()).toBe('');

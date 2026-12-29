@@ -38,11 +38,11 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * A typed credential is sealed for its trial (#3476) only where this control plane also answers the
  * fence that opens it (`CREDENTIAL_RESOLVER=on`).
  *
- * A call carries the host its connection's customer typed in (D-98, #4846) only where
- * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
+ * A call carries the host its connection's customer typed in (D-98, #4846) unless
+ * `CONNECTION_TYPED_HOSTS=off` stops it (`typed-hosts.ts`).
  *
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
- * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked. The
+ * where `SOURCE_ITEM_PRESIGN=on`; off, nothing it reads is asked. The
  * calls of an upload the platform signs (#4315 §18) leave by the same sender (`sendToTypedHost`), so
  * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`, which alone builds that sender.
  */
@@ -58,8 +58,11 @@ export function verticalConnectorDepsFor(
   } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
-  /** #4315 (§5.8): where uploads are on, what an unbind settles the uploads it aborts first with (`sourceUploadEndingFor`). */
-  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
+  /**
+   * #4315 (§5.8): where uploads are on, what an unbind settles the uploads it aborts first with, and the mode door a
+   * first bind adopts a pending choice through (`sourceUploadEndingFor`).
+   */
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> = {},
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
   const typedHosts = typedHostsSentBy(env);
@@ -94,7 +97,7 @@ export function verticalConnectorBinderFor(
   env: { CONNECTOR_CALLS?: ConnectorCallsBinding },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
-  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> = {},
 ): (connection: { provider: string }) => ConnectionBinder | undefined {
   return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor, uploads)) : undefined);
 }

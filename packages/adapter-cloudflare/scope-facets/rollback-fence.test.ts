@@ -15,11 +15,15 @@ import { CloudflareScopeHost } from '../src/host.js';
 import {
   classMoveTarget,
   copyAndSeal,
+  FACET_ROLLBACK_REQUEST_KEY,
   FacetMovePaused,
+  SCOPE_CLASS_KEY,
   SCOPE_TRANSITION_KEY,
   type FacetMoveCopyProgress,
   type FacetMoveSide,
   type FacetRollbackFence,
+  type FacetRollbackRequest,
+  type ScopeClassRecord,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { bound } from './move-sides.js';
@@ -112,7 +116,7 @@ async function raceA(
   t: TenantId,
   s: ScopeId,
   recordUntil: (p: FacetMoveCopyProgress) => boolean,
-  between: (aSeals: () => Promise<void>) => Promise<unknown>,
+  between: (aSeals: () => Promise<void>, fence: number) => Promise<unknown>,
   /** A writes its tombstone as a release before the fence did: naming no load. */
   released = false,
 ) {
@@ -129,7 +133,7 @@ async function raceA(
         const [id, stamp, { loaded: _named, ...carried }, opts] = args;
         tombstone = await facet.wipeCarried(id, stamp, released ? carried : args[2], opts).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
       };
-      await between(aSeals);
+      await between(aSeals, fence);
       await aSeals();
       return tombstone === true;
     },
@@ -168,6 +172,45 @@ it('fences the facet at the claim of a second rollback call, so a lapsed one can
       expect(loading || settled).toBe(true);
     }, { timeout: 10_000, interval: 1 });
     await aSeals();
+    b = await call;
+  });
+  expect(race).toEqual({ a: expect.any(String), tombstone: SUPERSEDED, route: { refused: 'superseded' } });
+  expect(b).toBe('object');
+  expect([await count(routed, t, s), await objectNotes(s)]).toEqual([20, 20]);
+});
+
+// The platform's call shows its token to the facet before anything else: a lapsed call's seal is refused
+// whatever its record says. The call is held in the object form from its claim on, so nothing of it but
+// its fence can reach the facet before the lapsed seal does.
+it.each([
+  ['behind what it had staged', (p: FacetMoveCopyProgress) => !p.loaded],
+  ['complete, its load done', () => true],
+] as const)("refuses a lapsed call's seal once the next call has claimed the scope, its record %s", async (_shape, recordUntil) => {
+  const { t, s } = await moved();
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let b: unknown;
+  const race = await raceA(t, s, recordUntil, async (aSeals, lapsed) => {
+    const call = routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 1 }).then(
+      (r) => r.class,
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    let holding: Promise<unknown> = Promise.resolve();
+    try {
+      await vi.waitFor(async () => {
+        const claimed = await runInDurableObject(stub(s), async (_i, state) => ((await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))?.until ?? 0) > Date.now() + 1_000);
+        expect(claimed).toBe(true);
+      }, { timeout: 10_000, interval: 1 });
+      let held = false;
+      holding = runInDurableObject(stub(s), (_i, state) => state.blockConcurrencyWhile(async () => ((held = true), await gate)));
+      await vi.waitFor(() => expect(held).toBe(true));
+      // The facet refuses the lapsed token only once the next call's own has reached it.
+      await vi.waitFor(async () => expect(await facet(s).fenceRollback(lapsed)).toEqual({ refused: 'superseded' }), { timeout: 5_000 });
+      await aSeals();
+    } finally {
+      open();
+      await holding;
+    }
     b = await call;
   });
   expect(race).toEqual({ a: expect.any(String), tombstone: SUPERSEDED, route: { refused: 'superseded' } });
@@ -220,7 +263,13 @@ it('never routes back to a copy still loading or to another than the seal names,
   // The object form's wake does not route there, and neither does the platform's next call.
   const after = await outcome(t, s);
   expect(after).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(loading\): the object form is in the middle of loading a copy/);
+  expect(await routed.rollbackScopeFromFacetLocal(s).then(() => null, (err: unknown) => err)).toMatchObject({
+    code: 'conflict',
+    extensions: { reason: 'facet_route_refused' },
+    message: expect.stringMatching(/did not move back \(loading\): the object form is in the middle of loading a copy/),
+  });
+  // Staff read the same state from the scope's move state.
+  expect((await routed.facetMoveStateLocal(s)).routeBack).toEqual({ refused: 'loading', state: expect.stringMatching(/in the middle of loading a copy/) });
   expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'loading' });
   expect(await routed.scopeClassLocal(s)).toBe('supervised');
 });
@@ -249,8 +298,37 @@ it('refuses to route back to a whole load other than the one the seal names', as
   expect(await objectForm(s).setScopeClassHere('object', undefined, sealedLoad)).toEqual({ refused: 'other-load' });
   expect((await outcome(t, s)).class).toBe('supervised');
   // Nor the platform's next call, which finds the facet sealed and has only its route left to move.
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(other-load\)/);
+  expect(await routed.rollbackScopeFromFacetLocal(s).then(() => null, (err: unknown) => err)).toMatchObject({
+    code: 'conflict',
+    extensions: { reason: 'facet_route_refused' },
+    message: expect.stringMatching(/did not move back \(other-load\)/),
+  });
+  // Staff read the same state from the scope's move state.
+  expect((await routed.facetMoveStateLocal(s)).routeBack).toEqual({ refused: 'other-load', state: expect.stringMatching(/holds another load than the one the facet's seal names/) });
   expect([await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual(['supervised', 20]);
+});
+
+it('refuses, on a rollback by wakes, to route back to a whole load other than the one the seal names', async () => {
+  // The same state, reached by a rollback registered to run on the scope's own wakes: the wake finds the
+  // facet sealed, and has only its route left to move, to the load the seal names and no other.
+  const { t, s } = await moved();
+  const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, (p) => p.loaded !== undefined, side(e.SCOPE, s), false));
+  expect(race.tombstone).toBe(true);
+  const sealedLoad = unwrapReply(await side(e.SCOPE, s).moveCheck()).carriedAwayLoaded!;
+  expect((await side(e.OBJECT_SCOPE, s).loadMarker()).revision).not.toBe(sealedLoad.revision);
+  await runInDurableObject(stub(s), async (_i, state) => {
+    const record = (await state.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))!;
+    state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, {
+      scopeId: s, requestedAt: new Date().toISOString(), attempts: 0,
+      move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) },
+    } satisfies FacetRollbackRequest);
+    await state.storage.delete(SCOPE_TRANSITION_KEY);
+    await state.storage.setAlarm(Date.now() + 3_600_000);
+  });
+  await runDurableObjectAlarm(stub(s));
+  expect(await routed.scopeClassLocal(s)).toBe('supervised');
+  const request = await runInDurableObject(stub(s), (_i, state) => state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY));
+  expect(request?.lastError).toEqual(expect.stringMatching(/did not move back \(other-load\)/));
 });
 
 it('never drops a stage beside an object form that holds no whole store, under a seal that names no load', async () => {

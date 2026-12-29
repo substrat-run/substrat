@@ -25,6 +25,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/restore': { body: { ...load, tables: [] } },
   'POST /internal/rewind': { body: { scopeId, bookmark: 'b1' } },
   'POST /internal/redact-subject': { body: { scopeId, subjectId: 'person-1' } },
+  'POST /internal/owe-erasures': { body: { scopeId, tenantId, stageId: '01JG0000000000000000000000', subjects: ['person-1'] } },
   'POST /internal/delete-scope': { body: { scopeId } },
   'GET /internal/attachment-text': { query: { scopeId } },
   'POST /internal/attachment-text': { body: { scopeId, rows: [], first: true, last: true } },
@@ -51,6 +52,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/peer-grants': { query: { scopeId } },
   'POST /internal/mark-copy': { body: { scopeId, lineage: { kind: 'preview', forkedFrom: null } }, onlyHost: true },
   'POST /internal/clear-copy-mark': { body: { scopeId, lineage: { kind: 'primary', forkedFrom: null } }, onlyHost: true },
+  'POST /internal/prune-report-ack': { body: { scopeId, upTo: 7 }, onlyHost: true },
   'POST /internal/mark-drained': { body: { scopeId, eventIds: [ulid()], drainedAt: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
   'POST /internal/redrain-events': { body: { scopeId, drainedBefore: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
   'POST /internal/platform-requests/retry': { body: { tenantId, scopeId, id: ulid() }, onlyHost: true },
@@ -74,6 +76,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/tables/:table': { query: { scopeId, held: '1' }, onlyHost: true },
   'POST /internal/lifecycle-flow': { body: { scopeId, entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 }, onlyHost: true },
   'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
+  'POST /internal/read-subject': { body: { scopeId, subjectId: 'sub-1' }, onlyHost: true },
   'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
   // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
   'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },
@@ -96,7 +99,7 @@ function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: st
   const proofs: unknown[] = [];
   const answering = (into: string[]) =>
     new Proxy({} as Record<string, unknown>, {
-      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : {}))),
+      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : Object.assign([], { tables: [] })))),
     });
   const signedHost = answering(signed);
   const host = new Proxy({} as Record<string, unknown>, {

@@ -15,7 +15,7 @@ import {
   type StoreClassDiff,
   type TenantId,
 } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { createControlPlaneApi, deploymentRefFor, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
 /**
  * The review and the promote judge by one rule. A review once worked its answer out from the diffs
@@ -111,7 +111,7 @@ describe('the promote review asks for what the promote refuses', () => {
       ...(r.classes ? { doClasses: r.classes } : {}), ...(migrations ? { migrations } : {}), ...(r.entitlements ? { entitlements: r.entitlements } : {}),
     };
     await host.admin.publishVersion(staff, {
-      id, verticalSlug: slug, version: manifest.version, deploymentRef: `ref-${id.toLowerCase()}`, manifestJson: JSON.stringify(manifest),
+      id, verticalSlug: slug, version: manifest.version, deploymentRef: deploymentRefFor(slug, id), manifestJson: JSON.stringify(manifest),
       manifestDigest: digests.manifest, permissionDigest: digests.permission, migrationDigest: digests.migration,
     });
     await host.admin.admitVersion(staff, id);

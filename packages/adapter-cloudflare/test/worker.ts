@@ -21,6 +21,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
+  searchMod,
   brokenMod,
   causedByMod,
   contractTestModules,
@@ -62,7 +63,7 @@ import {
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
-import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, defineScopeSweeperDO, type ScopeSweeperDoConfig } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
@@ -81,6 +82,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
 // K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
@@ -412,6 +414,9 @@ export const PreviewV1ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}),
 export const PreviewV2ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 export const PreviewV3ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 
+/** #2450: a scope whose module's erasure hook leaves a read open (capture-catchup.test.ts). */
+export const ErasureCursorScopeDO = withTestWrite(onDirectory(defineScopeDO([erasureCursorMod], {}), 'PC_CONTROL_PLANE'));
+
 /**
  * #1898: a module whose migration declares a foreign key to the spine, and its twin whose
  * foreign key names its own table. One class each, for the reason `BrokenScopeDO` has one.
@@ -528,11 +533,28 @@ interface PurgeDueEnv {
 }
 // #3540: `dueMod` too, for schedule-due.test.ts — a `due: 'event'` schedule beside the purges.
 const PurgeDueBase = defineScopeDO([...contractTestModules, dueMod], contractTestBareOps);
+/**
+ * outbox-prune-handoff.test.ts: while a suite sets this global, the scopes constructed over `PurgeDueScopeDO` have the broker bound and
+ * hand off (`SUBSTRAT_DELIVERY_HANDOFF=always`), so their prune keeps what the broker has not acknowledged. Read at construction only.
+ */
+export const PRUNE_BROKER_FLAG = Symbol.for('substrat.test.prune-broker');
+/**
+ * outbox-prune-ask.test.ts: while a suite sets this global to a function, the scopes constructed over `PurgeDueScopeDO` have the
+ * control plane's drain door bound, and every ask over it is answered by that function with the ask's JSON body. Read at construction only.
+ */
+export const PRUNE_ASK_DOOR = Symbol.for('substrat.test.prune-ask-door');
 export class PurgeDueScopeDO extends PurgeDueBase {
-  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv) {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv & PurgeDueEnv & { TEST_DELIVERY_BROKER: DurableObjectNamespace }) {
+    const door = (globalThis as Record<symbol, unknown>)[PRUNE_ASK_DOOR] as ((body: unknown) => unknown) | undefined;
     // Metered too (#3316, K-69): purge-due.test.ts reads which trigger its scheduled points carry.
     super(ctx, {
       ...env,
+      ...(typeof door === 'function'
+        ? { SUBSTRAT_SCOPE_PROMPTS: { fetch: async (_url: string, init: RequestInit) => Response.json(door(JSON.parse(String(init.body)))) } }
+        : {}),
+      ...((globalThis as Record<symbol, unknown>)[PRUNE_BROKER_FLAG] === true
+        ? { SUBSTRAT_DELIVERY_BROKER: env.TEST_DELIVERY_BROKER, SUBSTRAT_DELIVERY_HANDOFF: 'always' as const }
+        : {}),
       SUBSTRAT_PURGE_DUE: 'event',
       SWEEPER: env.PURGE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
@@ -541,6 +563,8 @@ export class PurgeDueScopeDO extends PurgeDueBase {
     });
   }
 }
+/** A scope whose module declares a searchable, so it owns a derived search index (migration-proof.test.ts). */
+export const SearchProofScopeDO = defineScopeDO([searchMod], {});
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
@@ -672,6 +696,8 @@ export interface DeliveryBrokerTestState {
   erasureRefusals: number;
   /** #3484: deliveries still to refuse permanently, so each is dead-lettered at once. */
   rejections: number;
+  /** Passes still to throw from inside (the broker's clock throws on its next read), so `runPass` fails as a whole. */
+  passThrows?: number;
 }
 export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
   ((globalThis as Record<symbol, DeliveryBrokerTestState>)[DELIVERY_BROKER_TEST] ??= {
@@ -685,6 +711,15 @@ export const deliveryBrokerTest = (): DeliveryBrokerTestState =>
 const TestDeliveryBrokerBase = defineDeliveryBrokerDO({
   // In order per the sender's key (#3488): the suite's `orderedSenderMod` declares one.
   policy: { backoff: { initialMs: 0 }, jitter: 0, ordered: true },
+  // The wall clock, unless the suite asks a pass to throw: then the next read throws, once per ask.
+  now: () => {
+    const state = deliveryBrokerTest();
+    if ((state.passThrows ?? 0) > 0) {
+      state.passThrows! -= 1;
+      throw new Error('the pass threw');
+    }
+    return Date.now();
+  },
   receiver: () => ({
     async deliver(m) {
       const state = deliveryBrokerTest();
@@ -1220,6 +1255,16 @@ const platformObjectRecorder = {
 };
 const withPlatformRecorder = (env: unknown) => ({ ...(env as object), PLATFORM_OBJECT_WORK: platformObjectRecorder });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A delivery broker whose script binds the scope-work dataset, as an app's does — broker-object-work.test.ts. */
+export class MeteredBrokerDO extends defineDeliveryBrokerDO({ receiver: () => ({ async deliver() {} }) }) {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, { ...(env as object), SUBSTRAT_SCOPE_WORK: platformObjectRecorder } as never);
+  }
+  /** The delivery pass the alarm would run, driven by the suite. */
+  async drive(): Promise<void> {
+    await this.alarm();
+  }
+}
 class ProbeBase extends DurableObject {
   protected objectWork: PlatformObjectWork | undefined;
   protected table(): SqlStorage {
@@ -1281,7 +1326,8 @@ export class MeteredRegistryDO extends DirectoryRegistryDO {
 }
 export class MeteredControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: unknown) {
-    super(ctx, withPlatformRecorder(env));
+    // A short access-pair window (platform-access-pairs.test.ts); production's is a minute.
+    super(ctx, { ...withPlatformRecorder(env), PLATFORM_ACCESS_PAIRS_WINDOW_MS: '40' });
   }
 }
 
@@ -1315,7 +1361,8 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
   }
 }
 /**
- * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill, the comparison AND the
+ * K-68 steps 3c to 3e: the one directory with the dual-write, its backfill (removing what the directory
+ * no longer holds, `DIRECTORY_REFILL_REMOVE`), the comparison AND the
  * cut-over on (inert until a suite flips a tenant, directory-cutover.test.ts),
  * with pages of two rows, a few pages a pass and no pause, so a suite sees a fill or a comparison
  * span pages, tables and passes. The backfill's retry and the comparison's interval are an hour, so a
@@ -1323,7 +1370,7 @@ export class MirrorControlPlaneDO extends ControlPlaneDO {
  */
 export class BackfillControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
-    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
+    super(ctx, { ...env, DIRECTORY_MIRROR: 'all', DIRECTORY_BACKFILL: 'all', DIRECTORY_REFILL_REMOVE: 'on', DIRECTORY_VERIFY: 'on', DIRECTORY_CUTOVER: 'on' });
   }
   protected override directoryBackfillLimits() {
     return { pageRows: 2, pagesPerPass: 3, pauseMs: 0, retryMs: 60_000 };
@@ -1497,23 +1544,49 @@ export interface SweepNetTestState {
   version: string | null;
   answers: Record<string, SweepNetAnswer>;
   visits: Record<string, number>;
+  /** Set to make the next pass's `onPass` throw once. */
+  onPassThrows?: boolean;
   /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
   reported?: Record<string, SweepRunsPayload['entries']>;
+  /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
+  /** Whether the script reports its idle scopes as one (the platform reads that); on unless a test says not. */
+  scriptPulse?: boolean;
+  /** Whether the host's report carries the list of idle scopes; it does unless a test says an older adapter's does not. */
+  carries?: boolean;
+  /** The next this many report attempts find the carrier's room full (`null`). */
+  refuse?: number;
+  /** The most scopes one pulse report names; the payload's cap unless a test lowers it. */
+  perReport?: number;
+  /** Every attempt to put a pulse report in a queue, the carrier first. */
+  attempts?: string[];
+  pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
+  /** Whether each report a scope's own entries went in said its sweeper pulses idle-only passes (`idlePulse`). */
+  idlePulseWords?: boolean[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
 export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
-const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
-  intervalMs: 3_600_000,
-  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+const netSweeperConfig = (timing: { intervalMs: number; netIntervalMs: number; sleepToNet?: boolean }): ScopeSweeperDoConfig<{ SUBSTRAT_SWEEP_NET?: string }> => ({
+  ...timing,
   schedulePulse: () => sweepNetTest().pulse !== false,
+  scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  // A pass's report hook that throws once when asked (`onPassThrows`): the pass then ends in an error outcome.
+  onPass: (outcome) => {
+    if (sweepNetTest().onPassThrows && !('error' in outcome)) {
+      sweepNetTest().onPassThrows = false;
+      throw new Error('the report hook threw');
+    }
+  },
+  pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
     const state = sweepNetTest();
     const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
     return {
+      // Whether this host's report keeps the list of idle scopes (an adapter from before it does not say so).
+      carriesSweepPulses: state.carries !== false,
       // Every visit starts here, a held scope's too.
       lifecycleHeld: async (s) => {
         state.visits[s] = (state.visits[s] ?? 0) + 1;
@@ -1534,28 +1607,49 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
         return answer(s).freshness ?? { checks: [], byAlarm: true };
       },
       enqueueSweepRuns: async (s, payload) => {
+        if (payload.pulses) (state.attempts ??= []).push(s);
+        if (payload.pulses && (state.refuse ?? 0) > 0) {
+          state.refuse = (state.refuse ?? 0) - 1;
+          return null;
+        }
+        if (!payload.pulses) (state.idlePulseWords ??= []).push(payload.idlePulse === true);
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
+        if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
     };
   },
 });
+/** The env the net sweepers read their switches from: the shared state, on every read. */
+const netSweeperEnv = (env: Record<string, never>) => ({
+  ...env,
+  get SUBSTRAT_SWEEP_NET() {
+    return sweepNetTest().mode;
+  },
+  get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+    return sweepNetTest().switches.firstDue;
+  },
+  get SUBSTRAT_CADENCE_DUE() {
+    return sweepNetTest().switches.cadence;
+  },
+  get SUBSTRAT_PURGE_DUE() {
+    return sweepNetTest().switches.purge;
+  },
+});
+const NetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: 3_600_000, netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS }));
 export class NetSweeperDO extends NetSweeperBase {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
-    super(ctx, {
-      ...env,
-      get SUBSTRAT_SWEEP_NET() {
-        return sweepNetTest().mode;
-      },
-      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
-        return sweepNetTest().switches.firstDue;
-      },
-      get SUBSTRAT_CADENCE_DUE() {
-        return sweepNetTest().switches.cadence;
-      },
-      get SUBSTRAT_PURGE_DUE() {
-        return sweepNetTest().switches.purge;
-      },
-    });
+    super(ctx, netSweeperEnv(env));
+  }
+}
+/**
+ * K-69 (`sleepToNet`): the same fake host with the platform sweeper's timing, a two-minute gap and the
+ * twenty-minute net, and the loop sleeping to its earliest mark.
+ */
+export const SLEEP_NET_TEST_GAP_MS = 120_000;
+const SleepNetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: SLEEP_NET_TEST_GAP_MS, netIntervalMs: SWEEP_NET_INTERVAL_MS, sleepToNet: true }));
+export class SleepNetSweeperDO extends SleepNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, netSweeperEnv(env));
   }
 }
 
@@ -1565,10 +1659,13 @@ export class NetSweeperDO extends NetSweeperBase {
  * is the shared `FIRST_DUE_NET_MODE` slot (`on` unless a test sets it), read on every pass.
  */
 export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
+/** Set `false` to put the net sweeper's passes outside the pulse window (the budget test); in it otherwise. */
+export const FIRST_DUE_NET_PULSE = Symbol.for('substrat.test.first-due-net-pulse');
 const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
   intervalMs: 3_600_000,
-  // Every pass in the pulse window, so whether a visit may start a net does not depend on the wall clock.
-  schedulePulse: () => true,
+  // Every pass in the pulse window unless a test says not, so whether a visit may start a net does not
+  // depend on the wall clock.
+  schedulePulse: () => (globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_PULSE] !== false,
   versionId: () => firstDueScript().version ?? null,
   host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
 });
@@ -1668,13 +1765,23 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   },
 });
 
-/** A coalescer whose every pass throws. The kick must still answer, never throw. */
+/**
+ * A coalescer whose pass records what it was asked for and then throws, until the log says
+ * `heal:<scope>`. The kick must still answer, never throw, and the ask must not be lost.
+ */
+/** Set to make `KickThrowDO`'s `onError` hook throw too. */
+export const KICK_HOOK_THROWS = Symbol.for('substrat.test.kick-hook-throws');
 export const KickThrowDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
-  run: async () => {
-    throw new Error('the pass failed');
+  run: async (env, producer, wants) => {
+    const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
+    await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
+    if (!(await log.lines()).includes(`heal:${producer.scopeId}`)) throw new Error('the pass failed');
+    await log.record(`pass:${producer.tenantId}:${producer.scopeId}`);
   },
-  onError: () => undefined,
+  onError: () => {
+    if ((globalThis as Record<symbol, unknown>)[KICK_HOOK_THROWS]) throw new Error('the hook threw');
+  },
 });
 
 /**
@@ -2073,7 +2180,7 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
  * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
  * twice shows. No index: only the rows and their settle are under test.
  */
-const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number; held?: string }) => void>();
 const runCounts = new Map<string, number>();
 export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   owned: () => true,
@@ -2088,7 +2195,7 @@ export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
   async isRunning(tenant: string, unit: string): Promise<boolean> {
     return heldRuns.has(`${tenant}:${unit}`);
   }
-  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number; held?: string }): Promise<void> {
     const key = `${tenant}:${unit}`;
     heldRuns.get(key)?.(answer);
     heldRuns.delete(key);

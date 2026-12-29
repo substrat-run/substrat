@@ -101,11 +101,24 @@ const expectedRow = (shape: DirectoryShape, columns: readonly string[]): Record<
     out[c] = dumped.has(c) ? valueFor(shape.table, c) : (DEFAULTS[c] ?? null);
   }
   if (shape.table === 'scopes') {
+    // A restore raises every scope's erasure epoch past the copy's, so no copy from before it counts.
+    if (columns.includes('erasure_epoch')) out.erasure_epoch = raisedEpoch(out.erasure_epoch);
     if (!dumped.has('slug')) out.slug = String(out.scope_id).toLowerCase();
     if (!dumped.has('kind')) out.kind = 'scope';
     if (!dumped.has('name')) out.name = out.slug;
   }
   return out;
+};
+
+/**
+ * A copy's epoch as a restore onto a directory holding no other value for the scope leaves it: one past
+ * what the copy held, read as SQLite reads it (a crafted text value is 0, an absent one null).
+ */
+const raisedEpoch = (v: unknown): number => (typeof v === 'number' ? v : 0) + 1;
+/** A `scopes` table's rows as a restore over them leaves them: every scope's erasure epoch one higher. */
+const raisedEpochs = (t: ScopeDumpTable): unknown[][] => {
+  const i = t.columns.indexOf('erasure_epoch');
+  return i < 0 ? t.rows : t.rows.map((r) => r.map((v, j) => (j === i ? raisedEpoch(v) : v)));
 };
 
 /** The scopes table as the directory's first day built it, before its naming columns. */
@@ -344,7 +357,8 @@ export function directoryRestoreSuite(name: string, harness: DirectoryRestoreHar
           expect(t.rows.slice(0, was.rows.length)).toEqual(was.rows);
           for (const r of t.rows.slice(was.rows.length)) expect(r[action]).toBe('restoreDirectory');
         } else {
-          expect(t.rows).toEqual(was.rows);
+          // Every scope's erasure epoch one past the copy's (and the directory's, here the same).
+          expect(t.rows).toEqual(t.name === 'scopes' ? raisedEpochs(was) : was.rows);
         }
       }
     }
@@ -383,6 +397,113 @@ export function directoryRestoreSuite(name: string, harness: DirectoryRestoreHar
         await dir.restore(before);
         await dir.settle();
         expect(recordsOf(find(await dir.snapshot(), '_substrat_membership_fences'))).toEqual([fence]);
+      });
+    });
+
+    // Whole, and paged: every stored copy is restored a page at a time.
+    it.each(['whole', 'paged'] as const)('a key shredded after the copy stays shredded: subject and admin-archive tombstones outlive the restore (%s)', async (how) => {
+      await using(async (dir, fresh) => {
+        if (how === 'paged' && !dir.restorePaged) return;
+        const subject = (subject_id: string, shredded_at: string | null) => ({
+          scope_id: 'scope-a', subject_id, tenant_id: 'tenant-a',
+          key_id: shredded_at ? null : `k-${subject_id}`, wrapped_dek: shredded_at ? null : `w-${subject_id}`,
+          created_at: '2026-09-01T00:00:00.000Z', shredded_at,
+        });
+        const archive = (owner: string, shredded_at: string | null) => ({
+          owner, key_id: shredded_at ? null : `k-${owner}`, wrapped_dek: shredded_at ? null : `w-${owner}`,
+          created_at: '2026-09-01T00:00:00.000Z', shredded_at,
+        });
+        const holding = (subjects: Record<string, unknown>[], archives: Record<string, unknown>[]) =>
+          withTable(
+            withTable(fresh, '_substrat_subject_keys', (t) => ({ ...t, rows: subjects.map((r) => rowOf(t.columns, r)) })),
+            '_substrat_admin_archive_keys', (t) => ({ ...t, rows: archives.map((r) => rowOf(t.columns, r)) }),
+          );
+        const early = '2026-09-10T00:00:00.000Z';
+        const late = '2026-09-20T00:00:00.000Z';
+        // The copy: one subject live, one already shredded, one owner's archive key live.
+        const copy = holding([subject('live', null), subject('gone', early)], [archive('tenant:tenant-a', null)]);
+        // Since the copy: the live key shredded, a subject the copy never held shredded, the archive key shredded.
+        await dir.restore(holding(
+          [subject('live', late), subject('gone', late), subject('newer', late)],
+          [archive('tenant:tenant-a', late), archive('platform', late)],
+        ));
+        await (how === 'paged' ? dir.restorePaged!([copy]) : dir.restore(copy));
+        await dir.settle();
+        const after = await dir.snapshot();
+        const byId = (rows: Record<string, unknown>[], key: string) => Object.fromEntries(rows.map((r) => [r[key], r]));
+        expect(byId(recordsOf(find(after, '_substrat_subject_keys')), 'subject_id')).toEqual({
+          live: subject('live', late),
+          // A tombstone the copy already holds keeps its own time.
+          gone: subject('gone', early),
+          newer: { ...subject('newer', late), created_at: late },
+        });
+        expect(byId(recordsOf(find(after, '_substrat_admin_archive_keys')), 'owner')).toEqual({
+          'tenant:tenant-a': archive('tenant:tenant-a', late),
+          platform: { ...archive('platform', late), created_at: late },
+        });
+      });
+    });
+
+    it.each(['whole', 'paged'] as const)('no scope’s erasure epoch falls: each is one past both the copy’s and the directory’s, so no earlier copy counts (%s)', async (how) => {
+      await using(async (dir, fresh) => {
+        if (how === 'paged' && !dir.restorePaged) return;
+        const holding = (epochs: Record<string, number>) =>
+          withTable(fresh, 'scopes', (t) => ({
+            ...t,
+            rows: Object.entries(epochs).map(([id, erasure_epoch]) =>
+              rowOf(t.columns, { ...Object.fromEntries(t.columns.map((c, i) => [c, crafted('scopes', t.columns)[i]])), scope_id: id, slug: `slug-${id}`, erasure_epoch }),
+            ),
+          }));
+        // Erasures since the copy: 'a' twice, 'b' none (the copy is ahead of the directory there).
+        const copy = holding({ a: 2, b: 5 });
+        await dir.restore(holding({ a: 4, b: 3, c: 7 }));
+        await dir.settle();
+        const epochs = async () => Object.fromEntries(recordsOf(find(await dir.snapshot(), 'scopes')).map((r) => [r.scope_id, r.erasure_epoch]));
+        // That restore raised them too: the directory now holds a 5, b 4, c 8.
+        expect(await epochs()).toEqual({ a: 5, b: 4, c: 8 });
+        await (how === 'paged' ? dir.restorePaged!([copy]) : dir.restore(copy));
+        await dir.settle();
+        // a: past the directory's 5 (two erasures since the copy); b: past the copy's own 5. c is not in the copy.
+        expect(await epochs()).toEqual({ a: 6, b: 6 });
+      });
+    });
+
+    it.each(['whole', 'paged'] as const)('an erasure owed after the copy stays owed, as the directory held it (%s)', async (how) => {
+      await using(async (dir, fresh) => {
+        if (how === 'paged' && !dir.restorePaged) return;
+        // An owed erasure may have erased the scope and not yet shredded the key: no tombstone keeps it.
+        const owed = (subject_id: string, attempts: number) => ({
+          tenant_id: 'tenant-a', scope_id: 'scope-a', subject_id, actors: null, attempts,
+          next_at: '2026-09-21T00:00:00.000Z', last_error: 'unavailable', first_at: '2026-09-10T00:00:00.000Z',
+        });
+        const holding = (rows: Record<string, unknown>[]) =>
+          withTable(fresh, '_substrat_owed_erasures', (t) => ({ ...t, rows: rows.map((r) => rowOf(t.columns, r)) }));
+        const copy = holding([owed('early', 1)]);
+        // Since the copy: the early one tried again, and another owed.
+        await dir.restore(holding([owed('early', 3), owed('later', 1)]));
+        await (how === 'paged' ? dir.restorePaged!([copy]) : dir.restore(copy));
+        await dir.settle();
+        const after = recordsOf(find(await dir.snapshot(), '_substrat_owed_erasures'));
+        expect(Object.fromEntries(after.map((r) => [r.subject_id, r]))).toEqual({ early: owed('early', 3), later: owed('later', 1) });
+      });
+    });
+
+    it.each(['whole', 'paged'] as const)('an erasure owed to a dependent app after the copy stays owed (%s)', async (how) => {
+      await using(async (dir, fresh) => {
+        if (how === 'paged' && !dir.restorePaged) return;
+        // K-63: a dependent's logins and roles for the person go only when its door is asked again.
+        const owed = (subject_id: string, attempts: number) => ({
+          tenant_id: 'tenant-a', subject_id, scope_id: 'scope-b', vertical: 'todo', attempts,
+          next_at: '2026-09-21T00:00:00.000Z', last_error: 'unavailable', first_at: '2026-09-10T00:00:00.000Z',
+        });
+        const holding = (rows: Record<string, unknown>[]) =>
+          withTable(fresh, '_substrat_dependent_erasures', (t) => ({ ...t, rows: rows.map((r) => rowOf(t.columns, r)) }));
+        const copy = holding([owed('early', 1)]);
+        await dir.restore(holding([owed('early', 3), owed('later', 1)]));
+        await (how === 'paged' ? dir.restorePaged!([copy]) : dir.restore(copy));
+        await dir.settle();
+        const after = recordsOf(find(await dir.snapshot(), '_substrat_dependent_erasures'));
+        expect(Object.fromEntries(after.map((r) => [r.subject_id, r]))).toEqual({ early: owed('early', 3), later: owed('later', 1) });
       });
     });
 

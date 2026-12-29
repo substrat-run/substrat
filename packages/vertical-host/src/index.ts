@@ -57,6 +57,7 @@ import {
   type PersonScopeOptions,
   brokerName,
   loadedFromScopeNote,
+  OWED_ERASURE_STAGE_MAX,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
@@ -344,7 +345,28 @@ import {
   type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
   SCOPE_DUMP_PAGE_MAX_BYTES,
+  jsonTables,
+  scopeDumpRows,
 } from '@substrat-run/contracts';
+
+/** What a load in this deployment answers (`restoreScopeLocal`, `restoreStagedScopeLocal`). */
+export interface LocalLoadResult {
+  tables: number;
+  switchedOff?: SwitchedOff[];
+  rolesProjected?: true;
+  moduleObjects?: ModuleObjectsRecord;
+  /** What the load let through under `acceptSchemaLoss`, and why. A host built before it never says. */
+  schemaRecord?: { reason?: string; unknown: readonly string[]; skipped: readonly string[]; unknownViews: readonly string[]; lacking: readonly string[] };
+  /** How many subjects the platform sent as owed: present whenever it sent the field, so the platform
+   *  can tell a deployment that took them from one built before it could. */
+  erasuresOwed?: number;
+  /** How many of them the load had brought anything back of, erased again before the scope served. */
+  erasuresReapplied?: number;
+  /** Erasing them again failed: the scope answers no call until it is done. */
+  erasureIncomplete?: true;
+  /** Why erasing them again failed, as the error's code or class, never its message. */
+  erasureFailure?: string;
+}
 
 /**
  * The slice of the scope host the platform surface delegates to. Structural on purpose:
@@ -502,6 +524,8 @@ export interface VerticalScopeHost {
       markCopy?: ScopeLineage;
       /** #5260: the platform carries the attachment text after the load (`takeAttachmentTextLocal`). */
       carriesAttachmentText?: boolean;
+      /** A person's way past the schema guard (`loadSchemaLoss`), for a governed restore. A host built before it ignores it. */
+      acceptSchemaLoss?: { reason: string };
       tenantId?: TenantId;
       /** #1722: the copy move's lease (`CopyRestoreFence`); a load after `notAfter` is refused
        *  in the load's own transaction. A host built before it ignores it. */
@@ -511,11 +535,23 @@ export interface VerticalScopeHost {
        *  `rolesProjected: true`; one built before it ignores the field and answers without it, and
        *  the route then repairs with `projectRolesLocal`, as before. */
       roles?: RoleDefinition[];
+      /** The subjects erased in this scope or the dump's source, by the platform's directory: owed
+       *  before the load and erased again before the scope serves. A host built before it ignores it,
+       *  and answers no `erasuresOwed`. */
+      owedErasures?: readonly string[];
+      /** More of them than one call carries, staged first (`stageOwedErasuresLocal`) under this id. */
+      owedStage?: string;
     },
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }>;
+  ): Promise<LocalLoadResult>;
   /** #2005: mark one scope a copy in its own storage, given the directory's classification of it,
    *  which must be non-primary — the repair of a copy that predates the marker. */
   markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }>;
+  /**
+   * One page of the subjects a coming restore of this scope owes, staged under `stageId` for the
+   * restore to name (`owedStage`), for a list longer than one call carries. Optional: a host built
+   * before it has none, and its route answers 501.
+   */
+  stageOwedErasuresLocal?(scopeId: ScopeId, stageId: string, subjects: readonly string[]): Promise<{ staged: number }>;
   /**
    * K-69: the platform's word that this deployment serves one scope for `tenantId`, held by the scope
    * itself, so its own alarm can tell without a sweeper's roster. Called where the scope is noted on
@@ -623,7 +659,7 @@ export interface VerticalScopeHost {
     scopeId: ScopeId,
     stageId: string,
     opts?: Parameters<VerticalScopeHost['restoreScopeLocal']>[2],
-  ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }>;
+  ): Promise<LocalLoadResult>;
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Optional:
    *  the route answers 501 without it, and the load queues extraction as it always did. */
   exportAttachmentTextPageLocal?(scopeId: ScopeId, after: string | null, opts?: { maxBytes?: number }): Promise<AttachmentTextCarryPage>;
@@ -685,6 +721,25 @@ export interface VerticalScopeHost {
    * reason: a host built before it answers 501 here, and the platform skips the scope.
    */
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
+  /** #3540 (c): the same prune, also answering what the scope's own alarm deleted since a visit last answered it. */
+  pruneDrainedEventsReportingLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<{ pruned: number; alarmPruned?: unknown }>;
+  /** (c): the pass recorded what the scope's alarm deleted, up to `upTo` rows in all; only that part is removed. */
+  acknowledgeOutboxPruneReportLocal?(scopeId: ScopeId, upTo: number): Promise<void>;
+  /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
+  pruneDrainedEventsComparedLocal?(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: unknown }>;
+  /** #3540 (c): the same prune handed to the scope's own alarm (`handOff`), or done here where the scope refuses it. */
+  takeOutboxPruneHandOffLocal?(
+    scopeId: ScopeId,
+    handOff: { versionId: string; leaseMs: number; retentionDays?: number },
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; handedOver: boolean; reason?: string; alarmPruned?: unknown }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -715,7 +770,7 @@ export interface VerticalScopeHost {
    * interface without them, and each route answers 501.
    */
   requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
-  facetMoveStateLocal?(scopeId: ScopeId): Promise<FacetMoveStateWire>;
+  facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
@@ -1283,6 +1338,15 @@ const switchedOffAnswer = (switched: SwitchedOff[] | undefined) => {
 /** #2820: what the load did with the dump's own indexes and triggers, when the host said. */
 const moduleObjectsAnswer = (record: ModuleObjectsRecord | undefined) => (record ? { moduleObjects: record } : {});
 
+/** What a load erased again (`LocalLoadResult`), in its answer: `erasuresOwed` whenever the platform sent any. */
+const erasuresAnswer = (result: Pick<LocalLoadResult, 'erasuresOwed' | 'erasuresReapplied' | 'erasureIncomplete' | 'erasureFailure'>) => ({
+  ...(result.erasuresOwed !== undefined ? { erasuresOwed: result.erasuresOwed } : {}),
+  ...(result.erasuresReapplied !== undefined ? { erasuresReapplied: result.erasuresReapplied } : {}),
+  ...(result.erasureIncomplete ? { erasureIncomplete: true as const } : {}),
+  // The class or code only: the platform puts it on the ops row, and no message ever leaves the scope.
+  ...(result.erasureIncomplete && result.erasureFailure ? { erasureFailure: result.erasureFailure } : {}),
+});
+
 /**
  * #2185: the reconcile's retirement report, parsed on the way OUT like `switchedOffAnswer`: a count
  * that does not parse is left out, and the platform then counts the retirements not finished.
@@ -1387,6 +1451,14 @@ const restoreFields = z.object({
    *  so the load queues no extraction for the attachments it brings back. Absent from a platform that
    *  predates it, and from a load that carries nothing. */
   carriesAttachmentText: z.boolean().optional(),
+  /** A person's way past the schema guard (`loadSchemaLoss`), sent only for a governed restore that asked. */
+  acceptSchemaLoss: z.object({ reason: z.string().trim().min(1).max(500) }).strict().optional(),
+  /** The subjects the platform's directory has erased in this scope or in the dump's source. This
+   *  deployment holds no tombstones of its own, so they come with the load: owed before it, and
+   *  erased again before the scope serves. Absent from a platform that predates it. */
+  owedErasures: z.array(z.string().min(1).max(64)).max(OWED_ERASURE_STAGE_MAX).optional(),
+  /** A stage of more owed subjects than one call carries (`/internal/owe-erasures`). */
+  owedStage: z.string().length(26).optional(),
 });
 
 /** #5260: one carried attachment text row, as `/internal/attachment-text` serves and takes it. */
@@ -1419,9 +1491,11 @@ const dumpTable = z.object({
   name: z.string(),
   ddl: z.string(),
   columns: z.array(z.string()),
-  rows: z.array(z.array(z.unknown())),
+  rows: scopeDumpRows,
   /** #2820: the table's own indexes and triggers; absent from a dump that predates them. */
   objects: z.array(scopeDumpObject).optional(),
+  /** The kinds of object the dump looked for; absent from a dump written before it carried views. */
+  objectKinds: z.array(z.string()).optional(),
 });
 const dumpTables = z.array(dumpTable);
 /** #2450: a table's fragment in a page, with each row's source rowid on a page read under a capture. */
@@ -1434,6 +1508,12 @@ const namesSourceRefusal = { message: '`exact` needs `sourceScopeId`, the scope 
 const restoreBody = restoreFields.extend({ tables: dumpTables }).refine(namesSource, namesSourceRefusal);
 
 /** #2450: `restoreBody` for a dump staged here page by page, named by its stage instead of carried. */
+const owedErasuresBody = z.object({
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  stageId: z.string().length(26),
+  subjects: z.array(z.string().min(1).max(64)).min(1).max(OWED_ERASURE_STAGE_MAX),
+});
 const restoreStagedBody = restoreFields.extend({ stageId: z.string().min(1) }).refine(namesSource, namesSourceRefusal);
 
 /** #2450: one page of a dump to stage, numbered from 0. */
@@ -1459,6 +1539,31 @@ const configureBody = z.object({
 });
 /** The parsed configure body handed to `onConfigure`. */
 export type ConfigureBody = z.infer<typeof configureBody>;
+
+/**
+ * A setting the platform removes is one it delivers: an app setting's own name, never a `substrat:`
+ * entry, which has its own delivery and is replaced rather than removed.
+ */
+const removableSettingKey = z.string().max(128).regex(/^[A-Z][A-Z0-9_]*$/);
+
+/**
+ * What `/internal/configure` accepts: settings to store, settings to remove, or both, never one key in
+ * both. A platform that predates removal sends no `remove`, so its body is `configureBody` as before.
+ */
+const configureRequest = z.object({
+  tenantId: tenantIdOf,
+  scopeId: scopeIdOf,
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).default([]),
+  remove: z.array(removableSettingKey).max(100).optional(),
+}).refine((b) => b.entries.length > 0 || (b.remove?.length ?? 0) > 0, { message: 'configure names a setting to store or to remove', path: ['entries'] })
+  .refine((b) => !b.remove?.some((key) => b.entries.some((e) => e.key === key)), { message: 'a setting is stored or removed, not both', path: ['remove'] });
+
+/** The settings `onUnconfigure` removes from one scope's config. */
+export interface UnconfigureBody {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  keys: string[];
+}
 
 const readPreviewConfigBody = z.object({
   tenantId: tenantIdOf,
@@ -1902,6 +2007,13 @@ export interface PlatformSurfaceDeps<Env> {
    * answers 501 — the vertical stores no per-scope config.
    */
   onConfigure?: (env: Env, body: ConfigureBody) => Promise<void>;
+  /**
+   * Remove settings the platform delivered (the dashboard's Env tab removing a value), so the scope
+   * reads each as unset. Omit ⇒ a removal is not applied and the answer names nothing removed, which
+   * the platform reports as the app still holding the value. Only app setting names reach it, never a
+   * `substrat:` entry. Answers the keys it removed when that is fewer than it was handed.
+   */
+  onUnconfigure?: (env: Env, body: UnconfigureBody) => Promise<void | string[]>;
   /** Read requested per-scope settings for a preview fork; the platform asks only for declared, non-secret opt-ins. */
   onReadPreviewConfig?: (env: Env, body: ReadPreviewConfigBody) => Promise<Record<string, string>>;
   /**
@@ -2250,12 +2362,12 @@ export function mountPlatformSurface<Env extends object>(
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = await signedHostFor(c);
     if (c.req.query('stamp') !== '1' || !host.exportScopeStampedLocal) {
-      return c.json(await host.exportScopeLocal(scopeId));
+      return c.json(jsonTables(await host.exportScopeLocal(scopeId)));
     }
     const { tables, loadStamp, revision } = await host.exportScopeStampedLocal(scopeId);
     if (loadStamp) c.header(LOAD_STAMP_HEADER, loadStamp);
     if (revision) c.header(WRITE_REVISION_HEADER, revision);
-    return c.json(tables);
+    return c.json(jsonTables(tables));
   });
 
   // The write half (§8): load a dump into one scope, replacing its data — the governed
@@ -2263,6 +2375,15 @@ export function mountPlatformSurface<Env extends object>(
   // vertical's OWN role definitions are re-projected: a dump from a CP-full world carries
   // tuples but no role definitions, so without the repair every check denies while /me
   // still names the role. Roles are code-defined, so re-projecting is always safe.
+  // One page of the subjects a coming restore owes, for a list longer than one restore body carries:
+  // staged under `stageId`, owed only once the restore naming it (`owedStage`) starts loading.
+  app.post('/internal/owe-erasures', async (c) => {
+    const host = await signedHostFor(c);
+    const body = owedErasuresBody.parse(await c.req.json());
+    if (!host.stageOwedErasuresLocal) throw new HTTPException(501, { message: 'this deployment cannot stage owed erasures' });
+    return c.json(await host.stageOwedErasuresLocal(body.scopeId, body.stageId, body.subjects));
+  });
+
   app.post('/internal/restore', async (c) => {
     const host = await signedHostFor(c);
     const body = restoreBody.parse(await c.req.json());
@@ -2290,11 +2411,20 @@ export function mountPlatformSurface<Env extends object>(
       tenantId: body.tenantId,
       fence: body.fence,
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
+      ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
+      ...(body.owedStage ? { owedStage: body.owedStage } : {}),
+      ...(body.acceptSchemaLoss ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
       // #2531: the repair rides the load, judged on the seats it writes, in its transaction.
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects) });
+    return c.json({
+      tables: result.tables,
+      ...switchedOffAnswer(result.switchedOff),
+      ...moduleObjectsAnswer(result.moduleObjects),
+      ...(result.schemaRecord ? { schemaRecord: result.schemaRecord } : {}),
+      ...erasuresAnswer(result),
+    });
   });
 
   /**
@@ -2326,13 +2456,12 @@ export function mountPlatformSurface<Env extends object>(
     const capture = c.req.query('capture');
     // #3232 `sample=<json>`: a sampled copy, its plan (`{ rows }` on the first page, the floors after).
     const sample = sampleQuery(c.req.query('sample'));
-    return c.json(
-      await host.exportScopePageLocal(scopeId, cursor ? cursor : null, {
-        stamp: c.req.query('stamp') === '1',
-        ...(capture ? { capture } : {}),
-        ...(sample ? { sample } : {}),
-      }),
-    );
+    const page = await host.exportScopePageLocal(scopeId, cursor ? cursor : null, {
+      stamp: c.req.query('stamp') === '1',
+      ...(capture ? { capture } : {}),
+      ...(sample ? { sample } : {}),
+    });
+    return c.json({ ...page, tables: jsonTables(page.tables) });
   });
 
   // #3232: how many rows a copy of the scope would move, read before a fork starts, so a fork too
@@ -2378,7 +2507,8 @@ export function mountPlatformSurface<Env extends object>(
     const body = z
       .object({ scopeId: scopeIdOf, copyId: z.string().min(1), seq: z.number().int().nonnegative(), sample: scopeDumpSample.optional() })
       .parse(await c.req.json());
-    return c.json(await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {}));
+    const changes = await host.exportScopeChangesLocal(body.scopeId, body.copyId, body.seq, body.sample ? { sample: body.sample } : {});
+    return c.json({ ...changes, tables: jsonTables(changes.tables) });
   });
 
   app.post('/internal/capture/end', async (c) => {
@@ -2425,10 +2555,19 @@ export function mountPlatformSurface<Env extends object>(
       tenantId: body.tenantId,
       fence: body.fence,
       ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
+      ...(body.owedErasures ? { owedErasures: body.owedErasures } : {}),
+      ...(body.owedStage ? { owedStage: body.owedStage } : {}),
+      ...(body.acceptSchemaLoss ? { acceptSchemaLoss: body.acceptSchemaLoss } : {}),
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
-    return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects) });
+    return c.json({
+      tables: result.tables,
+      ...switchedOffAnswer(result.switchedOff),
+      ...moduleObjectsAnswer(result.moduleObjects),
+      ...(result.schemaRecord ? { schemaRecord: result.schemaRecord } : {}),
+      ...erasuresAnswer(result),
+    });
   });
 
   // #5260: the attachment text no dump carries, for a carry onto another script. The read serves a
@@ -2772,7 +2911,32 @@ export function mountPlatformSurface<Env extends object>(
     if (!host.pruneDrainedEventsLocal) {
       return refuseStatus(c, 501, 'this deployment cannot prune its outbox (#1334) — redeploy it');
     }
+    // #3540: a pass that compares asks for the scope's alarm prune beside its own (`alarmCompare`). The
+    // kernel's parse drops the field, so it is read here; a deployment older than it prunes plainly.
+    // (c): a pass that hands the prune over (`handOff`); a deployment older than it prunes plainly, and the
+    // answer without `handedOver` tells the pass it did.
+    const handOff = (raw as { handOff?: unknown }).handOff;
+    if (handOff !== undefined && host.takeOutboxPruneHandOffLocal) {
+      const parsed = z.object({ versionId: z.string().min(1).max(64), leaseMs: z.number().int().positive().max(7 * 86_400_000), retentionDays: z.number().int().min(1).max(3650).optional() }).strict().safeParse(handOff);
+      if (!parsed.success) return refuseStatus(c, 400, 'handOff: expected { versionId, leaseMs }');
+      return c.json(await host.takeOutboxPruneHandOffLocal(scope, parsed.data, body.drainedBefore, body.limit, body.due));
+    }
+    if ((raw as { alarmCompare?: unknown }).alarmCompare === true && host.pruneDrainedEventsComparedLocal) {
+      const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
+      return c.json({ pruned, alarm });
+    }
+    // (c): a visit that forgets the alarm prune's state answers what that alarm deleted, so the pass can record it.
+    if (host.pruneDrainedEventsReportingLocal) return c.json(await host.pruneDrainedEventsReportingLocal(scope, body.drainedBefore, body.limit, body.due));
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
+  });
+  // (c): the pass's acknowledgement of what a scope's alarm deleted, sent after it wrote its row. Its own path, so a
+  // deployment older than it answers 404 rather than reading the body as a prune: the report then waits.
+  app.post('/internal/prune-report-ack', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf, upTo: z.number().int().min(1) }).parse(await c.req.json());
+    const host = await signedHostFor(c);
+    if (!host.acknowledgeOutboxPruneReportLocal) return refuseStatus(c, 501, 'this deployment cannot acknowledge a prune report — redeploy it');
+    await host.acknowledgeOutboxPruneReportLocal(body.scopeId, body.upTo);
+    return c.json({ acknowledged: true });
   });
   // The stamp's inverse. No audit here, as with the stamp: the platform's `redrainEvents`
   // is the door and writes the receipt, whichever deployment held the rows.
@@ -2926,7 +3090,8 @@ export function mountPlatformSurface<Env extends object>(
     const scope = scopeIdOf.parse(c.req.query('scopeId'));
     const read = facetMoveHost(c.env, 'facetMoveStateLocal');
     if (!read) return refuseStatus(c, 501, noFacetMoves);
-    return c.json(facetMoveAnswer(facetMoveState, await read(scope)));
+    // The staff read: with the route's last move by the scope's own wake, which no admin log entry records.
+    return c.json(facetMoveAnswer(facetMoveState, await read(scope, { wakeRoute: true })));
   });
   app.post('/internal/facet-move', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
@@ -3102,7 +3267,7 @@ export function mountPlatformSurface<Env extends object>(
       })
       .strict()
       .parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.readSubjectLocal) return refuseStatus(c, 501, 'subject access is unavailable in this deployment');
     return c.json(
       await host.readSubjectLocal(body.scopeId, body.subjectId, {
@@ -3362,6 +3527,7 @@ export function mountPlatformSurface<Env extends object>(
       kind: c.req.query('kind'),
       status: c.req.query('status'),
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+      before: c.req.query('before') || undefined,
     });
     return c.json(await deps.hostFor(c.env).listPlatformRequestHistory(t, s, filter));
   });
@@ -4396,9 +4562,16 @@ export function mountPlatformSurface<Env extends object>(
     if (!deps.onConfigure) {
       throw new HTTPException(501, { message: 'this app stores no per-instance config' });
     }
-    const body = configureBody.parse(await c.req.json());
-    await deps.onConfigure(c.env, body);
-    return c.json({ scopeId: body.scopeId, entries: body.entries.length });
+    const { remove, ...body } = configureRequest.parse(await c.req.json());
+    if (body.entries.length > 0) await deps.onConfigure(c.env, body);
+    // A removal is named in the answer only once it is applied: the platform reports nothing removed
+    // that the app has not confirmed, and an app without the hook confirms nothing.
+    let removed: string[] | undefined;
+    if (remove?.length && deps.onUnconfigure) {
+      const said = await deps.onUnconfigure(c.env, { tenantId: body.tenantId, scopeId: body.scopeId, keys: remove });
+      removed = Array.isArray(said) ? remove.filter((key) => said.includes(key)) : remove;
+    }
+    return c.json({ scopeId: body.scopeId, entries: body.entries.length, ...(removed ? { removed } : {}) });
   });
 
   app.post('/internal/preview-config', async (c) => {

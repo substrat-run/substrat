@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Checkbox, Dialog, Input, Select, Table, type TableColumn } from '@substrat-run/ui/wa';
+import { downloadAppExport } from '../lib/export-download';
 import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
 import {
   boundScopesSummary,
+  dataLeftWords,
   hasBoundScopes,
   isRetireArmed,
   looksStrandedByRename,
@@ -84,6 +86,12 @@ export function BoundScopes({
   const [review, setReview] = useState<MoveReviewRow[] | null>(null);
   const [reviewChanged, setReviewChanged] = useState(false);
   const [typed, setTyped] = useState('');
+  // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
+  const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string; canExport?: boolean }[]>([]);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  // Which export attempt may still write its failure: bumped by each export, a closed dialog and a changed selection.
+  const exportRun = useRef(0);
+  const [withoutExport, setWithoutExport] = useState(false);
   const [showForks, setShowForks] = useState(false);
 
   // The caller keys this component by vertical, so a request still in flight when the person
@@ -122,6 +130,10 @@ export function BoundScopes({
     setRefusal(null);
     forgetReview();
     setTyped('');
+    setPluginAmong([]);
+    setWithoutExport(false);
+    exportRun.current += 1;
+    setExportErr(null);
   };
 
   const openMove = () => {
@@ -191,6 +203,30 @@ export function BoundScopes({
     }
   };
 
+  const exportOne = async (scopeId: string, name: string) => {
+    const run = ++exportRun.current;
+    setExportErr(null);
+    try {
+      if (!DEV_MOCK) await downloadAppExport(teamId, scopeId);
+    } catch (e) {
+      if (run !== exportRun.current) return; // the dialog closed or the selection changed meanwhile
+      // Only found out here when the page was read before it was known (an older answer): said as the row says it.
+      const noPage = e instanceof Error && /app not found/i.test(e.message);
+      setExportErr(
+        `${name} could not be exported${noPage ? `: it has no app page in this dashboard` : e instanceof Error ? `: ${e.message}` : ''}. ` +
+          'This export attempt did not retire or remove anything. Retire without an export only if you do not need its data.',
+      );
+    }
+  };
+
+  // The confirmation belongs to the selection it was asked for: a different one asks again.
+  useEffect(() => {
+    setPluginAmong([]);
+    setWithoutExport(false);
+    exportRun.current += 1;
+    setExportErr(null);
+  }, [selected]);
+
   const retire = async () => {
     setBusy(true);
     setRefusal(null);
@@ -198,16 +234,19 @@ export function BoundScopes({
       const ids = chosen.map((s) => s.id);
       const result = DEV_MOCK
         ? { retired: ids, failure: null }
-        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed });
+        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed, ...(withoutExport ? { exportOffered: true } : {}) });
       if (DEV_MOCK) setView((v) => dropScopes(v, result.retired));
       else await load();
       if (result.retired.length > 0) onChanged();
-      setSelected((sel) => new Set([...sel].filter((id) => !result.retired.includes(id))));
-      if (result.failure) {
+      setSelected((sel) => (result.retired.length === 0 ? sel : new Set([...sel].filter((id) => !result.retired.includes(id)))));
+      if (result.needsExport?.length) {
+        setPluginAmong(result.needsExport);
+        setRefusal(result.failure?.message ?? null);
+      } else if (result.failure) {
         const who = scopes.find((s) => s.id === result.failure!.scopeId)?.slug ?? result.failure.scopeId;
-        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired. ` : ''}Stopped at ${who}: ${result.failure.message}`);
+        setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)} ` : ''}Stopped at ${who}: ${result.failure.message}`);
       } else {
-        setNotice(`${plural(result.retired.length, 'install')} retired.`);
+        setNotice(`${plural(result.retired.length, 'install')} retired.${dataLeftWords(result.dataLeft, scopes)}`);
         closeDialog();
       }
     } catch (e) {
@@ -429,7 +468,7 @@ export function BoundScopes({
         open={dialog === 'retire'}
         danger
         title={`Retire ${plural(chosen.length, 'install')}`}
-        description="For each: its names are released, it is archived, then its storage is wiped. A backup is taken first — if it can’t be, that install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
+        description="For each: a backup is taken while it is still running — if it can’t be, that install is left running and nothing changes. Then it is archived and its names are released, a last backup is taken, and its storage is wiped; if that one can’t be, the install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
         confirmLabel="Retire"
         confirmDisabled={!isRetireArmed(typed, chosen.length)}
         busy={busy}
@@ -460,6 +499,27 @@ export function BoundScopes({
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
           />
+          {pluginAmong.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+              {pluginAmong.map((p) => (
+                <div key={p.scopeId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <MonoTag>{p.name}</MonoTag>
+                  {p.canExport === false ? (
+                    <span style={{ color: 'var(--text-tertiary)' }}>
+                      is a plugin; its data is deleted with it. It has no app page in this dashboard, so it cannot be exported from here.
+                    </span>
+                  ) : (
+                    <>
+                      <span style={{ color: 'var(--text-tertiary)' }}>is a plugin; its data is deleted with it.</span>
+                      <Button variant="ghost" onClick={() => void exportOne(p.scopeId, p.name)}>Export</Button>
+                    </>
+                  )}
+                </div>
+              ))}
+              {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
+              <Checkbox checked={withoutExport} onChange={setWithoutExport} label="I have exported what I need, or I retire them without an export." />
+            </div>
+          )}
           {refusal && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{refusal}</div>}
         </div>
       </Dialog>

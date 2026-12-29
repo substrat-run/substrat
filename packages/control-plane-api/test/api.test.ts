@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -1637,6 +1637,36 @@ describe('control-plane API', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ applied: 0, enforces: ['outside-api'] });
     expect(configured).toEqual([{ tenantId: t1, scopeId: sQ, entries: [] }]);
+  });
+
+  it('removes a setting from the instance and answers only what it confirmed; never a key the settings cannot name', async () => {
+    const sR = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sR, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sR);
+    const configured: unknown[] = [];
+    let confirms: string[] | undefined = ['SMTP_PASSWORD'];
+    const fakeVertical = {
+      configureInstance: async (input: unknown) => {
+        configured.push(input);
+        return { enforces: [], ...(confirms ? { removed: confirms } : {}) };
+      },
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': fakeVertical } });
+    const send = (body: object) => delegated.request(`/tenants/${t1}/scopes/${sR}/configure`, { method: 'POST', headers: auth, body: JSON.stringify(body) });
+
+    const res = await send({ entries: [], remove: ['SMTP_PASSWORD'] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ applied: 0, enforces: [], removed: ['SMTP_PASSWORD'] });
+    expect(configured).toEqual([{ tenantId: t1, scopeId: sR, entries: [], remove: ['SMTP_PASSWORD'] }]);
+
+    // An instance that does not confirm it: nothing is said removed.
+    confirms = undefined;
+    expect(await (await send({ entries: [], remove: ['SMTP_PASSWORD'] })).json()).toEqual({ applied: 0, enforces: [], removed: [] });
+
+    // A platform key, or anything that is no setting's name, never reaches the instance.
+    configured.length = 0;
+    for (const key of ['substrat:auth', 'smtp_password']) expect((await send({ entries: [], remove: [key] })).status).toBe(400);
+    expect(configured).toEqual([]);
   });
 
   it('answers 501 when the scope has no reachable vertical deployment', async () => {
@@ -3510,6 +3540,27 @@ describe('control-plane API', () => {
     expect(((await full.json()) as { masked: boolean }).masked).toBe(false);
   });
 
+  it('a full export carries bytes and restores them; a masked one hands none of them over', async () => {
+    const sB = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sB });
+    await host.admin.activateScope(staff, t1, sB);
+    const rowsNow = async () => (await host.admin.exportScope(staff, t1, sB)).tables.find((t) => t.name === 'files')?.rows.map(([id, body]) => [id, new Uint8Array(body as ArrayBuffer)]);
+    const dump = await host.admin.exportScope(staff, t1, sB);
+    // With its objects, as a current build exports it, so the restore has nothing to refuse it for.
+    const files = { name: 'files', ddl: 'CREATE TABLE files (id TEXT, body)', columns: ['id', 'body'], objects: [], objectKinds: ['index', 'trigger', 'view'], rows: [['a', new Uint8Array([0, 255])]] };
+    await host.restoreScope(staff, t1, sB, { ...dump, tables: [...dump.tables, files] });
+    const exported = async (query: string) => (await (await req(`/tenants/${t1}/scopes/${sB}/export${query}`)).json()) as { tables: { name: string; rows: unknown }[] };
+    const rowsOf = (d: { tables: { name: string; rows: unknown }[] }) => d.tables.find((t) => t.name === 'files')!.rows;
+    const full = await exported('?full=true');
+    expect(rowsOf(full)).toEqual({ tagged: [['a', { $bytes: 'AP8=' }]] });
+    expect(rowsOf(await exported(''))).toEqual({ tagged: [['a', { $bytes: '' }]] });
+
+    await host.restoreScope(staff, t1, sB, dump);
+    expect(await rowsNow()).toBeUndefined();
+    expect((await json(`/tenants/${t1}/scopes/${sB}/restore`, 'POST', full)).status).toBe(200);
+    expect(await rowsNow()).toEqual([['a', new Uint8Array([0, 255])]]);
+  });
+
   it('restores a full dump into an existing scope; unknown scope 404s', async () => {
     const sR = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t1, scopeId: sR });
@@ -3897,7 +3948,7 @@ describe('control-plane API', () => {
     // Unbind (the visible, reversible step) and only then does reap go through: the storage
     // wipe reaches the vertical, and the directory row SURVIVES here as a `reaped` tombstone.
     await host.admin.unbindHostname(staff, 'reap-me.example.com');
-    const reaped = await djson(`/tenants/${tR}/scopes/${sR}/reap`, 'POST');
+    const reaped = await delegated.request(`/tenants/${tR}/scopes/${sR}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: false }) });
     expect(reaped.status).toBe(200);
     expect(await reaped.json()).toMatchObject({ status: 'reaped' });
     expect(deletes).toEqual([sR]);
@@ -4110,7 +4161,7 @@ describe('control-plane API', () => {
       expect((await host.admin.getScopeRecord(staff, t, s))!.status).toBe('archived');
     });
 
-    it('backup:false is the explicit unrecoverable wipe; omitting it reaps unbacked only where no store exists', async () => {
+    it('backup:false is the explicit unrecoverable wipe; omitting it asks for a copy, which a plane with no store refuses', async () => {
       const order: string[] = [];
       const { store, committed } = fakeStore(order);
       const { t, s } = await archivedScope('opt-out-co');
@@ -4131,8 +4182,8 @@ describe('control-plane API', () => {
       expect(order).toEqual([`wipe:${s}`]);
       expect(committed).toHaveLength(0);
 
-      // And the pre-#493 caller — a bare POST with no body — still works where the
-      // platform has no store at all (self-host, embedded), rather than 501ing.
+      // A bare POST with no body asks for a copy, and a platform with no store cannot take one: it
+      // refuses, the scope stays archived, and `backup: false` is what reaps there.
       const bare = await archivedScope('legacy-caller-co');
       const noStore = createControlPlaneApi({
         host,
@@ -4143,8 +4194,16 @@ describe('control-plane API', () => {
         method: 'POST',
         headers: auth,
       });
-      expect(legacy.status).toBe(200);
-      expect(await legacy.json()).toMatchObject({ status: 'reaped', backup: null });
+      expect(legacy.status).toBe(501);
+      expect(await legacy.json()).toMatchObject({ reason: 'backup_failed' });
+      expect((await host.admin.getScopeRecord(staff, bare.t, bare.s))?.status).toBe('archived');
+      const explicit = await noStore.request(`/tenants/${bare.t}/scopes/${bare.s}/reap`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ backup: false }),
+      });
+      expect(explicit.status).toBe(200);
+      expect(await explicit.json()).toMatchObject({ status: 'reaped', backup: null });
     });
 
     it('refuses to back up a jurisdiction-pinned scope rather than move its data to the global store (K-32)', async () => {
@@ -4261,22 +4320,43 @@ describe('control-plane API', () => {
       const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), directoryBackups: store, directoryBackupByReference: 'on' });
       const read = async () => (await (await api.request('/directory/backups/reference', { headers: auth })).json()) as DirectoryCopyReferenceReadout;
       const table = { name: 'tenants', ddl: 'CREATE TABLE tenants (id TEXT)', columns: ['id'], rows: [['t1']] };
-      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary) => {
+      const big = { name: 'verticals', ddl: 'CREATE TABLE verticals (slug TEXT)', columns: ['slug'], rows: [['todo'], ['ticket0'], ['manyfold']] };
+      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary, tables = [table]) => {
         const w = store.begin({ capturedAt });
-        await w.put(0, [table]);
-        await w.commit({ entries: 1, tables: 1, ...(reference ? { reference } : {}) });
+        await w.put(0, tables);
+        await w.commit({ entries: 1, tables: tables.length, ...(reference ? { reference } : {}) });
       };
+      const size = (t: typeof table) => new TextEncoder().encode(JSON.stringify(t)).length;
 
       expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
 
+      // A copy stored not whole: the note never tells a person to turn the switch off.
+      await put('2026-12-25T00:00:00.000Z', { whole: false, problems: ['tenants lost 1 row(s)'], tables: [{ table: 'tenants', kind: 'append-only', expected: 2, read: 1 }] });
+      const notWhole = await read();
+      expect(notWhole.verdict).toBe('not-whole');
+      expect(notWhole.note).toContain('Leave the switch as it is and report the copy');
+      expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+      // The copy's own count of each table, and how it was read.
+      expect((await read()).newestSizes).toEqual({
+        capturedAt: '2026-12-26T00:00:00.000Z',
+        tables: [{ table: 'tenants', rows: 1, bytes: size(table), read: 'reference' }],
+      });
 
       // A newer copy taken the old way: the last by reference is older, and the fault says why.
-      await put('2026-12-27T00:00:00.000Z');
+      await put('2026-12-27T00:00:00.000Z', undefined, [table, big]);
       await host.admin.recordOpsFailure({ actor: staff, operation: 'directory.backup.reference', stage: 'refused', message: 'directory copy of 2026-12-27 (by reference): refused' });
       const after = await read();
       expect(after).toMatchObject({ verdict: 'newest-not-by-reference', newestCapturedAt: '2026-12-27T00:00:00.000Z' });
+      // The newest copy's sizes, largest first, every table from the snapshot.
+      expect(after.newestSizes).toEqual({
+        capturedAt: '2026-12-27T00:00:00.000Z',
+        tables: [
+          { table: 'verticals', rows: 3, bytes: size(big), read: 'snapshot' },
+          { table: 'tenants', rows: 1, bytes: size(table), read: 'snapshot' },
+        ],
+      });
       expect(after.faults).toEqual([expect.objectContaining({ cause: 'refused', message: expect.stringContaining('refused') })]);
 
       // Not bound: the same 501 as the list, never an answer that reads like "nothing held".
@@ -4904,6 +4984,53 @@ describe('control-plane API — vertical registry', () => {
     expect(res.status).toBe(400);
   });
 
+  it("publishes a deployment ref only in the form derived for that app and version", async () => {
+    await host.admin.registerVertical(staff, { slug: 'pubref', name: 'Pub Ref', source: 'cli', ownerTenant: null });
+    const pub = (id: string, over: Record<string, unknown>) => json('/verticals/pubref/versions', 'POST', version(id, { verticalSlug: 'pubref', ...over }));
+    const own = ulid();
+    expect((await pub(own, { deploymentRef: `pubref-${own.toLowerCase()}` })).status).toBe(201);
+    const id = ulid();
+    for (const [what, over] of [
+      ["another app's name", { deploymentRef: `other-${id.toLowerCase()}` }],
+      ["another version's name", { deploymentRef: `pubref-${own.toLowerCase()}` }],
+      ['a name with no version', { deploymentRef: 'pubref' }],
+      ['an id that is not a ULID', { id: 'v-1', deploymentRef: 'pubref-v-1' }],
+    ] as const) {
+      const res = await pub(id, over);
+      expect(res.status, what).toBe(400);
+      expect(await res.json(), what).toMatchObject({ code: 'validation_failed' });
+    }
+  });
+
+  it("derives the ref from the app's resolved slug: under a workspace pin, the bare path names '<workspace>/<app>'", async () => {
+    await host.admin.registerVertical(staff, { slug: 'acme/pinned', name: 'Pinned', source: 'cli', ownerTenant: t1 });
+    const pinned = (id: string, deploymentRef: string) =>
+      app.request('/verticals/pinned/versions', {
+        method: 'POST', headers: { ...auth, 'x-substrat-tenant': 'acme' },
+        body: JSON.stringify(version(id, { verticalSlug: 'pinned', deploymentRef })),
+      });
+    const id = ulid();
+    // The name derived from the resolved slug is accepted; the bare path's own stem is not.
+    expect((await pinned(id, `acme-pinned-${id.toLowerCase()}`)).status).toBe(201);
+    const other = ulid();
+    expect((await pinned(other, `pinned-${other.toLowerCase()}`)).status).toBe(400);
+  });
+
+  it("serves no version whose stored deployment ref is not the derived name: a preview over it is refused", async () => {
+    // The host stores what it is given; serving judges the stored ref.
+    await host.admin.registerVertical(staff, { slug: 'staleref', name: 'Stale Ref', source: 'cli', ownerTenant: t1 });
+    const id = ulid();
+    await host.admin.publishVersion(staff, { ...version(id, { verticalSlug: 'staleref' }), deploymentRef: `other-${ulid().toLowerCase()}` } as never);
+    const papp = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run', 'global.substrat.run'],
+    });
+    const res = await papp.request('/verticals/staleref/previews', {
+      method: 'POST', headers: auth, body: JSON.stringify({ tag: 'stale-ref', versionId: id, empty: true }),
+    });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toMatch(/deployment ref is not the name derived/);
+  });
+
   it('refuses to publish under an unregistered vertical (404)', async () => {
     const res = await json('/verticals/ghost/versions', 'POST', version(ulid(), { verticalSlug: 'ghost' }));
     expect(res.status).toBe(404);
@@ -5041,6 +5168,19 @@ describe('control-plane API — vertical registry', () => {
       const res = await post(id, '{not json');
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toMatch(/not valid JSON/);
+      expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
+    });
+
+    it('refuses a manifest naming platformBrokerFacet, which only a push records (scope-facets.md §8)', async () => {
+      const id = ulid();
+      const res = await post(id, JSON.stringify({
+        version: id.toLowerCase(), entry: 'index.js', compatibilityDate: '2026-07-01',
+        digests: { manifest: 'm', permission: 'p', migration: 'g' }, platformBrokerFacet: false,
+      }));
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        'manifestJson is not a deploy manifest: platformBrokerFacet: recorded by the control plane at push, never sent',
+      );
       expect((await get(`/verticals/fsm/versions/${id}/registry`)).status).toBe(404);
     });
 
@@ -5675,17 +5815,176 @@ describe('control-plane API — deploy', () => {
     const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
     const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
     const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    // A kernel scope: the spine's DDL, which every scope object carries from its first release.
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } }`;
     // No broker (an older kernel), and a broker whose scopes predate the hand-off (#4281): both still need the drain.
-    for (const body of ['export default {}', `${broker} export default {}`]) {
+    for (const body of [`${scopeObject} export default {}`, `${broker} ${scopeObject} export default {}`]) {
       const res = await pushRequired('fsm-handoff', form(manifest(), 'worker.js', body));
       expect(res.status).toBe(422);
       expect(((await res.json()) as { detail: string }).detail).toContain('adapter-cloudflare to 0.255.0 or later');
     }
-    const handsOff = `${broker} class S { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    const handsOff = `${broker} ${scopeObject} class H { async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
     expect((await pushRequired('fsm-handoff', form(manifest(), 'worker.js', handsOff))).status).toBe(201);
     // An issuer runs no kernel scope, and the switch off (the default) accepts the old version, as before.
     expect((await pushRequired('fsm-issuer', form(manifest({ provides: ['oidc-issuer'] })))).status).toBe(201);
     expect((await push('fsm-handoff', form(manifest({ version: '0.1.1' })))).status).toBe(201);
+  });
+
+  it("a push stores what its code does of the lake prune, each on its own mark, and only with the broker supplied (K-74)", async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const stored = async (res: Response, slug: string) => JSON.parse((await host.admin.versionManifest(staff, slug, (await res.json()).id))!) as Record<string, unknown>;
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {}`;
+    const code = (...marks: string[]) => `${broker} ${scopeObject} ${marks.map((m) => `async ${m}() {}`).join(' ')} } export default {}`;
+    const slug = 'lake-prune-marks';
+    const both = await pushRequired(slug, form(manifest(), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_LAKE_PRUNE_ASK_MARK)));
+    expect(both.status).toBe(201);
+    expect(await stored(both, slug)).toMatchObject({ platformBroker: true, platformLakePruneHandOff: true, platformLakePruneAsk: true });
+    const ask = await pushRequired(slug, form(manifest({ version: '0.1.1' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_ASK_MARK)));
+    expect(await stored(ask, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: true });
+    const handOff = await pushRequired(slug, form(manifest({ version: '0.1.2' }), 'worker.js', code(PLATFORM_LAKE_PRUNE_HANDOFF_MARK)));
+    expect(await stored(handOff, slug)).toMatchObject({ platformLakePruneHandOff: true, platformLakePruneAsk: false });
+    // Neither mark in its code, or the mark with no broker supplied: neither is recorded.
+    const neither = await pushRequired(slug, form(manifest({ version: '0.1.3' }), 'worker.js', code()));
+    expect(await stored(neither, slug)).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: false });
+    const noBroker = await push('lake-prune-nobroker', form(manifest(), 'worker.js', `class S { async ${PLATFORM_LAKE_PRUNE_ASK_MARK}() {} async ${PLATFORM_LAKE_PRUNE_HANDOFF_MARK}() {} } export default {}`));
+    expect(noBroker.status).toBe(201);
+    expect(await stored(noBroker, 'lake-prune-nobroker')).toMatchObject({ platformLakePruneHandOff: false, platformLakePruneAsk: false });
+  });
+
+  it('a version with no kernel scope passes the gate, decided from the upload, re-decided at every push, and refused in doubt (K-74)', async () => {
+    const required = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical: async () => {}, brokerHandOffRequired: true });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const stored = async (res: Response, slug: string) => JSON.parse((await host.admin.versionManifest(staff, slug, (await res.json()).id))!) as Record<string, unknown>;
+    const scopeObject = `class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } } export default {}`;
+    // No kernel scope: nothing to deliver. The platform records it, from the upload alone.
+    const first = await pushRequired('fsm-noscope', form(manifest(), 'worker.js', 'export default { fetch() {} }'));
+    expect(first.status).toBe(201);
+    expect(await stored(first, 'fsm-noscope')).toMatchObject({ platformBroker: false, platformKernelScope: false });
+    // The next version has a kernel scope and no broker: the gate applies again, with the old-kernel words.
+    const back = await pushRequired('fsm-noscope', form(manifest({ version: '0.1.1' }), 'worker.js', scopeObject));
+    expect(back.status).toBe(422);
+    expect(((await back.json()) as { detail: string }).detail).toContain('predates the broker');
+    // Every module is read, not the entry alone: a chunk with the scope makes it a kernel app.
+    const chunked = form(manifest({ version: '0.1.3' }));
+    chunked.set('chunk.js', new Blob([scopeObject], { type: 'application/javascript+module' }), 'chunk.js');
+    expect((await pushRequired('fsm-noscope', chunked)).status).toBe(422);
+    // A module the platform cannot read is in doubt: refused, with its own words.
+    const wasm = form(manifest({ version: '0.1.4' }));
+    wasm.set('m.wasm', new Blob([new Uint8Array([0, 97, 115, 109])], { type: 'application/wasm' }), 'm.wasm');
+    const doubt = await pushRequired('fsm-noscope', wasm);
+    expect(doubt.status).toBe(422);
+    expect(((await doubt.json()) as { detail: string }).detail).toContain('could not tell');
+    // The record is the platform's: a manifest that carries it is dropped on a push, so a kernel app cannot claim it...
+    const claim = await pushRequired('fsm-claim', form(manifest({ platformKernelScope: false }), 'worker.js', scopeObject));
+    expect(claim.status).toBe(422);
+    expect(await stored(await push('fsm-claim', form(manifest({ version: '0.1.1', platformKernelScope: false }), 'worker.js', scopeObject)), 'fsm-claim')).not.toHaveProperty('platformKernelScope');
+    // ...and a version a push does not read (the staff publish route) is refused one that carries it.
+    const raw = await app.request('/verticals/fsm-claim/versions', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ id: ulid(), verticalSlug: 'fsm-claim', version: '9.9.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null, manifestJson: JSON.stringify({ ...manifest(), platformKernelScope: false }) }),
+    });
+    expect(raw.status).toBe(400);
+    expect(await raw.text()).toMatch(/platformKernelScope/);
+    // Without the switch the old behaviour holds and a kernel app records nothing of it.
+    const loose = await push('fsm-loose', form(manifest(), 'worker.js', scopeObject));
+    expect(await stored(loose, 'fsm-loose')).not.toHaveProperty('platformKernelScope');
+  });
+
+  it('refuses a version with no kernel scope over an install that runs one, through the real push route (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async () => {},
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushRequired = (slug: string, fd: FormData) => required.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    // A current kernel app is accepted, and an install is bound to it.
+    const kernel = await pushRequired('fsm-flip', form(manifest(), 'worker.js', kernelBody));
+    expect(kernel.status).toBe(201);
+    const versionId = ((await kernel.json()) as { id: string }).id;
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `flip-${tenant.toLowerCase()}`, name: 'Flip' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-flip' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, versionId);
+    // The same app with no kernel scope: the install may hold undelivered rows, so it is refused, in the words for it.
+    const flip = await pushRequired('fsm-flip', form(manifest({ version: '0.2.0' }), 'worker.js', 'export default { fetch() {} }'));
+    expect(flip.status).toBe(422);
+    expect(((await flip.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
+    // An app that never had a scope, with no install in the way, is accepted; and the install of a kernel app is not what blocks another app.
+    expect((await pushRequired('fsm-never', form(manifest(), 'worker.js', 'export default { fetch() {} }'))).status).toBe(201);
+  });
+
+  it('refuses to pin an install that runs a kernel scope onto a version with none, through the real pin route (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async () => {},
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushRequired = (fd: FormData) => required.request('/verticals/fsm-pin/deploy', { method: 'POST', headers: auth, body: fd });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    // With nothing installed a version with no kernel scope is accepted; then a kernel version, which an install runs.
+    const free = ((await (await pushRequired(form(manifest(), 'worker.js', 'export default { fetch() {} }'))).json()) as { id: string }).id;
+    const kernel = ((await (await pushRequired(form(manifest({ version: '0.2.0' }), 'worker.js', kernelBody))).json()) as { id: string }).id;
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `pin-${tenant.toLowerCase()}`, name: 'Pin' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-pin' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, kernel);
+    const pin = (versionId: string) =>
+      required.request(`/tenants/${tenant}/scopes/${sid}/version`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }) });
+    const refused = await pin(free);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one/);
+    // The record rides the versions list, for the console: only the platform's own mark reads false.
+    const listed = await host.admin.listVersions(staff, 'fsm-pin');
+    expect([listed.find((v) => v.id === free)?.kernelScope, listed.find((v) => v.id === kernel)?.kernelScope ?? null]).toEqual([false, null]);
+  });
+
+  it('refuses to promote a version with no kernel scope over installs that run one before anything is uploaded or moved (K-74)', async () => {
+    const required = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async (ref, bundle) => {
+        deployed.push({ ref, bundle: bundle as never });
+      },
+      brokerHandOffRequired: true,
+      fetchVerticalModules: async (ref) => (deployed.find((d) => d.ref === ref)?.bundle.modules ?? []) as never,
+    });
+    const pushR = (fd: FormData) => required.request('/verticals/fsm-prom/deploy', { method: 'POST', headers: auth, body: fd });
+    const promoteR = (versionId: string) =>
+      required.request('/verticals/fsm-prom/channels/prod/promote', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }) });
+    const broker = `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")] ??= () => null;`;
+    const kernelBody = `${broker} class S { init() { this.sql.exec("${KERNEL_SCOPE_MARK} (id TEXT)"); } async ${PLATFORM_BROKER_SWEEP_HANDOFF_MARK}() {} } export default {}`;
+    const free = ((await (await pushR(form(manifest(), 'worker.js', 'export default { fetch() {} }'))).json()) as { id: string }).id;
+    const kernel = ((await (await pushR(form(manifest({ version: '0.2.0' }), 'worker.js', kernelBody))).json()) as { id: string }).id;
+    { const r = await promoteR(kernel); expect(r.status, await r.clone().text()).toBe(200); }
+    const tenant = tenantId.parse(ulid());
+    const sid = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: tenant, slug: `prom-${tenant.toLowerCase()}`, name: 'Prom' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: sid, vertical: 'fsm-prom' });
+    await host.admin.activateScope(staff, tenant, sid);
+    await host.admin.bindScopeVersion(staff, tenant, sid, kernel);
+    const uploads = deployed.length;
+    const refused = await promoteR(free);
+    expect(refused.status).toBe(422);
+    expect(((await refused.json()) as { detail: string }).detail).toMatch(/no kernel scope, but installs of this app may run one.*Nothing was uploaded and nothing moved/);
+    // Nothing was uploaded, and the channel is where it was.
+    expect(deployed.length).toBe(uploads);
+    expect((await host.admin.listChannels(staff, 'fsm-prom')).find((ch) => ch.channel === 'prod')?.versionId).toBe(kernel);
+    // Serving the version already served is never refused by this check.
+    expect((await promoteR(kernel)).status).not.toBe(422);
   });
 
   /**

@@ -9,13 +9,20 @@ import {
   compileDirectoryLakeQuery,
   parseDirectoryLakeReads,
   parseDirectoryLakeAdminWindow,
-  prunableDirectoryDatasets,
+  prunableDirectoryDatasets as prunableUnguarded,
+  parseDirectoryLakeRetention,
+  lakeRetentionRefusal,
   queryDirectoryLake,
   readAdminLogHistory,
+  readAdminLogHistoryPage,
   readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
 } from '../src/directory-lake-reads.js';
+
+/** Judged against a declared retention of none, so each case below is about what it names; the guard has its own. */
+const prunableDirectoryDatasets = (wanted: Parameters<typeof prunableUnguarded>[0], setting: Parameters<typeof prunableUnguarded>[1], all?: boolean, adminLog?: Parameters<typeof prunableUnguarded>[3]) =>
+  prunableUnguarded(wanted, setting, all, adminLog, { kind: 'none' });
 
 const NOW = Date.parse('2026-11-25T12:00:00.000Z');
 const OLD = '2026-09-01T00:00:00.000Z'; // before the 35-day window
@@ -172,6 +179,46 @@ describe('admin log history across the window (K-70)', () => {
     expect((await readAdminLogHistory(windowed, { vertical: 'app-b', order: 'desc', limit: 10 })).map((e) => e.id)).toEqual(['B1', 'A3', 'A2']);
   });
 
+  it('says which half it did not read where the directory no longer holds it, and a lake that fails answers the window when asked (K-68, K-70)', async () => {
+    // Pruned to 60 days: the rows before it are in the lake alone.
+    const MID = '2026-10-10T00:00:00.000Z';
+    const kept = [entry('B0', MID), entry('B1', NEW)];
+    const { admin } = adminOf(kept);
+    const lake = lakeOf([entry('A1', OLD), ...kept]);
+    const before = new Date(NOW - 60 * 86_400_000).toISOString();
+    const failing = { query: async () => { throw new Error('lake down'); } };
+    const windowed = (mode: DirectoryLakeReads, engine: typeof lake.engine | null = lake.engine) => ({ ...deps(admin, (engine ?? undefined) as never, mode), windows: { admin_log: 60 } });
+    const read = (d: ReturnType<typeof windowed>, f: { since?: string; until?: string } = {}, failure = true) =>
+      readAdminLogHistoryPage(d, { limit: 10, ...f }, { windowOnLakeFailure: failure });
+    // Only reads `on` reach here with a window: the worker allows the admin log's prune, and so its window, only then.
+    for (const [label, d, why] of [
+      ['no lake', windowed('on', null), 'unbound'],
+      ['lake failed', windowed('on', failing), 'failed'],
+    ] as const) {
+      const page = await read(d);
+      expect(page.entries.map((e) => e.id), label).toEqual(['B0', 'B1']);
+      expect(page.notRead, label).toEqual({ half: 'lake', why, before });
+    }
+    // Wholly before the window, a failed lake answers nothing and says so.
+    expect(await read(windowed('on', failing), { until: OLD })).toEqual({ entries: [], resume: null, notRead: { half: 'lake', why: 'failed', before } });
+    // Read, inside the window, or with the directory still holding everything: nothing is said.
+    expect((await read(windowed('on'))).notRead).toBeUndefined();
+    expect((await read(windowed('on', failing), { since: NEW })).notRead).toBeUndefined();
+    // The known gap, not a guarantee: a read handed no window believes the directory holds every row. Correct while
+    // nothing is pruned; after a prune, reads turned away from `on` would answer short here without saying so.
+    expect((await readAdminLogHistoryPage(deps(admin, failing as never, 'off'), { limit: 10 })).notRead).toBeUndefined();
+    // Not asked for the window alone, a failed lake fails the read, as a sum needs it to.
+    await expect(read(windowed('on', failing), {}, false)).rejects.toThrow('lake down');
+  });
+
+  it('refuses the export and the bare list rather than give the admin log without the rows only the lake holds', async () => {
+    const { admin } = adminOf([entry('B1', NEW)]);
+    const windowed = { ...deps(admin, undefined as never, 'on'), windows: { admin_log: 60 } };
+    const refused = (what: string) => ({ status: 503, message: expect.stringContaining(`${what} is not given until a lake is bound`) });
+    await expect(readWholeAdminLog(windowed, { tenantId: T1 as never })).rejects.toMatchObject(refused('the export'));
+    await expect(readAdminLogHistory(windowed, { limit: 10 })).rejects.toMatchObject(refused('the list'));
+  });
+
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {
     const { admin } = adminOf(all);
     const lake = lakeOf([all[0]!]);
@@ -195,23 +242,23 @@ describe('the reads switch (K-70)', () => {
 describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
     const projection = 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)';
-    expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
-      allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'],
+    expect(prunableDirectoryDatasets(['admin_log', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
+      allowed: ['model_usage', 'cost_days', 'access_log'],
       refused: [{ dataset: 'admin_log', reason: projection }],
     });
     // The access log has no history reader to wait for, so reads off do not hold its window (#3481).
-    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'off')).toEqual({
+    expect(prunableDirectoryDatasets(['model_usage', 'access_log'], 'off')).toEqual({
       allowed: ['access_log'],
-      refused: [{ dataset: 'sweep_runs', reason: 'DIRECTORY_LAKE_READS is off for it, not on' }],
+      refused: [{ dataset: 'model_usage', reason: 'DIRECTORY_LAKE_READS is off for it, not on' }],
     });
     // Read data set by data set, each is judged by its own mode.
-    expect(prunableDirectoryDatasets(['ops_failures', 'model_usage'], parseDirectoryLakeReads('ops_failures:on, model_usage:compare'))).toEqual({
-      allowed: ['ops_failures'],
+    expect(prunableDirectoryDatasets(['request_days', 'model_usage'], parseDirectoryLakeReads('request_days:on, model_usage:compare'))).toEqual({
+      allowed: ['request_days'],
       refused: [{ dataset: 'model_usage', reason: 'DIRECTORY_LAKE_READS is compare for it, not on' }],
     });
     // `all` does not name the access log, so a switch set to it before this PR prunes no access row.
-    expect(prunableDirectoryDatasets(['sweep_runs', 'access_log'], 'on', true)).toEqual({
-      allowed: ['sweep_runs'],
+    expect(prunableDirectoryDatasets(['cost_days', 'access_log'], 'on', true)).toEqual({
+      allowed: ['cost_days'],
       refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
     });
   });
@@ -228,7 +275,19 @@ describe('which data sets the prune may take (K-70)', () => {
     // empty), so it is allowed, and the kernel's archive check is what still stands before the prune.
     expect(ADMIN_LOG_RECORD_READERS).toEqual([]);
     expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toBe('allowed');
-    expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['admin_log', 'sweep_runs']);
+    expect(prunableDirectoryDatasets(['admin_log', 'cost_days'], 'on', false, ready).allowed).toEqual(['admin_log', 'cost_days']);
+  });
+
+  it('refuses the ops failures and the sweep runs whoever names them, saying why, since their lake rows leave out the text (#3481)', () => {
+    // A switch that already names one, with everything else set as for a data set the prune takes.
+    for (const all of [false, true]) {
+      const { allowed, refused } = prunableDirectoryDatasets(['ops_failures', 'sweep_runs', 'cost_days'], 'on', all);
+      expect(allowed).toEqual(['cost_days']);
+      expect(refused).toEqual([
+        { dataset: 'ops_failures', reason: expect.stringMatching(/^its message and reference never reach the lake, .*access log.*2026-12-08.*keeps every ops_failures row/) },
+        { dataset: 'sweep_runs', reason: expect.stringMatching(/^its error never reaches the lake, .*keeps every sweep_runs row/) },
+      ]);
+    }
   });
 
   it('reads the admin window as off unless it is a whole number of days no shorter than the default window', () => {
@@ -238,5 +297,34 @@ describe('which data sets the prune may take (K-70)', () => {
     for (const bad of ['34', '0', '-40', '40.5', '1e3', '3651', 'on', '90d']) {
       expect(() => parseDirectoryLakeAdminWindow(bad), bad).toThrow(/admin window/);
     }
+  });
+});
+
+describe('the lake retention a prune requires (K-70)', () => {
+  it('reads only none or a whole number of days, and never reads a typo as none', () => {
+    expect(parseDirectoryLakeRetention(undefined)).toEqual({ kind: 'undeclared' });
+    expect(parseDirectoryLakeRetention(' ')).toEqual({ kind: 'undeclared' });
+    expect(parseDirectoryLakeRetention('none')).toEqual({ kind: 'none' });
+    expect(parseDirectoryLakeRetention(' 430 ')).toEqual({ kind: 'days', days: 430 });
+    for (const bad of ['None', 'off', '0', '-5', '40.5', '1e3', '400d', 'forever', '36501']) {
+      expect(parseDirectoryLakeRetention(bad).kind, bad).toBe('invalid');
+    }
+  });
+
+  it('refuses every prune unless the declared retention is none or outlasts the window by 30 days', () => {
+    const ready = { archive: true, windowDays: 397 };
+    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures' | 'model_usage') =>
+      prunableUnguarded([dataset], 'on', false, ready, parseDirectoryLakeRetention(retention)).refused[0]?.reason ?? 'allowed';
+    expect(judge(undefined, 'ops_failures')).toMatch(/retention is not declared/);
+    expect(judge('banana', 'ops_failures')).toMatch(/not read as none/);
+    expect(judge('34', 'ops_failures')).toMatch(/declared to keep 34 days, less than this window \(35\) plus 30/);
+    expect(judge('65', 'model_usage')).toBe('allowed');
+    // The admin log is held to its own, longer window.
+    expect(judge('426', 'admin_log')).toMatch(/less than this window \(397\) plus 30/);
+    expect(judge('427', 'admin_log')).toBe('allowed');
+    expect(judge('none', 'admin_log')).toBe('allowed');
+    expect(lakeRetentionRefusal({ kind: 'none' }, 9999)).toBeNull();
+    // With none declared at all, nothing is allowed by default: the guard is closed unless opened.
+    expect(prunableUnguarded(['ops_failures', 'access_log'], 'on').allowed).toEqual([]);
   });
 });

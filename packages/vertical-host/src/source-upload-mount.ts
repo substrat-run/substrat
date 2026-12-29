@@ -23,7 +23,10 @@
  * - a `parts` or `complete` body outside the platform's schema, and an unknown step.
  *
  * The operations take `{ sessionId }` for every step but `start`, which takes the body the browser sent
- * (the app's own shape: the folder, the name, the size, the type). Declare all five `mcp: false`: an
+ * (the app's own shape: the folder, the name, the size, the type). The `complete` operation may answer its
+ * proof with a `folder` (`{ directory, name }`), derived from the folder's id as it is now: the platform then
+ * completes only into the folder the upload was started for, and a mismatch is a refusal that leaves the
+ * upload open (abort it with the `abort` step). The browser never supplies it. Declare all five `mcp: false`: an
  * upload proof is for the browser's own session, and the MCP mount withholds an answer carrying one.
  *
  * A refusal is a problem document with the platform's code and its `source_*` reason (and `Retry-After`
@@ -33,6 +36,7 @@ import type { Context, Env, Hono } from 'hono';
 import {
   PROBLEM_CONTENT_TYPE,
   SOURCE_READ_REASON,
+  sourceUploadFolder,
   sourceUploadRelayRequest,
   sourceUploadStep,
   substratError,
@@ -66,6 +70,10 @@ const proofOf = (answer: unknown, step: SourceUploadStep): SourceUploadProof => 
   const p = answer as Partial<SourceUploadProof> | null;
   if (!p || typeof p.proof !== 'string' || typeof p.sessionId !== 'string' || typeof p.connectionId !== 'string' || (step === 'start' && !p.target)) {
     throw substratError('internal', `the ${step} operation did not answer an upload proof (ctx.sourceItems.${step === 'start' ? 'mintUpload' : 'continueUpload'})`);
+  }
+  // A complete proof's folder is the app's word, from its own folder: malformed is the app's fault, not the browser's.
+  if (p.folder !== undefined && !sourceUploadFolder.safeParse(p.folder).success) {
+    throw substratError('internal', `the ${step} operation answered a folder that is not a directory and a name`);
   }
   return p as SourceUploadProof;
 };
@@ -118,6 +126,7 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       const answer = await reaching(() => relayStep(step.data, common, {
         sessionId: proof.sessionId,
         target: proof.target,
+        folder: proof.folder,
         parts: parts?.success ? parts.data : undefined,
         etags: etags?.success ? etags.data : undefined,
       }));
@@ -164,7 +173,7 @@ type Common = ConnectionReadAccess & { tenantId: never; scopeId: never; proof: s
 async function relayStep(
   step: SourceUploadStep,
   common: object,
-  more: { sessionId: string; target: SourceUploadProof['target']; parts: unknown; etags: unknown },
+  more: { sessionId: string; target: SourceUploadProof['target']; folder: SourceUploadProof['folder']; parts: unknown; etags: unknown },
 ): Promise<unknown> {
   const base = { ...(common as Common), sessionId: more.sessionId };
   switch (step) {
@@ -175,7 +184,11 @@ async function relayStep(
     case 'status':
       return uploadSourceItem('status', base);
     case 'complete':
-      return uploadSourceItem('complete', { ...base, ...(more.etags ? { etags: more.etags as { number: number; etag: string }[] } : {}) });
+      return uploadSourceItem('complete', {
+        ...base,
+        ...(more.etags ? { etags: more.etags as { number: number; etag: string }[] } : {}),
+        ...(more.folder ? { folder: more.folder } : {}),
+      });
     case 'abort':
       return uploadSourceItem('abort', base);
   }

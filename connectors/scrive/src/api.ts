@@ -583,7 +583,19 @@ export class ScriveApi {
     await this.post(documentId, 'cancel');
   }
 
-  private async post(documentId: string, action: 'trash' | 'delete' | 'cancel'): Promise<void> {
+  /**
+   * Remind the signatories who have not signed (#5268): `POST /api/v2/documents/{id}/remind`,
+   * "Send a reminder invitation message to all signatories that have not yet signed". It takes no
+   * signatory, so it cannot remind one party; the answer is `202` (queued) and `409` when the document
+   * is not `Pending`. Scrive's documentation does not say how it treats a signatory whose signing-order
+   * step has not begun. Taken from that documentation (`DOC_SEND`, as `start` and `cancel`), not
+   * measured against the testbed.
+   */
+  async remind(documentId: string): Promise<void> {
+    await this.post(documentId, 'remind');
+  }
+
+  private async post(documentId: string, action: 'trash' | 'delete' | 'cancel' | 'remind'): Promise<void> {
     const res = await this.conn.fetch(`${this.baseUrl}/api/v2/documents/${documentId}/${action}`, {
       method: 'POST',
       headers: this.headers(),

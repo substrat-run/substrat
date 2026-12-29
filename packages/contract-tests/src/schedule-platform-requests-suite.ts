@@ -358,10 +358,13 @@ export function schedulePlatformRequestsContractSuite(
               platformRequests: MAX_PENDING_PLATFORM_REQUESTS,
               purgeRequests: MAX_PENDING_PLATFORM_REQUESTS,
             });
+            // The fill finds no row to act on, so it emits and asks for nothing: idle (a purge never is),
+            // named by its position beside the runs, which keep their shape.
+            expect(report.idleRuns).toEqual([0]);
             expect(report.runs).toEqual([
               { operation: 'purgetwo/fill', outcome: 'ok' },
               { operation: 'purgetwo/purge-a', outcome: 'ok' },
-              { operation: 'purgetwo/purge-b', outcome: 'skipped' },
+              { operation: 'purgetwo/purge-b', outcome: 'skipped', reason: 'deferred' },
             ]);
             expect(await goneTwo(fresh, 'b', second)).toEqual([]);
             // After the drain the very next tick runs both: no cadence wait for either.

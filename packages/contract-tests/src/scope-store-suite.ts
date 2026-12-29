@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { DUMP_OBJECT_KINDS, errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStoreRunner, type StoreCallReport } from '@substrat-run/kernel';
 import { STORE_CALL_SINK_KEY, tallyStoreCall, type StoreCallTally } from '@substrat-run/kernel/invocation-line';
 import { counterScopeStoreRunner, invalidStoreInput, objectNameOf } from './counter-runner.js';
@@ -98,7 +98,7 @@ export function scopeStoreContractSuite(
     });
 
     /** A valid table no scope has: present after a restore only if the dump's tables loaded. */
-    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], rows: [['x']] };
+    const PROBE_TABLE = { name: 'restore_probe', ddl: 'CREATE TABLE restore_probe (id TEXT)', columns: ['id'], objects: [], objectKinds: [...DUMP_OBJECT_KINDS], rows: [['x']] };
     const tableNames = async (scope: typeof scopeA) =>
       (await host.admin.exportScope(staff, tenant, scope)).tables.map((table) => table.name);
 
@@ -681,6 +681,40 @@ export function scopeStoreContractSuite(
           storeErasureSourceUnknown: true,
         });
         expect(await erasedIn(target)).not.toContain(subject);
+      });
+
+      it("an import erases the source's tombstoned subject in the copy's store part, and answers the replay", async () => {
+        const source = await fresh();
+        const subject = ulid();
+        await host.admin.shredSubject(staff, tenant, source, subject);
+        const dump = await host.admin.exportScope(staff, tenant, source);
+        const copy = scopeId.parse(ulid());
+        expect(await host.importScope(staff, { tenantId: tenant, scopeId: copy, vertical: 'docs' }, dump)).toEqual({
+          storeErasuresReplayed: 1,
+          storeErasureIncomplete: false,
+        });
+        expect(await erasedIn(copy)).toContain(subject);
+      });
+
+      it("a snapshot of a scope with an erased person erases that person in the snapshot's store part, found from the scope row and not from the bind", async () => {
+        const source = await fresh();
+        const subject = ulid();
+        await host.admin.shredSubject(staff, tenant, source, subject);
+        // No version is bound to the snapshot when the replay runs: only the scope's own vertical names its store.
+        const snapshot = await host.snapshotScope(staff, tenant, source);
+        expect(await erasedIn(snapshot)).toContain(subject);
+      });
+
+      it('an import from a source this host does not know is reported incomplete, not refused', async () => {
+        const source = await fresh();
+        const dump = { ...(await host.admin.exportScope(staff, tenant, source)), scopeId: scopeId.parse(ulid()) };
+        const copy = scopeId.parse(ulid());
+        expect(await host.importScope(staff, { tenantId: tenant, scopeId: copy, vertical: 'docs' }, dump)).toEqual({
+          storeErasuresReplayed: 0,
+          storeErasureIncomplete: true,
+          storeErasureSourceUnknown: true,
+        });
+        expect((await host.admin.getScopeRecord(staff, tenant, copy))?.status).toBe('active');
       });
     });
   });

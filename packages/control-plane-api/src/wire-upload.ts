@@ -3,11 +3,10 @@
  * it goes to, and the capability record of it (§5, §6, §7, Q8).
  *
  * A deployment is given both issuers' public key lists, its own dispatch name for the audience
- * check and the state `dual`, all plain configuration, rewritten on every upload. Nothing is given
- * until the control plane's `WIRE_KEYS_ROLLOUT` says so: unset or `off` gives no deployment lists,
- * `canary:<vertical>` gives them to that one vertical's deployments only (the single canary the RFC
- * puts first in each environment), and `fleet` to every deployment. A setting that cannot be read
- * gives nothing. So with the setting unset, every upload is what it was before this existed.
+ * check and the state `dual`, all plain configuration, rewritten on every upload, to every deployment
+ * (K-66's rollout setting is gone: every app is in it). An environment whose control plane holds neither
+ * list (`WIRE_ROUTER_PUBLIC_KEYS`, `WIRE_PLATFORM_PUBLIC_KEYS`) signs nothing, so its uploads give
+ * nothing and record `unconfigured`, which is not a refusal. One list without the other is.
  *
  * The lists are judged before they are given, by the function the platform's entry loads them with
  * (`wireUploadSettings`), so a deployment is never given lists its verifier would refuse: the upload
@@ -20,7 +19,7 @@
  * bundle carries the platform's entry (which holds the verifier), the state, the audience and the key
  * ids, or why nothing was given. The vertical never declares any of it.
  */
-import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireRollout, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { PLATFORM_PASSES_MODULE, SCOPE_PROMPTS_BINDING, SOCIAL_RELAY_SELF_PROVEN_HEADER, WIRE_UP_CALL_FAMILIES, wireRolloutOf, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
 import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import {
   wireUploadSettings,
@@ -31,14 +30,12 @@ import {
   WIRE_UPLOAD_STATE,
   type WireGivenState,
 } from '@substrat-run/contracts/wire-signing';
-import { WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
+import { WIRE_NONCE_LEDGER, WIRE_NONCE_LEGACY_TABLE_NAMES } from '@substrat-run/kernel';
 import { ownScripts, platformEntrySkipReason, platformHostDecision, registersScopeHost, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
 /** The control plane's own settings for what its uploads give, as its env holds them. */
 export interface WireUploadSettings {
-  /** `WIRE_KEYS_ROLLOUT`: unset or `off`, `canary:<vertical>`, or `fleet`. */
-  readonly rollout?: string;
   /** `WIRE_ROUTER_PUBLIC_KEYS`: the router's public keys, comma-separated. */
   readonly routerKeys?: string;
   /** `WIRE_PLATFORM_PUBLIC_KEYS`: the control plane's public keys, comma-separated. */
@@ -95,12 +92,6 @@ export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'st
   return held;
 }
 
-/** Which deployments an upload gives lists to: contracts' one reading of the rollout setting (`wireRolloutOf`). */
-export type WireKeysRollout = WireRollout;
-
-/** The rollout setting's one reading, shared with the router (contracts' `wireRolloutOf`). */
-export const wireKeysRolloutOf = wireRolloutOf;
-
 /**
  * K-58 step 7 (W6): whether an app's uploads (its serving script, a version's own script, an
  * environment's script: row 11 step 1) are given values of their own in place of the
@@ -109,7 +100,7 @@ export const wireKeysRolloutOf = wireRolloutOf;
  * script as it is rather than reaching one it did not name.
  */
 export function wireCredentialWithdrawFor(value: unknown, vertical: string): { readonly withdraw: boolean; readonly refused?: string } {
-  const setting = wireKeysRolloutOf(value);
+  const setting = wireRolloutOf(value);
   if ('refused' in setting) return { withdraw: false, refused: setting.refused };
   return { withdraw: setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical) };
 }
@@ -130,8 +121,8 @@ export interface WireUpload {
 
 /**
  * What the upload of `bundle` to the script `deploymentRef`, a deployment of `vertical`, gives it
- * under `settings`, and the record of it. Gives nothing while the rollout is off or leaves the
- * vertical out, while the setting cannot be read, or while the lists would not load.
+ * under `settings`, and the record of it. Gives nothing while the control plane holds no list, or
+ * while the lists would not load.
  */
 export async function wireUploadFor(
   settings: WireUploadSettings | undefined,
@@ -186,8 +177,11 @@ export function wireEntryOf(
 
 /** The claim as a scope host defines it, body and all: a comment or a string naming the method is not one. */
 const DEFINES_THE_CLAIM = /\bclaimWireNonceLocal\s*\([^()]*\)\s*\{/;
-/** The statement that builds the table it spends a nonce in, which the table's name alone is not. */
-const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${WIRE_NONCE_TABLE_NAMES[0]}\\b`);
+/**
+ * The statement that builds the table it spends a nonce in, which the table's name alone is not: the
+ * ledger, or the table a kernel from before it builds (#5385), which a live bundle still carries.
+ */
+const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?(?:${WIRE_NONCE_LEDGER}|${WIRE_NONCE_LEGACY_TABLE_NAMES[0]})\\b`);
 
 /**
  * Whether the vertical keeps the nonces a signed call spends (RFC wire-signing §4), read from its own
@@ -358,10 +352,8 @@ export async function wireUploadGiven(
     record: { ...entry, state: 'legacy-only', audience: null, routerKids: [], platformKids: [], withheld },
     refusal,
   });
-  const rollout = wireKeysRolloutOf(settings?.rollout);
-  if ('refused' in rollout) return nothing('rollout-refused', rollout.refused);
-  if (rollout.kind === 'off') return nothing('unconfigured');
-  if (rollout.kind === 'canary' && rollout.vertical !== vertical) return nothing('not-in-rollout');
+  // No list at all: this environment signs nothing. One without the other is a refusal, below.
+  if (!settings?.routerKeys?.trim() && !settings?.platformKeys?.trim()) return nothing('unconfigured');
   // The flip (follow-on 7): the gate's verdict, then what this script's own bundle can serve, and what holds it.
   const signedOnlyHeld = downChannel?.give === 'signed-only' ? [...wireSignedOnlyHolds(entry), ...held] : [];
   const state: WireGivenState = downChannel?.give === 'signed-only' && signedOnlyHeld.length === 0 ? 'signed-only' : WIRE_UPLOAD_STATE;
@@ -394,21 +386,17 @@ export async function wireUploadGiven(
 }
 
 /**
- * Whether the settings themselves are refused: the rollout setting does not parse, or, where it gives
- * lists to anything, the lists do not load. `null` when they are usable, `off` included. An upload under
- * refused settings gives nothing and says why; the fleet walk refuses the whole pass instead, since
- * giving nothing to every script would withdraw the lists fleet-wide. The decision is the uploader's
- * own (`wireUploadGiven`, asked for a deployment inside the rollout), so the two cannot drift; the
+ * Whether the settings themselves are refused: a list is set and the lists do not load. `null` when
+ * they are usable, no list at all included. An upload under refused settings gives nothing and says why;
+ * the fleet walk refuses the whole pass instead, since giving nothing to every script would withdraw the
+ * lists fleet-wide. The decision is the uploader's own (`wireUploadGiven`), so the two cannot drift; the
  * reason names the setting, never a key.
  */
 export async function wireSettingsRefusal(
   settings: WireUploadSettings | undefined,
-): Promise<{ readonly withheld: 'rollout-refused' | 'lists-refused'; readonly reason: string } | null> {
-  const rollout = wireKeysRolloutOf(settings?.rollout);
-  const vertical = 'refused' in rollout || rollout.kind !== 'canary' ? 'wire-settings-check' : rollout.vertical;
-  const given = await wireUploadGiven(settings, { vertical, deploymentRef: 'wire-settings-check', entry: { envelope: 1, entrySkipped: null } });
-  const withheld = given.record.withheld;
-  return given.refusal !== null && (withheld === 'rollout-refused' || withheld === 'lists-refused') ? { withheld, reason: given.refusal } : null;
+): Promise<{ readonly withheld: 'lists-refused'; readonly reason: string } | null> {
+  const given = await wireUploadGiven(settings, { vertical: 'wire-settings-check', deploymentRef: 'wire-settings-check', entry: { envelope: 1, entrySkipped: null } });
+  return given.refusal !== null && given.record.withheld === 'lists-refused' ? { withheld: 'lists-refused', reason: given.refusal } : null;
 }
 
 /**

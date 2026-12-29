@@ -11,7 +11,7 @@ import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connect
 import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
-import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
+import { sourceBindingLabel, sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
 import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
@@ -141,6 +141,10 @@ export const verticalConnectorDeclaration = z
     // #4806: the provider calls back, signed by this scheme with the secret in `secretField`, which the
     // platform verifies and the code never reads. Optional, so a manifest without it reads as before.
     webhook: connectorWebhookDeclaration.optional(),
+    // #4315: where the app connects this provider. `'app-scope'`: from inside the app, one connection per
+    // scope, so the dashboard lists them and offers no Connect of its own. Display only: it changes no
+    // permission and no routing. Optional, so a manifest without it reads as before.
+    connect: z.literal('app-scope').optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -960,6 +964,20 @@ export function connectorScriptCallBody(request: unknown): string {
   return JSON.stringify(connectorScriptCallRequest.parse(request));
 }
 
+/**
+ * The roles a connector script's signed door covers (docs/rfc/connector-scripts.md §3.5, D-73): the
+ * router signs a call to a script with its K-58 key only for these, behind its `CONNECTOR_SCRIPT_WIRE`
+ * switch, and a script whose wire state is `signed-only` refuses every other role before it runs
+ * anything, signed or not. A script keeps no nonce memory, so a role is listed only when a replay inside
+ * the envelope's window acts on nothing outside: the probes mint a token and make one authenticated read.
+ * A role that acts at the provider joins only once something stops a second act, and one that carries
+ * bytes beside the call only once its declarations carry their digests.
+ */
+export const CONNECTOR_SCRIPT_SIGNED_ROLES = Object.freeze(['probe-candidate', 'probe'] as const);
+
+/** The header a connector script answers its wire state in (`legacy-only`, `dual` or `signed-only`), for the router's log line. */
+export const CONNECTOR_SCRIPT_WIRE_STATE_HEADER = 'x-substrat-wire-state';
+
 const uses = z.array(connectionUseOutcome).max(CONNECTOR_CALL_MAX_USES);
 
 /**
@@ -1126,6 +1144,12 @@ export const connectorConnectionSweepResult = z
   .strict();
 export type ConnectorConnectionSweepResult = z.infer<typeof connectorConnectionSweepResult>;
 
-/** `result` of a `bind` call: the options normalised, which the platform stores on the binding. */
-export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()) });
+/**
+ * `result` of a `bind` call: the options normalised, which the platform stores on the binding, and
+ * optionally (#4315) the text a person reads as where the binding points ("the folder"), in the
+ * connector's own words. The platform stores the text beside the binding (`sourceBindingLabelKey`) and
+ * shows it on its own pages; it never reads a root of its own from it. An answer without it reads as it
+ * did before the field existed.
+ */
+export const connectorBindResult = z.object({ options: z.record(z.string(), z.unknown()), label: sourceBindingLabel.optional() });
 export type ConnectorBindResult = z.infer<typeof connectorBindResult>;

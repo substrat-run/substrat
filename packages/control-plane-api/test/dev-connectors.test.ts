@@ -13,7 +13,7 @@ import {
   type ModuleRegistration,
   type OperationHandler,
 } from '@substrat-run/kernel';
-import { moduleManifest, permissionKey, platformActorId, scopeId, tenantId, verticalConnectorStateKey, type ScopeId } from '@substrat-run/contracts';
+import { moduleManifest, SOURCE_CREDENTIAL_GENERATION_KEY, permissionKey, platformActorId, scopeId, tenantId, verticalConnectorStateKey, type ScopeId } from '@substrat-run/contracts';
 import { connectorDoorOf, defineConnectors, localConnectorCalls } from '@substrat-run/vertical-host/connectors';
 import { devConnectorPlatform } from '../src/index.js';
 
@@ -125,6 +125,14 @@ describe('a local run of a vertical-defined connector', () => {
   afterEach(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('raises the credential generation on a rotation, as the platform does, so a chosen upload mode reads read (#4315)', async () => {
+    const platform = platformFor(['box.example'], () => undefined);
+    const { connectionId } = await platform.connect({ tenantId: t, scopeId: a, provider: PROVIDER, secret: { token: 't0k' } });
+    expect(await host.admin.getConnectorState(connectionId, SOURCE_CREDENTIAL_GENERATION_KEY)).toBeUndefined();
+    await platform.connect({ tenantId: t, scopeId: a, provider: PROVIDER, secret: { token: 't1k' } });
+    expect(await host.admin.getConnectorState(connectionId, SOURCE_CREDENTIAL_GENERATION_KEY)).toMatchObject({ generation: 1 });
   });
 
   it('connects, sweeps into the scope as the connection and dispatches what it landed, through the hosted call contract', async () => {

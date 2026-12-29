@@ -183,6 +183,21 @@ describe('failing syncs', () => {
     await host.admin.revokeConnection(staff, connectionId.parse(ids.resumed));
   });
 
+  it('counts a died sweep written later from its marker, with no attempt row for the sweep after it', async () => {
+    // What the attempt marker writes: a row only for a sweep that died, carrying why, and none for the
+    // retry that then finished and failed.
+    await connect('marked', other);
+    await sweeps('marked', other, [[72, 'ok']]);
+    for (const hours of [60, 50]) {
+      await run({ kind: 'connector-attempt', unit: ids.marked!, connectionId: ids.marked, outcome: 'started', tenantId: null, at: ago(hours), error: 'the pass running this sweep ended before it finished' });
+    }
+    await sweeps('marked', other, [[0.1, 'failed']]);
+    const entry = (await read()).entries.find((e) => e.unit === ids.marked);
+    expect(entry).toMatchObject({ attempts: 3, reason: 'failed 0.1h ago' });
+    expect(Date.parse(entry!.since)).toBeLessThan(Date.now() - 59 * 3_600_000);
+    await host.admin.revokeConnection(staff, connectionId.parse(ids.marked));
+  });
+
   it('reads nothing of its own for a connection that succeeded within the day', async () => {
     let reads = 0;
     const admin = new Proxy(host.admin, {

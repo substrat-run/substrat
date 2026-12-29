@@ -157,10 +157,13 @@ interface WorldOptions {
   land?: () => void;
   /** §4.14: the platform's counts of starts; `false` is a line reached. */
   caps?: { install?: boolean; person?: boolean };
+  /** The binding's stored root, which a test may move after a start. */
+  root?: { prefix: string };
 }
 
 function world(over: WorldOptions = {}) {
   const s3 = new FixtureS3(over.s3 ?? { conditionalCreate: true, uniformParts: true });
+  const root = over.root ?? { prefix: 'team' };
   const state = new Map<string, unknown>();
   const redeems: SourceUploadRedeemBody[] = [];
   const settled: SourceUploadSettleBody['event'][] = [];
@@ -179,6 +182,12 @@ function world(over: WorldOptions = {}) {
         if (value === null) state.delete(key);
         else state.set(key, value);
       },
+      // The directory's compare-and-set on one row, with the batch it guards (#4315: the mode, on the generation).
+      putConnectorStateFenced: async (_c: string, fence: { key: string; expected: unknown }, writes: { key: string; value: unknown }[]) => {
+        if (JSON.stringify(state.get(fence.key) ?? null) !== JSON.stringify(fence.expected ?? null)) return false;
+        for (const w of writes) state.set(w.key, w.value);
+        return true;
+      },
       listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
       recordConnectionBindingChange: async () => {},
     },
@@ -188,7 +197,7 @@ function world(over: WorldOptions = {}) {
       ? { ok: false, why: over.prepared }
       : {
           ok: true,
-          binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
+          binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: root.prefix } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
           // The tenant's door (§19) writes `vc:mode:<scopeId>`; a world with none reads `over.mode`.
           mode: (state.get(sourceBindingModeKey(SCOPE)) as { mode?: 'read' | 'read-write' } | undefined)?.mode ?? over.mode ?? 'read-write',
           presign: { scheme: 's3-sigv4', urlStyle: 'path' },
@@ -373,10 +382,21 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(await reasonOf(w.start())).toBe('source_presign_unsupported');
   });
 
-  it('source_disconnected: a connection no longer live', async () => {
-    const w = world({ conn: connection({ status: 'revoked' } as Partial<Connection>) });
+  it.each(['revoked', 'expired'] as const)('source_disconnected: a connection %s', async (status) => {
+    const w = world({ conn: connection({ status }) });
     expect(await reasonOf(w.start())).toBe('source_disconnected');
     expect(w.s3.calls).toEqual([]);
+  });
+
+  // `error` says the connection's last use failed, and closes nothing: the next good use sets it active.
+  it("a connection in error still starts an upload, takes the upload's own abort, and has its open uploads ended", async () => {
+    const w = world({ conn: connection({ status: 'error' }) });
+    expect((await w.start({ size: 40 * MiB })).plan).toMatchObject({ kind: 'multipart' });
+    w.plant('S2');
+    await w.step('abort');
+    expect(w.s3.count('abort')).toBe(1);
+    expect(await w.end()).toEqual({ aborted: 1, left: 0, kept: 0 });
+    expect(w.s3.count('abort')).toBe(2);
   });
 
   it('source_name_refused: a name outside the grammar is never sent to the provider', async () => {
@@ -464,6 +484,57 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     const w = world();
     await w.start();
     expect(await reasonOf(w.step('complete'))).toBe('source_upload_incomplete');
+  });
+
+  describe('the upload completes only into the folder it was started for, checked at completion', () => {
+    const FOLDER = { directory: 'clips', name: 'a.mov' };
+    it('the folder the app names now is the one it started for: completes; no folder named: as before', async () => {
+      for (const more of [{ folder: FOLDER }, {}]) {
+        const w = world();
+        await w.start();
+        w.s3.put('team/clips/a.mov', 10 * MiB);
+        expect(await w.step('complete', more)).toEqual({ itemId: 'clips/a.mov' });
+      }
+    });
+
+    it('another directory or name is refused before the provider is asked, and the session stays open', async () => {
+      const w = world({ s3: { conditionalCreate: true, uniformParts: true } });
+      await w.start({ size: 40 * MiB });
+      for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
+      const asked = w.s3.calls.length;
+      for (const folder of [{ directory: 'clips-moved', name: 'a.mov' }, { directory: 'clips', name: 'b.mov' }, { directory: '../x', name: 'a.mov' }]) {
+        expect(await reasonOf(w.step('complete', { folder }))).toBe('source_upload_folder_changed');
+      }
+      // Not one call to the provider: no listing, no HEAD, no completion, no abort.
+      expect(w.s3.calls.length).toBe(asked);
+      expect([ended(w), w.record() !== undefined]).toEqual([[], true]);
+      // The same session still completes into the folder it was started for.
+      expect(await w.step('complete', { folder: FOLDER })).toEqual({ itemId: 'clips/a.mov' });
+    });
+
+    it("a `rename` upload is for the folder too: the platform's own name is recognised", async () => {
+      const w = world();
+      w.s3.put('team/clips/a.mov', 1);
+      await w.start({ conflict: 'rename' });
+      expect(await reasonOf(w.step('complete', { folder: { directory: 'clips-moved', name: 'a.mov' } }))).toBe('source_upload_folder_changed');
+      w.s3.put(w.record()!.key, 10 * MiB);
+      expect(await w.step('complete', { folder: FOLDER })).toMatchObject({ itemId: expect.stringContaining('clips/a (') });
+    });
+
+    it('a root the binding no longer holds the key under is refused before the provider is asked, with no folder named', async () => {
+      const root = { prefix: 'team' };
+      const w = world({ root, s3: { conditionalCreate: true, uniformParts: true } });
+      await w.start({ size: 40 * MiB });
+      for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
+      root.prefix = 'other';
+      const asked = w.s3.calls.length;
+      expect(await reasonOf(w.step('complete'))).toBe('source_upload_folder_changed');
+      expect(w.s3.calls.length).toBe(asked);
+      expect([ended(w), w.record() !== undefined]).toEqual([[], true]);
+      // The upload can still be ended, with the key it was started under, whatever the root is now.
+      await w.step('abort');
+      expect([w.s3.count('abort'), w.record()]).toEqual([1, undefined]);
+    });
   });
 
   it('source_item_gone: an upload resolved outside the folder lands nothing, deletes nothing, and records the refusal', async () => {

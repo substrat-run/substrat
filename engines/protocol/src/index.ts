@@ -58,6 +58,7 @@ export const PROTOCOL_CONFLICT_REASONS = [
   'no_bound_content',
   'not_frozen',
   'protocol_required',
+  'reminded_too_recently',
   'request_resolved',
   'wrong_party',
   'wrong_status',
@@ -181,6 +182,7 @@ export {
   type ProtocolSignaturesRequestedPayload,
   type ProtocolSignatureDeclinedPayload,
   type ProtocolSignaturesCancelledPayload,
+  type ProtocolSignaturesRemindedPayload,
   type ProtocolSignatureBase,
   type ProtocolSignedPayload,
   type ProtocolCountersignedPayload,
@@ -619,6 +621,17 @@ export const protocolMigrations = [
     sql: `
       ALTER TABLE protocol_signature_requests
         ADD COLUMN sign_order INTEGER CHECK (sign_order IS NULL OR sign_order >= 1);
+    `,
+  },
+  {
+    // #5268: when the parties who have not signed were last reminded, per instance — a signing
+    // provider's reminder goes to every one of them at once, so the limit that keeps a person from
+    // being reminded repeatedly is one per instance. Nullable, and stays nullable: NULL is "never
+    // reminded", which is every row written before this migration.
+    version: '0008-reminded-at',
+    sql: `
+      ALTER TABLE protocol_instances
+        ADD COLUMN reminded_at TEXT;
     `,
   },
 ];
@@ -1756,6 +1769,81 @@ export function cancelSignatureRequests(
   return getInstanceRow(ctx, instance.id);
 }
 
+/** How long a reminded instance waits before it can be reminded again, unless a vertical chooses longer (#5268). */
+export const REMIND_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** The shortest interval a vertical may choose: nobody is reminded more than hourly. */
+export const REMIND_FLOOR_MS = 60 * 60 * 1000;
+
+/** Whom a reminder concerns: the pending parties whose signing step has begun. */
+export interface RemindSignaturesResult {
+  instanceId: string;
+  remindedAt: string;
+  requests: { requestId: string; partyLabel: string; signOrder: number | null }[];
+}
+
+/**
+ * Ask the signing provider to remind the parties who have not signed (#5268).
+ *
+ * **One reminder per instance, not per request.** A signing provider's reminder goes to every
+ * signatory who has not signed, so an order naming one request would remind others too and a limit per
+ * request would not protect them. This reminds the pending requests whose step has begun
+ * ({@link waitingRequestIdsOf} leaves out those still waiting for an earlier step), lists them in the
+ * answer and the event, and counts the limit from the instance's own `reminded_at`.
+ *
+ * **The event is the order, not the proof.** What it asks of the connector is settled in the
+ * connector's own delivery, which can fail or be refused by the provider; nothing here knows. A
+ * delivery retried after a lost answer may remind twice.
+ *
+ * `opts.minIntervalMs` lets a vertical choose a longer wait than the default
+ * ({@link REMIND_MIN_INTERVAL_MS}); one under {@link REMIND_FLOOR_MS} is refused.
+ */
+export function remindSignatures(
+  ctx: OperationContext,
+  rawInput: { instanceId: string },
+  opts: { minIntervalMs?: number } = {},
+): RemindSignaturesResult {
+  const { instanceId } = z.object({ instanceId: z.string().min(1) }).parse(rawInput);
+  const minIntervalMs = opts.minIntervalMs ?? REMIND_MIN_INTERVAL_MS;
+  if (!(minIntervalMs >= REMIND_FLOOR_MS)) {
+    throw substratError('validation_failed', `a reminder interval is at least ${REMIND_FLOOR_MS / 60_000} minutes`);
+  }
+  const instance = getInstanceRow(ctx, instanceId);
+  if (!legalHere(instance, 'protocol/remind-signatures')) {
+    throw conflict('wrong_status', `protocol is ${instance.status}: only a protocol out for signature has parties to remind`);
+  }
+  const requests = getRequestRows(ctx, instance.id);
+  const waiting = new Set(waitingRequestIdsOf(requests));
+  const concerned = requests
+    .filter((r) => r.status === 'pending' && !waiting.has(r.id))
+    .sort((a, b) => (a.sign_order ?? 1) - (b.sign_order ?? 1));
+  // A pending request always has a first step that has begun, so nothing concerned means nothing pending.
+  if (concerned.length === 0) {
+    throw conflict('request_resolved', 'no party is waiting to sign: every signature request is resolved');
+  }
+  const now = ctx.now();
+  if (instance.reminded_at !== null) {
+    const next = Date.parse(instance.reminded_at) + minIntervalMs;
+    if (Date.parse(now) < next) {
+      throw conflict('reminded_too_recently', `the parties were reminded at ${instance.reminded_at}; they can be reminded again from ${new Date(next).toISOString()}`);
+    }
+  }
+  ctx.sql.exec(`UPDATE protocol_instances SET reminded_at = ? WHERE id = ?`, [now, instance.id]);
+  const who = concerned.map((r) => ({ requestId: r.id, partyLabel: r.party_label, signOrder: r.sign_order }));
+  emitProtocolEvent(ctx, {
+    type: 'protocol.signatures-reminded',
+    entity: protocolRef(instance.id),
+    piiClass: 'none',
+    payload: {
+      instanceId: instance.id,
+      templateKey: instance.template_key,
+      entity: { entityType: instance.entity_type, entityId: instance.entity_id },
+      requests: who.map((r) => ({ requestId: r.requestId, partyLabel: r.partyLabel, ...(r.signOrder !== null ? { signOrder: r.signOrder } : {}) })),
+      remindedAt: now,
+    },
+  });
+  return { instanceId: instance.id, remindedAt: now, requests: who };
+}
+
 // ---------------------------------------------------------------------------
 // In-app signing — the everyday field case, unchanged in shape and behaviour.
 // ---------------------------------------------------------------------------
@@ -2161,6 +2249,11 @@ const cancelSignaturesOp: OperationHandler<CancelSignatureRequestsInput, Protoco
     return cancelSignatureRequests(ctx, input);
   };
 
+const remindSignaturesOp: OperationHandler<{ instanceId: string }, RemindSignaturesResult> = async (ctx, input) => {
+  assertAllowed(await ctx.check(PROTOCOL_PERM.requestSignature, protocolRef(input.instanceId)));
+  return remindSignatures(ctx, input);
+};
+
 /**
  * The ingress-facing pair. Both check `protocol:record-signature`, which is a
  * connector's key rather than a person's — the permission diff is where a
@@ -2233,6 +2326,7 @@ export const protocolModule: ModuleRegistration = {
     'protocol/bind-document': bindOp,
     'protocol/request-signatures': requestSignaturesOp,
     'protocol/cancel-signatures': cancelSignaturesOp,
+    'protocol/remind-signatures': remindSignaturesOp,
     'protocol/record-signature': recordSignatureOp,
     'protocol/decline-signature': declineSignatureOp,
     'protocol/sign': signOp,

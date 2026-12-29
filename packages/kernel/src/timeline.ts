@@ -31,6 +31,7 @@ import {
 import { currentFenceOf, fencedRefsPredicate } from './entity-requirement.js';
 import { rowDecoder, UNDECODED_ACTOR, type RowDecoder } from './row-decode.js';
 import type { ScopedSql, SqlValue } from './scope-host.js';
+import { ulidFloor } from './ulid.js';
 import { REFUSAL_JOURNAL_PREFIX } from './delivery-refusal.js';
 import { OUTBOX_PRUNED_THROUGH_SQL, walkCursorAt, walkCursorPastFloor } from './outbox-prune.js';
 
@@ -247,18 +248,15 @@ export function readSubjectEvents(
   after: string | undefined,
   limit: number,
 ): (ScopeHistoryEntry & { erased: boolean })[] {
-  const rows = ctx.sql.query<HistoryRow & ScopeRow>(
-    `SELECT ${HISTORY_COLUMNS}, ${SCOPE_COLUMNS} FROM _substrat_outbox WHERE subject_id = ?` +
+  const rows = ctx.sql.query<SubjectEventRow>(
+    `SELECT ${SUBJECT_EVENT_COLUMNS} FROM _substrat_outbox WHERE subject_id = ?` +
       (after === undefined ? '' : ' AND id > ?') +
       ' ORDER BY id ASC LIMIT ?',
     after === undefined ? [subjectId, limit + 1] : [subjectId, after, limit + 1],
   );
-  return rows.map((row) => {
-    const { entry } = decodeHistoryRow(row);
-    const d = rowDecoder(`outbox row ${JSON.stringify(row.id)}`, 'ScopeHistoryEntry');
-    return { ...d.finish<ScopeHistoryEntry>({ ...entry, entity: entityOfRow(d, row) }), erased: row.payload === null };
-  });
+  return rows.map(subjectEventOfRow);
 }
+
 
 /**
  * An entity's timeline — WHAT happened to it, WHEN, and BY WHOM.
@@ -1047,6 +1045,15 @@ export function readExecutorDelivery(
  * selects a known column, and a payload grouping binds `'$.<field>'` as a
  * parameter, with the field's own pattern enforced by `eventFacetGroupBy`.
  */
+/** The last millisecond a ULID's time encodes (48 bits). */
+const MAX_ID_TIME = 2 ** 48 - 1;
+
+/** The instant `text` names, when it is written as `toISOString` writes it; otherwise null. */
+function canonicalInstantMs(text: string): number | null {
+  const ms = Date.parse(text);
+  return Number.isSafeInteger(ms) && ms >= 0 && ms <= MAX_ID_TIME && new Date(ms).toISOString() === text ? ms : null;
+}
+
 export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventFacetResult {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
   const where: string[] = [];
@@ -1055,7 +1062,20 @@ export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventF
     where.push('type = ?');
     params.push(input.type);
   }
+  // `since` bounds the key as well as the time: an id never carries a time before its own `occurred_at`
+  // (every mint takes the later of the instant and its floor, `createUlid`), so every event at or after
+  // `since` has an id at or above `ulidFloor(since)`, and the read seeks `_substrat_outbox_type_id` (or
+  // the key alone) from there instead of walking every event of the type. `until` bounds the time only:
+  // a floor can run any distance ahead of the clock (a host clock stepped back, a scope loaded from
+  // one), so no key bound above a window is sound. `occurred_at` stays the exact filter. Only for a
+  // canonical instant, where comparing the text and comparing the time agree: any other string is read
+  // as before, by the text alone.
   if (input.since !== undefined) {
+    const ms = canonicalInstantMs(input.since);
+    if (ms !== null) {
+      where.push('id >= ?');
+      params.push(ulidFloor(ms));
+    }
     where.push('occurred_at >= ?');
     params.push(input.since);
   }
@@ -1138,3 +1158,14 @@ const ENVELOPE_COLUMN: Record<string, string> = {
   // missing, because until the invocation id existed there was nothing to group on.
   invocation: 'invocation_id',
 };
+
+/** The outbox columns a person's event is read with: the subject access read's other sources select these. */
+export const SUBJECT_EVENT_COLUMNS = `${HISTORY_COLUMNS}, ${SCOPE_COLUMNS}`;
+export type SubjectEventRow = HistoryRow & ScopeRow;
+
+/** One outbox row selected with `SUBJECT_EVENT_COLUMNS`, decoded as `readSubjectEvents` decodes it. */
+export function subjectEventOfRow(row: SubjectEventRow): ScopeHistoryEntry & { erased: boolean } {
+  const { entry } = decodeHistoryRow(row);
+  const d = rowDecoder(`outbox row ${JSON.stringify(row.id)}`, 'ScopeHistoryEntry');
+  return { ...d.finish<ScopeHistoryEntry>({ ...entry, entity: entityOfRow(d, row) }), erased: row.payload === null };
+}

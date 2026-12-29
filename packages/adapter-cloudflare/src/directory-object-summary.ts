@@ -17,6 +17,8 @@ import type { RegistryTenant, RegistryTenantSummary } from '@substrat-run/kernel
 import type { Jurisdiction } from '@substrat-run/contracts';
 import { INSTALL_PROJECTION_STATE_TABLE } from './app-install-index.js';
 import { CONNECTIONS_LAKE_STATE_TABLE } from './directory-connections-lake.js';
+import { tableExists } from './table-exists.js';
+import { setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 
 /** Shortest time between two summaries of one object: one minute inside D-77's five. */
 const DEFAULT_INTERVAL_MS = 4 * 60_000;
@@ -93,8 +95,7 @@ export interface DirectorySummaryState {
   lastError: string | null;
 }
 
-const hasTable = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+const hasTable = tableExists;
 
 const readRow = (sql: SqlStorage): StateRow =>
   sql.exec(`SELECT * FROM ${DIRECTORY_SUMMARY_STATE_TABLE} WHERE id = 1`).one() as unknown as StateRow;
@@ -148,7 +149,7 @@ export function armDirectoryObjectAlarm(storage: DurableObjectStorage): void {
     const [r] = storage.sql.exec(`SELECT * FROM ${table} WHERE id = 1`).toArray();
     for (const at of [r?.due_at, r?.expire_at]) if (typeof at === 'string') due.push(Date.parse(at));
   }
-  if (due.length > 0) void storage.setAlarm(Math.min(...due));
+  if (due.length > 0) void setAlarmAfterRunning(storage, Math.min(...due));
 }
 
 function setDue(sql: SqlStorage, dueMs: number): void {

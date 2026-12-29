@@ -11,8 +11,15 @@
  */
 import { FACET_MOVE_CALL_HOLD_MAX_MS } from './scope-facet-move.js';
 
+/**
+ * How long after a hold's end (`heldUntil`) the work it deferred is armed for. The end is read when the hold
+ * begins, and workerd's clock moves only at I/O, so the hold's own timer can run a few ms after it: an alarm armed
+ * at the end itself could still find the hold and arm again for a time already past.
+ */
+export const HOLD_END_SLACK_MS = 50;
+
 export class CallDoor {
-  #hold: { id: string; released: Promise<void>; end: () => void } | null = null;
+  #hold: { id: string; until: number; released: Promise<void>; end: () => void } | null = null;
   /** The calls past the door and not yet answered, and who waits for there to be none (`hold`). */
   #inside = 0;
   #idle: (() => void)[] = [];
@@ -45,6 +52,7 @@ export class CallDoor {
     const timer = setTimeout(() => hold.end(), bound);
     const hold = {
       id: holdId,
+      until: Date.now() + bound,
       released,
       end: () => {
         clearTimeout(timer);
@@ -56,6 +64,27 @@ export class CallDoor {
     // A call already past the door may still write: the hold counts once it has answered.
     if (this.#inside > 0) await Promise.race([new Promise<void>((idle) => this.#idle.push(idle)), released]);
     return { held: this.#hold === hold };
+  }
+
+  /** When the hold on the door ends at the latest (epoch ms), or null when none stands. */
+  heldUntil(): number | null {
+    return this.#hold?.until ?? null;
+  }
+
+  /**
+   * Work that does not come through the door but may write the store (the scope's alarm): run now, counted as a
+   * call inside, so a hold begun meanwhile waits for it as for any call and answers `held: false` if it outlasts
+   * the hold's bound. Under a hold already standing it does not run, and the answer says until when the hold
+   * stands at the latest, for the caller to come back then (decision (a), scope-facets.md §6).
+   */
+  async unlessHeld<T>(body: () => Promise<T>): Promise<{ ran: true; value: T } | { heldUntil: number }> {
+    if (this.#hold) return { heldUntil: this.#hold.until };
+    this.#inside++;
+    try {
+      return { ran: true, value: await body() };
+    } finally {
+      if (--this.#inside === 0) for (const idle of this.#idle.splice(0)) idle();
+    }
   }
 
   /** End the hold `holdId` began, letting the calls it held run. False when it had ended already. */

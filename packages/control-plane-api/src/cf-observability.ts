@@ -1,6 +1,7 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
-import type { PeerCallCountRow, PeerCallQueuedRow, PeerCallUnnamedRow } from './peer-call-read.js';
+import { peerCallFailureOf, type PeerCallCountRow, type PeerCallQueuedRow, type PeerCallUnnamedRow } from './peer-call-read.js';
+import { withDerivedCounts, type LogCountRead, type LogCountRow, type LogCountsPart } from './log-counts-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -221,11 +222,22 @@ function telemetryFailure(status: number, body: string): ControlPlaneError {
   } catch {
     // Not JSON — the gateway's own page. The status says enough.
   }
+  // The store's words can quote an API path naming the account (`/accounts/<id>/`): every run of 32
+  // hex digits is cut out before the words reach the error, its message or a read's `parts`.
+  detail = detail.replace(/[0-9a-f]{32}/gi, '<redacted>');
+  // The store's own status and words travel on the error (`logStore`), so a read that keeps going past
+  // a failure can say which of the three it was rather than one sentence for all.
+  const said = detail ? `: ${detail}` : '';
   if (status === 504 || status === 524 || status === 408) {
-    return new ControlPlaneError(504, 'the log store timed out answering this query — try a shorter window');
+    return withLogStore(new ControlPlaneError(504, `the log store timed out answering this query (HTTP ${status}) — try a shorter window`), 'timeout', status, detail);
   }
-  if (status === 429) return new ControlPlaneError(503, 'the log store is busy — try again shortly');
-  return new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${detail ? `: ${detail}` : ''}`);
+  if (status === 429) return withLogStore(new ControlPlaneError(503, `the log store is busy (HTTP 429${said}) — try again shortly`), 'busy', status, detail);
+  return withLogStore(new ControlPlaneError(502, `the log store refused the query (HTTP ${status})${said}`), 'refused', status, detail);
+}
+
+/** The log store's answer, kept on the error it became (`peerCallFailureOf` reads it). */
+function withLogStore(err: ControlPlaneError, cause: 'timeout' | 'busy' | 'refused', status: number, detail: string): ControlPlaneError {
+  return Object.assign(err, { logStore: { cause, status, detail } });
 }
 
 /** One data point of a `calculations` answer — an aggregate row or a series point. */
@@ -375,6 +387,26 @@ const MAX_FILL_QUERIES = 8;
  */
 const GROUP_PAGE = 2000;
 
+/** D-90's peer-call read: how many of its queries one reader call has in flight at once. */
+const PEER_CALL_QUERIES_AT_ONCE = 3;
+
+/**
+ * The lines the fixed log counts read, as the code writes them: the kernel's read-signals messages
+ * (`read-signal-session.ts`; the pass message is the template, its numbers are fields) and the live
+ * feed's path (`LIVE_PATH` in vertical-host, which this package does not depend on).
+ */
+const READ_SIGNALS_PASS_TEMPLATE = 'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects';
+const READ_SIGNALS_MISSED_TEMPLATE = 'substrat: read signals missed a change an ask found';
+const READ_SIGNALS_DEFECT_TEMPLATE = 'substrat: read signals defect: a read the notes called clean changed';
+const LIVE_REQUEST_PATH = '/api/live';
+
+/** The tasks run `size` at a time, in order, their answers in the same order; the first failure is thrown. */
+async function inBatches<T>(size: number, tasks: readonly (() => Promise<T>)[]): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < tasks.length; i += size) out.push(...(await Promise.all(tasks.slice(i, i + size).map((t) => t()))));
+  return out;
+}
+
 /**
  * The control plane's own scripts (`apps/control-plane/wrangler.jsonc`, both environments): the only
  * writers of `up-call` lines whose count is read, so an app's own log line cannot pose as one.
@@ -389,9 +421,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  * production read no line at all in a week its entries wrote thousands. So the first query groups by
  * the keys every line carries, the second adds `reason` and keeps only the rows that have one, and
  * a line without a reason is the difference. `fault` is not grouped by: the tally reads a fault from
- * its outcome.
+ * its outcome. `kind` is the endpoint class the entry judged the request as (`route` or `call`), on every
+ * line since the first verifier, so it drops none and at most doubles the groups; it says what a
+ * legacy-accepted line was without its path, which an outside caller chooses and no line carries.
  */
-const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
+const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy', 'kind'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
 /**
  * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
@@ -1315,7 +1349,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
               const v = groups.get(key);
               return typeof v === 'string' && v !== '' ? v : null;
             };
-            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy') };
+            const row = { deploymentRef: text('$metadata.service'), versionId: text('versionId'), outcome: text('outcome'), reason: text('reason'), fault: null, legacy: text('legacy'), kind: text('kind') };
             const key = JSON.stringify(row);
             byGroup.set(key, { ...row, count: (byGroup.get(key)?.count ?? 0) + n });
           }
@@ -1327,7 +1361,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // without it carries none. A backend that answered a null reason as its own group is read the same way.
       const rows: WireCountRow[] = [];
       const reasoned = new Map<string, number>();
-      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy]);
+      const lessReason = (r: WireCountRow) => JSON.stringify([r.deploymentRef, r.versionId, r.outcome, r.legacy, r.kind ?? null]);
       for (const r of withReason.rows) {
         if (r.reason === null) continue;
         rows.push(r);
@@ -1473,9 +1507,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     },
     /**
      * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app
-     * serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER` would refuse
-     * on a route it named. A group-by drops a line whose field is null, so what the per-app groups do
-     * not hold of a path's total is that path's row with no app.
+     * and script serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER`
+     * would refuse on a route it named. A group-by drops a line whose field is null, so what the per-app
+     * groups do not hold of a path's total is that path's row with no app.
      */
     async relayUnprovenCounts({ since, until }) {
       const timeframe = { from: Date.parse(since), to: Date.parse(until) };
@@ -1489,7 +1523,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
       const grouped = async (by: readonly string[]) => {
         const calc = await queryCalculation(unproven, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
-        const counts = new Map<string, { path: string; vertical: string | null; count: number }>();
+        const counts = new Map<string, { path: string; vertical: string | null; deploymentRef: string | null; count: number }>();
         let points = 0;
         for (const point of calc.series ?? []) {
           for (const d of point.data ?? []) {
@@ -1500,19 +1534,20 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
             const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
             const path = text(groups.get('path'));
             const vertical = by.includes('vertical') ? text(groups.get('vertical')) : null;
+            const deploymentRef = by.includes('deploymentRef') ? text(groups.get('deploymentRef')) : null;
             // A backend that answers a null field as its own group: such a row is the path's total's to hold.
-            if (!path || (by.includes('vertical') && !vertical)) continue;
-            const key = `${path}\u0000${vertical ?? ''}`;
-            counts.set(key, { path, vertical, count: (counts.get(key)?.count ?? 0) + n });
+            if (!path || (by.includes('vertical') && !vertical) || (by.includes('deploymentRef') && !deploymentRef)) continue;
+            const key = `${path}\u0000${vertical ?? ''}\u0000${deploymentRef ?? ''}`;
+            counts.set(key, { path, vertical, deploymentRef, count: (counts.get(key)?.count ?? 0) + n });
           }
         }
         return { rows: [...counts.values()], complete: points < GROUP_PAGE };
       };
-      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical'])]);
+      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical', 'deploymentRef'])]);
       const rows = [...byApp.rows];
       for (const total of byPath.rows) {
         const attributed = byApp.rows.reduce((n, r) => (r.path === total.path ? n + r.count : n), 0);
-        if (total.count > attributed) rows.push({ path: total.path, vertical: null, count: total.count - attributed });
+        if (total.count > attributed) rows.push({ path: total.path, vertical: null, deploymentRef: null, count: total.count - attributed });
       }
       return { since, until, rows, sampled: estimated, complete: byPath.complete && byApp.complete };
     },
@@ -1561,17 +1596,18 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
       // A queued line the control plane delivers names no target (a platform call carries none), so
       // queued calls are counted by operation and caller, and kept out of `untargeted`.
-      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
-        grouped([], named),
-        grouped([isQueued], named),
-        grouped([isQueued], ['operation', 'peerCaller']),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
-        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
-        grouped([wrote], named),
-        grouped([wrote, isQueued], named),
-        grouped([], ['vertical', 'operation']),
-        grouped([], ['principalKind']),
-      ]);
+      // At most PEER_CALL_QUERIES_AT_ONCE of these are in flight at a time, rather than all nine at once.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await inBatches(PEER_CALL_QUERIES_AT_ONCE, [
+        () => grouped([], named),
+        () => grouped([isQueued], named),
+        () => grouped([isQueued], ['operation', 'peerCaller']),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        () => grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        () => grouped([wrote], named),
+        () => grouped([wrote, isQueued], named),
+        () => grouped([], ['vertical', 'operation']),
+        () => grouped([], ['principalKind']),
+      ]) as [Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>, Map<string, number>];
       const rows: PeerCallCountRow[] = [];
       const namedByTarget = new Map<string, number>();
       for (const [key, n] of calls) {
@@ -1606,6 +1642,92 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
       const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
       return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
+    },
+    /**
+     * The fixed list of counts of `log-counts-read.ts`, each its own grouped query, counted and never
+     * fetched. Which line each counts is written here and nowhere a caller can reach. Each count is
+     * read on its own: one the log store refuses is `{ ok: false }` with the store's cause, and the
+     * others are still answered.
+     */
+    async logCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const eq = (key: string, value: string | number | boolean): TelemetryFilter => ({ key, operation: 'eq', type: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string', value });
+      const line = (kind: string, ...more: TelemetryFilter[]): TelemetryFilter[] => [eq('substrat', kind), ...more];
+      const controlPlane: TelemetryFilter = {
+        kind: 'group',
+        filterCombination: 'or',
+        filters: CONTROL_PLANE_SCRIPT_NAMES.map((name) => eq('$metadata.service', name)),
+      };
+      const label = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : null);
+      /**
+       * The lines matching `filters` grouped by the fields named (label <- field). A group-by drops a line
+       * whose field is null, so a count is of the lines naming every field it groups by. `fold` names a
+       * field to add up and leave out of the answer (a team's id is never part of one); the answer is then
+       * refused when the store's page of groups was full, since a sum over a cut-off page would be low.
+       */
+      const count = async (filters: TelemetryFilter[], by: Record<string, string>, fold?: string): Promise<LogCountRead> => {
+        try {
+          const fields = Object.values(by);
+          const calc = await queryCalculation(filters, timeframe, {
+            groupBys: [...fields, ...(fold ? [fold] : [])].map((value) => ({ type: 'string', value })),
+            granularity: 1,
+            chartType: 'timeseries',
+            limit: GROUP_PAGE,
+          });
+          const rows = new Map<string, LogCountRow>();
+          let points = 0;
+          let estimated = (calc.abrLevel ?? 1) > 1;
+          for (const point of calc.series ?? []) {
+            for (const d of point.data ?? []) {
+              points += 1;
+              const n = countOf(d);
+              if (n === 0) continue;
+              estimated ||= sampled(d);
+              const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+              const labels: Record<string, string> = {};
+              let whole = true;
+              for (const [as, field] of Object.entries(by)) {
+                const v = label(groups.get(field));
+                if (v === null) whole = false;
+                else labels[as] = v;
+              }
+              if (!whole || (fold && label(groups.get(fold)) === null)) continue;
+              const key = JSON.stringify(labels);
+              rows.set(key, { labels, count: (rows.get(key)?.count ?? 0) + n });
+            }
+          }
+          const complete = points < GROUP_PAGE;
+          if (fold && !complete) {
+            return { ok: false, failure: { cause: 'error', status: null, detail: 'more groups than the log store answers in one page, so a sum over them would be low' } };
+          }
+          return { ok: true, rows: [...rows.values()], sampled: estimated, complete };
+        } catch (err) {
+          return { ok: false, failure: peerCallFailureOf(err) };
+        }
+      };
+      const logLine = (template: string) => line('log', eq('template', template));
+      const byScript = { script: '$metadata.service' };
+      const buildBy = { build: 'build', asked: 'asked', client: 'client' };
+      const [pass, missed, defect, live, build, buildTeam, upCall, upCallAll] = await inBatches<LogCountRead>(PEER_CALL_QUERIES_AT_ONCE, [
+        () => count(logLine(READ_SIGNALS_PASS_TEMPLATE), byScript),
+        () => count(logLine(READ_SIGNALS_MISSED_TEMPLATE), byScript),
+        () => count(logLine(READ_SIGNALS_DEFECT_TEMPLATE), byScript),
+        () => count(line('invocation', eq('path', LIVE_REQUEST_PATH)), byScript),
+        () => count(line('deploy-build', controlPlane), buildBy),
+        () => count(line('deploy-build', controlPlane), buildBy, 'tenantId'),
+        () => count(line('up-call', controlPlane), { family: 'family', admitted: 'admitted' }),
+        () => count(line('up-call', controlPlane), { admitted: 'admitted' }),
+      ]);
+      return withDerivedCounts({
+        readSignalsPass: pass!,
+        readSignalsMissed: missed!,
+        readSignalsDefect: defect!,
+        liveRequests: live!,
+        deployBuild: build!,
+        deployBuildWithTeam: buildTeam!,
+        upCall: upCall!,
+        upCallAll: upCallAll!,
+      }) satisfies LogCountsPart;
     },
     async serviceMetrics({ hours }) {
       const to = new Date();

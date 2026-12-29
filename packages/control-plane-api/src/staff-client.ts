@@ -1,5 +1,6 @@
 import type { BuilderSenderErasure, BuilderSenderErasureInput } from './builder-turns.js';
 import type { OldSpellingsReading } from './old-spellings.js';
+import type { DirectoryHistoryNotRead } from './directory-lake-reads.js';
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
 import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
@@ -16,6 +17,8 @@ import type {
   BrokerSendNowTarget,
   AdminAction,
   EntityGrantRevoke,
+  QueryScopeInput,
+  ScopeQueryResult,
   AdminLogEntry,
   BuilderTurnDetail,
   SourceBuildRecord,
@@ -93,11 +96,14 @@ import type {
   VerticalChannel,
   VerticalSource,
   VerticalVersion,
+  HeldScopeAcknowledgement,
+  HeldScopeCopy,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
 import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
+import type { RetirePlan } from './retire-plan.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
@@ -105,6 +111,9 @@ import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
 
 /** A backup whose stores a job is still moving (D-69): the 202 response. */
+/** What a person accepted to make a suspended or archived app active all the same. */
+export type HeldScopeAcknowledged = { [A in HeldScopeAcknowledgement]?: true };
+
 export interface ScopeCopying {
   status: 'copying';
   capturedAt: string;
@@ -274,8 +283,11 @@ export interface PageQuery {
   order?: 'asc' | 'desc';
 }
 
-/** The admin-log page — now just the shared envelope (kept as the historical name). */
-export type AdminLogPage = Page<AdminLogEntry>;
+/**
+ * The admin-log page: the shared envelope, plus `notRead` where the rows before the directory's window were not read
+ * from the lake (K-70), so a screen can say the list is whole only from that date.
+ */
+export type AdminLogPage = Page<AdminLogEntry> & { notRead?: DirectoryHistoryNotRead };
 
 export interface AuditLogQuery extends PageQuery {
   tenantId?: TenantId;
@@ -651,7 +663,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // provisioning → active: the vertical has confirmed the scope exists (K-31).
   activateScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/activate`);
   suspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/suspend`);
-  unsuspendScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unsuspend`);
+  // K-79: a suspended or archived app whose data waits to be migrated is copied before it is active again. A refusal
+  // a person may go on past names what it asks them to accept (`heldScopeAsks`), all of it sent in one request.
+  unsuspendScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unsuspend`, opts && { acknowledge: opts });
   /**
    * Re-run the vertical's provision for a scope that already has one — NOT a status
    * transition, which is why it sits outside the ladder above and outside
@@ -666,8 +681,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * ever deliver, because provision runs at install and never again.
    */
   reprovisionScope = (t: TenantId, s: ScopeId): Promise<ReprovisionedScope> => this.post(`/tenants/${t}/scopes/${s}/provision`);
-  archiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/archive`);
-  unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
+  // #4696: the plan a retirement is confirmed against. Sent back as `plan` to the archive and the reap,
+  // which refuse when the family, a state or a name moved since; an archive given one answers the plan it left.
+  retirePlan = (t: TenantId, s: ScopeId): Promise<RetirePlan> => this.call(`/tenants/${t}/scopes/${s}/retire-plan`);
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean; plan?: RetirePlan }): Promise<Scope & { plan?: RetirePlan }> =>
+    this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
+  unarchiveScope = (t: TenantId, s: ScopeId, opts?: HeldScopeAcknowledged): Promise<Scope & { copy?: HeldScopeCopy }> =>
+    this.post(`/tenants/${t}/scopes/${s}/unarchive`, opts && { acknowledge: opts });
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a
   // type-to-confirm dialog because, unlike archive, there is no restore.
@@ -679,8 +699,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   reapScope = (
     t: TenantId,
     s: ScopeId,
-    opts: { backup?: boolean } = { backup: true },
-  ): Promise<Scope & { backup: ScopeBackup | null }> =>
+    // #4696: `plan` holds the reap to what was confirmed; `releaseNames` lets it release the plan's names after its copy.
+    opts: { backup?: boolean; plan?: RetirePlan; releaseNames?: true } = { backup: true },
+    // `storageStranded`: the directory changed, but some storage could not be reached or wiped (recorded as stranded).
+  ): Promise<Scope & { backup: ScopeBackup | null; storageStranded?: true }> =>
     this.post(`/tenants/${t}/scopes/${s}/reap`, opts);
   // Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
   // update-rebind behind retiring a lineage in favour of another. Data-first with the
@@ -731,7 +753,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   directoryCopyReference = (): Promise<DirectoryCopyReferenceReadout> => this.call('/directory/backups/reference');
   // Hard-delete a SNAPSHOT fork (forkedFrom set): wipes its storage, hostnames, and the
   // row (unlike reap, which keeps a tombstone). Refused (409) on a non-fork primary scope.
-  deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId }> =>
+  // `storageStranded` as on the reap: the row is gone, but some storage could not be reached or wiped.
+  deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId; storageStranded?: true }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
 
   // No route DEFINES a role, by design: what a role means is the permission checkpoint.
@@ -758,6 +781,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     s: ScopeId,
     revoke: Pick<EntityGrantRevoke, 'principalId' | 'permission' | 'entity'>,
   ): Promise<{ changed: boolean }> => this.json('DELETE', `/tenants/${t}/scopes/${s}/entity-grants`, revoke);
+
+  /**
+   * One read-only SQL statement against a scope's database, the route the SQL console (#219) has:
+   * audited as a delegated read with the statement, and refused unless the statement is read-only.
+   */
+  queryScope = (t: TenantId, s: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> =>
+    this.post(`/tenants/${t}/scopes/${s}/query`, input);
 
   // The hostname map (§4.7). `resolveHostname` is absent on purpose — that is the
   // router's per-request path, not a staff action, and it is not on this surface.
@@ -796,6 +826,9 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // by default; `reference` finds the row a `reference = <id>` CI error names.
   listOpsFailures = (q: OpsFailuresQuery = {}): Promise<Page<OpsFailureEntry>> =>
     this.call(`/ops-failures${query({ ...q })}`);
+  // #5537: the copies reaps could not wipe, still named (state `stranded`), oldest first; one page.
+  listStrandedCopies = (): Promise<{ copies: { tenantId: TenantId; scopeId: ScopeId; scriptRef: string; moveId: string }[]; truncated: boolean }> =>
+    this.call('/scope-copies/stranded');
   // The fleet's sweep record (#1232) — connections polled, schedules fired or
   // skipped, freshness verdicts. Newest first; 14-day retention.
   listSweepRuns = (q: SweepRunsQuery = {}): Promise<Page<SweepRunEntry>> =>

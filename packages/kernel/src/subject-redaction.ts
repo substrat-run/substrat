@@ -38,7 +38,7 @@
  */
 
 import { SWEEP_RUNS_KIND, upstreamReferenceMarker, withoutUpstreamReference } from '@substrat-run/contracts';
-import type { ModuleErasureCounts } from './module-erasure.js';
+import { moduleRowsErased, type ModuleErasureCounts } from './module-erasure.js';
 import { PROCESS_LEDGER_PREFIX } from './process.js';
 
 /**
@@ -157,6 +157,11 @@ export interface SubjectRedactionCounts {
    * before they could be — the absent field is refused before the key, like the others.
    */
   vertical: ModuleErasureCounts;
+}
+
+/** How many rows and copies one scope's redaction changed: zero when it found nothing left of the subject. */
+export function subjectRedactionRows(counts: SubjectRedactionCounts): number {
+  return counts.events + counts.intents + counts.jobRuns + counts.idempotencyResults + moduleRowsErased(counts.vertical);
 }
 
 /**
@@ -501,7 +506,7 @@ const PROCESS_STARTER_REDACTION_SQL = `UPDATE _substrat_job_runs
    WHERE id = ?`;
 
 /** Recognise a previous complete payload tombstone without relying on its timestamp. */
-function isRedactedPayloadText(text: string, subjectId: string): boolean {
+export function isRedactedPayloadText(text: string, subjectId: string): boolean {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     return isRedactedPayload(parsed) &&
@@ -612,10 +617,12 @@ export function redactSubjectScopeText(
   sql: RedactionSql,
   subjectId: string,
   at: string,
-): Pick<SubjectRedactionCounts, 'idempotencyResults' | 'intentIds'> {
+): Pick<SubjectRedactionCounts, 'idempotencyResults' | 'intentIds'> & { sweepRunIntents: number } {
   const idempotencyResults = redactSubjectIdempotency(sql, subjectId, at);
-  redactSubjectSweepRunIntents(sql, subjectId);
-  return { idempotencyResults, intentIds: redactedIntentIds(sql, subjectId) };
+  // Not on the receipt (text about a run, not a copy of an event), but a change all the same: the
+  // adapters' owed pass reads it to tell a pass that changed something from one that found nothing (#37).
+  const sweepRunIntents = redactSubjectSweepRunIntents(sql, subjectId);
+  return { idempotencyResults, intentIds: redactedIntentIds(sql, subjectId), sweepRunIntents };
 }
 
 /**
@@ -627,18 +634,21 @@ export function redactSubjectScopeText(
  * directory half alone would leave this copy. Only `entries[].error` is rewritten, and only
  * where it names the subject's id: the payload keeps its shape and every other field, so a
  * pending intent still drains (the note is a valid `error`) and lands the note instead of the
- * text. Idempotent: the note does not name the subject.
+ * text. Idempotent: the note does not name the subject. Returns how many intents it rewrote.
  */
-export function redactSubjectSweepRunIntents(sql: RedactionSql, subjectId: string): void {
+export function redactSubjectSweepRunIntents(sql: RedactionSql, subjectId: string): number {
   const rows = sql(
     'SELECT id, payload FROM _substrat_platform_requests WHERE kind = ? AND instr(payload, ?) > 0',
     [SWEEP_RUNS_KIND, subjectNeedle(subjectId)],
   ) as { id: string; payload: string }[];
+  let rewrote = 0;
   for (const row of rows) {
     const rewritten = sweepRunPayloadWithoutSubject(row.payload, subjectId);
     if (rewritten === null) continue;
     sql('UPDATE _substrat_platform_requests SET payload = ? WHERE id = ?', [rewritten, row.id]);
+    rewrote += 1;
   }
+  return rewrote;
 }
 
 /**
@@ -758,6 +768,11 @@ export const ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL = `UPDATE _substrat_issues
  *   anyone's request, so an unattributed row is never read as this tenant's.
  * - `_substrat_sweep_runs.error` — a scheduled operation's throw, matched on the subject's
  *   id in this tenant's rows or the platform's own. There is no link to an event here.
+ *
+ * None of the three columns reaches the directory lake: a failure's message and reference and a sweep
+ * run's error are not shipped (`DIRECTORY_LAKE_UNSHIPPED_TEXT`, #3481), and issues are not captured.
+ * The rewrite still queues a later version of a captured row, without the text, so in a lake that took
+ * the text before the key's latest version holds none; the earlier version is not removed.
  *
  * Rows for another tenant are never touched. Free text that names the person but not their
  * id, on a row with no intent link, is not reached. Idempotent: the note names neither an

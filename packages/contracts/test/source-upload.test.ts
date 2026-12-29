@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  sourceBindingRootText,
   SOURCE_UPLOAD_MAX_BYTES,
   SOURCE_UPLOAD_PART_BYTES,
   connectorCallRequest,
@@ -320,6 +321,18 @@ describe("the binding's mode", () => {
     expect(sourceBindingModeOf(binding, { ...chosen, mode: 'read' })).toBe('read');
   });
 
+  // #4315 (B3): a choice belongs to one credential too. A row in the shape written before generations existed
+  // counts while the connection keeps none, and reads read from the first rotation on.
+  it('is read-write only for the credential it was chosen with, and a row of the earlier shape until the first rotation', () => {
+    const legacy = { mode: 'read-write', boundAt: binding.boundAt, setAt: '2026-12-24T11:00:00.000Z' };
+    const gen = (generation: number) => ({ generation, rotatedAt: '2026-12-25T00:00:00.000Z' });
+    expect(sourceBindingModeOf(binding, legacy, undefined)).toBe('read-write');
+    expect(sourceBindingModeOf(binding, legacy, gen(1))).toBe('read');
+    expect(sourceBindingModeOf(binding, { ...legacy, generation: 2 }, gen(2))).toBe('read-write');
+    expect(sourceBindingModeOf(binding, { ...legacy, generation: 2 }, gen(3))).toBe('read');
+    expect(sourceBindingModeOf(binding, { ...legacy, generation: 2 }, undefined)).toBe('read');
+  });
+
   it('is kept outside the binding and the connector state prefixes', () => {
     const key = sourceBindingModeKey('01SCOPE');
     expect(key).toBe('vc:mode:01SCOPE');
@@ -461,3 +474,21 @@ describe('the open-upload record and the parts check (§5.5, §5.8, §5.9)', () 
     expect(sourceUploadRecord.safeParse({ ...record, aborts: -1 }).success).toBe(false);
   });
 });
+
+describe('where a binding points, in words (#4315)', () => {
+  const binding = { boundAt: '2026-12-01T00:00:00.000Z', options: { root: { volume: 'records', path: 'team' }, depth: 2, empty: '', list: ['x'] } };
+
+  it('takes the text the connector gave for this binding, and its options in key order otherwise', () => {
+    expect(sourceBindingRootText(binding, { label: 'Team records', boundAt: binding.boundAt })).toBe('Team records');
+    expect(sourceBindingRootText(binding, { label: 'Old', boundAt: '2026-11-01T00:00:00.000Z' })).toBe('depth: 2, root.path: team, root.volume: records');
+    expect(sourceBindingRootText({ ...binding, options: {} }, null)).toBeNull();
+  });
+
+  it('bounds what options it shows', () => {
+    const many = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`k${i}`, 'v'.repeat(500)]));
+    const text = sourceBindingRootText({ ...binding, options: many }, undefined)!;
+    expect(text.split(', ')).toHaveLength(6);
+    expect(text.length).toBeLessThan(6 * 130);
+  });
+});
+

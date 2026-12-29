@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sourceBindOptions } from './source-bind-options.js';
 import { connectLinkId, connectionId, connectionProvider } from './connections.js';
 import { CONNECT_LINK_MAX_TTL_SECONDS } from './control-plane.js';
 import { entityRef } from './events.js';
@@ -286,6 +287,13 @@ export const connectCredentialRequest = z
     subjectRef: z.string().min(1).max(256).optional(),
     /** Seconds the request stays usable, counted from the operation that wrote it. At most 30 minutes. */
     ttlSeconds: z.number().int().positive().max(CONNECT_CREDENTIAL_MAX_TTL_SECONDS).optional(),
+    /**
+     * #4315: the options the app will bind the connection's folder in this scope with, in the form its connector's
+     * `bind` returns them. Given for a connector that declares uploads, the form shows them whole as the app's words
+     * for the folder and asks whether the app may upload to it; the answer is used only if the scope's first bind
+     * within 10 minutes stores exactly these options. Plain values only, within bounds (`sourceBindOptions`).
+     */
+    bindOptions: sourceBindOptions.optional(),
   })
   .strict()
   // A namespaced provider (a dot in its slug, `isVerticalConnectorProvider`) asks for what its serving

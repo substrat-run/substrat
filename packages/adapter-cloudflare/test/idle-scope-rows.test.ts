@@ -115,7 +115,7 @@ async function controlPlanePass(s: ScopeId): Promise<void> {
   await stub.pruneDrainedEvents(new Date(Date.now() - 40 * 86_400_000).toISOString(), 500, [], false);
 }
 
-type Pass = 'wake' | 'sweeper visit' | 'control plane pass';
+type Pass = 'first wake' | 'wake' | 'sweeper visit' | 'control plane pass';
 
 /** Each pass's rows on a scope holding `n` rows of history. */
 async function measure(n: number): Promise<Record<Pass, PassRows>> {
@@ -144,26 +144,50 @@ async function measure(n: number): Promise<Record<Pass, PassRows>> {
     const Scope = (instance as object).constructor as new (state: DurableObjectState, env: unknown) => ControlPlaneCalls;
     await new Scope(state, env).migrate();
   });
+  out['first wake'] = take(rows);
+  // The next wake finds the stamp the first left (`src/migration-proof.ts`).
+  await runInDurableObject(scopeDo(s), async (instance, state) => {
+    const Scope = (instance as object).constructor as new (state: DurableObjectState, env: unknown) => ControlPlaneCalls;
+    await new Scope(state, env).migrate();
+  });
   out.wake = take(rows);
   await sweeperVisit(t, s);
   out['sweeper visit'] = take(rows);
   await controlPlanePass(s);
   out['control plane pass'] = take(rows);
+  // #37: the erasure log and the last-erasure mark are written through `storage.kv`, which the count above does
+  // not see, so they are read back: no pass erased anybody, so none wrote either.
+  const erasureKeys = await runInDurableObject(scopeDo(s), (_i, state) => [
+    ...[...state.storage.kv.list({ prefix: 'erasure-log:' })].map(([k]) => k),
+    ...(state.storage.kv.get('last-erasure-at') === undefined ? [] : ['last-erasure-at']),
+  ]);
+  expect(erasureKeys, 'keys an idle pass wrote to the erasure log or the last-erasure mark (_cf_KV)').toEqual([]);
   return out;
 }
 
 /**
  * Per table, what one pass may read and write, for this scope class (every contract-test module:
- * about 390 schema objects and 240 journaled migrations). `sqlite_master` appears only on the wake,
- * for the migration pass's one read of the catalogue (its derived objects are judged by their DDL),
- * and the wake reads the migrations journal whole; both are the schema's size, never the history's.
+ * about 390 schema objects and 240 journaled migrations). The first wake reads the journal and the
+ * catalogue once, for the pass and its repair (the schema's size, never the history's); later wakes read
+ * the stamp that pass left instead.
  */
 const BUDGET: Record<Pass, RowsByTable> = {
+  // The first wake after a migration pass runs the whole check once and leaves the stamp.
+  'first wake': {
+    sqlite_master: { read: 800, written: 0 },
+    pragma: { read: 62, written: 0 },
+    _substrat_migrations: { read: 500, written: 0 },
+    _substrat_meta: { read: 20, written: 2 },
+    _substrat_outbox: { read: 2, written: 0 },
+    _substrat_platform_requests: { read: 2, written: 0 },
+  },
+  // Every later wake of the same script over the same journal: the stamp, the journal's head, and what
+  // else a start does. The catalogue is not read at all (the wire nonce carry asks the lookup by name
+  // no more), so a table missing here is one a wake may not touch.
   wake: {
-    sqlite_master: { read: 450, written: 0 },
-    pragma: { read: 90, written: 0 },
-    _substrat_migrations: { read: 800, written: 0 },
-    _substrat_meta: { read: 20, written: 0 },
+    pragma: { read: 12, written: 0 },
+    _substrat_migrations: { read: 4, written: 0 },
+    _substrat_meta: { read: 6, written: 0 },
     _substrat_outbox: { read: 2, written: 0 },
     _substrat_platform_requests: { read: 2, written: 0 },
   },

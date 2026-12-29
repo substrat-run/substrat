@@ -1,5 +1,5 @@
 import type { PlatformActorId, Scope, TenantId } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
+import { isLiveCopyState, type HostAdmin, type ScopeScriptCopy } from '@substrat-run/kernel';
 import { isEnvironmentServingRef } from './deploy.js';
 import { listAllScopeScriptCopies } from './scope-copy-cleanup.js';
 
@@ -40,7 +40,8 @@ export function environmentScriptDeleteRefusal(input: {
   if (input.storageStranded) return `${kept}: some of its preview's storage could not be wiped and is recorded as stranded`;
   const scope = input.scopes.find((s) => s.servingRef === ref && s.status !== 'reaped');
   if (scope) return `${kept}: the scope ${scope.id} (${scope.status}) is still served from it`;
-  const copy = input.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
+  // A stranded entry (#5537) is no live copy: what a reap stranded refuses through `storageStranded` above.
+  const copy = input.copies.find((c) => c.scriptRef === ref && isLiveCopyState(c.state));
   if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
   return null;
 }

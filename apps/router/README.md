@@ -86,6 +86,70 @@ per team and app. It starts with empty KV and no directory fallback. An unpublis
 hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
 Rate counters live in memory and reset on eviction.
 
+## Running on workerd (#4643)
+
+`region-workerd/region.test.ts` starts the region bundle on one `workerd serve` instance, over the config
+`tools/local-env/capnp.mjs` writes: the supervisor and the directory object as SQLite-backed Durable Objects, Worker
+Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd one:
+
+- The directory snapshot is kept in `DirectoryPublisher`'s own storage and every reader asks that object, so a
+  publish, a rollback or a withdrawal is seen by the very next request. A KV read in a cluster can be a minute old.
+- Releases are embedded in the bundle (`__REGION_RELEASES__`), as the celld build does; there is no `RELEASES`.
+- `REGION_PLATFORM_SECRET` comes from the instance's own environment: a file only the service user can read
+  (`workerd serve --env-file`, or `EnvironmentFile=` in the unit), mode 0600, never the command line, never the bucket
+  (a KV value in a cluster is stored in the bucket), never a log line. Turn core dumps off for the unit
+  (`LimitCORE=0`), since a dump holds the environment.
+- Bundle first, previous release kept: a directory naming a release the bundle does not hold gets `503` with
+  `Retry-After` before the working facet is touched. The facet and its calls in flight are kept, but new requests get
+  the 503 until the bundle holds the release, so in a rollout publish a release to a region only after every node has
+  the bundle. The directory's owner not answering gives the same `503` for a request and for the health probe.
+- Two nodes: `pnpm --filter @substrat-run/router test:region-cluster` (opt-in, in no CI gate, needs the pinned local MinIO
+  of `tools/local-env`) runs the bundle on two nodes in cluster mode. On one Mac: a publish through one node is seen by
+  the other's next request, both count into one app database, a planned stop of either node under a steady stream loses no
+  acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap. The same proof has an app reach a declared public host through the
+  region's egress (a real call, so it needs this machine's internet), and a declared, allowed name whose public DNS answer is
+  loopback, link-local or a private address is refused at connect.
+  With `REGION_CLUSTER_POLICIES=1` the nodes run as a bucket user holding only the node policy (`bucketPolicies` in
+  `tools/local-env/cluster.mjs`: everything under `<prefix>/v1/`, but `deploy/` read and list only), `workerd deploy` runs as a second
+  user holding only `<prefix>/v1/deploy/`, and the same proof adds an alarm that fires on the other node after a stop, a publish and a restart
+  onto it, and the refusals (a node writing or deleting under `deploy/`, the publisher reading `nodes/`, `do/` or `alarms/`); the store's own
+  audit of every call it refused is read, and only those checks appear in it. An app running as a facet can not set an alarm
+  (workerd: "Facets currently cannot set alarms"), so the alarm is set by a probe object of the proof's own entry.
+  All nodes of a region use one bucket user, so a node can read and change any app data in its cluster: a known limit, since a user per node would need workerd to partition its keys, which it does not.
+- Not built there: the operator-staged adoption row (it lived in KV). App egress is the `REGION_EGRESS` rule below.
+
+A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls
+shorter than the stop timeout.
+
+## App egress (`REGION_EGRESS`)
+
+An app's facet has no outbound unless the region turns it on. With `REGION_EGRESS=on` its outbound is the `RegionEgress`
+entrypoint, which needs three things from the region's own config, and starts nothing without any of them:
+
+- `EGRESS_NET`: a named network service the entrypoint alone is bound to. It allows public addresses only and denies the
+  region's nodes' addresses (a node's public address is public to workerd) and the forms of `public` that carry an
+  IPv4 address or are not a host (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`,
+  `::/96`, SIIT `::ffff:0:0:0/96`, and `198.18.0.0/15`). `tools/local-env/capnp.mjs` writes it that way and refuses any `allow` but `public`; a
+  node does not run NAT64 or DNS64, and if the region's network translates through its own NAT64 prefix, deny that prefix too. The supervisor's own network is not it.
+  The region node's config (`scripts/region-node-config.mjs`) is the same bytes for every region: its network imports its
+  deny list from `node-deny.capnp` beside it. The control plane makes that file with contracts' `nodeDenyFile(count, list)`
+  (the fixed forms, every private and reserved range, each node's address as a /32 or /128) together with the two values
+  `REGION_CLUSTER_ADDRESSES` and `REGION_NODE_COUNT`, from the one list, so the deny and the probe cannot differ; it refuses
+  a list that is not IP addresses or has fewer distinct public ones than the nodes. The node is delivered the three together,
+  checks the file's digest and writes the bytes as they are. Without the file, or with one that does not parse, workerd does
+  not start. **Egress stays closed on the bundle alone**: until the node has the addresses and the file,
+  and workerd has been restarted on it (the file is read at start, so a replaced or added node means a new delivery to
+  every node, one at a time, each restarted), the node answers `incomplete` and an app has no way out.
+- `REGION_CLUSTER_ADDRESSES`: every node's private and public address, this node's own included, comma-separated, with at least `REGION_NODE_COUNT` distinct entries (the number of nodes of the region). Absent, malformed or short, the egress stays closed: there is no `none`. Before
+  the first call the entrypoint asks `EGRESS_NET` for seventeen private, loopback, link-local, mapped and translated addresses and for each of
+  these, on a port nothing listens on, and requires the runtime's own refusal every time; anything else closes the whole egress
+  with one log line.
+- `REGION_EGRESS_HOSTS`: the hosts the region lets any app reach. An app also has to declare a host to reach it. An empty
+  list, or one entry that is not a plain host name, closes everything.
+
+Calls are https on port 443 to a declared, listed host, with the URL's own Host; redirects come back to the app and
+each hop is a new call; a WebSocket is refused in words.
+
 ### Managed regional directory
 
 Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
@@ -101,6 +165,15 @@ cannot replace a newer one. The router reads this local snapshot on each
 request, bypasses the Cloudflare route cache and ignores manual entries.
 A missing or 45-minute-old snapshot serves no apps. The encrypted publication
 limit is 1 MiB per region. Larger fleets need a different publication strategy.
+
+The health answer also says what the region's build runs (`build`: a list of names, the
+version, the node count and, for a node that runs less than another, its name and version).
+Each node writes its own record into one cluster-wide object (`RegionBuilds`, bound as
+`BUILDS`) the first time it is asked anything, keyed by `REGION_NODE_ID`, and the answer is
+what every node runs. A node with no `REGION_NODE_ID`, or that cannot reach the object, says
+it runs nothing, as does a region that sends no `build`. The answering node keeps the result
+for a minute. A record left by a node that was removed restricts until it is forgotten
+(`RegionBuilds.forget`), and the console names the node that holds a region back.
 
 An entry combines the resolved hostname policy and the scope's running version
 ID. That ID is the immutable release key alongside the app slug in `RELEASES`.

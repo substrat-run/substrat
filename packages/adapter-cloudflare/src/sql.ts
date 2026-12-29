@@ -87,12 +87,10 @@ export function doRedactionSql(sql: SqlStorage): RedactionSql {
 export function doBuiltColumnsOf(sql: SqlStorage, name: string): string[] | undefined {
   // SQLite's own tables and the runtime's are never ones this DO built, and an export never
   // dumps them, so a dump naming one is refused by name rather than failing on its SELECT (#1912).
-  if (isRuntimeTable(name)) return undefined;
-  const built = sql
-    .exec(
-      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE AND name NOT GLOB 'sqlite_*'`,
-      name,
-    )
-    .toArray();
+  if (isRuntimeTable(name) || /^sqlite_/i.test(name)) return undefined;
+  // By name through `pragma_table_info`, which finds a name in any case, reads no row and every Durable
+  // Object runtime allows (`table-exists.ts`); `sqlite_master` has no index, so a lookup there read the
+  // whole schema, five times on every directory start. This DO builds no view.
+  const built = sql.exec(`SELECT 1 FROM pragma_table_info(?, 'main') LIMIT 1`, name).toArray();
   return built.length === 0 ? undefined : sql.exec(`SELECT * FROM "${name}" LIMIT 0`).columnNames;
 }

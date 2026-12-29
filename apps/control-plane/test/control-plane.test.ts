@@ -47,7 +47,13 @@ describe('shared control-plane worker', () => {
     expect((await SELF.fetch('https://cp.test/api/directory-split/cutover/not-a-tenant/preflight', { headers: authed })).status).toBe(400);
     const response = await SELF.fetch(url, { headers: authed });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+    // The two logs the dual-write no longer copies are named as not mirrored, never left to read as equal (K-68 3b amended).
+    expect(await response.json()).toEqual({
+      tenantId: tenant,
+      status: 'blocked',
+      reason: expect.stringMatching(/DIRECTORY_CUTOVER/),
+      notMirrored: ['_substrat_access_log', '_substrat_admin_log'].map((table) => ({ table, reason: expect.stringMatching(/^not mirrored: the directory holds the only complete copy/) })),
+    });
   });
 
   it('lets only staff stop or resume the directory dual-write', async () => {
@@ -1094,6 +1100,19 @@ describe('router kick — /internal/drain-scope', () => {
     expect(await lakeDrainOf(lake, { ...install, verticalVersionId: supported }, false, now)).toBeUndefined();
     expect(await lakeDrainOf({ ...reads, ...retired } as never, { ...install, verticalVersionId: handsOff }, false, now)).toBeUndefined();
 
+    // K-74: a version the platform recorded as carrying no kernel scope is the census's own line; the pass's verdict still reads it
+    // as without a broker (the pass is unchanged), and a record that is not exactly `false` is read as before.
+    const noScopeId = ulid();
+    await host.admin.publishVersion(actor, {
+      id: noScopeId, verticalSlug: vertical, version: '1.0.3', manifestDigest: `m-${noScopeId}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `broker-${noScopeId.toLowerCase()}`, manifestJson: JSON.stringify({ platformBroker: false, platformKernelScope: false }),
+    });
+    const onNoScope = { ...install, verticalVersionId: noScopeId } as Scope;
+    expect(await host.brokerRetirementVerdict(onNoScope)).toBe('withoutBroker');
+    expect(await host.censusRetirementVerdict(onNoScope)).toBe('noKernelScope');
+    expect(await host.censusRetirementVerdict(install)).toBe('withoutBroker');
+    expect(await host.censusRetirementVerdict({ ...install, verticalVersionId: handsOff } as Scope)).toBe('leaves');
+
     // H (#3473): the census judges each production scope by the same verdict, once per app and version.
     const census = await brokerRetirementCensus(
       [
@@ -1111,8 +1130,10 @@ describe('router kick — /internal/drain-scope', () => {
     const { pairs: _pairs, pairsByStatus: _byStatus, ...counts } = census;
     expect(counts).toEqual({
       ready: false,
-      scopes: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 2 },
-      apps: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
+      copies: 1,
+      // the archived install is counted by its version (it runs that path on resume); the preview is a copy, counted apart
+      scopes: { exempt: 1, noKernelScope: 0, unreadable: 1, withoutBroker: 2, withoutSweepHandOff: 1, leaves: 2 },
+      apps: { exempt: 1, noKernelScope: 0, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
       owedApps: { withoutBroker: [vertical], withoutSweepHandOff: [vertical], unreadable: [vertical] },
       reads: 5,
     });

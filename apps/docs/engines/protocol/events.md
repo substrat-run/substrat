@@ -1,11 +1,11 @@
 # Events
 
-The module **emits 9 and consumes none** — protocols are driven by operations, not by
+The module **emits 10 and consumes none** — protocols are driven by operations, not by
 upstream facts.
 
 ```ts
 events: {
-  emits: [ /* the 9 below */ ],
+  emits: [ /* the 10 below */ ],
   consumes: [],
 }
 ```
@@ -20,9 +20,18 @@ events: {
 | `protocol.signatures-requested` | 1 | none | title, content hash, method, parties (label, kind, request id) |
 | `protocol.signature-declined` | 1 | none | request id, party label, outcome, reason |
 | `protocol.signatures-cancelled` | 1 | none | instance id, how many were withdrawn, reason |
+| `protocol.signatures-reminded` | 1 | none | instance id, whom it concerns (request id, label, step), time |
 | `protocol.signed` | 1 | pseudonymous | signatory, content hash, **frozen answers** |
 | `protocol.countersigned` | 1 | pseudonymous | signatory, counter-signatory, hash, **frozen answers** |
 | `protocol.voided` | 1 | pseudonymous | instance id, entity, previous status, reason |
+
+`protocol.signatures-reminded` is an **order, not a receipt**: it means the module accepted a reminder
+(`remindSignatures`), not that anyone was reminded. The signing connector sends it and settles its own
+delivery, which can be refused by the provider; an app that must know reads that delivery's status
+(the connector's page says where). A provider's reminder reaches every party who has not signed, so the
+operation is per instance, not per request, and the event lists the pending parties whose signing step
+has begun. A delivery retried after a lost answer may remind twice. One reminder per instance is
+accepted a day (an app composing the function may wait longer, never under an hour).
 
 `protocol.signatures-requested` is the connector's dispatch order: it carries the hash, the
 parties and the content ref, so an executor never needs a read back into the scope to know

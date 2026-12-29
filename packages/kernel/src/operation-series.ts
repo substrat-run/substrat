@@ -8,27 +8,19 @@
  *
  * The window is capped at seven days and the answer at `OPERATION_SERIES_MAX_BUCKETS` per
  * pair, and it is ONE aggregate statement: no row leaves SQLite, so there is no per-row
- * work on this side of it. The rows it scans are a CLOSED range of the primary key, so the
- * work is the window's rows whatever lies after it — a window years ago visits only its own.
+ * work on this side of it. The rows it scans start at the window's start on the primary key,
+ * so a window never visits what was written before it.
  * An event id is minted from the instant the operation ran (#956) by a mint whose floor only
- * rises, so an id never carries a time BEFORE its own `occurred_at`: every event at or after
- * `since` has an id at or above `ulidFloor(since)`. The key range ends at
- * `ulidFloor(until + OPERATION_SERIES_ID_SLACK_MS)`, a fixed sliver past the window.
- * `occurred_at` stays the exact filter on both ends; the key range only bounds the scan.
+ * rises (`createUlid`: the later of the instant and the floor), so an id never carries a time
+ * BEFORE its own `occurred_at`: every event at or after `since` has an id at or above
+ * `ulidFloor(since)`.
  *
- * The slack is for ids that run AHEAD of their instants. `createUlid` (ulid.ts) holds a
- * clock that is at or behind its floor at `lastTime` — and bumps a millisecond on the
- * (astronomically rare) random overflow — and `seedFrom` raises that floor to the outbox's
- * `MAX(id)` when a writer wakes. So an event in the window's last moments can carry an id
- * past `until`, by as much as the clock stepped back. The mint itself sets no bound on
- * that; the wall clock does: the Durable Object host reads the platform's NTP-disciplined
- * clock, whose corrections are sub-second. `OPERATION_SERIES_ID_SLACK_MS` covers that with
- * two orders of margin, at the cost of scanning one more minute of rows. `occurred_at`
- * stays the exact filter, so the slack admits rows to the scan, never to the count.
- *
- * Past the slack, stated: a step back larger than a minute (a pure host's injected clock
- * rewound by hand, a floor seeded from an id planted in the future) leaves an id beyond
- * the range, and that event is not counted by a window ending before its id.
+ * The key range has no end. An id can run AHEAD of its instant by any distance: `seedFrom`
+ * raises the floor to the outbox's `MAX(id)` when a writer wakes, so a host whose clock
+ * stepped back, or a scope loaded from one, mints ids past their instants until the clock
+ * catches up. A key bound past `until` would leave such an event out of the count, silently.
+ * `occurred_at` is the exact filter on both ends, so a window long ago scans from its start to
+ * the newest event: right, and slower only for a window far in the past.
  *
  * The bucket arithmetic casts its parameters: a driver may bind a JS number as REAL, and
  * then the division would place an event at its own instant instead of its bucket's start.
@@ -42,12 +34,6 @@
 import type { OperationSeriesInput, OperationSeriesResult } from '@substrat-run/contracts';
 import type { TimelineReader } from './timeline.js';
 import { ulidFloor } from './ulid.js';
-
-/**
- * How far past `until` the key range reaches, for an id held at the mint's floor while its
- * instant was inside the window (see the header for where the size comes from).
- */
-export const OPERATION_SERIES_ID_SLACK_MS = 60_000;
 
 /** Joins a pair into one key — a control character no entity or operation name carries. */
 const SEP = '\u001f';
@@ -67,7 +53,7 @@ export function operationSeriesQuery(input: OperationSeriesInput): { sql: string
             (CAST(strftime('%s', occurred_at) AS INTEGER) - CAST(? AS INTEGER)) / CAST(? AS INTEGER) AS b,
             COUNT(DISTINCT entity_id || char(31) || COALESCE(invocation_id, id)) AS n
        FROM _substrat_outbox
-      WHERE id >= ? AND id < ? AND occurred_at >= ? AND occurred_at < ?
+      WHERE id >= ? AND occurred_at >= ? AND occurred_at < ?
         AND entity_type || char(31) || operation IN (SELECT value FROM json_each(?))
       GROUP BY entity_type, operation, b
       ORDER BY b`,
@@ -75,9 +61,6 @@ export function operationSeriesQuery(input: OperationSeriesInput): { sql: string
       sinceMs / 1000,
       input.bucketMinutes * 60,
       ulidFloor(sinceMs),
-      // `until` is at most the end of 9999 (the input schema's bound), so a minute past it is
-      // far inside what a ULID encodes: `ulidFloor` cannot throw here.
-      ulidFloor(untilMs + OPERATION_SERIES_ID_SLACK_MS),
       new Date(sinceMs).toISOString(),
       new Date(untilMs).toISOString(),
       JSON.stringify(keys),

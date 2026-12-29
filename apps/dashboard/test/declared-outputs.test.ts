@@ -150,6 +150,7 @@ describe('the dashboard’s declared outputs (#2426)', () => {
 
     // -- connections
     await call(own, 'dashboard/begin-connection', { provider: 'fortnox' });
+    expect(await call<boolean>(own, 'dashboard/may-manage-integrations')).toBe(true);
     const link = await call<{ id: string }>(own, 'dashboard/mint-connect-link', { provider: 'fortnox', appScopeId: app });
     await call(own, 'dashboard/list-connect-links', { provider: 'fortnox' });
     await call(own, 'dashboard/consume-connect-link', { linkId: link.id, provider: 'fortnox', accountRef: '1', accountLabel: 'One AB' });

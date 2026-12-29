@@ -4,15 +4,23 @@
  * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js';
+import { SubstratPassBox, SubstratPassDoor, SubstratPassEgress } from '../src/supplied-pass-box.js';
 
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
+const servedWhenCounted: number[] = [];
+// A test's way to slow or fail the record write, and the runs whose pass a commit has closed.
+const record = { delayMs: 0, hang: false, failNext: 0, closed: new Set<string>(), late: [] as number[], wrote: [] as number[] };
 const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
+    servedWhenCounted.push(counted.length);
+    if (new URL(request.url).pathname.endsWith('/commit')) {
+      record.closed.add(ticket.runId);
+      return new Response('{}');
+    }
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
   },
@@ -22,6 +30,20 @@ globals[HOST_KEY] = () => ({
     ticket: { runId: string },
     egress: { host: string; bytes: number; requests?: number },
   ) => {
+    if (record.delayMs) await new Promise((resolve) => setTimeout(resolve, record.delayMs));
+    if (record.hang) await new Promise(() => {});
+    if (record.failNext > 0) {
+      record.failNext--;
+      // The scope committed the upsert and only the reply was lost.
+      record.wrote.push(egress.bytes);
+      counted.push({ runId: ticket.runId, ...egress });
+      throw new Error('the scope did not answer');
+    }
+    // The ledger takes nothing for a pass that is closed.
+    if (record.closed.has(ticket.runId)) {
+      record.late.push(egress.bytes);
+      return false;
+    }
     counted.push({ runId: ticket.runId, ...egress });
     return true;
   },
@@ -33,6 +55,9 @@ afterAll(() => {
 beforeEach(() => {
   failed.length = 0;
   counted.length = 0;
+  servedWhenCounted.length = 0;
+  Object.assign(record, { delayMs: 0, hang: false, failNext: 0, wrote: [], late: [] });
+  record.closed.clear();
 });
 
 const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
@@ -179,9 +204,9 @@ describe('the pass box watches its container start (#3995)', () => {
 });
 
 describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
-  const exit = (records: string | undefined, maxBytes: number | null) => {
+  const exit = (records: string | undefined, maxBytes: number | null, timeoutMs?: number, runId = 'r6', flushBytes?: number, flushWaitMs?: number) => {
     const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
-    const props = { tenantId: 't', scopeId: 's', ticket: ticket('r6'), maxBytes };
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket(runId), maxBytes, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(flushBytes === undefined ? {} : { flushBytes }), ...(flushWaitMs === undefined ? {} : { flushWaitMs }) };
     Object.defineProperties(egress, {
       ctx: { value: { props, waitUntil: () => {} } },
       env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
@@ -225,24 +250,231 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
   });
 
-  it('counts each chunk before the container has it, so a pass that commits mid-body has its bytes counted', async () => {
+  it('writes a body\'s bytes once, however many chunks it came in: at its end and on a cancel', async () => {
+    const chunked = (n: number, end: boolean) => async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            for (let i = 0; i < n; i++) c.enqueue(new Uint8Array(1024));
+            if (end) c.close();
+          },
+        }),
+      );
+    // The budget: a 50 MB body is 50 chunks of 1 MiB; before, each was a write. Here 5 000 of 1 KiB
+    // stand for it, the count is what matters. Ended: the request and the bytes, two writes in all.
+    globalThis.fetch = chunked(5_000, true) as typeof fetch;
+    const done = await exit('on', 100_000_000).fetch(new Request('https://example.com/big'));
+    await done.arrayBuffer();
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 5_000 * 1024, requests: 0 },
+    ]);
+
+    // Cancelled mid-body: still once, with what was read.
+    counted.length = 0;
+    globalThis.fetch = chunked(3, false) as typeof fetch;
+    const reader = (await exit('on', 1_000_000).fetch(new Request('https://example.com/big'))).body!.getReader();
+    for (let i = 0; i < 3; i++) await reader.read();
+    expect(counted).toHaveLength(1);
+    await reader.cancel('read enough');
+    await reader.cancel().catch(() => {});
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 3 * 1024, requests: 0 },
+    ]);
+  });
+
+  const open = (chunks: number) => async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < chunks; i++) c.enqueue(new Uint8Array(1024));
+        },
+      }),
+    );
+  const door = (runId: string, flushWaitMs?: number) => {
+    const d = Object.create(SubstratPassDoor.prototype) as SubstratPassDoor;
+    Object.defineProperties(d, { ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket(runId), flushWaitMs } } }, env: { value: {} } });
+    return d;
+  };
+
+  it('writes what open bodies carried before the pass is closed, once per host however many are open', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const readers = [] as ReadableStreamDefaultReader<Uint8Array>[];
+    for (let i = 0; i < 3; i++) {
+      const r = (await exit('on', 1_000_000, undefined, 'r9').fetch(new Request('https://example.com/big'))).body!.getReader();
+      await r.read();
+      await r.read();
+      readers.push(r);
+    }
+    const before = counted.length; // the three requests
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await door('r9').fetch(new Request('https://door/commit', { method: 'POST', body: '{}' }));
+    // One write for the host, 3 x 2 KiB, and it is on the record before the commit reaches the host.
+    expect(counted.slice(before)).toEqual([{ runId: 'r9', host: 'example.com', bytes: 6 * 1024, requests: 0 }]);
+    expect(servedWhenCounted.at(-1)).toBe(before + 1);
+    // Ending a body afterwards adds nothing already written.
+    for (const r of readers) await r.cancel();
+    expect(counted).toHaveLength(before + 1);
+  });
+
+  it('writes a body nobody ends at the chain\'s time limit, which a test shrinks and production keeps at ten minutes', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, 30, 'r10').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r10', host: 'example.com', bytes: 2048, requests: 0 }]);
+    await r.cancel().catch(() => {});
+    expect(counted.filter((c) => c.requests === 0)).toHaveLength(1);
+
+    // The default is the contract's ten minutes.
+    const seen: number[] = [];
+    const timeout = AbortSignal.timeout;
+    AbortSignal.timeout = ((ms: number) => (seen.push(ms), timeout.call(AbortSignal, ms))) as typeof AbortSignal.timeout;
+    try {
+      globalThis.fetch = (async () => new Response('x')) as typeof fetch;
+      await (await exit('on', 1_000, undefined, 'r11').fetch(new Request('https://example.com/a'))).text();
+    } finally {
+      AbortSignal.timeout = timeout;
+    }
+    expect(seen).toEqual([600_000]);
+  });
+
+  it('has the bytes of a write still in flight on the record before the commit, which waits for it', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, 30, 'r12').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    // The time limit starts a write that takes 120 ms; the commit comes while it is under way.
+    record.delayMs = 120;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await door('r12').fetch(new Request('https://door/commit', { method: 'POST', body: '{}' }));
+    expect(record.late).toEqual([]);
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r12', host: 'example.com', bytes: 2048, requests: 0 }]);
+  });
+
+  it('does not write again a write that threw, which may have landed: the record is a lower bound, never counted twice', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r13').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    record.failNext = 1;
+    await door('r13').fetch(new Request('https://door/fail', { method: 'POST', body: '{"error":"x"}' }));
+    await door('r13').fetch(new Request('https://door/fail', { method: 'POST', body: '{"error":"x"}' }));
+    await r.cancel();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r13', host: 'example.com', bytes: 2048, requests: 0 }]);
+  });
+
+  it('goes on with the commit when a write never answers, and logs the loss in one line; the time is an option', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r18').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    record.hang = true;
+    const errors: string[] = [];
+    const log = console.error;
+    console.error = (m: unknown) => void errors.push(String(m));
+    try {
+      const reply = await door('r18', 30).fetch(new Request('https://door/commit', { method: 'POST', body: '{}' }));
+      expect(reply.status).toBe(200);
+    } finally {
+      console.error = log;
+    }
+    expect(servedWhenCounted.length).toBe(1);
+    expect(errors.filter((e) => /did not answer in time/.test(e))).toHaveLength(1);
+    record.hang = false;
+    await r.cancel().catch(() => {});
+  });
+
+  it('bounds the write itself, so the next flush of the run is not held by a write that never answers', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r19', undefined, 30).fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    record.hang = true;
+    const errors: string[] = [];
+    const log = console.error;
+    console.error = (m: unknown) => void errors.push(String(m));
+    try {
+      await r.cancel();
+    } finally {
+      console.error = log;
+    }
+    expect(errors.filter((e) => /did not answer in time/.test(e))).toHaveLength(1);
+    record.hang = false;
+  });
+
+  it('writes a host\'s bytes whenever 8 MiB are unwritten, so a body\'s writes grow with its size over that, not its chunks', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
     globalThis.fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
-            c.enqueue(new TextEncoder().encode('header'));
+            for (let i = 0; i < 17; i++) c.enqueue(chunk);
+            c.close();
           },
         }),
       )) as typeof fetch;
-    const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
-    expect((await reader.read()).value?.byteLength).toBe(6);
-    // The body is still open: what the pass has read is already on its record.
+    // The default is 8 MiB: 17 MiB in 1 MiB chunks writes at 8, at 16 and at its end.
+    await (await exit('on', 100_000_000, undefined, 'r14').fetch(new Request('https://example.com/big'))).arrayBuffer();
+    expect(counted.filter((c) => c.requests === 0).map((c) => c.bytes / 1024 / 1024)).toEqual([8, 8, 1]);
+    // Handed over at most one chunk past a write: a read of 3 chunks has seen one write at a threshold of 2.
+    counted.length = 0;
+    const reader = (await exit('on', 100_000_000, undefined, 'r15', 2 * 1024 * 1024).fetch(new Request('https://example.com/big'))).body!.getReader();
+    await reader.read();
+    await reader.read();
+    expect(counted.filter((c) => c.requests === 0).map((c) => c.bytes / 1024 / 1024)).toEqual([2]);
+    await reader.cancel();
+  });
+
+  it("flushes a run's open bodies in the box's own fail(), before the pass is failed", async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r16').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    const before = counted.length;
+    const { passBox, state } = box();
+    await passBox.start(launch('r16'));
+    state.monitors[0]!.reject(new Error('the image has not been prepared'));
+    await settled();
+    expect(failed.map((f) => f.runId)).toEqual(['r16']);
+    expect(counted.slice(before)).toEqual([{ runId: 'r16', host: 'example.com', bytes: 2048, requests: 0 }]);
+    expect(servedWhenCounted.at(-1)).toBe(before + 1);
+  });
+
+  it('writes nothing while another body of the run is open, and the last to end writes for all', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const readers = [];
+    for (let i = 0; i < 2; i++) {
+      const r = (await exit('on', 1_000_000, undefined, 'r17').fetch(new Request('https://example.com/big'))).body!.getReader();
+      await r.read();
+      await r.read();
+      readers.push(r);
+    }
+    await readers[0]!.cancel();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await readers[1]!.cancel();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r17', host: 'example.com', bytes: 4096, requests: 0 }]);
+  });
+
+  it('still stops a body at its cap, counting in memory, and records once what was handed over', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            for (let i = 0; i < 10; i++) c.enqueue(new Uint8Array(1024));
+            c.close();
+          },
+        }),
+      )) as typeof fetch;
+    const read = await exit('on', 4 * 1024).fetch(new Request('https://example.com/big'));
+    await expect(read.arrayBuffer()).rejects.toThrow(/maximum/);
     expect(counted).toEqual([
       { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
-      { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
+      { runId: 'r6', host: 'example.com', bytes: 4 * 1024, requests: 0 },
     ]);
-    await reader.cancel('read enough');
-    expect(counted).toHaveLength(2);
   });
 });
 

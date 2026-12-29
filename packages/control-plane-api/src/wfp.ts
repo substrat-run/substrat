@@ -42,6 +42,10 @@ import {
   PASS_RECORDS_ON,
   CADENCE_DUE_BINDING,
   CADENCE_DUE_BY_ALARM,
+  EXECUTOR_FIRST_DUE_BINDING,
+  EXECUTOR_FIRST_DUE_BY_ALARM,
+  SWEEP_NET_BINDING,
+  type SweepNetMode,
   PURGE_DUE_BINDING,
   PURGE_DUE_BY_EVENT,
   SCOPE_WORK_BINDING,
@@ -245,6 +249,23 @@ export interface WfpUploaderOptions {
    */
   cadenceDue?: typeof CADENCE_DUE_BY_ALARM;
   /**
+   * K-69, K-74: the apps (exact registry IDs, or `all`) whose pushed scripts get
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` bound `alarm`, so a first attempt an operation's tail missed is made by
+   * the scope's alarm rather than the next pass (`executorFirstDueApps`). Undefined, or an app not in it,
+   * binds nothing: the pass makes them. Plain text, so it follows the setting at each upload and serve;
+   * unbound again, the next pass takes back what the alarm held.
+   */
+  executorFirstDueApps?: ReadonlySet<string> | 'all';
+  /**
+   * K-69: the mode and the apps (exact registry IDs, or `all`) whose pushed scripts get
+   * `SUBSTRAT_SWEEP_NET` bound, so their sweeper becomes the net under the alarms (`sweepNetApps`). It
+   * proves a scope where `executorFirstDueApps` names the app too, or where the script registers no
+   * executor. Undefined, or an app not in it,
+   * binds nothing: every pass visits every scope. Plain text, so it follows the setting at each upload
+   * and serve.
+   */
+  sweepNet?: { mode: SweepNetMode; apps: ReadonlySet<string> | 'all' };
+  /**
    * D-85: `on` binds `SUBSTRAT_PASS_RECORDS` on every pushed script, so its scopes record each
    * container pass (what it ran on, from when to when, how it ended). Undefined binds nothing: no
    * pass is recorded. Plain text, so it follows the environment's setting at each upload and serve.
@@ -258,18 +279,10 @@ export interface WfpUploaderOptions {
    */
   storeCallPersonApps?: ReadonlySet<string>;
   /**
-   * B18 (K-74): the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_INTENT_CAPS`
-   * bound `broker`, so a scope of theirs that its broker serves live refuses at nothing instead of at
-   * the pending-intent caps (`intentCapsBrokerApps`). Undefined, or an app not in it, binds nothing: the caps refuse as
-   * before. Never the issuer-mail app (`issuerMailBroker`). Plain text, so it follows the setting at
-   * each upload and serve.
-   */
-  intentCapsBrokerApps?: ReadonlySet<string> | 'all';
-  /**
-   * #4361 row 6: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS`
-   * bound `on`, so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined,
-   * or an app not in it, binds nothing: the socket answers `501` and pages poll. Plain text, so it
-   * follows the setting at each upload and serve.
+   * K-78: the apps (exact registry IDs, or `all`) whose pushed scripts get `SUBSTRAT_READ_SIGNALS` bound `on`,
+   * so their scopes open the signal socket of `GET /api/reads` (`readSignalsApps`). Undefined is every app,
+   * as the setting's default is; an empty set (the setting `off`) binds nothing, and the socket answers `501`
+   * and pages poll. Plain text, so it follows the setting at each upload and serve.
    */
   readSignalsApps?: ReadonlySet<string> | 'all';
   /**
@@ -524,16 +537,22 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     const gateProps = servedProps && 'supply' in host && host.supply && host.state === 'trusted'
       ? { ...servedProps, isolated: true as const, hostDigest: host.digest }
       : servedProps;
-    // B18: only for an app the setting names, and never the issuer whose mail the broker carries:
-    // until the issuer acknowledges the live mail binding, the drain holds none of its intents for
-    // the broker, so they are still the drain's however the scope was told.
+    // B18 (K-74): every app's script gets `SUBSTRAT_INTENT_CAPS=broker`, so a scope of it that its broker
+    // serves live for production refuses at nothing instead of at the pending-intent caps; a scope on the
+    // drain path keeps them (`intentCapsLifted`). Never the issuer whose mail the broker carries: until
+    // the issuer acknowledges the live mail binding, the drain holds none of its intents for the broker,
+    // so they are still the drain's however the scope was told. Plain text, bound at every upload and serve.
     const bindIntentCaps =
       app?.type === 'plain_text' && 'text' in app && typeof app.text === 'string' &&
-      (opts.intentCapsBrokerApps === 'all' || (opts.intentCapsBrokerApps?.has(app.text) ?? false)) &&
       app.text !== issuerMailBroker?.app;
-    // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
-    const bindReadSignals = relayApp !== undefined &&
-      (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
+    // K-78: every app unless the setting says otherwise. The app is the upload's own reserved binding.
+    const readSignals = opts.readSignalsApps ?? 'all';
+    const bindReadSignals = relayApp !== undefined && (readSignals === 'all' || readSignals.has(relayApp));
+    // K-69: only for an app the setting names. The app is the upload's own reserved binding.
+    const bindExecutorFirstDue = relayApp !== undefined &&
+      (opts.executorFirstDueApps === 'all' || (opts.executorFirstDueApps?.has(relayApp) ?? false));
+    const bindSweepNet = relayApp !== undefined && opts.sweepNet !== undefined &&
+      (opts.sweepNet.apps === 'all' || opts.sweepNet.apps.has(relayApp));
     // Track B: only for an app the setting names, and only where a moved scope has somewhere to go.
     const bindFacetMove = relayApp !== undefined && bundle.supplyScopeFacet === true &&
       bundle.bindings.some((b) => b.name === SCOPE_SUPERVISED_BINDING) &&
@@ -642,6 +661,8 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
       ...(opts.cadenceDue === CADENCE_DUE_BY_ALARM ? [{ type: 'plain_text', name: CADENCE_DUE_BINDING, text: CADENCE_DUE_BY_ALARM }] : []),
+      ...(bindExecutorFirstDue ? [{ type: 'plain_text', name: EXECUTOR_FIRST_DUE_BINDING, text: EXECUTOR_FIRST_DUE_BY_ALARM }] : []),
+      ...(bindSweepNet ? [{ type: 'plain_text', name: SWEEP_NET_BINDING, text: opts.sweepNet!.mode }] : []),
       ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
       ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
       ...(bindReadSignals ? [{ type: 'plain_text', name: READ_SIGNALS_BINDING, text: READ_SIGNALS_ON }] : []),

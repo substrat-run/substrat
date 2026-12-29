@@ -15,6 +15,8 @@ export interface AppCardData {
   accent: string;
   /** A `provisioning` row older than any real install takes — stuck, resumable (#424). */
   stalled?: boolean;
+  /** Its deletion began and did not finish: no address, no Retry, and the page says to press Delete. */
+  deleting?: boolean;
 }
 
 /** The Overview's health line (#1815): the fleet verdict word, its colour, its reason, and where it leads. */
@@ -47,9 +49,10 @@ export function AppCard({
 }) {
   const [hover, setHover] = useState(false);
   const provisioning = app.status === 'provisioning';
-  const failed = app.status === 'failed';
-  const kind = provisioning ? 'info' : failed ? 'danger' : 'success';
-  const label = provisioning ? 'Provisioning' : failed ? 'Failed' : 'Active';
+  const deleting = app.deleting === true;
+  const failed = app.status === 'failed' && !deleting;
+  const kind = provisioning ? 'info' : failed || deleting ? 'danger' : 'success';
+  const label = provisioning ? 'Provisioning' : deleting ? 'Deletion not finished' : failed ? 'Failed' : 'Active';
 
   return (
     <div
@@ -127,6 +130,11 @@ export function AppCard({
           >
             Resume
           </span>
+        </div>
+      )}
+      {deleting && (
+        <div style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger-fg)', borderRadius: 6, padding: '6px 10px', fontSize: 12.5, marginTop: 4 }}>
+          Offline. Open the app and press Delete to finish.
         </div>
       )}
       {failed && (

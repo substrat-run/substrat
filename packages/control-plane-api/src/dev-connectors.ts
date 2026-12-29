@@ -28,6 +28,7 @@ import {
   CONNECTOR_DISPATCH_KIND_PREFIX,
   connectionId as connectionIdSchema,
   instant,
+  isVerticalConnectorProvider,
   permissionKey,
   platformRequestId,
   typedAddressHost,
@@ -46,6 +47,7 @@ import {
 } from '@substrat-run/contracts';
 import { globalFetch, isPrimaryScope, ulid, type ConnectorContext, type ScopeHost } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
+import { raiseCredentialGeneration } from './credential-generation.js';
 import { devPlatformDriver, dispatchDevPlatformEvent, type DevConnectorDriver, type DevPlatformConnector, type DevPlatformConnectors } from './dev-platform-connectors.js';
 import {
   verticalConnectorDispatchHandler,
@@ -268,6 +270,8 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
         created = true;
       } else {
         id = live[0]!.id;
+        // #4315 (B3): as the platform's relay does, so a choice of upload mode made for the key it replaces reads `read`.
+        if (isVerticalConnectorProvider(provider)) await raiseCredentialGeneration(host, id, { tenantId });
         await host.admin.updateConnectionSecret(actor, id, secret, undefined, { tenantId });
         created = false;
       }

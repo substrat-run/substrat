@@ -130,7 +130,7 @@ describe("one run of a connection's own sweep", () => {
         fetch: (() => Promise.reject(new Error('unused'))) as never,
         sweepers: { hourly: async (_h: unknown, id: string) => void swept.push(id) },
         sweepEveryMinutes: { hourly: 60 },
-        recordSweepRun: (e: SweepRunInput) => void w.ledger.push(e),
+        recordSweepRun: async (e: SweepRunInput) => void w.ledger.push(e),
       },
     };
     expect(await sweepOwnConnection(deps, refOf(c))).toEqual({ intervalMs: 60 * 60_000 });
@@ -157,7 +157,7 @@ describe("one run of a connection's own sweep", () => {
         fetch: (() => Promise.reject(new Error('unused'))) as never,
         sweepers: { hourly: async () => void order.push('sweep') },
         sweepEveryMinutes: { hourly: 60 },
-        recordSweepRun: () => undefined,
+        recordSweepRun: async () => undefined,
       },
     };
     await sweepOwnConnection({ ...deps, cleanUpUploads: async (x: Connection) => void order.push(`clean ${x.id}`) }, refOf(c));

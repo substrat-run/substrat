@@ -59,10 +59,10 @@ async function objectSchema(kind: DirectoryObjectKind): Promise<Schema> {
  * registry's staff team list (K-68, owner decision 2026-12-10).
  */
 const OWN_TABLES: Record<DirectoryObjectKind, string[]> = {
-  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', '_substrat_registry_tenants', 'directory_mirror_parked', 'directory_mirror_rows', 'directory_tenant_cutover'],
+  registry: ['_substrat_directory_claims', '_substrat_directory_crossings', '_substrat_directory_self', '_substrat_registry_tenants', 'directory_mirror_parked', 'directory_mirror_removed', 'directory_mirror_rows', 'directory_tenant_cutover'],
   tenant: [
     '_substrat_directory_crossings', '_substrat_directory_self', 'directory_mirror_owed', 'directory_mirror_owed_seq', 'directory_mirror_parked',
-    'directory_mirror_releases', 'directory_mirror_rows',
+    'directory_mirror_releases', 'directory_mirror_removed', 'directory_mirror_rows',
   ],
 };
 

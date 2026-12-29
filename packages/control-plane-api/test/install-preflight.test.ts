@@ -8,6 +8,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type PendingPlatformRequest } from '@substrat-run/kernel';
 import { ARCHIVE_SCOPE_KIND, migrationDigestOf, platformActorId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { boundUseBreakRefusal, boundUseBreaksOf } from '../src/install-preflight.js';
+import { INSTALLS_READ_ATTEMPTS } from '../src/installs-mark.js';
+import { liveVersionScripts } from '../src/wire-walk.js';
 import {
   archiveScopeHandler,
   DEV_ACTOR_HEADER,
@@ -234,6 +236,10 @@ describe('the install preflight (#3611)', () => {
     const { plugins } = (await (await pluginHosts(asInstaller)).json()) as { plugins: { scopeId: string }[] };
     expect(plugins.filter((p) => p.scopeId === label)).toEqual([{ scopeId: label, hostScopeId: shelf }]);
     expect((await pluginHosts(asPublisher)).status).toBe(403);
+    // `installs` is every plugin short of reaped, bound or not: the export prompt of a delete reads it.
+    const installsOf = async () => ((await (await pluginHosts(asInstaller)).json()) as { installs: string[] }).installs;
+    expect(await installsOf()).toContain(label);
+    expect(await installsOf()).not.toContain(shelf);
     const guarded = await archive(shelf);
     expect([guarded.status, JSON.stringify(await guarded.json())]).toEqual([409, expect.stringContaining(`install_bound: ${label}`)]);
     // Nor by the app's own request to archive an install of itself, nor moved onto another app.
@@ -274,6 +280,8 @@ describe('the install preflight (#3611)', () => {
 
     // An archived plugin holds its host no longer, and holds it again when it comes back.
     await archive(label);
+    // Archived, it is still a plugin whose data a delete would wipe.
+    expect(await installsOf()).toContain(label);
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([]);
     await host.admin.unarchiveScope(staff, installer, label);
     expect((await (await boundInstalls(shelf)).json()).installs).toEqual([label]);
@@ -606,5 +614,42 @@ describe('the install preflight (#3611)', () => {
     expect((await preflight('hidden', asPublisher, publisher)).status).toBe(200);
     expect((await preflight('hidden', asStaff)).status).toBe(200);
     expect((await preflight('notes', asPublisher)).status).toBe(403);
+  });
+});
+
+describe('a walk over one app\'s installs in pages (K-68 step 3f)', () => {
+  const walker = (marks: (string | null)[]) => {
+    const reads: string[] = [];
+    const admin = {
+      listScopes: async (_actor: unknown, filter: { unsettled?: string }) => {
+        reads.push(filter.unsettled === undefined ? 'settled' : 'unsettled');
+        return [];
+      },
+      getVersion: async () => null,
+      appInstallsMark: async () => marks.shift() ?? null,
+    };
+    return { admin, reads };
+  };
+
+  it('reads the pages again while the mark moves, and refuses after the last attempt in words that say it is no fault', async () => {
+    const settles = walker(['3:0', '4:0', '4:0', '4:0']);
+    const deps = { admin: settles.admin, actor: 'staff' } as unknown as Parameters<typeof boundUseBreaksOf>[0];
+    expect(await boundUseBreaksOf(deps, 'rack', undefined)).toEqual([]);
+    expect(settles.reads).toEqual(['settled', 'settled']);
+
+    const busy = walker(['1:0', '2:0', '3:0', '4:0', '5:0', '6:0']);
+    const error = await boundUseBreaksOf({ ...deps, admin: busy.admin } as never, 'rack', undefined).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'unavailable', message: expect.stringContaining(`${INSTALLS_READ_ATTEMPTS} times in a row; try again. This is not a fault`) });
+    expect(busy.reads).toHaveLength(INSTALLS_READ_ATTEMPTS);
+
+    const unmarked = walker([]);
+    expect(await boundUseBreaksOf({ ...deps, admin: { ...unmarked.admin, appInstallsMark: undefined } } as never, 'rack', undefined)).toEqual([]);
+    expect(unmarked.reads).toEqual(['settled']);
+  });
+
+  it('gives the fleet walk\'s inventory, which the readiness report judges by, the same settled, bracketed read', async () => {
+    const busy = walker(['1:0', '2:0', '3:0', '4:0', '5:0', '6:0']);
+    await expect(liveVersionScripts(busy.admin as never, 'staff' as never, 'rack', null)).rejects.toMatchObject({ code: 'unavailable' });
+    expect(busy.reads).toEqual(Array(INSTALLS_READ_ATTEMPTS).fill('settled'));
   });
 });

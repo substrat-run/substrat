@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/elements",
-  "version": "0.14.9",
+  "version": "0.15.1",
   "description": "Substrat's web components: Lit elements on Web Awesome's free core, themed through its --wa-* tokens, with the model-bound pieces (an entity table first) a vertical drops in",
   "license": "Apache-2.0",
   "repository": {
@@ -25,6 +25,14 @@
       "types": "./dist/assistant-model.d.ts",
       "default": "./dist/assistant-model.js"
     },
+    "./app-shell": {
+      "types": "./dist/app-shell.d.ts",
+      "default": "./dist/app-shell.js"
+    },
+    "./app-shell-model": {
+      "types": "./dist/app-shell-model.d.ts",
+      "default": "./dist/app-shell-model.js"
+    },
     "./avatar": {
       "types": "./dist/avatar.d.ts",
       "default": "./dist/avatar.js"
@@ -33,9 +41,53 @@
       "types": "./dist/user-menu.d.ts",
       "default": "./dist/user-menu.js"
     },
+    "./activity": {
+      "types": "./dist/activity.d.ts",
+      "default": "./dist/activity.js"
+    },
+    "./activity-model": {
+      "types": "./dist/activity-model.d.ts",
+      "default": "./dist/activity-model.js"
+    },
+    "./chart": {
+      "types": "./dist/chart.d.ts",
+      "default": "./dist/chart.js"
+    },
+    "./chart-model": {
+      "types": "./dist/chart-model.d.ts",
+      "default": "./dist/chart-model.js"
+    },
+    "./row-menu": {
+      "types": "./dist/row-menu.d.ts",
+      "default": "./dist/row-menu.js"
+    },
+    "./row-menu-model": {
+      "types": "./dist/row-menu-model.d.ts",
+      "default": "./dist/row-menu-model.js"
+    },
+    "./stat-tile": {
+      "types": "./dist/stat-tile.d.ts",
+      "default": "./dist/stat-tile.js"
+    },
+    "./attachments": {
+      "types": "./dist/attachments.d.ts",
+      "default": "./dist/attachments.js"
+    },
+    "./attachments-model": {
+      "types": "./dist/attachments-model.d.ts",
+      "default": "./dist/attachments-model.js"
+    },
     "./auth-gate": {
       "types": "./dist/auth-gate.d.ts",
       "default": "./dist/auth-gate.js"
+    },
+    "./entity-detail": {
+      "types": "./dist/entity-detail.d.ts",
+      "default": "./dist/entity-detail.js"
+    },
+    "./entity-detail-model": {
+      "types": "./dist/entity-detail-model.d.ts",
+      "default": "./dist/entity-detail-model.js"
     },
     "./entity-table": {
       "types": "./dist/entity-table.d.ts",
@@ -44,6 +96,14 @@
     "./entity-table-model": {
       "types": "./dist/entity-table-model.d.ts",
       "default": "./dist/entity-table-model.js"
+    },
+    "./filter-bar": {
+      "types": "./dist/filter-bar.d.ts",
+      "default": "./dist/filter-bar.js"
+    },
+    "./filter-bar-model": {
+      "types": "./dist/filter-bar-model.d.ts",
+      "default": "./dist/filter-bar-model.js"
     },
     "./kanban": {
       "types": "./dist/kanban.d.ts",
@@ -84,6 +144,30 @@
     "./controls": {
       "types": "./dist/controls.d.ts",
       "default": "./dist/controls.js"
+    },
+    "./controls/accordion": {
+      "types": "./dist/controls/accordion.d.ts",
+      "default": "./dist/controls/accordion.js"
+    },
+    "./controls/drawer": {
+      "types": "./dist/controls/drawer.d.ts",
+      "default": "./dist/controls/drawer.js"
+    },
+    "./controls/toast": {
+      "types": "./dist/controls/toast.d.ts",
+      "default": "./dist/controls/toast.js"
+    },
+    "./controls/tooltip": {
+      "types": "./dist/controls/tooltip.d.ts",
+      "default": "./dist/controls/tooltip.js"
+    },
+    "./controls/pagination": {
+      "types": "./dist/controls/pagination.d.ts",
+      "default": "./dist/controls/pagination.js"
+    },
+    "./controls/number-input": {
+      "types": "./dist/controls/number-input.d.ts",
+      "default": "./dist/controls/number-input.js"
     },
     "./jsx": {
       "types": "./dist/jsx.d.ts",

@@ -34,7 +34,7 @@ const KEY_ID = 'AKIDPLATFORM';
 const MiB = 1024 * 1024;
 const PLATFORM = ['substrat.test'];
 
-type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number };
+type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-error-credential' | '400-credential' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number; startAnswer?: { status?: number; body: string } };
 
 /** An S3-compatible server: objects, multipart uploads, every request's SigV4 checked against the key it was given. */
 class SigningS3 {
@@ -142,6 +142,7 @@ class SigningS3 {
       return new Response(null, { status: 200 });
     }
     if (request.method === 'POST' && url.searchParams.has('uploads')) {
+      if (this.mode.startAnswer) return this.xml(this.mode.startAnswer.status ?? 200, this.mode.startAnswer.body);
       const id = `up/${++this.next}+x`;
       this.uploads.set(id, { key, parts: new Map() });
       return this.xml(200, `<?xml version="1.0" encoding="UTF-8"?>\n<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>archive</Bucket><Key>${key}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`);
@@ -167,6 +168,8 @@ class SigningS3 {
       if (typeof as === 'number') return this.xml(as, '<Error><Code>Whatever</Code></Error>');
       if (as === '200-error') return this.xml(200, '<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>');
       if (as === '200-error-precondition') return this.xml(200, '<Error><Code>PreconditionFailed</Code></Error>');
+      if (as === '200-error-credential') return this.xml(200, '<Error><Code>AccessDenied</Code></Error>');
+      if (as === '400-credential') return this.xml(400, '<Error><Code>InvalidAccessKeyId</Code></Error>');
       if (as === '200-garbage') return this.xml(200, 'not xml at all');
       if (as === '409-conflict') return this.xml(409, '<Error><Code>ConditionalRequestConflict</Code></Error>');
       const upload = this.uploads.get(uploadId);
@@ -291,6 +294,23 @@ describe('the five calls, made and signed by the platform', () => {
     expect(await call({ op: 'complete', key: 'team/c', uploadId, parts: [{ number: 1, etag: '"p1"' }], ifNoneMatch: true })).toEqual({ ok: true, answer: { ok: false, refused } });
   });
 
+  // The use a call is recorded as: a credential refusal read from an error body is a failed use with a fixed
+  // text (it must not clear a connection's error), the answer unchanged; 'exists' and 'incomplete' mean the
+  // storage worked and stay a successful use.
+  it.each<[string, 'start' | 'complete', Mode, 'credential' | 'exists']>([
+    ['a start answered 200 with an AccessDenied body', 'start', { startAnswer: { body: '<Error><Code>AccessDenied</Code></Error>' } }, 'credential'],
+    ['a complete answered 200 with an AccessDenied body', 'complete', { completeAs: '200-error-credential' }, 'credential'],
+    ['a complete answered 400 with an InvalidAccessKeyId body', 'complete', { completeAs: '400-credential' }, 'credential'],
+    ['a complete answered 200 with a PreconditionFailed body', 'complete', { completeAs: '200-error-precondition' }, 'exists'],
+  ])('records %s as the use it is', async (_name, op, mode, refused) => {
+    const { call, uses } = calls(mode);
+    const answer = op === 'start'
+      ? await call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart })
+      : await call({ op: 'complete', key: 'team/c', uploadId: 'up/9', parts: [{ number: 1, etag: '"p1"' }], ifNoneMatch: true });
+    expect(answer).toEqual({ ok: true, answer: { ok: false, refused } });
+    expect(uses.at(-1)).toEqual(refused === 'credential' ? { ok: false, error: `upload ${op}: the storage refused the credential (an error answer)`, step: op, status: expect.any(Number) } : { ok: true });
+  });
+
   it.each<[string, Mode, string, RegExp]>([
     ['a redirect, which it does not follow', { redirect: true }, 'unreachable', /redirected/],
     ['an answer past the bound', { huge: true }, 'unreachable', /more than the platform reads/],
@@ -300,7 +320,42 @@ describe('the five calls, made and signed by the platform', () => {
     const { s3, call, uses } = calls(mode);
     expect(await call({ op: 'status', key: 'team/c', uploadId: 'up/9' })).toEqual({ ok: true, answer: { ok: false, refused } });
     expect(s3.seen).toHaveLength(1);
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(error) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(error), step: 'status' }]);
+  });
+
+  // An S3-compatible server that names the root `InitiateMultipartUpload` is read by content: one UploadId
+  // under a root that is not an error. What is not that is refused, and an error under 200 says what it means.
+  const startWith = (body: string, status = 200) => {
+    const { call } = calls({ startAnswer: { status, body } });
+    return call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart });
+  };
+  it('starts an upload whose answer names the root InitiateMultipartUpload', async () => {
+    const id = '5f21836c-9a1e-4c2b-8d37-0b6e1f4a7c92';
+    const answer = `<?xml version="1.0" encoding="UTF-8"?>\n<InitiateMultipartUpload>\n  <Bucket>archive</Bucket>\n  <Key>plain.bin</Key>\n  <UploadId>${id}</UploadId>\n</InitiateMultipartUpload>`;
+    expect(await startWith(answer)).toEqual({ ok: true, answer: { ok: true, uploadId: id } });
+  });
+
+  it.each<[string, string, 'unreachable' | 'credential']>([
+    ['an Error root under 200 that is not one the answer maps', '<Error><Code>InternalError</Code></Error>', 'unreachable'],
+    ['an Error root under 200 for a refused credential', '<Error><Code>AccessDenied</Code></Error>', 'credential'],
+    ['two UploadIds', '<InitiateMultipartUpload><UploadId>a</UploadId><UploadId>b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['no UploadId', '<InitiateMultipartUpload><Bucket>archive</Bucket></InitiateMultipartUpload>', 'unreachable'],
+    ['an empty UploadId', '<InitiateMultipartUpload><UploadId></UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId past 1024 characters', `<InitiateMultipartUpload><UploadId>${'a'.repeat(1025)}</UploadId></InitiateMultipartUpload>`, 'unreachable'],
+    ['a page of parts, which carries an UploadId', '<ListPartsResult><UploadId>a</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>', 'unreachable'],
+    ['a list of uploads, which carries an UploadId', '<ListMultipartUploadsResult><UploadId>a</UploadId><Upload><UploadId>b</UploadId></Upload></ListMultipartUploadsResult>', 'unreachable'],
+    ['a Part beside the UploadId', '<InitiateMultipartUpload><UploadId>a</UploadId><Part><PartNumber>1</PartNumber></Part></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space', '<InitiateMultipartUpload><UploadId>a b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space around it, which is not trimmed', '<InitiateMultipartUpload><UploadId> a </UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a control character (numeric reference)', '<InitiateMultipartUpload><UploadId>a&#10;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an Error root under 200 whose code means the item exists', '<Error><Code>PreconditionFailed</Code></Error>', 'unreachable'],
+    ['an Error root under 200 whose code means an incomplete upload', '<Error><Code>NoSuchUpload</Code><UploadId>a</UploadId></Error>', 'unreachable'],
+    ['an UploadId with an accented character', '<InitiateMultipartUpload><UploadId>caf&#xe9;</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a non-ASCII character', '<InitiateMultipartUpload><UploadId>a&#x202e;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId that is not a direct child', '<InitiateMultipartUpload><Upload><UploadId>a</UploadId></Upload></InitiateMultipartUpload>', 'unreachable'],
+    ['HTML, which the reader does not take', '<html><body><h1>Welcome</h1><br></body></html>', 'unreachable'],
+  ])('refuses a start answered 200 with %s', async (_name, body, refused) => {
+    expect(await startWith(body)).toEqual({ ok: true, answer: { ok: false, refused } });
   });
 
   it('refuses a call with no usable key without sending anything', async () => {
@@ -321,7 +376,7 @@ describe('the five calls, made and signed by the platform', () => {
     const platformOwn = platformS3UploadCalls(target({ typedHost: 'files.substrat.test' }), { fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
     expect(await platformOwn.call({ op: 'status', key: 'team/a', uploadId: null })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
     expect(fetch).not.toHaveBeenCalled();
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/not the connection's own typed host/) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/not the connection's own typed host/), step: 'status' }]);
   });
 
   // The limit is the platform's own, never trusted to the runtime: a fetch that ignores the signal is
@@ -335,7 +390,7 @@ describe('the five calls, made and signed by the platform', () => {
     const started = Date.now();
     expect(await platform.call({ op: 'status', key: 'team/a', uploadId: 'up/1' })).toEqual({ ok: true, answer: { ok: false, refused: 'unreachable' } });
     expect(Date.now() - started).toBeLessThan(500);
-    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/did not answer in time/) }]);
+    expect(uses).toEqual([{ ok: false, error: expect.stringMatching(/did not answer in time/), step: 'status' }]);
   });
 });
 
@@ -468,5 +523,51 @@ describe('the relay on the platform-signed calls (the relay does not change)', (
     await step('abort', other);
     expect(s3.uploads.size).toBe(0);
     expect(settled.at(-1)).toMatchObject({ kind: 'ended', outcome: 'aborted' });
+  });
+});
+
+/**
+ * A 401/403 is a credential refusal only when the storage's own answer says so (measured against a real
+ * S3 server, rclone 1.76.1: a wrong key is `InvalidAccessKeyId`, a wrong secret `SignatureDoesNotMatch`).
+ * The same status also comes from a clock more than 15 minutes off (`RequestTimeTooSkewed`, with the key
+ * perfectly good) and from a proxy in front of the storage, which answers a page of HTML. Neither is a
+ * refusal of the connection's credential, and telling a person to "reconnect it" for either is wrong.
+ */
+describe('a 401 or 403 is read for what it says', () => {
+  const canned = (status: number, body: string, contentType = 'application/xml') => {
+    const uses: PlatformS3Use[] = [];
+    const platform = platformS3UploadCalls(target(), {
+      fetch: async () => ({ status, type: 'basic', headers: new Headers({ 'content-type': contentType }), body: new Response(body).body }) as never,
+      platformDomains: PLATFORM,
+      now: () => NOW_MS,
+      onUse: (u) => void uses.push(u),
+    });
+    return { uses, platform };
+  };
+  const statusCall = { op: 'status', key: 'team/a', uploadId: 'up-1' } as const;
+
+  it.each<[string, number, string, string]>([
+    ['InvalidAccessKeyId', 403, '<Error><Code>InvalidAccessKeyId</Code></Error>', 'credential'],
+    ['SignatureDoesNotMatch', 403, '<Error><Code>SignatureDoesNotMatch</Code></Error>', 'credential'],
+    ['AccessDenied', 403, '<Error><Code>AccessDenied</Code></Error>', 'credential'],
+    ['a 401 with an error document', 401, '<Error><Code>Unauthorized</Code></Error>', 'credential'],
+    ['no body at all', 403, '', 'credential'],
+    ['AccessDenied whose Resource only names RequestTimeTooSkewed', 403, '<Error><Code>AccessDenied</Code><Resource>RequestTimeTooSkewed</Resource></Error>', 'credential'],
+    ['RequestTimeTooSkewed', 403, '<Error><Code>RequestTimeTooSkewed</Code><Message>The difference between the request time and the current time is too large.</Message></Error>', 'unreachable'],
+    ['a page of HTML, as a proxy in front of the storage answers', 403, '<!DOCTYPE html><html><body>Access denied</body></html>', 'unreachable'],
+  ])('%s is read as the same', async (_name, status, body, refused) => {
+    const { platform, uses } = canned(status, body, body.startsWith('<!') ? 'text/html' : 'application/xml');
+    expect(await platform.call(statusCall)).toEqual({ ok: true, answer: { ok: false, refused } });
+    const use = uses.at(-1)!;
+    expect(use).toMatchObject({ ok: false, step: 'status', status });
+    // What is recorded is a fixed class, never the server's own text.
+    expect(JSON.stringify(use)).not.toMatch(/Message|difference|Access denied/);
+    if (refused === 'unreachable') expect(use).toMatchObject({ error: expect.not.stringMatching(/refused the credential/) });
+  });
+
+  it('names the step and the status of a failed call, and of one the storage did not answer', async () => {
+    const { platform, uses } = canned(500, '<Error><Code>InternalError</Code></Error>');
+    await platform.call({ op: 'abort', key: 'team/a', uploadId: 'up-1' });
+    expect(uses.at(-1)).toEqual({ ok: false, error: 'upload abort: the storage answered HTTP 500', step: 'abort', status: 500 });
   });
 });

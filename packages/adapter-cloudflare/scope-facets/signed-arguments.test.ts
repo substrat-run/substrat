@@ -21,8 +21,9 @@ import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from '
 import hostSource from '../src/host.ts?raw';
 import { at, DERIVED_ARGUMENTS, ROWS, within, type Args, type Row } from './signed-rows.js';
 
-/** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, and empty ones. */
+/** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, bytes, and empty ones. */
 function leafPaths(value: unknown, prefix: string[] = []): string[] {
+  if (value instanceof Uint8Array) return [prefix.join('.')];
   const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : value !== null && typeof value === 'object' ? Object.entries(value) : undefined;
   if (entries === undefined || entries.length === 0) return prefix.length === 0 ? [] : [prefix.join('.')];
   return entries.flatMap(([key, v]) => leafPaths(v, [...prefix, key]));
@@ -33,7 +34,9 @@ function changeLeaf(args: Args, path: string[]): Args {
   const change = (value: unknown, rest: string[]): unknown => {
     if (rest.length === 0) {
       if (typeof value === 'string') return `${value}~`;
-      if (typeof value === 'number') return value + 1;
+      if (typeof value === 'number') return Number.isFinite(value) ? value + 1 : -value;
+      if (typeof value === 'bigint') return value + 1n;
+      if (value instanceof Uint8Array) return value.map((b) => b ^ 1);
       if (typeof value === 'boolean') return !value;
       if (Array.isArray(value)) return [...value, 'changed'];
       if (value !== null && typeof value === 'object') return { ...value, changed: 1 };
@@ -179,6 +182,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/export-page': () => none.exportScopePageLocal(s, null),
       '/internal/export-changes': () => none.exportScopeChangesLocal(s, 'c1', 1),
       '/internal/stage': () => none.stageScopePageLocal(s, 'stage-1', 0, []),
+      '/internal/owe-erasures': () => none.stageOwedErasuresLocal(s, '01JG0000000000000000000000', ['person-a']),
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),
@@ -200,6 +204,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/mark-copy': () => none.markCopyLocal(s, { kind: 'preview', forkedFrom: null } as never),
       '/internal/clear-copy-mark': () => none.clearCopyMarkLocal(s, { kind: 'primary', forkedFrom: null } as never),
       '/internal/mark-drained': () => none.markEventsDrainedLocal(s, [ulid()], '2026-01-01T00:00:00.000Z'),
+      '/internal/prune-report-ack': () => none.acknowledgeOutboxPruneReportLocal(s, 7),
       '/internal/redrain-events': () => none.redrainEventsLocal(s, '2026-01-01T00:00:00.000Z'),
       '/internal/platform-requests/retry': () => none.retryPlatformRequestLocal!(t as never, s, ulid() as never),
       '/internal/executor-deliveries/retry': () => none.retryExecutorDeliveryLocal!(t as never, s, ulid() as never, 'executor:x1' as never),
@@ -224,6 +229,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/operation-series': () => none.operationSeriesLocal(s, {} as never),
       '/internal/query': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
       '/internal/staff-read/:name': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
+      '/internal/read-subject': () => none.readSubjectLocal(s, 'sub-1'),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.

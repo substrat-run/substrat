@@ -175,6 +175,8 @@ export type CreateConnectionInput = z.input<typeof createConnectionInput>;
 
 export const connectionFilter = z.object({
   tenantId: tenantId.optional(),
+  /** Narrow to one connection by its id (#4806): the read a webhook makes, which needs one row and not the tenant's roster. */
+  connectionId: connectionId.optional(),
   vertical: z.string().min(1).optional(),
   provider: connectionProvider.optional(),
   /** Narrow to one external account — the multi-namespace provider's selector. */
@@ -184,6 +186,11 @@ export const connectionFilter = z.object({
    * ones. Omitted ⇒ both, so a console still lists every connection a tenant holds.
    */
   ownerScopeId: scopeId.nullable().optional(),
+  /**
+   * That scope's own connections AND the tenant-owned ones, in one read: what a call made for the scope
+   * may use. Never another scope's own. Not with `ownerScopeId`, which it would contradict.
+   */
+  ownerScopeOrTenant: scopeId.optional(),
   /** Revoked connections are evidence, not roster — excluded unless asked for. */
   includeRevoked: z.boolean().optional(),
 });

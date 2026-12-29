@@ -5,7 +5,9 @@ import {
   RESERVED_LABEL_SEPARATOR,
   DEFAULT_PLATFORM_BASE_DOMAIN,
   definePermissions,
+  dumpObjectsPlan,
   orgId as orgIdSchema,
+  jsonDump,
   platformActorId,
   scopeId as scopeIdSchema,
   substratError,
@@ -22,11 +24,11 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { assertNoSchemaLoss, bindExportBreakRefusal, loadSchemaLoss, uploadedFileAccept, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { COPYING_TEXT, ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, isTooLargeToCopy, keptServingRefusal, problemReasonOf, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import {
   INSTALL_STEPS,
@@ -54,7 +56,9 @@ import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type Tea
 import { removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { appByScopeId } from './walk-all.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 
 /** This vertical's slug and the DO/entitlement key it registers under. */
 export const VERTICAL = 'dashboard';
@@ -398,6 +402,7 @@ export async function createApp(
     provisioned = input.controlPlane
       ? await provisionOnPlane(input.controlPlane, { ...input, issuer: input.issuer ?? input.verticalSlug === 'auth-server', owner: input.node.principal }, step)
       : await provisionEmbedded(host, input, step);
+    if (input.controlPlane) await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, entries);
   } catch (e) {
     if (e instanceof UnsupportedIssuerVersion) throw e;
     // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
@@ -621,6 +626,17 @@ export async function deprovisionApp(
      * walks apps that still exist, so it cannot clear this one afterwards.
      */
     mcpIssuerScopeId?: ScopeId;
+    /**
+     * Ask the plane for the app's backup before the archive (a delete that will wipe the data): a
+     * backup that cannot be taken stops the delete with the app serving, its record, names and
+     * sign-in as they were.
+     */
+    backupFirst?: boolean;
+    /**
+     * Leave the team's record of the app for the caller to remove (`removeAppRecord`) once its data and its
+     * snapshot copies are gone: a record that outlives a failed step is what lets the next Delete finish it.
+     */
+    keepRecord?: boolean;
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
@@ -642,16 +658,23 @@ export async function deprovisionApp(
     // would be skipped and the delete would answer done over an app still serving.
     if (listed.entries.length > 0) {
       const cur = await readArchivable(input.controlPlane, input.appScopeId);
-      early = await archiveConnected(input.controlPlane, input.appScopeId, cur).then(
+      early = await archiveConnected(input.controlPlane, input.appScopeId, cur, input.backupFirst).then(
         () => ({}),
-        (e: unknown) => {
+        async (e: unknown) => {
           if (isInstallBound(e)) throw e;
+          // With the copy asked for first, an archive that did not answer ok never goes on to remove the
+          // record: it may not have happened, and one that did leaves the app listed for a second try.
+          if (input.backupFirst) {
+            const kept = keptServingRefusal(e);
+            const text = kept ?? (await archiveNotOkText(input.controlPlane!, input.appScopeId));
+            throw new ControlPlaneError(e instanceof ControlPlaneError ? e.status : 502, text, undefined, { body: e instanceof ControlPlaneError ? e.body : undefined });
+          }
           return { failed: e };
         },
       );
     }
   }
-  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+  if (!input.keepRecord) await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
   // 1.5. Un-register the app's MCP endpoint at its issuer, BEFORE its hostnames are
   //      released: from the next authorize on, the issuer refuses to mint for it, and a
@@ -698,7 +721,7 @@ export async function deprovisionApp(
   //    forever. Skip the transition when it no longer applies, but still release any
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
-    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId));
+    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId), input.backupFirst);
     else if ('failed' in early) throw early.failed;
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
   } else {
@@ -719,9 +742,9 @@ export async function deprovisionApp(
  * exception: archiving it also turns its sign-in client off, and a repeat finishes what an attempt
  * could not. Before the hostname goes, since that client still sends people there.
  */
-async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead): Promise<void> {
+async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead, backupFirst?: boolean): Promise<void> {
   const unfinished = cur?.status === 'archived' && (await cp.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
-  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId);
+  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId, backupFirst ? { backup: true } : undefined);
 }
 
 type ScopeRead = Awaited<ReturnType<TenantNarrowedControlPlane['scopeStatus']>>;
@@ -799,30 +822,162 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * (or never in the directory) is not reaped again.
  */
 export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
-  await deprovisionApp(host, input);
   const { tenantId } = input.node;
-  if (input.controlPlane) {
-    try {
-      for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
-        await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
-      }
-      // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
-      // scope left unarchived (its status could not be read above) is refused by the reap itself.
-      const cur = await input.controlPlane.scopeStatus(input.appScopeId, { strict: true });
-      if (cur && cur.status !== 'reaped') await input.controlPlane.reapScope(input.appScopeId);
+  const cp = input.controlPlane;
+  if (cp) {
+    // An app already offline, and one that is too large to copy in one request, are deleted the other way
+    // round: the copy is made by the plane's copy job while the record and the names stay, the wipe waits for
+    // it, and the record goes only after the wipe. A repeated Delete finds the copy made and goes on.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
+    if (cur?.status === 'reaped') {
+      // Wiped by an earlier press whose last steps did not finish: the snapshot copies go, then the record.
+      await markDeleteUnfinished(host, input);
+      await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+      const left = await wipeApp(input, cp, async () => undefined, { copying: () => false });
+      if (left !== null) return left;
+      await finishDeletion(host, input);
       return null;
-    } catch (e) {
-      if (!(e instanceof ControlPlaneError)) throw e;
-      console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
-      return wipeRefusal(e, input.appScopeId);
     }
+    try {
+      await deprovisionApp(host, { ...input, backupFirst: true });
+    } catch (e) {
+      // Nothing was changed: the app is still running, with its record, names and sign-in.
+      if (!isTooLargeToCopy(e)) throw e;
+      // Offline at once, plainly: the copy is made after this, so nothing can be written between it and the wipe.
+      await cp.archiveScope(input.appScopeId);
+      return deleteArchivedApp(host, input, cp);
+    }
+    return wipeApp(input, cp);
   }
+  await deprovisionApp(host, { ...input, backupFirst: true });
   const staff = platformActorId.parse(ulid());
   for (const fork of await host.admin.listScopes(staff, { tenantId })) {
     if (fork.forkedFrom === input.appScopeId) await host.deleteSnapshot(staff, tenantId, scopeIdSchema.parse(fork.id));
   }
   const cur = await host.admin.getScopeRecord(staff, tenantId, input.appScopeId);
   if (cur?.status === 'archived') await host.admin.reapScope(staff, tenantId, input.appScopeId);
+  return null;
+}
+
+/**
+ * Deletion has truly begun: the app's names and sign-in are about to go. The record is marked first, so
+ * nothing that acts on active rows touches it from here and the list says so; a mark that fails stops the
+ * delete with nothing released. It is set again by every press, which changes nothing.
+ */
+async function markDeleteUnfinished(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, deleting: true, reason: 'deletion not finished' });
+}
+
+/**
+ * The last steps of a delete that kept its record: the registrations are cleared once more (a list load
+ * that raced the mark may have made them again), then the record goes.
+ */
+async function finishDeletion(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+  await removeAppRecord(host, input);
+}
+
+/** The team's record of the app goes: the last step of a delete that kept it (`keepRecord`). */
+async function removeAppRecord(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+}
+
+/** What a delete says when the app's data is wiped but a snapshot copy of it could not be deleted. */
+const FORK_KEPT_TEXT =
+  'The app and its data are deleted. One snapshot copy of it could not be deleted yet and remains. Press Delete again to remove it.';
+
+/** Delete the forks of an app, and wipe it when it is archived. A refusal is answered as why the data is kept. */
+async function wipeApp(
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+  wipe: () => Promise<void> = async () => {
+    // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
+    // scope left unarchived (its status could not be read above) is refused by the reap itself.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
+  },
+  /** The copy job's path: the forks are the app's own recovery copies, so they go only once the wipe has happened. */
+  forksAfter?: { copying: () => boolean; wiped?: () => Promise<void> },
+): Promise<string | null> {
+  const deleteForks = async (wiped?: () => Promise<void>) => {
+    const left = await cp.listSnapshots(input.appScopeId);
+    // The data is gone: whatever happens to the copies, the app must not read as running. Marked before the
+    // first copy is deleted, on every branch that gets here.
+    if (left.length > 0) await wiped?.();
+    for (const fork of left) {
+      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
+        console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
+        throw e;
+      });
+    }
+  };
+  try {
+    if (!forksAfter) await deleteForks();
+    await wipe();
+    if (forksAfter && !forksAfter.copying()) {
+      // The wipe happened: a fork that will not go is not "data kept", and the words must not say so.
+      try {
+        await deleteForks(forksAfter.wiped);
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        console.error('dashboard: a deleted app keeps a snapshot fork', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+        return FORK_KEPT_TEXT;
+      }
+    }
+    return null;
+  } catch (e) {
+    if (!(e instanceof ControlPlaneError)) throw e;
+    console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+    return wipeRefusal(e, input.appScopeId);
+  }
+}
+
+/**
+ * Delete an app that is offline already, with its copy made by the plane's copy job. The plane copies after
+ * the archive and wipes only on a whole, checked copy, however it was taken, so each call here asks it:
+ * `copying` → the delete stops with a message, nothing deleted, and a repeat asks again; names still bound
+ * with the copy whole → the record, the sign-in and the names go now, and the wipe is asked once more; the
+ * copy refused or failed → the app stays offline and whole, with its record, names and data. No row state is
+ * kept: the plane's copy job is where "being copied" is held, so a closed page loses nothing, and nothing
+ * wipes by itself.
+ */
+async function deleteArchivedApp(
+  host: ScopeHost,
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+): Promise<string | null> {
+  let copying = false;
+  let namesBound = false;
+  const ask = async () => {
+    copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
+  };
+  const mark = () => markDeleteUnfinished(host, input);
+  const after = { copying: () => copying || namesBound, wiped: mark };
+  let asked = await wipeApp(input, cp, async () => {
+    try {
+      await ask();
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError) || problemReasonOf(e.body) !== 'names_bound') throw e;
+      namesBound = true;
+    }
+  }, after);
+  let deprovisioned = false;
+  if (namesBound && asked === null) {
+    // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
+    // the wipe's), then wipe on that copy.
+    await markDeleteUnfinished(host, input);
+    await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+    deprovisioned = true;
+    asked = await wipeApp(input, cp, ask, { copying: () => copying, wiped: mark });
+  }
+  if (copying) return COPYING_TEXT;
+  if (asked !== null) return asked;
+  // Wiped and its snapshot copies gone: the record and the rest of the delete go last, once.
+  if (deprovisioned) await finishDeletion(host, input);
+  else await deprovisionApp(host, { ...input, backupFirst: true });
   return null;
 }
 
@@ -849,6 +1004,62 @@ export async function updatedPendingSecrets(
   const next = new Map(entries.filter((e) => e.secret).map((e) => [e.key, e]));
   for (const e of changes) if (e.value && e.secret) next.set(e.key, { ...e, secret: true });
   return JSON.stringify(await box.seal(JSON.stringify({ tenant: node.tenantId, scope: appScopeId, vertical, entries: [...next.values()] })));
+}
+
+/**
+ * The one rule after a delivery of an app's Env tab settings, by a save, a removal or an install: read the
+ * rows again and correct ONCE where they no longer match what was delivered. A key delivered whose row is
+ * gone is removed from the app; a key removed whose row is back is delivered the row's value. A secret's
+ * value is never read back here, so one that came back is reported, not delivered. No lock and no loop:
+ * answers what it corrected and what it could not, and a caller says "not confirmed" for the second.
+ * Never throws, and never a value in what it answers.
+ */
+export async function correctAppEnvDelivery(
+  dash: { invoke(op: string, input: unknown): Promise<unknown> },
+  controlPlane: Pick<TenantNarrowedControlPlane, 'configureInstance' | 'unconfigureInstance'>,
+  appScopeId: ScopeId,
+  delivered: { set: readonly string[]; removed: readonly string[] },
+): Promise<{ corrected: string[]; failed: string[] }> {
+  const set = delivered.set.filter((key) => key !== 'ADMIN_PASSWORD');
+  if (set.length === 0 && delivered.removed.length === 0) return { corrected: [], failed: [] };
+  let rows: Array<{ key: string; isSecret: boolean; value: string | null }>;
+  try {
+    rows = await walkAll(dash as Parameters<typeof walkAll>[0], 'dashboard/list-app-env', { appScopeId });
+  } catch {
+    return { corrected: [], failed: [...set, ...delivered.removed] };
+  }
+  const row = new Map(rows.map((r) => [r.key, r]));
+  const corrected: string[] = [];
+  const failed: string[] = [];
+  const gone = set.filter((key) => !row.has(key));
+  if (gone.length > 0) {
+    const removed = await controlPlane.unconfigureInstance(appScopeId, gone).then((r) => r.removed, () => [] as string[]);
+    for (const key of gone) (removed.includes(key) ? corrected : failed).push(key);
+  }
+  const back = delivered.removed.filter((key) => row.has(key));
+  const plain = back.flatMap((key) => {
+    const r = row.get(key)!;
+    return !r.isSecret && r.value ? [{ key, value: r.value }] : [];
+  });
+  failed.push(...back.filter((key) => !plain.some((e) => e.key === key)));
+  if (plain.length > 0) {
+    const ok = await controlPlane.configureInstance(appScopeId, plain).then(() => true, () => false);
+    (ok ? corrected : failed).push(...plain.map((e) => e.key));
+  }
+  return { corrected, failed };
+}
+
+/** An install's settings, as sent with its provision, held to the rows once the provision has answered. Never fails the install. */
+async function takeOffRemovedDuringInstall(
+  host: ScopeHost, node: DashboardNode, controlPlane: TenantNarrowedControlPlane, appScopeId: ScopeId, sent: readonly InstallEntry[],
+): Promise<void> {
+  if (sent.length === 0) return;
+  try {
+    const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    await correctAppEnvDelivery(scope, controlPlane, appScopeId, { set: sent.map((e) => e.key), removed: [] });
+  } catch {
+    // The install itself succeeded; the Env tab's removal, asked again, tries the app again.
+  }
 }
 
 async function pendingSettings(
@@ -912,6 +1123,15 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  // Read again right before the teardown: a scope that began running since the caller looked, or whose
+  // state cannot be read now, is not replaced.
+  if (input.controlPlane) {
+    const ground = await retryGroundOf(input.controlPlane, input.failedScopeId);
+    if (ground.kind === 'refuse') throw new RetryRefused(ground.message);
+    if (ground.kind === 'in-place') {
+      throw new RetryRefused('The app started running while this was being decided, so it was not replaced. Press Retry again.');
+    }
+  }
   const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
@@ -995,14 +1215,18 @@ export async function resumeApp(
   const step = installStepRecorder(scope, input.appScopeId);
   let provisioned: ProvisionOutcome;
   try {
-    provisioned = input.controlPlane
-      ? await provisionOnPlane(input.controlPlane, {
-          ...input,
-          ...await pendingSettings(host, input, input.appScopeId),
-          issuer: input.issuer ?? input.verticalSlug === 'auth-server',
-          owner: input.node.principal,
-        }, step, true)
-      : await provisionEmbedded(host, input, step);
+    if (input.controlPlane) {
+      const settings = await pendingSettings(host, input, input.appScopeId);
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...settings,
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
+    } else {
+      provisioned = await provisionEmbedded(host, input, step);
+    }
   } catch (e) {
     if (e instanceof UnsupportedIssuerVersion) throw e;
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
@@ -1017,6 +1241,86 @@ export async function resumeApp(
   // The contract bindings too: the route keeps a row the first attempt wrote, and never replaces one.
   if (input.controlPlane) await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
 
+  return scope.invoke('dashboard/mark-app-active', {
+    appScopeId: input.appScopeId,
+    ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
+    ...(provisioned.provisionResult ? { provisionResult: provisioned.provisionResult } : {}),
+  });
+}
+
+/**
+ * The identity a person has now set from the app's Settings, delivered to the running app: the install's
+ * `identity` step, which the install left undone, is done. Records nothing for an app with no such step
+ * or one already done, so a save on a healthy app changes no install record. Answers whether that leaves
+ * every install step done.
+ */
+export async function settleIdentityStep(
+  scope: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: ScopeId,
+): Promise<boolean> {
+  // An app whose deletion has begun is left as it is: no install record is written for it.
+  if ((await appByScopeId(scope as Parameters<typeof appByScopeId>[0], appScopeId))?.provision_result === DELETE_UNFINISHED) return false;
+  const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
+  if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
+    await installStepRecorder(scope, appScopeId)('identity', async () => undefined);
+    return steps.every((s) => s.step === 'identity' || s.status === 'done');
+  }
+  return false;
+}
+
+/**
+ * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
+ * and this attempt could not do them. Nothing was replaced.
+ */
+export class InstallStepsLeft extends Error {
+  constructor(readonly steps: readonly string[]) {
+    super(`the app is running, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
+    this.name = 'InstallStepsLeft';
+  }
+}
+
+/** The steps this attempt can run again from what the platform holds; every other step needs a choice that was not recorded. */
+const RERUNNABLE_STEPS: readonly string[] = ['directory', 'provision', 'activate', 'hostname', 'people', 'contracts'];
+
+/**
+ * Finish a FAILED app whose scope is really running (active, or ever activated), on the SAME scope. The
+ * platform tail is run again only where one of its steps is not done (each is idempotent, as in
+ * {@link resumeApp}), and the people and contract bindings are re-derived. A step that cannot be run again
+ * from what is recorded, such as the identity the person chose, is not guessed: it is named in
+ * {@link InstallStepsLeft} and the row stays `failed`, so an app is never marked whole while a step is undone.
+ * Nothing is archived or created.
+ */
+export async function finishFailedApp(
+  host: ScopeHost,
+  input: Parameters<typeof resumeApp>[1] & { controlPlane: TenantNarrowedControlPlane },
+): Promise<DashboardAppRow> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const recorded = await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId });
+  const status = new Map(recorded.map((s) => [s.step, s.status]));
+  const tailDone = ['directory', 'provision', 'activate', 'hostname'].every((name) => status.get(name) === 'done' || (name === 'provision' && !status.has(name)));
+  const step = installStepRecorder(scope, input.appScopeId);
+  let provisioned: ProvisionOutcome = { hostname: null };
+  if (!tailDone) {
+    try {
+      const settings = await pendingSettings(host, input, input.appScopeId);
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...settings,
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+      await takeOffRemovedDuringInstall(host, input.node, input.controlPlane, input.appScopeId, settings.appConfig ?? []);
+    } catch (e) {
+      if (e instanceof UnsupportedIssuerVersion) throw e;
+      const reason = e instanceof Error ? e.message : String(e);
+      await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
+      throw e;
+    }
+  }
+  await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
+  const left = recorded.filter((s) => s.status !== 'done' && !RERUNNABLE_STEPS.includes(s.step)).map((s) => s.step);
+  if (left.length) throw new InstallStepsLeft(left);
   return scope.invoke('dashboard/mark-app-active', {
     appScopeId: input.appScopeId,
     ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
@@ -1350,7 +1654,7 @@ export async function exportAppData(
   if (input.controlPlane) return input.controlPlane.exportScope(input.appScopeId);
   const staff = platformActorId.parse(ulid());
   const dump = await host.admin.exportScope(staff, input.node.tenantId, input.appScopeId);
-  return { ...dump, masked: false };
+  return { ...jsonDump(dump), masked: false };
 }
 
 /**
@@ -1360,7 +1664,13 @@ export async function exportAppData(
  * pre-restore state must survive as a fork the user can back out to (its id is in
  * the returned record and on the activity trail). The restore's own authorization
  * (a team owner's or admin's, #2573) is asked before the fork, so a refused caller
- * leaves no copy and no row behind.
+ * leaves no copy and no row behind, and so does an upload the load would refuse for its schema.
+ *
+ * A file that names none of the app's indexes, triggers and views (every export before they were
+ * carried, and every masked one) loads as it always did, under `uploadedFileAccept`'s reason, and the
+ * load's answer and admin row name what was not put back. Once the copy is made it stays, whatever
+ * happens after: a load that fails then may have replaced the data, so the copy can be the only whole
+ * data left. The row says the restore was tried, and the error names the preview the copy lives on.
  */
 export async function restoreAppData(
   host: ScopeHost,
@@ -1375,9 +1685,13 @@ export async function restoreAppData(
     /** #1869: the scope the uploaded file says it came from, a hint for the grant re-point only. */
     sourceScopeId?: ScopeId;
   },
-): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string }> {
+): Promise<{ restored: ScopeId; tables: number; safetyCopyId: string; notPutBack?: string[] }> {
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/authorize-restore', {});
+  // The load judges the dump alone, with the reason the upload doors set, so an upload it refuses is
+  // refused here, before the copy and the row.
+  const accept = uploadedFileAccept(input.tables);
+  withUploadAdvice(() => assertNoSchemaLoss(loadSchemaLoss({ before: [], tables: input.tables, plan: dumpObjectsPlan(input.tables) }), accept));
   const safety = await snapshotApp(host, {
     node: input.node,
     appScopeId: input.appScopeId,
@@ -1385,22 +1699,53 @@ export async function restoreAppData(
     appHostname: input.appHostname,
     controlPlane: input.controlPlane,
   });
-  await scope.invoke('dashboard/restore-app-data', {
-    appScopeId: input.appScopeId,
-    detail: `${input.tables.length} tables; safety copy ${safety.id}`,
-  });
+  const trail = () =>
+    scope.invoke('dashboard/restore-app-data', {
+      appScopeId: input.appScopeId,
+      detail: `${input.tables.length} tables; safety copy ${safety.id}`,
+    });
+  let notPutBack: string[];
+  try {
+    notPutBack = await loadUpload(host, input, accept);
+  } catch (e) {
+    // Whatever failed after the copy may have replaced the data: the row says it was tried, the copy
+    // stays, and the person is told where it is. A row that fails too does not hide the first error.
+    await trail().catch(() => undefined);
+    if (e instanceof Error) e.message = `${e.message.trimEnd()} ${keptAsPreview(safety.id)}`;
+    throw e;
+  }
+  await trail();
+  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id, ...(notPutBack.length > 0 ? { notPutBack } : {}) };
+}
+
+/**
+ * The upload's load: through the control plane, which sets the upload's reason itself, or into this host.
+ * Answers what the app held that the load did not put back, as the load's own record names it (`lacking`).
+ */
+async function loadUpload(
+  host: ScopeHost,
+  input: Parameters<typeof restoreAppData>[1],
+  accept: ReturnType<typeof uploadedFileAccept>,
+): Promise<string[]> {
   if (input.controlPlane) {
-    await input.controlPlane.restoreScope(
+    const answer = await withUploadAdvice(() => input.controlPlane!.restoreScope(
       input.appScopeId,
       input.tables,
       input.stores ?? [],
       input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined,
-    );
+    ));
+    // An app on a build from before the record answers none: what it did not put back cannot be named,
+    // only said. A file whose every module table names its indexes and triggers got those back.
+    if (!answer.schemaRecord && accept) {
+      const named = input.tables.every((t) => t.name.startsWith('_substrat_') || t.objects !== undefined);
+      return [named ? UNNAMED_VIEWS_NOT_PUT_BACK : UNNAMED_NOT_PUT_BACK];
+    }
+    return [...(answer.schemaRecord?.lacking ?? [])];
   } else {
     // No schedule-switch re-assert here (#1674): a CP-less host has no directory, so no switch
     // is recorded to put back. The control-plane branch above restores through the route that does.
     const staff = platformActorId.parse(ulid());
-    await host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
+    await withUploadAdvice(() => host.restoreScope(staff, input.node.tenantId, input.appScopeId, {
       tenantId: input.node.tenantId,
       scopeId: input.appScopeId,
       // boundary-lint-allow R6
@@ -1412,9 +1757,43 @@ export async function restoreAppData(
       // boundary-lint-end R6
       tables: input.tables,
       stores: input.stores ?? [],
-    }, input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : undefined);
+    }, input.sourceScopeId || accept ? { ...(input.sourceScopeId ? { sourceScopeId: input.sourceScopeId } : {}), ...(accept ? { acceptSchemaLoss: accept } : {}) } : undefined));
+    // This host answers no record; its restore's admin row holds it.
+    const rows = await host.admin.auditLog(staff, { scopeId: input.appScopeId });
+    const last = rows.filter((r) => r.action === 'restoreScope').at(-1)?.after as { schemaRecord?: { lacking?: string[] } } | null | undefined;
+    return [...(last?.schemaRecord?.lacking ?? [])];
   }
-  return { restored: input.appScopeId, tables: input.tables.length, safetyCopyId: safety.id };
+}
+
+/** What was not put back, said for an app whose build answers no record of it. */
+export const UNNAMED_NOT_PUT_BACK = 'any indexes, triggers and views the app had';
+/** The same, for a file that named every module table's indexes and triggers: only its views can be gone. */
+export const UNNAMED_VIEWS_NOT_PUT_BACK = 'any views the app had';
+
+/** Where the data from before a failed import is, as the Previews tab shows the copy's id. */
+export const keptAsPreview = (id: string): string =>
+  `The data from before the import is kept as preview ${id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id} in the Previews tab.`;
+
+/** What a person importing in the dashboard can do about an upload refused for its schema: the dashboard sends no override. */
+export const UPLOAD_SCHEMA_ADVICE = 'Ask support, who can load it with a written reason.';
+
+/**
+ * A load's refusal for the upload's schema, with the override it names replaced by what the person
+ * can do instead. Every other failure passes as it came.
+ */
+function withUploadAdvice<T>(load: () => T): T {
+  const advise = (e: unknown): never => {
+    if (e instanceof Error && /\bacceptSchemaLoss\b/.test(e.message)) {
+      e.message = e.message.replace(/\s*A person can load it anyway with acceptSchemaLoss[^]*$/, '') + ` ${UPLOAD_SCHEMA_ADVICE}`;
+    }
+    throw e;
+  };
+  try {
+    const out = load();
+    return (out instanceof Promise ? out.catch(advise) : out) as T;
+  } catch (e) {
+    return advise(e);
+  }
 }
 
 /** Long enough to notice a bad restore; short enough that safety copies self-reap. */

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { OUTSIDE_CLIENTS_KEY, outsideClientIds } from './outside-clients.js';
-import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, explanationRow, installStep, memberRow } from './rows.js';
+import { CONNECT_LINK_MAX_TTL_MS, DELETE_UNFINISHED, appEvent, appRow, explanationProvenance, explanationRow, installStep, memberRow } from './rows.js';
 import {
   CURSOR_FIELD_SEPARATOR,
   defineOperations,
@@ -751,7 +751,7 @@ const markAppActiveOp: OperationHandler<z.infer<typeof markAppActiveInput>, Dash
   const input = markAppActiveInput.parse(raw);
   ctx.sql.exec(
     `UPDATE dashboard_apps SET status = 'active', hostname = COALESCE(?, hostname),
-       provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ?`,
+       provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ? AND COALESCE(provision_result, '') != '${DELETE_UNFINISHED}'`,
     [input.hostname ?? null, input.provisionResult ? JSON.stringify(input.provisionResult) : null, input.appScopeId],
   );
   clearPendingInstall(ctx, input.appScopeId);
@@ -1052,6 +1052,11 @@ const markAppFailedInput = z.object({
   appScopeId: z.string().min(1),
   /** Why it failed — recorded on the app's audit trail (e.g. "no deployment is bound"). */
   reason: z.string().optional(),
+  /**
+   * Mark an app whose deletion has begun and did not finish (`DELETE_UNFINISHED`), from `active` or
+   * `provisioning`: it keeps its record, and is skipped by everything that acts on active rows.
+   */
+  deleting: z.literal(true).optional(),
 });
 
 /**
@@ -1064,10 +1069,19 @@ const markAppFailedInput = z.object({
 const markAppFailedOp: OperationHandler<z.infer<typeof markAppFailedInput>, DashboardAppRow> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = markAppFailedInput.parse(raw);
-  ctx.sql.exec("UPDATE dashboard_apps SET status = 'failed' WHERE app_scope_id = ? AND status = 'provisioning'", [
-    input.appScopeId,
-  ]);
-  recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? null);
+  if (input.deleting) {
+    // Once: a repeat finds the mark and writes neither the row nor a second event.
+    const changed = ctx.sql.exec(
+      "UPDATE dashboard_apps SET status = 'failed', provision_result = ? WHERE app_scope_id = ? AND status IN ('provisioning','active') AND deleted_at IS NULL",
+      [DELETE_UNFINISHED, input.appScopeId],
+    );
+    if (changed.changes > 0) recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? 'deletion not finished');
+  } else {
+    ctx.sql.exec("UPDATE dashboard_apps SET status = 'failed' WHERE app_scope_id = ? AND status = 'provisioning'", [
+      input.appScopeId,
+    ]);
+    recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? null);
+  }
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
     input.appScopeId,
   ])[0];
@@ -1266,11 +1280,13 @@ const listAppEnvOp: OperationHandler<z.infer<typeof listAppEnvInput> & PagedInpu
 
 const deleteAppEnvInput = z.object({ appScopeId: z.string().min(1), key: envKey });
 
-/** Remove one env var (same authority as setting it). Idempotent. */
+/** Remove one env var (same authority as setting it). Idempotent; recorded on the Activity trail when it removed one (the key, never the value). */
 const deleteAppEnvOp: OperationHandler<z.infer<typeof deleteAppEnvInput>, { ok: true }> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = deleteAppEnvInput.parse(raw);
+  const held = storedEnvValue(ctx, input.appScopeId, input.key) !== undefined;
   ctx.sql.exec('DELETE FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [input.appScopeId, input.key]);
+  if (held) recordAppEvent(ctx, input.appScopeId, 'updated', `env removed: ${input.key}`);
   return { ok: true };
 };
 
@@ -1656,6 +1672,16 @@ const listMembersOp: OperationHandler<PagedInput, Page<DashboardMemberRow>> = as
     input,
   );
   return mapPage(page, (row) => joinedAs(ctx, row));
+};
+
+/**
+ * #4315: whether the caller may manage integrations, for a read that shows some fields only to those who
+ * may. The second check is asked and not asserted, so a caller without the key is answered `false`, and
+ * nothing is refused or recorded as a denial.
+ */
+const mayManageIntegrationsOp: OperationHandler<undefined, boolean> = async (ctx) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.read));
+  return (await ctx.check(DASHBOARD_PERM.manageIntegrations)).allowed;
 };
 
 /** The caller's role without paging through the roster displayed on the Team page. */
@@ -2613,6 +2639,11 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     permission: DASHBOARD_PERM.read,
     output: z.string().nullable(),
   },
+  'dashboard/may-manage-integrations': {
+    summary: 'Whether the caller may manage integrations, asked without refusing',
+    permission: DASHBOARD_PERM.read,
+    output: z.boolean(),
+  },
   'dashboard/remove-member': {
     summary: 'Remove a member from the team',
     permission: DASHBOARD_PERM.manageMembers,
@@ -2731,6 +2762,7 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/revoke-invite': revokeInviteOp,
     'dashboard/list-members': listMembersOp,
     'dashboard/my-role': myRoleOp,
+    'dashboard/may-manage-integrations': mayManageIntegrationsOp,
     'dashboard/remove-member': removeMemberOp,
     'dashboard/leave-self': leaveSelfOp,
     'dashboard/delete-team': deleteTeamOp,

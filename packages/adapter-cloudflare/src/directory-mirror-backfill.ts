@@ -24,6 +24,28 @@
  * does (`directory-mirror-claims.ts`); the owner is recorded due in the same transaction as the page's
  * progress, and the flush after the pass drains it. So the registry's claims are backfilled too.
  *
+ * **A row the directory no longer holds.** A change carries a delete only while the dual-write runs, so a
+ * row deleted while it was stopped (or before a restore's export was taken) stays in the object. With
+ * `DIRECTORY_REFILL_REMOVE=on` (off by default, and nothing is removed while it is off) a tenant's page also
+ * names the key ranges it read whole (`ranges`, `pageRangesOf`): every table it passed
+ * the end of, and the one it stopped in up to its last key. In those, the directory held only the page's
+ * keys when it took the page's version, so the object removes the others as deletes at that version
+ * (`directory-mirror-apply.ts`): a key the flush sent since is held at a newer version and kept, and a key
+ * written again after the removal lands over its tombstone. It deletes copies only, and never:
+ * - in a table the tenant writes first while it is cut over (the object holds the truth there);
+ * - in the registry, which every directory of an environment's tests shares, so no one directory's page
+ *   is all of it;
+ * - from a page the directory could not read (nothing is sent) or a range it did not finish.
+ * One page removes at most `MIRROR_REMOVE_MAX` keys; an object with more says so (`rangesCut`), and the
+ * page is sent again before its cursor moves. Each object counts the keys it removed, per table, in the
+ * transaction of each removal (`directory_mirror_removed`, its mirror status's `removed`), and 3d's comparison
+ * carries that count into the owner's result (`removedByTable`); its comparison shows the extra keys by table before and after (`extraByTable`). A page
+ * with ranges and no rows still takes a version and makes the call: one row in the directory per page.
+ * Every batch the directory sends while the switch is on says so (`removes`), and an object removes only for
+ * a batch that does. A removal the object could not write parks, marked as one, and is retried only after a
+ * batch that says the switch is on; after any other it is dropped and the copy stays, so off removes nothing,
+ * parked or not, and the comparison still reports the copy as extra.
+ *
  * **Which rows are an owner's.** `? IN (<the table's targets>)`, the same SQL the triggers and the flush
  * place a row with (`mirrorTargetsSql`), so the backfill cannot disagree with them about placement. An
  * indexed filter (`mirrorOwnerRowsSql`: `tenant_id = ?`, or the scope or connection the row hangs off)
@@ -62,6 +84,7 @@ import {
   MIRROR_CLAIMS_DUE_TABLE,
   firstFieldsOf,
   MIRRORED_TABLES,
+  RETIRED_MIRROR_ROUTES,
   mirrorKeyColumns,
   mirrorKeySql,
   mirrorKeyTermSql,
@@ -72,6 +95,7 @@ import {
   quoteIdent,
   takeMirrorVersion,
   type DirectoryMirror,
+  type MirrorRange,
   type MirrorBackfillPass,
   type MirrorBackfillRunner,
   type MirrorChange,
@@ -79,6 +103,7 @@ import {
   type MirrorValue,
 } from './directory-mirror.js';
 import type { DirectoryObjectKind } from './directory-placement.js';
+import { tableExists } from './table-exists.js';
 
 const RUN = 'directory_mirror_fill_run';
 const FILL = 'directory_mirror_fill';
@@ -174,8 +199,7 @@ export function installBackfillStore(sql: SqlStorage): void {
  * a tenant created after a run finished could never be cut over until something started a new run.
  */
 export function ownerFilledByBackfill(sql: SqlStorage, owner: string, signature?: string): boolean | null {
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${FILL}'`).toArray().length > 0;
-  if (!has) return null;
+  if (!tableExists(sql, FILL)) return null;
   const run = sql.exec(`SELECT run, signature FROM ${RUN} WHERE id = 1`).toArray()[0] as { run: number; signature: string } | undefined;
   // A directory whose backfill is off may hold the table from a build before the column.
   const fills = hasFillsColumn(sql) ? 'tables_filled' : 'NULL AS tables_filled';
@@ -226,7 +250,8 @@ export function parseDirectoryBackfill(value: unknown): string[] {
   const text = typeof value === 'string' ? value.trim() : '';
   if (text === '' || text === 'off') return [];
   if (text === 'all') return [...MIRRORED_TABLES];
-  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))];
+  // A retired table named in a list is left out, as `parseDirectoryMirror` leaves it out.
+  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))].filter((n) => !(n in RETIRED_MIRROR_ROUTES));
   const unknown = names.filter((n) => !MIRRORED_TABLES.includes(n));
   if (unknown.length > 0) throw new Error(`directory backfill: unknown or unmirrored table ${unknown.join(', ')} (or all, or off)`);
   return names;
@@ -255,6 +280,8 @@ export interface BackfillStatus {
   enabled: true;
   /** The tables this run fills, in the order it fills them. */
   tables: string[];
+  /** `DIRECTORY_REFILL_REMOVE`: a tenant's pages name their ranges, so its object removes the copies the directory no longer holds. */
+  removes: boolean;
   run: number | null;
   phase: BackfillPhase | null;
   /** The owner a page is being read for, and the last tenant the walk reached. */
@@ -304,6 +331,8 @@ interface FillRow {
 interface Page {
   version: number;
   changes: MirrorChange[];
+  /** The key ranges the page read whole, for the object to remove what the directory no longer holds. */
+  ranges: MirrorRange[];
   /** Where the owner's cursor stands once this page is acknowledged. */
   ord: number;
   after: string | null;
@@ -323,9 +352,42 @@ export interface DirectoryBackfillOptions {
   firstOf?: (owner: string) => readonly string[] | null;
   limits?: Partial<BackfillLimits>;
   now?: () => number;
+  /**
+   * `DIRECTORY_REFILL_REMOVE=on`: a tenant's pages name the key ranges they read whole, and its object removes
+   * the keys it holds there that the directory no longer has. Off (the default), no page names a range and
+   * nothing is removed; 3d's comparison still shows those keys as extra, by table.
+   */
+  removes?: boolean;
+}
+
+/** `DIRECTORY_REFILL_REMOVE`: exactly `on`, or off (unset, `off`, or anything else, which is logged). */
+export function parseDirectoryRefillRemove(value: unknown): boolean {
+  if (value === 'on') return true;
+  const text = typeof value === 'string' ? value : '';
+  if (text !== '' && text !== 'off') console.error(`directory backfill: DIRECTORY_REFILL_REMOVE=${JSON.stringify(text)} is not on or off; nothing is removed`);
+  return false;
 }
 
 const tenantPrefix = tenantOwnerOf('');
+
+/**
+ * The key ranges a page read whole, per table: every table it passed the end of, from the cursor it started
+ * at (the first one from its key, unless that key no longer fits the table, which `readOwnerRows` then read
+ * from the start too), and the table it stopped in, up to its last key. A table it reached no row of past a
+ * boundary is not in it. In each range the directory held exactly the page's keys when it took its version.
+ */
+export function pageRangesOf(
+  tables: readonly string[],
+  from: { ord: number; after: string | null },
+  page: { ord: number; after: string | null },
+  keysOf: (table: string) => string[],
+): MirrorRange[] {
+  const lower = (ord: number): string | null => (ord === from.ord && mirrorCursorOf(from.after, keysOf(tables[ord]!)) !== null ? from.after : null);
+  const out: MirrorRange[] = [];
+  for (let ord = from.ord; ord < Math.min(page.ord, tables.length); ord++) out.push({ table: tables[ord]!, after: lower(ord), upTo: null });
+  if (page.ord < tables.length && page.after !== null) out.push({ table: tables[page.ord]!, after: lower(page.ord), upTo: page.after });
+  return out;
+}
 
 /** One owner's rows, read from a cursor: what the backfill sends and what 3d's comparison digests. */
 export interface OwnerRowsPage {
@@ -479,8 +541,8 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
    * after the walk passed has no row of this run, since the dual-write alone carried it, and a restore of
    * it needs the fill as much as any other's. A walk that reaches it later fills it once. A page out for
    * it now is not acknowledged (`started_at`): it may have landed before the object changed. A row the
-   * directory removed since stays in the object, which no backfill can see; the comparison counts it as
-   * extra. Answers the tables the fill covers, the ones `DIRECTORY_BACKFILL` names that the mirror copies:
+   * directory removed since is removed by the refill's pages (their `ranges`, below), unless a family the
+   * tenant writes first holds it. Answers the tables the fill covers, the ones `DIRECTORY_BACKFILL` names that the mirror copies:
    * a table outside them is not sent again.
    */
   fillAgain(owner: string): readonly string[] {
@@ -592,13 +654,19 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
    * many tables on as fit, then the version they are sent with. The version is taken in the same
    * synchronous transaction as the reads, so no directory write falls between them.
    */
-  private readPage(run: RunRow, owner: string, fill: FillRow): Page {
+  private readPage(run: RunRow, owner: string, fill: FillRow, first: readonly string[] | null): Page {
     const tables = this.ownerTables(run, owner, fill);
     const page = readOwnerRows(this.sql, (t) => this.keyColumns(t), tables, owner, { ord: fill.ord, after: fill.after }, {
       rows: this.limits.pageRows, bytes: this.limits.pageBytes, spanTables: true,
     });
-    const version = page.changes.length > 0 ? takeMirrorVersion(this.sql) : 0;
-    return { version, ...page };
+    // Only with DIRECTORY_REFILL_REMOVE on, and only a tenant's object, whose one source is this directory, removes what a range lacks: the registry is
+    // shared, and is left as it is. A table the owner writes first while cut over is its object's to hold.
+    const written = new Set(first ?? []);
+    const ranges = this.options.removes === true && objectKindOfOwner(owner) === 'tenant'
+      ? pageRangesOf(tables, { ord: fill.ord, after: fill.after }, page, (t) => this.keyColumns(t)).filter((r) => !written.has(r.table))
+      : [];
+    const version = page.changes.length > 0 || ranges.length > 0 ? takeMirrorVersion(this.sql) : 0;
+    return { version, ranges, ...page };
   }
 
   /** The owner's page landed: its cursor moves, its claims are due, and it is filled at its end. */
@@ -647,7 +715,8 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         if (!owner) return { run, owner, waitUntil, page: null, error: null };
         try {
           const fill = this.fillRow(owner)!;
-          return { run, owner, waitUntil, startedAt: fill.started_at, page: this.readPage(run, owner, fill), first: this.options.firstOf?.(owner) ?? null, error: null };
+          const first = this.options.firstOf?.(owner) ?? null;
+          return { run, owner, waitUntil, startedAt: fill.started_at, page: this.readPage(run, owner, fill, first), first, error: null };
         } catch (err) {
           return { run, owner, waitUntil, page: null, error: err };
         }
@@ -664,13 +733,18 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         continue;
       }
       const page = read.page;
-      out.rowsWrittenDirectory += page.changes.length > 0 ? 1 : 0; // the version
+      out.rowsWrittenDirectory += page.version > 0 ? 1 : 0; // the version
       let parked = 0;
       let claims = false;
-      if (page.changes.length > 0) {
+      let cut = false;
+      if (page.version > 0) {
         try {
-          const applied = await sender.send(owner, { version: page.version, changes: page.changes, ...firstFieldsOf('first' in read ? read.first ?? null : null) });
+          const applied = await sender.send(owner, {
+            version: page.version, changes: page.changes, ...firstFieldsOf('first' in read ? read.first ?? null : null), ...(page.ranges.length > 0 ? { ranges: page.ranges } : {}),
+            ...(this.options.removes === true ? { removes: true as const } : {}),
+          });
           parked = applied.parked;
+          cut = applied.rangesCut === true;
           claims = !!applied.claims && (applied.claims.crossings.length > 0 || applied.claims.releases.length > 0);
           out.rowsWrittenObjects += applied.rowsWritten;
         } catch (err) {
@@ -686,10 +760,16 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         const held = this.runRow();
         const fill = this.fillRow(owner);
         if (!held || held.run !== run.run || !fill || fill.run !== run.run || fill.started_at !== read.startedAt) return null;
+        // A range held more than one page removes: the same page again, its cursor where it was.
+        if (cut) return { rows: 0, filled: false, again: true as const };
         return this.acknowledge(run, owner, fill.started_at, page, parked, claims);
       });
       if (!done) break;
       out.rowsWrittenDirectory += done.rows;
+      if ('again' in done) {
+        out.claims ||= claims;
+        continue;
+      }
       out.pages += page.changes.length > 0 ? 1 : 0;
       out.rows += page.changes.length;
       out.claims ||= claims;
@@ -719,6 +799,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
     return {
       enabled: true,
       tables,
+      removes: this.options.removes === true,
       run: run?.run ?? null,
       phase: run?.phase ?? null,
       current: run?.current ?? null,
@@ -773,8 +854,11 @@ export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | nul
     return null;
   }
   const { sql, transaction, sender, quiet, now } = mirror.options;
+  const removes = parseDirectoryRefillRemove(Reflect.get(env as object, 'DIRECTORY_REFILL_REMOVE'));
+  mirror.refillRemoves = removes;
   const backfill = new DirectoryBackfill({
     sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? null, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
+    removes,
   });
   transaction(() => installBackfillStore(sql));
   mirror.attachBackfill(backfill);

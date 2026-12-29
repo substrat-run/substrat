@@ -10,6 +10,9 @@
  */
 import { OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS } from './outside-connector-release-record.js';
 import {
+  passReceiptPriorsCatchUpAfter,
+  passReceiptRelinkAfter,
+  reconcileMarksCatchUpAfter,
   PASS_RECEIPT_ACTION,
   PASS_RECEIPT_PRIORS_CATCH_UP,
   PASS_RECEIPT_PRIORS_TRIM,
@@ -69,4 +72,25 @@ export const adminRecordCatchUpsOf = (action: string): readonly string[] =>
  */
 export const ALL_ADMIN_RECORD_CATCH_UPS: readonly string[] = [
   ...new Set(Object.values(ADMIN_RECORD_CATCH_UPS).flat().map((stmt) => WHOLE_CATCH_UP_OF.get(stmt) ?? stmt)),
+];
+
+/**
+ * The in-unit statements whose whole counterpart reads every receipt and mark row the log holds, each with
+ * the statement a start runs in its place once the whole has run: it reads only the rows after a rowid.
+ * The other whole statements read through an index on their own rare action, and stay whole.
+ */
+const AFTER_CATCH_UP_OF: ReadonlyMap<string, (rowid: number) => string> = new Map([
+  [PASS_RECEIPT_PRIOR_NEWEST, passReceiptPriorsCatchUpAfter],
+  [PASS_RECEIPT_RELINK_NEWEST, passReceiptRelinkAfter],
+  [RECONCILE_MARK_NEWEST, reconcileMarksCatchUpAfter],
+]);
+
+/**
+ * What a start runs in place of {@link ALL_ADMIN_RECORD_CATCH_UPS} when every row at or below `rowid` has
+ * been caught up already (by an earlier start's whole pass, or in its own unit): the same statements in the
+ * same order, the three that read every receipt and mark row reading only the rows after `rowid`. A row
+ * written after it by code that ran no catch-up of its own (a rollback) is caught up all the same.
+ */
+export const adminRecordCatchUpsAfter = (rowid: number): readonly string[] => [
+  ...new Set(Object.values(ADMIN_RECORD_CATCH_UPS).flat().map((stmt) => AFTER_CATCH_UP_OF.get(stmt)?.(rowid) ?? WHOLE_CATCH_UP_OF.get(stmt) ?? stmt)),
 ];

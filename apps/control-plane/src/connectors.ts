@@ -29,7 +29,7 @@ import {
   SCRIVE_CALLBACK_ROUTE,
   SCRIVE_CONNECTION_GRANTS,
   SCRIVE_EVENTS,
-  SCRIVE_WITHDRAWAL_EVENTS,
+  SCRIVE_QUIET_EVENTS,
   handleScriveCallback,
   runScriveCall,
   scriveCallConfig,
@@ -600,7 +600,7 @@ function scriveDispatch(env: ConnectorEnv, opts?: { own: true }): ConnectorHandl
     // Opened: the platform opens the sealed contacts and the bound document and the call carries them, when
     // the call carries its ledger too; otherwise the delivery's doors are handed beside the call.
     ...(opensDelivery(env, 'scrive') ? { opened: true as const } : { delivery: true as const }),
-    quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    quietWithout: SCRIVE_QUIET_EVENTS,
     // #3377: the provider base and the callback origin ride in the call, as a probe's do.
     config: true,
     ...(opts?.own ? { own: true as const } : {}),

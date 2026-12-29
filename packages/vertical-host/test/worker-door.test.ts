@@ -1026,6 +1026,9 @@ describe('service accounts', () => {
         calls.push('record');
         for (const e of entries) config[e.key] = e.value;
       }),
+      removeScopeConfig: vi.fn(async (_scope: string, keys: string[]) => {
+        for (const key of keys) delete config[key];
+      }),
     };
     const getScope = vi.fn(async (principal: string) => ({ principal }));
     const assignScopeRole = vi.fn(async (_scope: string, _principal: string, role: string) => {
@@ -1053,6 +1056,15 @@ describe('service accounts', () => {
   }
   const provision = (built: ReturnType<typeof serviceDoor>['built']) => built.platform.onProvision({}, { ...node, owner: ulid() } as never);
   const ctx = { env: {}, req: { raw: new Request('http://x/') } } as never;
+
+  it('removes delivered settings from the directory, never the service accounts record, and answers what it removed', async () => {
+    const { built, directory, recordNow } = serviceDoor({ widget: ulid() });
+    const kept = recordNow();
+    const removed = await built.platform.onUnconfigure({}, { tenantId: node.tenantId, scopeId: node.scopeId, keys: ['THEME', SERVICES.record] });
+    expect(directory.removeScopeConfig).toHaveBeenCalledWith(node.scopeId, ['THEME']);
+    expect(removed).toEqual(['THEME']);
+    expect(recordNow()).toEqual(kept);
+  });
 
   it('records every missing one before granting any, and grants each its own role', async () => {
     const { built, calls, assignScopeRole, recordNow } = serviceDoor();

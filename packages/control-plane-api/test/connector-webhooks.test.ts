@@ -187,6 +187,18 @@ describe('receiveConnectorWebhook (#4806)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('runs nothing of the app for a suspended tenant, at the ingress or after it', async () => {
+    const verified = await receive('{"ref":"main"}', await github('{"ref":"main"}', { 'x-github-delivery': 'd-1' }));
+    expect(verified.run).toBeDefined();
+    await host.admin.setTenantStatus(staff, t, 'suspended');
+    // The signing secret cannot be opened for it, so a new delivery is not verified and nothing is remembered.
+    expect(await receive('{}', await github('{}', { 'x-github-delivery': 'd-2' }))).toMatchObject({ status: 404 });
+    // One verified a moment before runs no call: the credential it would carry cannot be opened.
+    expect((await verified.run!()).landed).toBe(0);
+    expect(calls).toEqual([]);
+    expect(landed).toEqual([]);
+  });
+
   it("answers the provider before the app runs, then hands it the verified delivery without the signing secret and lands its answer", async () => {
     const ingress = await receive('{"ref":"main"}');
     expect(ingress).toMatchObject({ status: 200, run: expect.any(Function) });
@@ -240,6 +252,44 @@ describe('receiveConnectorWebhook (#4806)', () => {
     expect(lookups).toHaveBeenCalledTimes(2);
     expect(reads).toHaveBeenCalledTimes(1); // the body is read only for the call that got past them
     expect(calls).toEqual([]);
+  });
+
+  it('reads the one connection the id names, never the tenant’s roster, and still finds it among others', async () => {
+    // A second live connection of the same tenant, with another signing secret: the read must not mix them up.
+    const other = connectionId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug: 'acme-code-2', name: 'Acme Code 2', source: 'builtin' });
+    await host.admin.createConnection(staff, { id: other, tenantId: t, vertical: 'acme-code-2', provider: PROVIDER, label: 'Hub 2', scopes: [], secret: { token: 't1', signingSecret: 'another-secret' } });
+    const reads = vi.spyOn(host.admin, 'listConnections');
+    expect((await receive('{"n":1}')).status).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveBeenCalledWith(staff, { tenantId: t, connectionId: row.id });
+    // The other connection is judged by its own secret, not this one's.
+    expect(await receiveConnectorWebhook(deps(), { connectionId: other, body: enc.encode('{"n":2}'), headers: await github('{"n":2}') })).toMatchObject({ status: 404 });
+  });
+
+  it('refuses a webhook for a revoked connection\u2019s id, signed correctly, and runs nothing', async () => {
+    const signed = await github('{"n":3}');
+    expect((await receive('{"n":3}', signed)).status).toBe(200);
+    await host.admin.revokeConnection(staff, row.id);
+    // The one-row read must not admit a revoked row: the signature is right, and what refuses is the lookup
+    // itself (its reason), not a later step that happens to fail for a connection with no credential left.
+    const ingress = await receive('{"n":3}', signed);
+    expect(ingress).toMatchObject({ status: 404, log: 'not an app-defined connection' });
+    expect(ingress.run).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('answers a Slack url_verification itself after the signature, remembers nothing and runs nothing; a bad signature gets no challenge', async () => {
+    declaration = declare({ webhook: { scheme: 'slack-v0', secretField: 'signingSecret' } });
+    const body = '{"type":"url_verification","challenge":"c-9"}';
+    const ingress = await receive(body, await slack(body));
+    expect(ingress).toMatchObject({ status: 200, body: { challenge: 'c-9' } });
+    expect(ingress.run).toBeUndefined();
+    expect(calls).toEqual([]);
+    expect(await host.admin.getConnectorState(row.id, 'vc:webhook:seen', { tenantId: t })).toBeUndefined();
+    const forged = await receive(body, headersOf({ 'x-slack-request-timestamp': String(NOW_S), 'x-slack-signature': `v0=${'0'.repeat(64)}` }));
+    expect(forged).toMatchObject({ status: 404 });
+    expect(JSON.stringify(forged.body)).not.toContain('c-9');
   });
 
   it('lands nothing from an answer that writes state: deliveries run under no lease, so the cursor stays the sweep\'s', async () => {

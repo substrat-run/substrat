@@ -118,6 +118,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
+  'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
@@ -141,6 +143,9 @@ export const INDEX_VALUE_EXPORTS = [
   'COPY_MOVE_RENEW_SQL',
   'COPY_ORIGIN_DDL',
   'COPY_RESTORE_FENCE_LAPSED',
+  // #5537: the settle guard both adapters share, and the stranded entry a reap writes for a script no move named.
+  'COPY_SETTLE_GUARD_SQL',
+  'COPY_STRAND_INSERT_SQL',
   'COST_ROLLUP_DDL',
   'COST_ROLLUP_LIMIT_DEFAULT',
   'COST_ROLLUP_LIMIT_MAX',
@@ -168,12 +173,20 @@ export const INDEX_VALUE_EXPORTS = [
   'DENIAL_WINDOW_QUERY',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURES_DDL',
+  // K-63 with K-69: a due row claimed by one of two starters (the pass and the tenant's alarm).
+  'DEPENDENT_ERASURE_CLAIM_SQL',
+  // K-63 with K-69: one tenant's owed dependent erasures, for its alarm's `erasures` item.
+  'DEPENDENT_ERASURE_DUE_OF_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_DUE_SQL',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'DEPENDENT_ERASURE_HOLD_SQL',
+  // #37: the dependents a tenant is owed, read for staff beside its own owed erasures.
+  'DEPENDENT_ERASURE_LIST_SQL',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_OWE_SQL',
+  // #37: the scheduled pass's batch, shared by both owed-erasure retries.
+  'DEPENDENT_ERASURE_PASS_MAX',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'DEPENDENT_ERASURE_RETRY_MS',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
@@ -194,6 +207,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_LAKE_DDL',
   'DIRECTORY_LAKE_PROJECTED',
   'DIRECTORY_LAKE_PROJECTION_VERSION',
+  // #3481: the failure logs' text the lake never gets, named in the prune's refusal (control-plane-api).
+  'DIRECTORY_LAKE_UNSHIPPED_TEXT',
   // K-70: the window a history read splits at (control-plane-api) and the prune cuts at.
   'DIRECTORY_LAKE_WINDOW_DAYS',
   // #3139: download links, the table both adapters build and the lookup they redeem through.
@@ -217,18 +232,37 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
+  'EXECUTOR_FIRST_DUE_BINDING',
+  'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
+  // The index on the tuples that expire; both scope hosts build it.
+  'EXPIRING_TUPLES_INDEX_DDL',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
+  // The event types the kernel writes about a file; the access package masks the people they name.
+  'FILE_EVENT_TYPES',
   'FINDINGS_DDL',
   'FINDING_RETENTION_DAYS',
+  // #37: an erasure reaches the copies forked from its scope; what is not searched, and where a deleted copy's lineage is read.
+  'FORKED_FROM_ACTIONS',
+  'FORK_NOT_SEARCHED_NOTE',
   'FilterNotDeclared',
+  'GENERATED_COLUMNS_SQL',
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
+  // A directory restore carries the key tombstones across the replace; both adapters read them.
+  'HELD_ADMIN_ARCHIVE_KEY_TOMBSTONES_SQL',
   // #4828 (1): the connection revocations a directory restore carries across the replace.
   'HELD_CONNECTION_REVOCATIONS_SQL',
+  // #37: the owed subject erasures a directory restore carries across the replace, beside the key tombstones.
+  'HELD_DEPENDENT_ERASURES_SQL',
+  'HELD_OWED_ERASURES_SQL',
+  // A directory restore raises every scope's erasure epoch past the copy's and its own, never lowers it.
+  'HELD_SCOPE_EPOCHS_SQL',
+  'HELD_SUBJECT_KEY_TOMBSTONES_SQL',
   // #2993: scope types on a host — the type a provision fixes and the modules it runs; both adapters read them.
   'HOME_SCOPE_TYPE',
   'IDEMPOTENCY_DDL',
@@ -264,13 +298,17 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_PASS_LIST_SQL',
   'JOB_PASS_OPEN_SQL',
   'JOB_PASS_STAMP_SQL',
+  'JOB_RUN_AHEAD_SQL',
   'JOB_RUN_BEGIN_SQL',
   'JOB_RUN_CLAIM_SQL',
   'JOB_RUN_DDL',
   'JOB_RUN_DUE_AT',
+  'JOB_RUN_DUE_BEFORE_SQL',
   'JOB_RUN_LIVE_PASSES_SQL',
   'JOB_RUN_MISS_SETTLE_SQL',
   'JOB_RUN_MISS_SQL',
+  'JOB_RUN_NEXT_PARKED_SQL',
+  'JOB_RUN_PARK_MS',
   'JOB_RUN_PATCH_SQL',
   'JOB_RUN_RENEW_SQL',
   'JOB_STEPS_DROP_SQL',
@@ -282,6 +320,8 @@ export const INDEX_VALUE_EXPORTS = [
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
   'LAKE_RECEIVER',
+  // The event drain's words when the lake seals and the host holds no wrapping key.
+  'LAKE_SEAL_KEY_MISSING',
   'LEGACY_SCOPE_ROWS_BACKFILL',
   // #3471 (A5): the real receiver's subscription name.
   'LIVE_RECEIVER',
@@ -296,6 +336,7 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the byte budget and row ceiling a scope whose caps are lifted still refuses at.
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
+  'MAX_RETENTION_DAYS',
   'MAX_SEARCH_LIMIT',
   'MAX_SEARCH_WHERE_LENGTH',
   'MEMBERSHIP_COPIES_DDL',
@@ -324,6 +365,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MODEL_USAGE_RETENTION_DAYS',
   // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
   'MODULE_DECLARATION_FORMAT',
+  // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
+  'MODULE_INTENT_ROOM_PARAMS',
+  'MODULE_INTENT_ROOM_SQL',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -346,6 +390,9 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
+  // #3540: the pass's prune batch and retention, which the scope's alarm judges by too.
+  'OUTBOX_PRUNE_BATCH',
+  'OUTBOX_RETENTION_DAYS',
   // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
   'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
@@ -353,6 +400,24 @@ export const INDEX_VALUE_EXPORTS = [
   // K-70: an outside connector release's own record, which the control plane reads its state from.
   'OUTSIDE_CONNECTOR_RELEASES_DDL',
   'OUTSIDE_CONNECTOR_RELEASE_READ_MAX',
+  // #37: a subject erasure the platform owes; both adapters keep the ledger.
+  'OWED_ERASURES_DDL',
+  // #37: how long an erasure may be owed before staff are told.
+  'OWED_ERASURE_ALERT_MS',
+  // A restore's owed erasures: one fixed refusal, a gap between tries and a capped back-off, the cause as a class only (both adapters).
+  'OWED_ERASURE_BACKOFF_FIRST_MS',
+  'OWED_ERASURE_BACKOFF_MAX_MS',
+  // #37: what a tenant is owed, read by both adapters.
+  'OWED_ERASURE_LIST_SQL',
+  // A restore's owed erasures again: the one sentence a refused caller is told, and the gap between tries.
+  'OWED_ERASURE_REFUSAL',
+  'OWED_ERASURE_RETRY_GAP_MS',
+  // #37: the ledger's statements, the dependents' with the ledger as a parameter.
+  'OWED_ERASURE_SQL',
+  // A restore owes the subjects erased before it in pages of this size; both adapters and the control plane page by it.
+  'OWED_ERASURE_STAGE_MAX',
+  // A load owes erasures for an owed subject as for a tombstone: the page `listShreddedSubjects` adds with `owed` (both adapters).
+  'OWED_ERASURE_SUBJECTS_SQL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -368,6 +433,8 @@ export const INDEX_VALUE_EXPORTS = [
   'PEER_BINDINGS_DDL',
   // D-90 (§5): the broker's own delivery of a queued peer call, its subscription and its policy.
   'PEER_DELIVERY_POLICY',
+  'PEER_FOLLOW_WAIT_MS',
+  'PEER_HELD_WAIT_MS',
   'PEER_RECEIVER',
   'PEER_SWITCHES_DDL',
   // #2464: one conditional preview expiry write in both directory adapters.
@@ -447,6 +514,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_LIMIT_MAX',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'REQUIREMENTS_OF_QUERY',
+  // #37: a rewind across a subject erasure is refused; how far before a bookmark an erasure still counts.
+  'REWIND_ERASURE_MARGIN_MS',
   // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
   'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
@@ -457,6 +526,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
   'SCHEDULE_STATE_REBUILD',
+  // the staff schema check: what a scope holds against what its applied migrations make.
+  'SCHEMA_OBJECTS_QUERY',
   // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
   'SCOPE_ADMIN_LOG_TABLE',
   'SCOPE_COPY_LEASE_MS',
@@ -490,6 +561,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SECURE_DELETE_MIN_SQLITE',
   'SERVES_NOW_CONDITION',
   'SERVES_NOW_PREDICATE',
+  // #5489: D-88's day walk asks who pays for each tenant; both directories run the one statement.
+  'SERVING_PAYERS_DUE_OF_SQL',
   'SETTLED_COPY_STATES',
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
@@ -520,6 +593,7 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_HISTORY_LIMIT_MAX',
   // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
   'STORAGE_SAMPLE_DATASETS',
+  'STORED_COLUMNS_SQL',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
   'STORE_APP_HOLD_TRIES',
   'STORE_APP_HOLD_TTL_MS',
@@ -531,12 +605,19 @@ export const INDEX_VALUE_EXPORTS = [
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
   'STORE_SCRIPT_QUIET_DAYS',
+  // #5537: a copy-ledger entry whose storage could not be deleted, and the live test every reader shares.
+  'STRANDED_COPY_STATE',
+  'STRANDED_MOVE_ID',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
   // D-92 Q3: support grants, one store both adapters' directories run.
   'SUPPORT_GRANTS_DDL',
   'SUPPORT_GRANT_LIVE_MAX',
+  'SWEEP_NET_BINDING',
+  'SWEEP_NET_MODES',
+  // The connector sweep marker: the sweep-run repeat rule, one for both hosts (a held entry writes no row).
+  'SWEEP_REPEAT',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
@@ -577,6 +658,8 @@ export const INDEX_VALUE_EXPORTS = [
   'UNREADABLE_SCOPE_ROWS_NAMED',
   'UNRECORDED_OUTCOME_LOG',
   'UNSAFE_allowAllChecker',
+  // The reason an uploaded file that names none of its schema loads under; the dashboard and the restore route set it.
+  'UPLOADED_FILE_REASON',
   'UPLOAD_LINK_DDL',
   'UPLOAD_LINK_GONE',
   'UPLOAD_LINK_REPLAY_MISMATCH',
@@ -591,6 +674,7 @@ export const INDEX_VALUE_EXPORTS = [
   'VERTICAL_OWNERS_BACKFILL',
   'VERTICAL_OWNERS_DDL',
   'VERTICAL_SCOPE_STORES_DDL',
+  'VIRTUAL_TABLE_SHADOW_SUFFIXES',
   // RFC wire-signing §7: the longest vertical or cursor a capability-record read takes.
   'WIRE_AUTH_FILTER_TEXT_MAX',
   // K-70: the wire down channel's own record, caught up from the admin log by both adapters.
@@ -599,6 +683,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WIRE_NONCE_CAP',
   'WIRE_NONCE_DDL',
   'WIRE_NONCE_FULL',
+  'WIRE_NONCE_LEDGER',
+  'WIRE_NONCE_LEGACY_TABLE_NAMES',
   'WIRE_NONCE_PURGE_BATCH',
   'WIRE_NONCE_TABLE_NAMES',
   // K-70: the fleet walk's passes, a record both adapters' directories carry.
@@ -613,6 +699,8 @@ export const INDEX_VALUE_EXPORTS = [
   // ensureDirectoryLakeTriggers, readDirectoryLakeBackfill, readDirectoryLakeCapture, readDirectoryOutbox
   // and setDirectoryLakeCapture.
   'ackDirectoryOutbox',
+  // A kernel-written file event's subject (file-event-subject.ts); both adapters classify through it.
+  'actingPersonOf',
   'actorOf',
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
@@ -620,6 +708,7 @@ export const INDEX_VALUE_EXPORTS = [
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
   // K-70: the catch-ups an admin row is followed by, in its unit.
+  'adminRecordCatchUpsAfter',
   'adminRecordCatchUpsOf',
   'admissionBackoffMs',
   'admissionMissOutcome',
@@ -650,6 +739,7 @@ export const INDEX_VALUE_EXPORTS = [
   'appOwnerIn',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
+  'appliedSchemaObjects',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
   'applyContractBindings',
   'applyRegistryTenantSummaryIn',
@@ -682,7 +772,11 @@ export const INDEX_VALUE_EXPORTS = [
   // #2430: both adapters' `registerModule` and `defineScopeDO` hold a module to the declared surface.
   'assertModuleDeclared',
   'assertModuleEnqueueableKind',
+  // A module may not take the routing's system name as its id: its requests would pass for routed ones.
+  'assertModuleIdNotReserved',
   'assertNoCallerPurge',
+  // a load refuses, before it drops anything, to end without the indexes, triggers and views it began with.
+  'assertNoSchemaLoss',
   'assertNoSecret',
   'assertPermissionKey',
   'assertPlatformRequestRoom',
@@ -797,6 +891,7 @@ export const INDEX_VALUE_EXPORTS = [
   'capabilityByIdQuery',
   'capabilityTokenHash',
   'carriedAwayDump',
+  'carryWireNoncesIn',
   'changeScopeRole',
   // #4361 row 6: the live filter's write notes forget the schema on a schema change.
   'changesSchema',
@@ -813,8 +908,11 @@ export const INDEX_VALUE_EXPORTS = [
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
   // #3530 step 4: an environment's serve lease, so its serves run one at a time.
+  'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
+  // #37 with K-69: the claim that lets the pass and the tenant alarm try an owed erasure once; both adapters run it.
+  'claimOwedErasureIn',
   'claimStoreDriverRebuildIn',
   'claimWireNonceIn',
   // #3625 (K-64): whether a provision is an install, which the Durable Object host sends its directory.
@@ -836,8 +934,10 @@ export const INDEX_VALUE_EXPORTS = [
   // App contracts step 5: the union of the registered modules' `offers`; both adapters' doors read it.
   'collectOffers',
   'collectPeers',
+  'compareAppliedSchema',
   // K-69: the pass's snapshot beside the first wakes' readings; both adapters run it.
   'compareMeterDayRows',
+  'compareSchemaObjects',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
   // #3471 (A5): one kind of the comparison, recorder against drain.
   // #3684: a comparison's commit-time bound, as both sides store commit times.
@@ -861,6 +961,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeOrphanSweepLicence',
   // #3540: a run of a due-by-event schedule clears its date in its own transaction; both adapters call it.
   'consumeScheduleDue',
+  // The bound on what a call's tail reads for its module consumers; both adapters dispatch through it.
+  'consumerWalks',
   'consumersFor',
   'containerPassRegistration',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
@@ -953,6 +1055,8 @@ export const INDEX_VALUE_EXPORTS = [
   'denialSummaryQuery',
   'denialTotalsQuery',
   'denyAllChecker',
+  // K-63 with K-69: where a claim leaves a dependent's row, the rung its next try would.
+  'dependentErasureClaimUntil',
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
   // Both directory adapters share the bounded deployment projection and its audit reads.
   'deploymentPage',
@@ -971,6 +1075,8 @@ export const INDEX_VALUE_EXPORTS = [
   'driverDeclarationsOf',
   // #3540: which of a manifest's schedules are due by event; both adapters register them.
   'dueByEventSchedulesOf',
+  // #37: a ledger row as the retry takes it, one mapping for both adapters.
+  'dueOwedErasureOf',
   'dumpMetaValue',
   // #2555: why a staff restore or import on a host the control plane runs may not load a dump.
   'dumpRoleRefusal',
@@ -999,6 +1105,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'entityOfRef',
   'entitySeqParams',
+  // The archive/trash guard triggers' version: adapter-cloudflare's migration stamp names it in its digest.
+  'entityStateGuardVersion',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
@@ -1036,6 +1144,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-83 (#3530 step 3): an app's environments, production first, never stored.
   'environmentsOf',
   'eraseSubjectFromModules',
+  // A restore's owed erasures: why a re-run failed, as a code or class and never a message (both adapters).
+  'erasureFailureClass',
   // A6 (#3472): one event's lake stamp, the read both adapters' scopes answer the lake receiver with.
   'eventLakeStateOf',
   'eventLakeStateQuery',
@@ -1047,6 +1157,8 @@ export const INDEX_VALUE_EXPORTS = [
   'exclusiveLandingsOf',
   'executableSqlStatements',
   'executorOutcomeOf',
+  // #5413: the executor drain's daily walk stamps and first-attempt reads, which both scope hosts read through.
+  'executorWalks',
   'expiredScopeCopiesQuery',
   'exportBreakRefusal',
   'exportBreaksOf',
@@ -1056,6 +1168,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportReadPlan',
   'exportReadQuery',
   'exportedSinceQuery',
+  'externalContentOf',
   'facetEvents',
   'fenceAttachmentSweep',
   'fencedOut',
@@ -1066,6 +1179,7 @@ export const INDEX_VALUE_EXPORTS = [
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
+  'fileEventClassified',
   'findingOfOpsFailure',
   'findingOfSweepRun',
   'finishStoreDriverRolloutIn',
@@ -1076,6 +1190,12 @@ export const INDEX_VALUE_EXPORTS = [
   'forgetVerticalScopeStores',
   // RFC wire-signing §7: the capability record's forget, run with deleteVertical.
   'forgetVerticalWireAuth',
+  // #37: the walk from an erased scope to its forks, through a deleted copy between.
+  'forkNotesOf',
+  'forkedFromOfRows',
+  // #5537: every parent a scope's rows name, for the walk from a stranded copy.
+  'forkedFromsOfRows',
+  'forksReaching',
   'frozenClock',
   'generateSealingKeyPair',
   'giveSupportGrant',
@@ -1099,6 +1219,8 @@ export const INDEX_VALUE_EXPORTS = [
   'heldPurgePass',
   // K-63 (#3624): an erasure owed to a dependent is held before the master's erasure runs.
   'holdDependents',
+  // #37: an erasure held before anything is erased, one rule for both adapters.
+  'holdOwedErasureIn',
   'holdStoreDriverIn',
   'holdTermsOf',
   'holdingRunOf',
@@ -1161,6 +1283,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isFixedCadenceWork',
   'isHomeScopeCandidate',
   'isLifecycleWrite',
+  'isLiveCopyState',
   'isMediaTypeEssence',
   'isModuleErasureCounts',
   'isPeerInstanceOf',
@@ -1241,6 +1364,8 @@ export const INDEX_VALUE_EXPORTS = [
   'loadDirectoryDump',
   // #2450: a staged load drops a copy's capability rows by table name, never holding them as an array.
   'loadDropsRowsOf',
+  'loadSchemaLoss',
+  'loadSchemaRecord',
   // #3721: the sentence a restore's role refusal ends with when its data came from another scope,
   // shared by vertical-host's restore route and adapter-cloudflare's load so both name it alike.
   'loadedFromScopeNote',
@@ -1316,6 +1441,8 @@ export const INDEX_VALUE_EXPORTS = [
   'newMarkupRow',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'nextDependentErasureAt',
+  // #37: the owed-erasure ladder, the dependents'.
+  'nextOwedErasureAt',
   'noSealingKeyMessage',
   'noopConnectorCallRecorder',
   'normalizeUploadMediaType',
@@ -1354,11 +1481,27 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
+  // #3540: the scope alarm's prune beside the pass's: what it deleted (answered once), its answer, hour, lap and summaries.
+  'outboxAlarmPruned',
+  'outboxPruneAlarmAnswer',
+  'outboxPruneHandOffAnswer',
+  'outboxPruneHour',
+  'outboxPruneHourStart',
+  'outboxPruneLapOpen',
+  'outboxPruneSummary',
+  'outboxPruneSummaryOf',
+  'outboxSubscriberDigest',
   'outboxSubscribersOf',
   'outsideCeiling',
   'outsideConnectorStartsPendingIn',
   'outsideGate',
   'outsideReleaseHoldersIn',
+  // A restore's owed erasures: the scope's retry wait after n failed passes, 60 s doubling to 1 h.
+  'owedErasureBackoffMs',
+  // #37 with K-69: the rung a claimed owed erasure is left on, shared by every starter.
+  'owedErasureClaimUntil',
+  // #37: a ledger row as staff read it, one mapping for both adapters.
+  'owedErasureOf',
   // #3962: the role a scope of a type seats its owner in; provisioning and the hand-over ask it.
   'ownerRoleOfScopeType',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
@@ -1451,6 +1594,8 @@ export const INDEX_VALUE_EXPORTS = [
   'provisionedScopeType',
   'provisionedVersionsParams',
   'provisioningChain',
+  // #3540: the prune's judgement with nothing written, the scope alarm's dry run beside the pass's prune.
+  'prunableOutbox',
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
   'pruneDirectoryLakeWindow',
@@ -1478,6 +1623,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2498: both adapters land an upload's bytes through it, a buffer or a stream.
   'putAttachmentBytes',
   'queueAttachmentTextBackfill',
+  'quotedColumnList',
   'raiseScopeMembershipFence',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'reachDependents',
@@ -1486,6 +1632,7 @@ export const INDEX_VALUE_EXPORTS = [
   // Track B: a scope class move carries its text, one page at a time.
   'readAttachmentTextPage',
   'readAttachmentTextRecheckPage',
+  'readAttachmentTextRows',
   'readAuditedOperations',
   'readBecomeLinkStates',
   'readBoundedTenantStorageGauge',
@@ -1499,6 +1646,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readDirectoryLakeCapture',
   'readDirectoryLakeCensus',
   'readDirectoryOutbox',
+  // #5413: an executor drain's due rows, the last day's first attempts and the journal's due retries, for both scope hosts.
+  'readDueExecutorRows',
   'readExecutorDelivery',
   'readHistory',
   'readInvocation',
@@ -1524,6 +1673,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readStudioAdmission',
   'readStudioAdmittedScopes',
   'readSubjectPage',
+  // The connector sweep marker: the connection's sweep-attempt marker, read where an OK sweep's row may be held back (a binding's last OK).
+  'readSweepMarker',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
   'readTenantRequestMeterRows',
@@ -1540,6 +1691,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reapTenantThroughScopes',
   // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
   'reapplyConnectionRevocations',
+  // A directory restore writes again the key tombstones it is about to replace; both adapters run it.
+  'reapplyKeyTombstones',
   'reassertActionOf',
   'reassertEntry',
   'reassertOffRow',
@@ -1562,6 +1715,8 @@ export const INDEX_VALUE_EXPORTS = [
   'recordJobPassEgress',
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
+  // #37: one try at an owed erasure, one rule for both adapters.
+  'recordOwedErasureIn',
   'recordOwnershipSteps',
   // K-68 step 3e: one tenant's row of the pass's meter snapshot, taken in its own directory object.
   'recordPassMeterDayRow',
@@ -1624,6 +1779,8 @@ export const INDEX_VALUE_EXPORTS = [
   'registryImportCandidates',
   // #2446: the reservation a pushed registry marks, and the promote's question of a scope it moves.
   'registryReservations',
+  // The range a prefix of a tuple's relation is read by; both adapters' checkers seek with it.
+  'relationPrefixRange',
   // #3492: the relay's three seams over a host's own doors, and the key a resume is handed over under.
   'relayResumeKey',
   'relayScopeEnds',
@@ -1633,9 +1790,11 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  'releaseFreeSlots',
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'releaseKeySql',
   'releaseNoticeVersionIds',
+  'releaseParkedPasses',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
   // A scope that ends releases its hostnames: both adapters' forced reap and the control plane's reaps run it.
@@ -1698,6 +1857,7 @@ export const INDEX_VALUE_EXPORTS = [
   'restoreSwitchRecord',
   'retentionCutoff',
   'retentionReapDueAt',
+  'retentionWindowDays',
   'retireScopeStorage',
   // K-74: the wait after n failures on a schedule; the handoff and the broker share it.
   'retryAfter',
@@ -1710,6 +1870,10 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
   'revokeSupportGrant',
+  // #37: the rewind's two judges (the control plane's, the scope's own) and the sentence they refuse with.
+  'rewindCrossesErasure',
+  'rewindErasureRefusal',
+  'rewindErasureRefusalText',
   'roleNotOnScopeType',
   'rowCountTable',
   'rowSequencesOf',
@@ -1750,6 +1914,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',
+  'scopeRetentionDays',
   'scopeRoleHolders',
   'scopeRoleTupleOf',
   'scopeScriptCopyOf',
@@ -1829,6 +1994,8 @@ export const INDEX_VALUE_EXPORTS = [
   'shapeTopUpBatch',
   // #4361 row 7: the reads a host may run once for everyone their declared check admits.
   'sharedReadChecksOf',
+  // The subjects a load owes, read off the directory; the Cloudflare host reads them once per restore.
+  'shreddedSubjectsOf',
   'snapshotReapDueAt',
   'socketStateOf',
   'sourceReadRefused',
@@ -1869,6 +2036,8 @@ export const INDEX_VALUE_EXPORTS = [
   'streamPosition',
   'subjectErasureClaimParams',
   'subjectGrantState',
+  // What an erasure changed, summed; both adapters count a re-run by it.
+  'subjectRedactionRows',
   'sumCostDayRows',
   'supersedeMajor',
   'supersededMajorsJson',
@@ -1903,6 +2072,7 @@ export const INDEX_VALUE_EXPORTS = [
   'tablesWritten',
   // Track B: the target of a scope class move takes the text it carries, one page at a time.
   'takeAttachmentTextPage',
+  'takePassSlot',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',
@@ -1936,8 +2106,12 @@ export const INDEX_VALUE_EXPORTS = [
   'unknownOutcomeOf',
   'unknownRoleError',
   'unknownScopeRefusal',
+  'unreadableIndexLogLine',
+  'unreadableIndexes',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
+  // Asked at the two upload doors after the staff gate: a file that names none of its schema loads as it always did.
+  'uploadedFileAccept',
   'verifiedStream',
   // K-70: an admin row's sealed archive opened and compared before the prune takes it.
   'verifyAdminArchive',
@@ -1950,6 +2124,7 @@ export const INDEX_VALUE_EXPORTS = [
   'versionsAwaitSplit',
   'verticalOwnerNow',
   'verticalScopeStoresOf',
+  'viewsMadeBy',
   'visibleContinuation',
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   'visitOrphanAttachmentScope',
@@ -1962,17 +2137,22 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
   'withCallRoles',
+  // A restore's receipt with the scope's own re-run beside its stores'; both adapters answer it.
+  'withErasureReapply',
   // D-89 (row 14 step 3-3): which bound contracts a caller's running use takes personal data for.
   'withPersonalUses',
   'withPersonalUsesOfTargets',
   'withRecorded',
   'withStoreAppHold',
   'withTransitions',
+  // A load's record once its replay left out views it could not read, under a person's reason.
+  'withViewsLeftOut',
   'withheldKeysFor',
   'withheldNote',
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
   'withheldOpsFailure',
   'withheldStaffFailure',
+  'withoutGeneratedColumns',
   'withoutPersonal',
   'withoutTenantRoles',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.

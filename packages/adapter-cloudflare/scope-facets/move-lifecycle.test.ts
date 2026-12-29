@@ -81,8 +81,8 @@ describe('a lifecycle delivered during a scope class move goes with it (D-88, Tr
     const from = delivering(side(e.OBJECT_SCOPE, s), () => lifecycleSide(e.OBJECT_SCOPE, s).setLifecycle(SUSPENDED, t), when);
     const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' });
     expect(await lifecycleSide(e.SCOPE, s).lifecycle()).toMatchObject({ scope: 'suspended', revision: SUSPENDED.revision });
-    // The attempt that missed it copied again, and the next one carried it.
-    expect(sealed.attempt).toBe(2);
+    // After a drained round, the round after it carries it; after the check, the attempt copies again.
+    expect(sealed.attempt).toBe(when === 'after the final batch' ? 1 : 2);
   });
 
   it.each(points)('back: a suspension delivered to the facet %s is what the object form holds once sealed', async (when) => {
@@ -98,6 +98,6 @@ describe('a lifecycle delivered during a scope class move goes with it (D-88, Tr
     const from = delivering(side(e.SCOPE, s), () => lifecycleSide(e.SCOPE, s).setLifecycle(SUSPENDED, t), when);
     const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence });
     expect(await lifecycleSide(e.OBJECT_SCOPE, s).lifecycle()).toMatchObject({ scope: 'suspended', revision: SUSPENDED.revision });
-    expect(sealed.attempt).toBe(2);
+    expect(sealed.attempt).toBe(when === 'after the final batch' ? 1 : 2);
   });
 });

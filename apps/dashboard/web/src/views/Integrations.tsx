@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { Button, Checkbox, Dialog, Input, RadioGroup, Select, Textarea } from '@substrat-run/ui/wa';
 import {
   api,
@@ -33,6 +34,8 @@ import { card, HonestyBanner, MonoTag, PageTitle, Pill, type PillKind , SweepStr
 import { relativeTime, untilTime } from '../lib/format';
 import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
+import { ConnectionFolders } from './ConnectionFolders';
+import { ConnectionShares } from './ConnectionShares';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
 /**
@@ -59,8 +62,38 @@ function Monogram({ text, size = 36 }: { text: string; size?: number }) {
   );
 }
 
+/** Where a lapsed connection is connected again: the app's own page, by its address when the dashboard has one. */
+export interface LapsedFrom {
+  provider: string;
+  apps: { name: string; hostname?: string | null }[];
+}
+
+/**
+ * #4806: the provider ended the grant of a connection the platform's consent round made for an app's own
+ * connector. The connection, what it fetched and what the app filed from it stay; a new round for the same
+ * account renews it in place, and that round starts in the app, not here.
+ */
+function LapsedLine({ from }: { from: LapsedFrom | undefined }) {
+  const apps = from?.apps ?? [];
+  return (
+    <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>
+      The sign-in to {from?.provider ?? 'this provider'} has ended. Nothing that was fetched is lost; connect it again from{' '}
+      {apps.length === 0
+        ? 'the app'
+        : apps.map((a, i) => (
+            <span key={`${a.name}-${i}`}>
+              {i > 0 ? (i === apps.length - 1 ? ' or ' : ', ') : ''}
+              {a.hostname ? <a href={`https://${a.hostname}/`} target="_blank" rel="noreferrer">{a.name}</a> : a.name}
+            </span>
+          ))}
+      , with the same account.
+    </div>
+  );
+}
+
 /** One line of connection health — last success, or the last error when unhealthy. */
-function HealthLine({ conn }: { conn: ConnectionView }) {
+function HealthLine({ conn, lapsedFrom }: { conn: ConnectionView; lapsedFrom?: LapsedFrom }) {
+  if (conn.lapsed) return <LapsedLine from={lapsedFrom} />;
   if (conn.failing) {
     const reconnect = conn.status === 'expired' ? 'Credential expired; reconnect it. ' : '';
     return <div style={{ fontSize: 11.5, color: 'var(--status-danger-fg)' }}>{reconnect}{failingText(conn.failing)}</div>;
@@ -349,11 +382,14 @@ function IntegrationDetail({
   provider,
   scopeId,
   connection,
+  lapsedFrom,
   onRotate,
   onClose,
 }: {
   teamId: string;
   provider: { provider: string; name: string; monogram: string; description: string; sendsMail?: boolean };
+  /** Where the connection is connected again once its sign-in lapsed (#4806). */
+  lapsedFrom?: LapsedFrom;
   /** The app whose vertical owns the connection — the routes are per-app by design. */
   scopeId: string;
   connection: ConnectionView;
@@ -454,7 +490,7 @@ function IntegrationDetail({
               {reconsent && <Pill kind="warning">Needs re-consent</Pill>}
               <span style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>{health.label}</span>
             </div>
-            <HealthLine conn={health} />
+            <HealthLine conn={health} {...(lapsedFrom ? { lapsedFrom } : {})} />
             <SweepStrip runs={activity?.sweepRuns ?? []} skippedNote="nothing polls this connection" />
           </div>
           {!own && (
@@ -1045,6 +1081,13 @@ function ConnectDialog({
                 never see it.{rotate ? ' Rotating keeps the same connection; every grant on it survives.' : ''}
               </>
             )}
+            {/* #4315 (D1): a new key for an app's own connector sets every folder it opened for uploads back to read. */}
+            {rotate && isVerticalConnectorProvider(provider.provider) && (
+              <div style={{ marginTop: 6 }}>
+                Connecting again sets every folder of this connection to read only, in other spaces too. Uploads are
+                allowed again from the app’s own key form, or from the connection’s details here.
+              </div>
+            )}
           </div>
         </div>
 
@@ -1451,10 +1494,12 @@ function FleetRows({
   onDetail,
   onDisconnect,
   onChoose,
+  lapsedFrom,
 }: {
   provider: AppIntegration;
   onDetail: (c: ConnectionView) => void;
   onDisconnect: (c: ConnectionView) => void;
+  lapsedFrom?: LapsedFrom;
   /** #3221: a payment provider's "pay through this account" for this app; absent elsewhere. */
   onChoose?: (c: ConnectionView) => void;
 }) {
@@ -1477,7 +1522,7 @@ function FleetRows({
               {c.ownerScopeId && <Pill kind="info">This app's own</Pill>}
               {pays && pays.chosen === c.id && <Pill kind="success">Checkouts go through this account</Pill>}
             </div>
-            <HealthLine conn={c} />
+            <HealthLine conn={c} {...(lapsedFrom ? { lapsedFrom } : {})} />
           </div>
           {pays && onChoose && pays.chosen !== c.id && !c.ownerScopeId && c.status === 'active' && (
             <Button variant="ghost" size="sm" onClick={() => onChoose(c)}>
@@ -1496,8 +1541,81 @@ function FleetRows({
   );
 }
 
+const PER_SPACE_STATE: Record<NonNullable<NonNullable<AppIntegration["perSpace"]>["rows"][number]["state"]>, { kind: PillKind; label: string }> = {
+  usable: { kind: 'success', label: 'Usable' },
+  'reconnect-to-upload': { kind: 'warning', label: 'Must be connected again to upload' },
+  'not-usable': { kind: 'neutral', label: 'Not usable' },
+};
+
+/**
+ * #4315: the connections other spaces of the app made from inside it, read only: no action on any of them.
+ * Account and folder appear only when the viewer may manage integrations; a space no longer active is
+ * counted and not named.
+ */
+function PerSpaceRows({ perSpace }: { perSpace: NonNullable<AppIntegration['perSpace']> }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>Connected and managed inside the app, per space.</div>
+      {perSpace.rows.map((r, i) => {
+        const st = r.state ? PER_SPACE_STATE[r.state] : null;
+        return (
+          <div key={`${r.scopeId}:${i}`} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{r.scopeName}</span>
+            {r.mode && <span style={{ color: 'var(--text-secondary)' }}>{r.mode === 'read-write' ? 'Read and upload' : 'Read only'}</span>}
+            {st && <Pill kind={st.kind}>{st.label}</Pill>}
+            {perSpace.details && r.account && <span style={{ color: 'var(--text-tertiary)' }}>{r.account}</span>}
+            {perSpace.details && r.folder && <MonoTag>{r.folder}</MonoTag>}
+          </div>
+        );
+      })}
+      {perSpace.more > 0 && <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{`and ${perSpace.more} more`}</div>}
+      {(perSpace.archived ?? 0) > 0 && (
+        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+          {`${perSpace.archived} archived ${perSpace.archived === 1 ? 'space' : 'spaces'} not shown`}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * #4315: a provider whose connector says the app connects it from inside itself, one connection per space.
+ * The spaces' rows stand in for Connect and "not connected". A connection of the team's or of this app's
+ * own default space keeps its Details and Disconnect, as on any other card.
+ */
+function PerSpaceCard({
+  provider: p,
+  perSpace,
+  onDetail,
+  onDisconnect,
+  lapsedFrom,
+}: {
+  provider: AppIntegration;
+  perSpace: NonNullable<AppIntegration['perSpace']>;
+  onDetail: (c: ConnectionView) => void;
+  onDisconnect: (c: ConnectionView) => void;
+  lapsedFrom: LapsedFrom;
+}) {
+  const n = perSpace.rows.length + perSpace.more;
+  return (
+    <div style={{ ...card, padding: 16, display: 'flex', gap: 12, alignItems: 'flex-start', gridColumn: '1 / -1' }}>
+      <Monogram text={p.monogram} />
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{p.name}</span>
+          {n > 0 && <Pill kind="neutral">{`${n} ${n === 1 ? 'space' : 'spaces'}`}</Pill>}
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{p.description}</div>
+        <PerSpaceRows perSpace={perSpace} />
+        {p.connections.length > 0 && <FleetRows provider={p} onDetail={onDetail} onDisconnect={onDisconnect} lapsedFrom={lapsedFrom} />}
+      </div>
+    </div>
+  );
+}
+
 /** The per-app Settings → Integrations tab. */
 export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }) {
+  const lapsedFrom = (p: { name: string }): LapsedFrom => ({ provider: p.name, apps: [{ name: app.name, hostname: app.hostname ?? null }] });
   const [view, setView] = useState<AppIntegration[] | null>(null);
   const [unchecked, setUnchecked] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1584,6 +1702,8 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
       )}
       <div className="m-stack" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
         {view.map((p) => {
+          // Only a declared per-space connector replaces the card; an inferred list comes under it (below).
+          if (p.perSpace?.declared) return <PerSpaceCard key={p.provider} provider={p} perSpace={p.perSpace} onDetail={(c) => setDetail({ provider: p, connection: c })} onDisconnect={(c) => setDisconnect({ provider: p, connection: c, addressed: true })} lapsedFrom={lapsedFrom(p)} />;
           if (p.multiAccount) {
             const n = p.connections.length;
             const unit = fleetUnit(p);
@@ -1620,8 +1740,10 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
                     provider={p}
                     onDetail={(c) => setDetail({ provider: p, connection: c })}
                     onDisconnect={(c) => setDisconnect({ provider: p, connection: c, addressed: true })}
+                    lapsedFrom={lapsedFrom(p)}
                     {...(p.takesPayments ? { onChoose: (c: ConnectionView) => void choose(p, c) } : {})}
                   />
+                  {p.perSpace && <PerSpaceRows perSpace={p.perSpace} />}
                 </div>
                 <Button variant="secondary" size="sm" onClick={() => setDialog({ provider: p, rotate: false })}>
                   {n === 0 ? `Connect ${unit.one === 'company' ? 'a company' : 'an account'}` : `Connect another ${unit.one}`}
@@ -1642,12 +1764,13 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{p.description}</div>
                 {p.connection ? (
-                  <HealthLine conn={p.connection} />
+                  <HealthLine conn={p.connection} lapsedFrom={lapsedFrom(p)} />
                 ) : p.required ? (
                   <div style={{ fontSize: 11.5, color: 'var(--status-warning-fg)' }}>
-                    Required by this app — signing requests wait until it’s connected, then deliver.
+                    Required by this app — work that needs it waits until it’s connected, then delivers.
                   </div>
                 ) : null}
+                {p.perSpace && <PerSpaceRows perSpace={p.perSpace} />}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
                 <Button
@@ -1698,6 +1821,7 @@ export function AppIntegrations({ teamId, app }: { teamId: string; app: AppRow }
           provider={detail.provider}
           scopeId={app.app_scope_id}
           connection={detail.connection}
+          lapsedFrom={lapsedFrom(detail.provider)}
           onRotate={(held, stored) => {
             // From a fleet row this is a re-consent for that same company.
             setDialog({ provider: detail.provider, rotate: true, held, stored });
@@ -1753,7 +1877,7 @@ export function Integrations({ teamId }: { teamId: string }) {
     setRotation(null);
     setDialog(p);
   };
-  const [detail, setDetail] = useState<{ provider: AccountIntegration; scopeId: string; connection: ConnectionView } | null>(null);
+  const [detail, setDetail] = useState<{ provider: AccountIntegration; scopeId: string; connection: ConnectionView & { apps?: LapsedFrom['apps'] } } | null>(null);
   // Addressed by the connection's own id at the team's door, which needs no serving app: a
   // connection can outlive every app it served, and the page lists it all the same.
   const [disconnect, setDisconnect] = useState<{
@@ -1863,7 +1987,10 @@ export function Integrations({ teamId }: { teamId: string }) {
                           Disconnect
                         </Button>
                       </div>
-                      <HealthLine conn={c} />
+                      <HealthLine conn={c} lapsedFrom={{ provider: p.name, apps: c.apps }} />
+                      {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
+                      {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
+                      {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>
                   ))}
@@ -1909,6 +2036,10 @@ export function Integrations({ teamId }: { teamId: string }) {
           provider={detail.provider}
           scopeId={detail.scopeId}
           connection={detail.connection}
+          lapsedFrom={{
+            provider: detail.provider.name,
+            apps: detail.connection.apps ?? [],
+          }}
           onRotate={(keys, stored) => {
             setRotation({ scopeId: detail.scopeId, held: keys, stored });
             setDialog(detail.provider);

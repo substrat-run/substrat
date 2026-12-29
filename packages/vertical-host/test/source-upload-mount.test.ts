@@ -53,6 +53,25 @@ function harness(opts: { signedIn?: boolean; invoke?: (op: string, input: unknow
   return { post, invoked, relayed: cp.relayed, app };
 }
 
+describe('mountSourceUpload: the folder a completion is for', () => {
+  const proofFor = (more: object) => ({ proof: PROOF, sessionId: 'S1', step: 'complete', provider: 'acme.files', connectionId: 'conn-1', entity: { entityType: 'folder', entityId: 'F1' }, expiresAt: '2026-12-25T10:01:00.000Z', ...more });
+
+  it("hands the platform the folder the app's operation answered, never one the browser sent", async () => {
+    const h = harness({ invoke: () => proofFor({ folder: { directory: 'clips', name: 'a.mov' } }) });
+    expect((await h.post('complete', { sessionId: 'S1', folder: { directory: 'elsewhere', name: 'b.mov' } })).status).toBe(200);
+    expect(h.relayed.find((r) => r.step === 'complete')!.body).toMatchObject({ folder: { directory: 'clips', name: 'a.mov' } });
+    const none = harness({ invoke: () => proofFor({}) });
+    await none.post('complete', { sessionId: 'S1', folder: { directory: 'elsewhere', name: 'b.mov' } });
+    expect(none.relayed.find((r) => r.step === 'complete')!.body).not.toHaveProperty('folder');
+  });
+
+  it('refuses an operation that answers a folder that is no directory and name', async () => {
+    const h = harness({ invoke: () => proofFor({ folder: { path: 'clips/a.mov' } }) });
+    expect((await h.post('complete', { sessionId: 'S1' })).status).toBe(500);
+    expect(h.relayed).toEqual([]);
+  });
+});
+
 describe('mountSourceUpload: the rules of the route, one each', () => {
   it('refuses a request with an Authorization header before any operation runs', async () => {
     const h = harness();

@@ -503,6 +503,24 @@ export function deploymentRefFor(slug: string, versionId: string): string {
   return `${verticalScriptStem(slug)}-${versionId.toLowerCase()}`;
 }
 
+/** A version id in the platform's id format (a ULID), lowercased: the suffix of its script name. */
+const SCRIPT_SAFE_VERSION_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
+
+/**
+ * Why a published version may not carry this `deploymentRef`, or `null` when it may. A ref is the
+ * script name the platform derives for the app and version (`deploymentRefFor`), or absent. A
+ * version that names one has an id in the platform's id format, which that name is built from.
+ */
+export function deploymentRefProblem(slug: string, versionId: string, deploymentRef: string | null | undefined): string | null {
+  if (deploymentRef === null || deploymentRef === undefined) return null;
+  if (!SCRIPT_SAFE_VERSION_ID.test(versionId.toLowerCase())) {
+    return 'id: a version that names a deployment is identified by a ULID';
+  }
+  return deploymentRef === deploymentRefFor(slug, versionId)
+    ? null
+    : "deploymentRef: not the script name derived for this app and version";
+}
+
 /**
  * The vertical's ONE stable serving script (#286, supersedes orchestration.md §5.3's
  * one-script-per-version for serving). Data lives here: a Durable Object namespace
