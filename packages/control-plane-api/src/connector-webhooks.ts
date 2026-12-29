@@ -15,10 +15,11 @@ import {
   substratError,
   toProblem,
   type Connection,
+  type ConnectionId,
   type ConnectorWebhookScheme,
   type ConnectorWebhookSeen,
 } from '@substrat-run/contracts';
-import type { WebhookAdmission } from './connector-webhook-admission.js';
+import type { WebhookAdmission, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 import { fileDeliveryOutcome } from './connector-webhook-failures.js';
 import { openVerticalConnection, runVerticalConnectorWebhook, webhookFactsOf, type VerticalConnectorDeps, type WebhookNoted, type WebhookRunReport } from './vertical-connectors.js';
 
@@ -189,51 +190,81 @@ export function connectorWebhookResponse(ingress: ConnectorWebhookIngress): Resp
 }
 
 /**
+ * What the directory says of a connection id: a live app-defined connection, owned by no named environment,
+ * whose serving version declares a webhook. `lasting` marks a no that a promote cannot turn into a yes.
+ */
+async function webhookTargetOf(deps: VerticalConnectorDeps, id: ConnectionId): Promise<WebhookTarget | { refused: string; lasting?: true }> {
+  const never = (why: string) => ({ refused: why, lasting: true as const });
+  const tenantId = await deps.host.admin.connectionTenant({ connectionId: id });
+  if (tenantId === null) return never('unknown connection');
+  // The one connection, never the tenant's roster (#4806), and a live one only.
+  const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId, connectionId: id })).find((c) => c.id === id);
+  if (!connection) return never('the connection is revoked');
+  if (!isVerticalConnectorProvider(connection.provider)) return never('not an app-defined connection');
+  // A named environment's own connection serves one scope on its own version, which no connection-level call reaches.
+  if (connection.ownerScopeId !== null) return never("a named environment's own connection takes no webhook");
+  const level = await deps.resolve({ tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
+  if ('refused' in level) return { refused: level.refused };
+  const { webhook } = level.declaration;
+  return webhook ? { connection, webhook } : { refused: `the serving version declares no webhook for '${connection.provider}'` };
+}
+
+/**
  * One call to `/connectors/webhooks/:connectionId`, judged: a declared length past the bound first, the
- * same for every id; then, under `admission`'s limits, the connection id
- * is first held to its own limit and to the ids the directory recently did not know (the caller holds the
- * source to its limit); then the connection must be a live app-defined one, owned by no named
- * environment, whose serving version declares a webhook. Only then is the body read, when `body` is a
- * reader, and the call must verify against the secret its credential holds. The delivery is built and
+ * same for every id; then, under `admission`'s limits, the connection id is held to the ids the directory
+ * recently did not know and to its own limit, which counts the calls that verified (the caller holds the
+ * source to its own first of all, and hands on its `place`); then the connection must be a live app-defined one, owned by no named environment, whose serving version declares a webhook; `admission` holds such a connection for a minute. The
+ * credential is opened for every call, so a revoked connection admits nothing from the moment it is
+ * revoked. Only then is the body read, when `body` is a reader, and the call must verify against the
+ * secret its credential holds. The delivery is built and
  * checked before it is remembered, so a body that cannot be handed on is never answered as seen. A
  * delivery already remembered is answered and runs nothing.
  */
 export async function receiveConnectorWebhook(
   deps: VerticalConnectorDeps,
-  input: { connectionId: string | undefined; body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>); headers: Headers; admission?: WebhookAdmission },
+  input: {
+    connectionId: string | undefined;
+    body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>);
+    headers: Headers;
+    admission?: WebhookAdmission;
+    /** The call's place under its source's limits (`enterSource`), given back once it verifies. */
+    place?: WebhookPlace;
+  },
 ): Promise<ConnectorWebhookIngress> {
   if (declaresOversize(input.headers)) return tooLarge('the declared body is larger than a webhook may be');
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
+  const refusedFor = (why: string) => refused(`${id.data}: ${why}`);
   // Before the directory is asked anything: an id it recently did not know, and an id over its limit.
   const at = Date.parse(deps.now());
-  if (input.admission?.isUnknown(id.data, at)) return refused('unknown connection (remembered)');
-  if (input.admission && !input.admission.admitConnection(id.data, at)) return limited(`connection ${id.data} is over its call limit`);
-  const tenantId = await deps.host.admin.connectionTenant({ connectionId: id.data });
-  if (tenantId === null) {
-    input.admission?.rememberUnknown(id.data, at);
-    return refused('unknown connection');
+  if (input.admission?.isUnknown(id.data, at)) return refusedFor('unknown or revoked connection (remembered)');
+  const overLimit = () => limited(`connection ${id.data} is over its call limit`);
+  if (input.admission?.isConnectionOver(id.data, at)) return overLimit();
+  let target = input.admission?.targetOf(id.data, at);
+  if (!target) {
+    if (input.admission?.admitLookup(id.data, at) === false) return overLimit();
+    const said = await webhookTargetOf(deps, id.data);
+    if ('refused' in said) {
+      if (said.lasting) input.admission?.rememberUnknown(id.data, at);
+      return refusedFor(said.refused);
+    }
+    input.admission?.rememberTarget(id.data, said, at);
+    target = said;
   }
-  // The one connection, never the tenant's roster (#4806): a call the platform has not verified yet costs one row read.
-  const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId, connectionId: id.data })).find((c) => c.id === id.data);
-  if (!connection || !isVerticalConnectorProvider(connection.provider)) return refused('not an app-defined connection');
-  // A named environment's own connection serves one scope on its own version, which no connection-level call reaches.
-  if (connection.ownerScopeId !== null) return refused("a named environment's own connection takes no webhook");
-  const level = await deps.resolve({ tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
-  if ('refused' in level) return refused(level.refused);
-  const webhook = level.declaration.webhook;
-  if (!webhook) return refused(`the serving version declares no webhook for '${connection.provider}'`);
+  const { connection, webhook } = target;
   let secret: string;
   try {
     secret = (await openVerticalConnection(deps, connection)).secret[webhook.secretField] ?? '';
   } catch (e) {
-    return refused(e instanceof Error ? e.message : String(e));
+    return refusedFor(e instanceof Error ? e.message : String(e));
   }
   const body = typeof input.body === 'function' ? await input.body() : input.body;
-  if (body === 'too-large') return refused(`${connection.id}: the body is larger than a webhook may be`);
+  if (body === 'too-large') return refusedFor('the body is larger than a webhook may be');
   const now = Date.parse(deps.now());
   const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
-  if (!verdict.ok) return refused(verdict.reason);
+  if (!verdict.ok) return refusedFor(verdict.reason);
+  if (input.place && !input.place.verified(now)) return limited(`${id.data}: its source is over its limit of verified calls`);
+  if (input.admission?.admitConnection(id.data, now) === false) return overLimit();
   // Slack's handshake: answered by the platform, after the signature, and never the app's.
   if (verdict.challenge !== undefined) return { status: 200, body: { challenge: verdict.challenge }, log: `${connection.id}: url_verification answered` };
   // Built before it is remembered: a delivery remembered and then refused would answer the provider's
@@ -243,7 +274,7 @@ export async function receiveConnectorWebhook(
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(body);
   } catch {
-    return refused(`${connection.id}: the body is not UTF-8 text`);
+    return refusedFor('the body is not UTF-8 text');
   }
   const delivery = connectorWebhookDelivery.safeParse({
     id: verdict.id,
@@ -252,7 +283,7 @@ export async function receiveConnectorWebhook(
     headers: forwardedHeaders(webhook.scheme, input.headers),
     body: text,
   });
-  if (!delivery.success) return refused(`${connection.id}: the delivery does not fit what an app is handed`);
+  if (!delivery.success) return refusedFor('the delivery does not fit what an app is handed');
   const remembered = await rememberDelivery(deps, connection, verdict.id, now, CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS[webhook.scheme]);
   if (remembered === 'seen') return { status: 200, body: { ok: true }, log: `${connection.id}: delivery ${verdict.id} already received; nothing ran` };
   if (remembered === 'busy') return { status: 503, body: { error: 'busy' }, log: `${connection.id}: delivery ${verdict.id} could not be remembered; the provider may retry` };

@@ -96,7 +96,7 @@ async function deployment(chunks: number, sha256 = sha256Of(chunks), buffered?: 
     ownerRoleKey: 'admin',
   });
   const server = await new Promise<ServerType>((resolve) => {
-    const started: ServerType = serve({ fetch: (req) => app.fetch(req, { PLATFORM_SECRET: SECRET }), port: 0 }, () =>
+    const started: ServerType = serve({ fetch: (req) => app.fetch(req, { PLATFORM_SECRET: SECRET }), port: 0, hostname: '127.0.0.1' }, () =>
       resolve(started),
     );
   });

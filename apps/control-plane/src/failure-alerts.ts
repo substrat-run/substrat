@@ -393,6 +393,9 @@ const INTENT_KINDS: ReadonlySet<string> = new Set([
   DELIVER_LOGOUT_KIND, CONNECT_PROVIDER_KIND, CONNECT_LINK_SEND_KIND, CONNECT_CREDENTIAL_KIND, ...RELAY_WRITE_KINDS, 'undecodable',
 ]);
 
+/** The operations filed from a connection's own row, whose provider follows the colon. */
+const CONNECTION_OPERATIONS: ReadonlySet<string> = new Set(['sweep.connector', 'webhook.connector']);
+
 /** A ledger row's operation, less what the directory or the platform did not say of it. A route's own `:param` follows a space. */
 function operationSaid(operation: string, apps: ReadonlySet<string>): string {
   const intent = /^intent\.(.*)$/s.exec(operation)?.[1];
@@ -400,7 +403,7 @@ function operationSaid(operation: string, apps: ReadonlySet<string>): string {
   const [, word, name] = /^([\w.-]+):(.*)$/s.exec(operation) ?? [];
   if (word === undefined) return operation;
   // The provider of a connection's own row, and an installed app.
-  const known = word === 'sweep.connector' ? connectionProvider.safeParse(name).success : word === 'sweep.vertical-events' && apps.has(name!);
+  const known = CONNECTION_OPERATIONS.has(word) ? connectionProvider.safeParse(name).success : word === 'sweep.vertical-events' && apps.has(name!);
   return known ? operation : word;
 }
 

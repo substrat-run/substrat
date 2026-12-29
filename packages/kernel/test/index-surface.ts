@@ -120,11 +120,15 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // The connection grants taken back on one scope, read over either adapter's directory.
+  'CONNECTION_GRANTS_TAKEN_BACK_SQL',
   // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
   'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
+  // One read of each connection's run of failed sweeps, for both adapters: the statement, its row, its bound.
+  'CONNECTOR_SWEEP_STREAK_MAX',
   'CONNECT_LINKS_DDL',
   'CONTAINER_OBJECT_CLASS',
   // D-85 (#3752): the container pass's door, its local runner and the box's registry, which both adapters reach.
@@ -386,7 +390,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ON_EARLIER_MAJOR_SQL',
   'OPS_FAILURE_HELD_SQL',
   'OPS_FAILURE_RETENTION_DAYS',
+  'ORPHAN_ATTACHMENT_PASS_EVERY_MS',
   'ORPHAN_ATTACHMENT_SWEEP_BATCH',
+  'ORPHAN_ATTACHMENT_SWEEP_EVERY_MS',
   'ORPHAN_SWEEP_DRY_RUN_WINDOW_MS',
   'ORPHAN_SWEEP_FENCE_MS',
   'ORPHAN_SWEEP_GRACE_MS',
@@ -721,6 +727,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
   'addUpdatedStampPlans',
+  // The admin log's condition on the action; both adapters read the log with it.
+  'adminActionCondition',
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
   // K-70: the catch-ups an admin row is followed by, in its unit.
@@ -817,6 +825,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
+  'assertSweepStreakBound',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -973,6 +982,9 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorSweepAttemptsStatement',
+  'connectorSweepStreakOf',
+  'connectorSweepStreaksStatement',
   'connectorUploadBody',
   // #3105: the entitlement refusal and its server-side line.
   'consoleEntitlementDenialSink',

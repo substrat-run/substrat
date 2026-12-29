@@ -7,7 +7,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, platformActorId, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { heldManifest } from './held-manifest.js';
-import { createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createR2BackupStore, createWfpUploader, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 import { versionNeedsDrain } from '../src/platform-entry.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { fakeBucket } from './fake-r2-bucket.js';
@@ -36,6 +36,13 @@ describe('an install brought back from a version that needs the drain (K-74)', (
   const backups = createR2BackupStore(fakeBucket().bucket);
   const stores = new Map<string, Map<string, ScopeDumpTable[]>>();
   const storeOf = (ref: string) => stores.get(ref) ?? stores.set(ref, new Map()).get(ref)!;
+  /** How often each deployment's copy of a scope was written, which is what its marker says. */
+  const writes = new Map<string, number>();
+  const revisionOf = (ref: string, sid: string) => String(writes.get(`${ref} ${sid}`) ?? 0);
+  const write = (ref: string, sid: string, tables: ScopeDumpTable[]) => {
+    storeOf(ref).set(sid, tables);
+    writes.set(`${ref} ${sid}`, Number(revisionOf(ref, sid)) + 1);
+  };
   /** Run as a restore lands on a deployment. */
   let landing: ((sid: string) => Promise<void>) | undefined;
   const deployment = (ref: string): VerticalClient =>
@@ -45,15 +52,16 @@ describe('an install brought back from a version that needs the drain (K-74)', (
       listScopeTables: async () => [{ name: 'books', rowCount: 1, system: false }],
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
       exportScope: async (sid: string) => storeOf(ref).get(sid) ?? [],
-      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null }),
+      exportScopeStamped: async (sid: string) => ({ tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: revisionOf(ref, sid) }),
       databaseSize: async () => 1024,
-      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+      restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { expect?: { revision: string | null } }) => {
         await landing?.(sid);
-        storeOf(ref).set(sid, tables);
+        if (opts?.expect && opts.expect.revision !== revisionOf(ref, sid)) throw new ControlPlaneError(412, 'scope store changed since it was read; nothing was loaded');
+        write(ref, sid, tables);
         return { tables: tables.length };
       },
       configureInstance: async () => undefined,
-      loadMarker: async () => 'unfenced',
+      loadMarker: async (sid: string) => ({ loadStamp: null, revision: revisionOf(ref, sid) }),
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
     }) as unknown as VerticalClient;
@@ -217,5 +225,22 @@ describe('an install brought back from a version that needs the drain (K-74)', (
     expect(await record(w)).toEqual({ status: 'archived', servingRef: null, versionId: w.from });
     expect((await post(required, w, 'adopt-serving')).status).toBe(200);
     expect(await record(w)).toEqual({ status: 'archived', servingRef: w.serving, versionId: newest });
+  });
+
+  // A move is refused when the store it writes to has changed since it was read, whatever brought it there.
+  it.each(['adopt-serving', 'unarchive'] as const)('%s: refused when a second move lands first, and what was written after that one stands', async (action) => {
+    const w = await held(`late-${action}`, 'archived');
+    const LATER: ScopeDumpTable[] = [{ ...ROWS[0]!, rows: [['a'], ['written later']] }];
+    let first: Response | undefined;
+    landing = async (sid) => {
+      landing = undefined;
+      first = await post(required, w, action);
+      write(w.serving, sid, LATER);
+    };
+    const late = await post(required, w, action);
+    expect(first?.status, await first?.clone().text()).toBe(200);
+    expect(late.status, await late.clone().text()).toBe(412);
+    expect(storeOf(w.serving).get(w.s)).toEqual(LATER);
+    expect(await record(w)).toEqual({ status: action === 'unarchive' ? 'active' : 'archived', servingRef: w.serving, versionId: w.to });
   });
 });

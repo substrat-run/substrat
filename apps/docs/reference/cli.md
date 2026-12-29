@@ -281,6 +281,7 @@ substrat client --from https://desk.example/api --out src/desk.generated.ts --ch
 
 The file is left alone when it is the same. The token is sent only over https, or to a local
 address. A fetched client grows old when the app moves on: fetch it again to follow.
+[Signing in from outside](/guide/signing-in-from-outside) says how to get the token.
 
 ### `surface`
 

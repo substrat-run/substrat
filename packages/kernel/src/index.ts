@@ -25,6 +25,7 @@ export type {
   ConnectionOfTenant,
   ServingCheckClaim,
   MigrateScopeOutcome,
+  ConnectionGrantsOf,
   ReconcileOutcome,
   MigrationFrontier,
   ModuleRegistration,
@@ -133,6 +134,7 @@ export { assertReapLeavesNoneManaged, refuseUnderDeletedManager, refuseWhileMana
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain, SERVING_PAYERS_DUE_OF_SQL } from './payer.js';
 export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
+export { CONNECTION_GRANTS_TAKEN_BACK_SQL } from './connection-grants-read.js';
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
   isUpgradeRequest,
@@ -1302,6 +1304,7 @@ export type {
   SystemSwitchRecordRow,
 } from './system-switch-record.js';
 export { ADMIN_LOG_INDEX_DDL, ADMIN_LOG_INDEXES_SQL } from './admin-log-ddl.js';
+export { adminActionCondition } from './admin-log-read.js';
 export {
   AUDITED_CHANGE_ACTIONS,
   SETTLE_INTENT_SQL,
@@ -1903,7 +1906,9 @@ export {
   ScopeNotHeld,
   PROVISION_RECONCILE_BATCH,
   CROSS_VERTICAL_CONSUMERS_PER_PASS,
+  ORPHAN_ATTACHMENT_PASS_EVERY_MS,
   ORPHAN_ATTACHMENT_SWEEP_BATCH,
+  ORPHAN_ATTACHMENT_SWEEP_EVERY_MS,
   ORPHAN_SWEEP_DRY_RUN_WINDOW_MS,
   // K-69 (#3540): one scope's orphan-attachment visit, for a tenant's alarm as well as the pass.
   visitOrphanAttachmentScope,
@@ -1917,6 +1922,17 @@ export {
 } from './platform-sweep.js';
 export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
 export { readSweepMarker, setSweepFailing, type SweepFailing, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+export {
+  CONNECTOR_SWEEP_STREAK_MAX,
+  assertSweepStreakBound,
+  connectorSweepAttemptsStatement,
+  connectorSweepStreakOf,
+  connectorSweepStreaksStatement,
+  type ConnectorSweepAttemptRow,
+  type ConnectorSweepStreak,
+  type ConnectorSweepStreakQuery,
+  type ConnectorSweepStreakRow,
+} from './connector-sweep-streaks.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
   OWNED_REAP_HORIZON_MS,

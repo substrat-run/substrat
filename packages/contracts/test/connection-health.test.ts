@@ -115,7 +115,8 @@ describe('toConnectionHealthEntry', () => {
 
   it('carries exactly the allow-list — no createdBy, scopes or revokedAt', () => {
     const entry = toConnectionHealthEntry(row, NOW);
-    expect(Object.keys(entry).sort()).toEqual(Object.keys(connectionHealthEntry.shape).sort());
+    // `syncFailing` is not a field of the connection: it is joined on from the sweep record.
+    expect(Object.keys(entry).sort()).toEqual(Object.keys(connectionHealthEntry.shape).filter((k) => k !== 'syncFailing').sort());
     expect(entry).not.toHaveProperty('createdBy');
     expect(entry).not.toHaveProperty('scopes');
     expect(entry).not.toHaveProperty('revokedAt');

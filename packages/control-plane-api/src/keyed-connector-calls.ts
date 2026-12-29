@@ -10,6 +10,7 @@ import {
   type Connection,
   type ConnectionId,
   type ConnectionProbe,
+  type ConnectionUseOutcomeWire,
   type ConnectorCallResponse,
   type ConnectorScriptCallRequest,
   type DomainEvent,
@@ -29,6 +30,7 @@ import {
   type HostAdmin,
   type ScopeHost,
 } from '@substrat-run/kernel';
+import { connectionStateOf, type FirstPartyConnectionState } from './first-party-connections.js';
 import { ConnectorCallFailed } from './failure-attribution.js';
 
 /**
@@ -96,6 +98,18 @@ export interface KeyedCallIo {
    * failed answer is rethrown here as a {@link ConnectorCallFailed}, which the drain reads as the throw.
    */
   rethrow?: boolean;
+  /**
+   * Record one use against the connection the call is for, for a connector that answers its probe from
+   * its own script: the use the script reports is recorded here, since that call's own `fetch` is not
+   * this one. Handed to a stored connection's probe only; a connector served in this process never
+   * calls it, as its `fetch` already records.
+   */
+  recordUse?: (use: ConnectionUseOutcomeWire) => Promise<void>;
+  /**
+   * The connection's own state (not a scope's), handed to a scope's sweep so a connector that places it on its
+   * script can keep that call's landing door there (§5.1). A connector served in process never reads it.
+   */
+  connectionState?: FirstPartyConnectionState;
 }
 
 /**
@@ -469,6 +483,8 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
             scope: (id, scope) => host.getConnectorScope(connectionIdSchema.parse(id), scopeIdSchema.parse(scope), { tenantId: tenantIdSchema.parse(open.tenantId) }),
             // Opened by the binding's tenant and held to this id, so the connection is that tenant's.
             state: keyedScopeState(host.admin, spec.provider, connectionId, binding, spec.syncWrite, { tenantId: tenantIdSchema.parse(open.tenantId) }),
+            connectionState: connectionStateOf(host.admin, connectionIdSchema.parse(connectionId), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+            recordUse: (use) => host.admin.recordConnectionUse(connectionIdSchema.parse(connectionId), use, { tenantId: tenantIdSchema.parse(open.tenantId) }),
             rethrow: true,
           },
         );
@@ -610,7 +626,11 @@ export function keyedInspection(spec: KeyedConnectorSpec, deps: { fetch: FetchLi
       const open = await openRow(host, row);
       const response = await spec.serve(
         { role: 'probe', provider: spec.provider, connection: callConnection(spec.provider, open, row.externalAccountRef), state: [] },
-        { fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }), rethrow: true },
+        {
+          fetch: recordingFetch(host.admin, spec.provider, open.id, guardedFor(spec, egressOfConnection(open, deps.fetch), open.id, open.secret), { tenantId: tenantIdSchema.parse(open.tenantId) }),
+          rethrow: true,
+          recordUse: (use) => host.admin.recordConnectionUse(open.id, use, { tenantId: tenantIdSchema.parse(open.tenantId) }),
+        },
       );
       for (const { key, value } of written(response)) await host.admin.putConnectorState(open.id, key, value, { tenantId: tenantIdSchema.parse(open.tenantId) });
       return probeOf(response);

@@ -61,6 +61,9 @@ describe('a copy marked as carried away is refused as a source', () => {
   const stages = new Map<string, ScopeDumpTable[][]>();
   let pagesStaged = 0;
 
+  /** Run once, as the next restore lands on a script. */
+  let landing: (() => Promise<void>) | undefined;
+
   const clientFor = (ref: string) =>
     ({
       exportScope: async (sc: string) => (exportGate(sc), read(ref, sc)),
@@ -71,6 +74,9 @@ describe('a copy marked as carried away is refused as a source', () => {
         return { tables: tables.length };
       },
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
+        const run = landing;
+        landing = undefined;
+        await run?.();
         served(ref, sc).set(sc, tables);
         return { tables: tables.length };
       },
@@ -259,7 +265,49 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(await host.admin.getScopeRecord(staff, w.t, plain.s)).toMatchObject({ servingRef: w.stable });
     });
 
-    // Only the marked-copy refusal is skipped: any other failure of an install's move still ends the
+    // Promote B lands while promote A copies an install. A must not answer "promote again to retry": that would roll B back.
+    it('a promote overtaken by a later one leaves its installs to it, names them, and does not ask to be run again', async () => {
+      const w = await world();
+      const legacy = await w.install('plain', { legacy: true });
+      const pinned = await w.install('plain');
+      const a = await w.push('0.2.0', 'g1');
+      const b = await w.push('0.3.0', 'g1');
+      let later: Response | undefined;
+      landing = async () => void (later = await w.promote(b.id));
+      const res = await w.promote(a.id);
+      expect(later?.status, await later?.clone().text()).toBe(200);
+      expect(await later!.json()).not.toHaveProperty('installsNotMoved');
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string; overtaken?: boolean }[] };
+      expect(body.installsNotMoved?.map((x) => [x.scopeId, x.overtaken])).toEqual([[legacy.s, true], [pinned.s, true]]);
+      expect(body.installsNotMoved?.[0]?.reason).toContain('do not promote this version to retry');
+      // Everything stands as B left it.
+      expect(await host.admin.verticalServing(staff, w.slug)).toMatchObject({ ref: w.stable, versionId: b.id });
+      expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(b.id);
+      for (const { s } of [legacy, pinned]) {
+        expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ servingRef: w.stable, verticalVersionId: b.id });
+      }
+    });
+
+    it('a promote overtaken before the later one reached an install does not bind it back to its own version', async () => {
+      const w = await world();
+      await w.install('plain', { legacy: true });
+      const pinned = await w.install('plain');
+      const a = await w.push('0.2.0', 'g1');
+      const b = await w.push('0.3.0', 'g1');
+      // B is served and has moved no install yet.
+      landing = async () => {
+        const { ref, doClasses, migrationTag } = (await host.admin.verticalServing(staff, w.slug))!;
+        await host.admin.setVerticalServing(staff, w.slug, { ref, doClasses, migrationTag, versionId: b.id });
+      };
+      const res = await w.promote(a.id);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string }[] };
+      expect(body.installsNotMoved?.map((x) => x.scopeId)).toContain(pinned.s);
+      expect((await host.admin.getScopeRecord(staff, w.t, pinned.s))?.verticalVersionId).toBe(w.v1.id);
+    });
+
+    // Only the marked-copy refusal and a lost race are skipped: any other failure of an install's move still ends the
     // promote as before, and names nothing as not moved.
     it.each([412, 500])('a promote still fails when an unpinned install\'s move fails with %i for another reason', async (status) => {
       const w = await world();

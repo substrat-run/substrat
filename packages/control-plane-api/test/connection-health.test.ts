@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
+import { CONNECTOR_SWEEP_STREAK_MAX, ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
 import {
   connectionHealthEntry,
   connectionId,
@@ -138,7 +138,8 @@ describe('GET /connections/health (#1690)', () => {
     it('each row is exactly the allow-list — no createdBy, scopes or revokedAt', async () => {
       const { body } = await read(app);
       for (const e of body.entries) {
-        expect(Object.keys(e).sort()).toEqual(Object.keys(connectionHealthEntry.shape).sort());
+        // `syncFailing` is there only for a connection whose syncs keep failing, and none of these has one.
+        expect(Object.keys(e).sort()).toEqual(Object.keys(connectionHealthEntry.shape).filter((k) => k !== 'syncFailing').sort());
         expect(connectionHealthEntry.parse(e)).toEqual(e);
       }
       expect(JSON.stringify(body)).not.toContain(staff); // the createdBy principal
@@ -408,6 +409,67 @@ describe('GET /connections/health (#1690)', () => {
 
     it('no credential at all is 401', async () => {
       expect((await app.request('/connections/health')).status).toBe(401);
+    });
+  });
+
+  // Last: it adds connections, which the fleet counts above do not expect.
+  describe('syncs that keep failing', () => {
+    const tenant = tenantId.parse(ulid());
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const sweep = (key: string, hours: number, outcome: 'ok' | 'failed' | 'skipped') =>
+      host.admin.recordSweepRun({
+        kind: 'connector', unit: ids[key]!, connectionId: ids[key], tenantId: tenant, outcome, at: ago(hours),
+        error: outcome === 'failed' ? 'provider words' : null,
+      });
+    const of = async (query = '') => (await read(app, `/connections/health?tenantId=${tenant}${query}`)).body;
+    const rows = (body: ConnectionHealthPage) =>
+      Object.fromEntries(body.entries.map((e) => [e.id, { health: e.health, failing: e.syncFailing !== undefined }]));
+
+    beforeAll(async () => {
+      await host.admin.createTenant(staff, { id: tenant, slug: 'third', name: 'Third' });
+      // Every one of them has a provider call that succeeded just now: the health line alone reads healthy.
+      for (const key of ['failing', 'under-a-day', 'paused', 'revoked']) {
+        await host.admin.recordConnectionUse(await connect(key, tenant, 'scrive', key), { ok: true });
+      }
+      for (const [hours, outcome] of [[40, 'ok'], [30, 'failed'], [1, 'failed']] as const) await sweep('failing', hours, outcome);
+      await sweep('under-a-day', 23, 'failed');
+      await sweep('paused', 30, 'failed');
+      await sweep('paused', 1, 'skipped');
+      await sweep('revoked', 30, 'failed');
+      await host.admin.revokeConnection(staff, connectionId.parse(ids.revoked));
+    });
+
+    it('reads erroring though its calls succeed, is counted and filtered so, and is healthy after one good sweep', async () => {
+      const before = await of();
+      expect(rows(before)).toEqual({
+        [ids.failing!]: { health: 'erroring', failing: true },
+        [ids['under-a-day']!]: { health: 'healthy', failing: false },
+        [ids.paused!]: { health: 'healthy', failing: false },
+      });
+      // The revoked one is not on this view at all, however its syncs went.
+      expect(before.summary).toMatchObject({ total: 3, erroring: 1, healthy: 2 });
+      const row = connectionHealthEntry.parse(before.entries.find((e) => e.id === ids.failing));
+      expect(row).toMatchObject({ status: 'active', lastError: null, syncFailing: { attempts: 2 } });
+      expect(Date.parse(row.syncFailing!.since)).toBeLessThan(Date.now() - 29 * 3_600_000);
+      expect(Date.parse(row.syncFailing!.lastSuccessAt!)).toBeLessThan(Date.now() - 39 * 3_600_000);
+      expect(JSON.stringify(row)).not.toContain('provider words');
+      expect((await of('&status=erroring')).entries.map((e) => e.id)).toEqual([ids.failing]);
+      expect((await of('&status=healthy')).entries.map((e) => e.id)).not.toContain(ids.failing);
+
+      await sweep('failing', 0, 'ok');
+      const after = await of();
+      expect(rows(after)[ids.failing!]).toEqual({ health: 'healthy', failing: false });
+      expect(after.summary).toMatchObject({ erroring: 0, healthy: 3 });
+    });
+
+    it('judges a bounded number of connections in one answer, and says when there were more', async () => {
+      const [one] = await host.admin.listConnections(staff, { tenantId: tenant });
+      // One more than a read takes: without the cut the adapter refuses the list and this is no 200.
+      const many = Array.from({ length: CONNECTOR_SWEEP_STREAK_MAX + 1 }, () => ({ ...one!, id: connectionId.parse(ulid()) }));
+      const cut = await read(apiFor(withListConnections(async () => many)), `/connections/health?tenantId=${tenant}`);
+      expect(cut.body.syncFailingTruncated).toBe(true);
+      expect(cut.body.summary.total).toBe(CONNECTOR_SWEEP_STREAK_MAX + 1);
+      expect((await of()).syncFailingTruncated).toBeUndefined();
     });
   });
 });

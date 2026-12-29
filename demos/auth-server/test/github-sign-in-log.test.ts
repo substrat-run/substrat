@@ -223,6 +223,23 @@ async function authorizeQuery(email = 'work@example.test') {
 }
 
 describe('verified GitHub email fallback', () => {
+  it('asks to sign in again when the account it made cannot be taken back, and logs which', async () => {
+    const cookie = await pending();
+    const token = await send(cookie);
+    db.exec("CREATE TRIGGER other_flow_first BEFORE INSERT ON account BEGIN SELECT RAISE(ABORT, 'linked first'); END");
+    db.exec("CREATE TRIGGER no_delete BEFORE DELETE ON user BEGIN SELECT RAISE(ABORT, 'no delete'); END");
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = await post('/github-email/verify', { token }, cookie);
+    const lines = errors.mock.calls.flat().map(String).filter((line) => line.includes('not taken back'));
+    errors.mockRestore();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ message: expect.stringContaining('Sign in again') });
+    const { id } = db.prepare('SELECT id FROM user').get() as { id: string };
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(id);
+    expect(lines[0]).not.toContain('work@example.test');
+  });
+
   it.each(['email-network-error', 'email-malformed', 'email-timeout'])('verifies a mailbox after an authenticated profile but unavailable email lookup: %s', async (code) => {
     const cookie = await pending(code);
     expect(db.prepare('SELECT COUNT(*) AS n FROM user').get()).toEqual({ n: 0 });

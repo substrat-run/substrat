@@ -86,6 +86,7 @@ import {
   rebindReviewRefusalOf,
   createUlid,
   ulid,
+  CONNECTOR_SWEEP_STREAK_MAX,
   STRANDED_MOVE_ID,
   PRE_PROMOTE_SNAPSHOT_TTL_MS,
   WIRE_AUTH_FILTER_TEXT_MAX,
@@ -4989,6 +4990,31 @@ export function scopeHostContractSuite(
         expect((await host.admin.auditLog(staff, ownRestores)).length).toBe(restoresInCopy + 1);
       });
 
+      // #5537: a restore takes the directory's status history back, and the changes after it must not
+      // arrive at a revision that was read before it.
+      it('a status revision read before a restore does not come again after it (#5537)', async () => {
+        const t = tenantId.parse(ulid());
+        const sc = scopeId.parse(ulid());
+        await host.admin.createTenant(staff, { id: t, slug: `rev-${t.toLowerCase()}`, name: 'Revisions' });
+        await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, t, sc);
+        const bounce = async () => {
+          await host.admin.suspendScope(staff, t, sc);
+          await host.admin.unsuspendScope(staff, t, sc);
+        };
+        const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc];
+        const backup = await host.admin.exportDirectory(staff);
+        // One more admin-log row than the restored history will have, so row numbers come round too.
+        const other = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: other, slug: `rev-${other.toLowerCase()}`, name: 'Other' });
+        await bounce();
+        const confirmed = await read();
+
+        await host.admin.restoreDirectory(staff, backup);
+        await bounce();
+        expect(await read()).not.toBe(confirmed);
+      });
+
       // #4828 (1), the owner's decision: a restore never brings back a connection revoked after the
       // copy was taken. The tombstone the revoke left in the directory is carried across the replace,
       // and the revoke applied again to the copy's live row: the secret, the connector state (where
@@ -6319,6 +6345,143 @@ export function scopeHostContractSuite(
     // -- the durable sweep record (#1232): what a pass touched, and how it went --
 
     describe('sweep runs (#1232)', () => {
+      it('answers each connection\'s run of failed sweeps since its newest success, in one call', async () => {
+        const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+        const [failing, recovered, paused, resumed, legacy, never] = [ulid(), ulid(), ulid(), ulid(), ulid(), ulid()];
+        const sweep = (unit: string, hours: number, outcome: 'ok' | 'failed' | 'skipped') =>
+          host.admin.recordSweepRun({ kind: 'connector', unit, connectionId: unit, tenantId: t1, outcome, at: ago(hours), error: outcome === 'ok' ? null : `${outcome} ${hours}h ago` });
+        const attempt = (unit: string, hours: number) =>
+          host.admin.recordSweepRun({ kind: 'connector-attempt', unit, connectionId: unit, tenantId: null, outcome: 'started', at: ago(hours) });
+
+        // The failure before the newest success is not part of the run.
+        for (const [hours, outcome] of [[60, 'failed'], [50, 'ok'], [30, 'failed'], [1, 'failed']] as const) await sweep(failing, hours, outcome);
+        await sweep(recovered, 30, 'failed');
+        await sweep(recovered, 2, 'ok');
+        // Skipped since and not attempted: it is not being swept.
+        await sweep(paused, 30, 'failed');
+        await sweep(paused, 1, 'skipped');
+        // Skipped, then a sweep that died: attempted again.
+        await sweep(resumed, 40, 'skipped');
+        await attempt(resumed, 30);
+        // Attempt rows noted before every sweep: the last of these three is the sweep that then failed.
+        for (const hours of [40, 30, 20]) await attempt(legacy, hours);
+        await sweep(legacy, 19, 'failed');
+
+        const connections = [failing, recovered, paused, resumed, legacy, never].map((id) => ({ id, tenantId: t1 }));
+        const runs = await host.admin.listConnectorSweepStreaks(staff, { connections, succeededSince: ago(24) });
+        const byUnit = new Map(runs.map((r) => [r.unit, r]));
+        expect([...byUnit.keys()].sort()).toEqual([failing, resumed, legacy].sort());
+        expect(byUnit.get(failing)).toMatchObject({ failures: 2, reason: 'failed 1h ago' });
+        expect(Date.parse(byUnit.get(failing)!.since)).toBeLessThan(Date.now() - 29 * 3_600_000);
+        expect(Date.parse(byUnit.get(failing)!.lastAttemptAt)).toBeGreaterThan(Date.now() - 2 * 3_600_000);
+        expect(Date.parse(byUnit.get(failing)!.lastSuccessAt!)).toBeLessThan(Date.now() - 49 * 3_600_000);
+        expect(byUnit.get(resumed)).toMatchObject({ failures: 1, reason: null, lastSuccessAt: null });
+        expect(byUnit.get(legacy)).toMatchObject({ failures: 3, reason: 'failed 19h ago' });
+        expect(await host.admin.listConnectorSweepStreaks(staff, { connections: [], succeededSince: ago(24) })).toEqual([]);
+      });
+
+      // The rule `GET /failing-syncs` applied in code over `listSweepRuns` before the one-statement read,
+      // kept here as that read's oracle: the same answer for the same record, on every adapter.
+      const byRows = async (unit: string, succeededSince: string) => {
+        type Row = Awaited<ReturnType<typeof host.admin.listSweepRuns>>[number];
+        const read = (kind: 'connector' | 'connector-attempt', more: { outcome?: 'ok'; limit?: number } = {}) =>
+          host.admin.listSweepRuns(staff, { kind, unit, limit: 500, ...more });
+        const newerThan = (a: Row, b: Row) => a.at > b.at || (a.at === b.at && a.id > b.id);
+        const [newest] = await read('connector', { limit: 1 });
+        if (newest && newest.outcome !== 'ok' && newest.outcome !== 'failed') {
+          const [last] = await read('connector-attempt', { limit: 1 });
+          if (!last || !newerThan(last, newest)) return undefined;
+        }
+        const [ok] = await read('connector', { outcome: 'ok', limit: 1 });
+        if (ok && ok.at >= succeededSince) return undefined;
+        const after = (rows: Row[]) => rows.filter((r) => !ok || newerThan(r, ok));
+        const inOrder = [...after(await read('connector')), ...after(await read('connector-attempt'))]
+          .sort((a, b) => (newerThan(a, b) ? -1 : 1));
+        const failures = inOrder.filter((r, i) =>
+          r.kind === 'connector-attempt'
+            ? r.error !== null || i === 0 || inOrder[i - 1]!.kind === 'connector-attempt'
+            : r.outcome === 'failed');
+        if (!failures.length) return undefined;
+        return {
+          unit,
+          failures: failures.length,
+          since: failures[failures.length - 1]!.at,
+          lastAttemptAt: failures[0]!.at,
+          lastSuccessAt: ok?.at ?? null,
+          reason: failures.find((r) => r.outcome === 'failed')?.error ?? null,
+        };
+      };
+      type Step = readonly [hours: number, what: 'ok' | 'failed' | 'skipped' | 'attempt' | 'died'];
+      /** Writes each history oldest first, as the record is written, then holds the read to the oracle. */
+      const agrees = async (histories: (readonly Step[])[]) => {
+        const now = Date.now();
+        const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+        const units: string[] = [];
+        for (const history of histories) {
+          const unit = ulid();
+          units.push(unit);
+          for (const [hours, what] of history) {
+            const attempt = what === 'attempt' || what === 'died';
+            await host.admin.recordSweepRun({
+              kind: attempt ? 'connector-attempt' : 'connector', unit, connectionId: unit,
+              tenantId: attempt ? null : t1,
+              outcome: attempt ? 'started' : what,
+              at: ago(hours),
+              error: what === 'ok' || what === 'attempt' ? null : `${what} ${hours}h ago`,
+            });
+          }
+        }
+        const runs = await host.admin.listConnectorSweepStreaks(staff, {
+          connections: units.map((id) => ({ id, tenantId: t1 })), succeededSince: ago(24),
+        });
+        const expected = [];
+        for (const unit of units) {
+          const run = await byRows(unit, ago(24));
+          if (run) expected.push(run);
+        }
+        const byUnit = <T extends { unit: string }>(rows: T[]) => [...rows].sort((a, b) => a.unit.localeCompare(b.unit));
+        expect(byUnit(runs)).toEqual(byUnit(expected));
+        return units.map((u) => runs.find((r) => r.unit === u)?.failures);
+      };
+
+      it('answers as the rule over the rows did, for every case that rule was tested on', async () => {
+        const failures = await agrees([
+          [[60, 'failed'], [50, 'ok'], [30, 'failed'], [10, 'failed'], [1, 'failed']], // failing
+          [[30, 'ok'], [2, 'failed']], // failed only recently
+          [[30, 'failed'], [1, 'skipped']], // paused
+          [[30, 'failed']], // one old failure (revoked, or of an archived app: the caller's to drop)
+          [[40, 'attempt']], // every sweep died with the pass
+          [[72, 'ok'], [60, 'attempt'], [50, 'attempt'], [0.2, 'attempt'], [0.1, 'failed']], // retried
+          [[40, 'skipped'], [30, 'attempt']], // resumed
+          [[72, 'ok'], [60, 'died'], [50, 'died'], [0.1, 'failed']], // died sweeps written later
+          [[1, 'ok']], // healthy
+          [], // never swept
+          [[60, 'failed'], [50, 'ok'], [30, 'failed'], [0, 'ok']], // cleared by the next success
+          [[30, 'failed'], [30, 'ok'], [30, 'failed']], // the same instant: the later row is the newer
+        ]);
+        expect(failures).toEqual([3, 1, undefined, 1, 1, 3, 1, 3, undefined, undefined, undefined, 1]);
+      });
+
+      it('answers as the rule over the rows did, for generated histories', async () => {
+        // A fixed seed: the same histories every run.
+        let seed = 7;
+        const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+        const kinds = ['ok', 'failed', 'failed', 'skipped', 'attempt', 'attempt', 'died'] as const;
+        const histories = Array.from({ length: 40 }, () =>
+          Array.from({ length: 1 + next(6) }, () => [1 + next(80), kinds[next(kinds.length)]!] as const)
+            .sort((a, b) => b[0] - a[0]));
+        const failures = await agrees(histories);
+        // Both answers are in there, so agreeing is not agreeing on nothing.
+        expect(failures.filter((f) => f !== undefined).length).toBeGreaterThan(5);
+        expect(failures.filter((f) => f === undefined).length).toBeGreaterThan(5);
+      });
+
+      it('refuses a list of more connections than one read judges', async () => {
+        const connections = Array.from({ length: CONNECTOR_SWEEP_STREAK_MAX + 1 }, () => ({ id: ulid(), tenantId: t1 }));
+        await expect(host.admin.listConnectorSweepStreaks(staff, { connections, succeededSince: new Date().toISOString() }))
+          .rejects.toThrow(/at most/);
+      });
+
       it('records unit outcomes and walks them newest-first per unit, with a cursor', async () => {
         const conn = ulid();
         for (const outcome of ['ok', 'ok', 'failed'] as const) {
@@ -6993,11 +7156,25 @@ export function scopeHostContractSuite(
         expect(await host.admin.listConnectionGrants(staff, t2)).toEqual([]);
       });
 
+      it('answers what was taken back on one scope, less what was given there again', async () => {
+        const takenBack = async (s: ScopeId) => (await host.admin.listConnectionGrants(staff, gt, { takenBackOn: s })).map((g) => g.permission);
+        const grant = { connectionId: gconn, permission: READ, node: { tenantId: gt, scopeId: gs } };
+        expect(await takenBack(gs)).toEqual([]);
+        await host.admin.revokeFromConnection(staff, { ...grant, revokedBy: staff });
+        expect(await takenBack(gs)).toEqual([READ]);
+        expect(await takenBack(s1)).toEqual([]);
+        expect(await host.admin.listConnectionGrants(staff, t2, { takenBackOn: gs })).toEqual([]);
+        await host.admin.grantToConnection(staff, { ...grant, grantedBy: staff });
+        expect(await takenBack(gs)).toEqual([]);
+      });
+
       it('tombstones the grants when the connection is revoked — absent from the gather', async () => {
         await host.admin.revokeConnection(staff, gconn);
         // A revoked connection's grants stop being delivered: the gather read
         // returns live rows only, so no later provision/reconcile carries them.
         expect(await host.admin.listConnectionGrants(staff, gt)).toEqual([]);
+        // And they are what a copy of the scope read before that still holds, the tenant-wide one too.
+        expect((await host.admin.listConnectionGrants(staff, gt, { takenBackOn: gs })).map((g) => g.permission)).toEqual([READ, RECORD].sort());
       });
     });
 
@@ -7393,6 +7570,24 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t1, s))!.verticalVersionId).toBe(v1);
     });
 
+    it('the copy ledger is read across scopes, past every entry of a script and none of the next (#1722)', async () => {
+      const [low, high] = [scopeId.parse(ulid()), scopeId.parse(ulid())].sort();
+      for (const id of [low!, high!]) await host.provisionScope(staff, { tenantId: t1, scopeId: id });
+      const script = `version-${ulid().toLowerCase()}`;
+      const entries = [[low!, `${script}-b`], [low!, `${script}-b`], [low!, `${script}-c`], [high!, `${script}-a`]] as const;
+      for (const [id, ref] of entries) await host.admin.recordScopeScriptCopy(staff, t1, id, ref, ulid());
+      const walked: string[] = [];
+      let afterCopy = { scopeId: low!, scriptRef: '' };
+      for (let page = 0; page < 3; page++) {
+        const [entry] = await host.admin.listScopeScriptCopies(staff, { state: 'pending', limit: 1, afterCopy });
+        walked.push(`${entry!.scopeId} ${entry!.scriptRef}`);
+        afterCopy = { scopeId: entry!.scopeId, scriptRef: entry!.scriptRef };
+      }
+      expect(walked).toEqual([`${low} ${script}-b`, `${low} ${script}-c`, `${high} ${script}-a`]);
+      const first = (await host.admin.listScopeScriptCopies(staff, { limit: 1000, afterCopy: null })).map((copy) => copy.scopeId);
+      expect(first).toEqual([...first].sort());
+    });
+
     it('copy ledger is additive, scoped by tenant and scope, and fences old move receipts (#1722)', async () => {
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t1, scopeId: s });
@@ -7441,6 +7636,20 @@ export function scopeHostContractSuite(
           .every((copy) => copy.scriptRef === ref && [first, next].includes(copy.moveId))).toBe(true);
       }
       expect(beforeClaim.map((copy) => copy.moveId).sort()).toEqual([first, next].sort());
+    });
+
+    it('a settle asked for only while pending settles a pending entry, and leaves a settled one as it is (#1722)', async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s });
+      const ref = `version-${ulid().toLowerCase()}`;
+      const move = ulid();
+      const settle = (to: 'eligible' | 'retained', ifPending: boolean) =>
+        host.admin.settleScopeScriptCopy(staff, t1, s, ref, move, to, undefined, { ifPending });
+      const state = async () => (await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s })).map((c) => c.state);
+      await host.admin.recordScopeScriptCopy(staff, t1, s, ref, move);
+      expect([await settle('eligible', true), await state()]).toEqual([true, ['eligible']]);
+      expect([await settle('retained', true), await state()]).toEqual([false, ['eligible']]);
+      expect([await settle('retained', false), await state()]).toEqual([true, ['retained']]);
     });
 
     it('a settle to stranded keeps the class, writes an entry under the fixed move id where none is, and nothing settles it again (#5537)', async () => {
@@ -7789,6 +7998,36 @@ export function scopeHostContractSuite(
       const byRef = Object.fromEntries((await host.admin.listScopeScriptCopies(staff, { tenantId: t1, scopeId: s }))
         .filter((c) => c.moveId === BACKFILL_MOVE_ID).map((c) => [c.scriptRef, c.state]));
       expect(byRef).toEqual({ [to]: 'done', [other]: 'retained' });
+    });
+
+    it('a script change clears the reconcile receipt in the same write, and a receipt of a reconcile read before it writes nothing', async () => {
+      const s = scopeId.parse(ulid());
+      const slug = `receipt-${ulid().toLowerCase()}`;
+      await host.admin.registerVertical(staff, { slug, name: 'Receipt', source: 'builtin' });
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t1, s);
+      const version = ulid();
+      await host.admin.publishVersion(staff, { id: version, verticalSlug: slug, version: `1.0.${version.toLowerCase()}`,
+        manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null });
+      await host.admin.admitVersion(staff, version);
+      const receipt = async () => (await host.admin.getScopeRecord(staff, t1, s))?.provisionedVersionId ?? null;
+      const [from, to] = [`version-${ulid().toLowerCase()}`, `version-${ulid().toLowerCase()}`];
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect(await receipt()).toBe(version);
+      // The route it already has is no move.
+      await host.admin.setScopeServingRef(staff, t1, s, from);
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, to);
+      expect(await receipt()).toBeNull();
+      const marks = async () => (await host.admin.auditLog(staff, { action: 'markScopeProvisioned', scopeId: s, order: 'desc', limit: 5 })).length;
+      const before = await marks();
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: from } });
+      expect([await receipt(), await marks()]).toEqual([null, before]);
+      await host.admin.markScopeProvisioned(staff, t1, s, version, { routedBy: { ref: to } });
+      expect(await receipt()).toBe(version);
+      await host.admin.setScopeServingRef(staff, t1, s, null);
+      expect(await receipt()).toBeNull();
     });
 
     it('a reap claim refuses a conditional bind until the scope row is deleted (#1722)', async () => {
@@ -10168,6 +10407,24 @@ export function scopeHostContractSuite(
 
       const entries = await host.admin.auditLog(staff, { scopeId: sc });
       expect(entries.map((e) => e.action)).toContain('activateScope');
+    });
+
+    it('counts each status change of a scope, so one that moved and moved back reads differently (#5537)', async () => {
+      const t = tenantId.parse(ulid());
+      const sc = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: sc, jurisdiction: 'eu' });
+      const read = async () => (await host.admin.scopeLifecycleRevisions(staff, t, [sc]))[sc] ?? '';
+
+      const provisioned = await read();
+      await host.admin.activateScope(staff, t, sc);
+      const active = await read();
+      await host.admin.suspendScope(staff, t, sc);
+      await host.admin.unsuspendScope(staff, t, sc);
+      expect(new Set([provisioned, active, await read()]).size).toBe(3);
+
+      // Another tenant's scope, and one that does not exist, are absent.
+      expect(await host.admin.scopeLifecycleRevisions(staff, t1, [sc, scopeId.parse(ulid())])).toEqual({});
     });
 
     // -- the hostname map (K-26) ---------------------------------------------
