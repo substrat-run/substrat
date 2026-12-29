@@ -546,7 +546,11 @@ class BrokerPlatform extends RpcTarget implements BrokerPlatformHandle {
 
 const FORWARD: unique symbol = Symbol('broker supervisor forward');
 
-/** Step B: what a move asks of the supervisor class without an instance, since the object form may be the one serving. */
+/**
+ * Step B: what a move asks of the supervisor class without an instance, since the object form may be the one
+ * serving. Statics of every class `defineDeliveryBrokerSupervisorDO` returns, and not in its declared type:
+ * an app's entry exports that class, and the entry's own types would have to name this.
+ */
 export interface BrokerSupervisorMoves {
   /** Whom a supervisor would serve on this object, or why it would refuse it. */
   movePin(ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv): BrokerPins | { readonly refused: string };
@@ -556,7 +560,7 @@ export interface BrokerSupervisorMoves {
 
 export function defineDeliveryBrokerSupervisorDO(
   options: DeliveryBrokerSupervisorOptions,
-): (new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv>) & BrokerSupervisorMoves {
+): new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv> {
   const prearmMs = options.prearmMs ?? DEFAULT_BROKER_PREARM_MS;
   if (!(prearmMs > 0)) throw new Error('broker supervisor: prearmMs must be positive');
   // The platform's own surface, whatever a bundle adds: no app code is read to decide it.
@@ -838,7 +842,7 @@ export function chooseBrokerForm(storage: Parameters<typeof holdsBrokerData>[0])
  * there is no object form to keep, and every broker runs through the supervisor.
  */
 export function registerSupervisedDeliveryBroker(
-  supervisor: (new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv>) & BrokerSupervisorMoves,
+  supervisor: new (ctx: DurableObjectState, env: DeliveryBrokerSupervisorEnv) => DurableObject<DeliveryBrokerSupervisorEnv>,
   opts: SupervisedDeliveryBrokerOptions = {},
 ): void {
   const slot = globalThis as unknown as Record<symbol, (() => BrokerClass) | undefined>;
@@ -848,6 +852,7 @@ export function registerSupervisedDeliveryBroker(
     slot[key] = () => supervisor as unknown as BrokerClass;
     return;
   }
+  const moves = supervisor as unknown as BrokerSupervisorMoves;
   // The supplied class forwards to whatever `new` gives it. Both forms keep their own class, fences and
   // alarms, behind the one that can move a broker between them (`broker-mover.ts`).
   class TwoFormDeliveryBroker extends MovableBroker {
@@ -858,8 +863,8 @@ export function registerSupervisedDeliveryBroker(
         supervisor: (c) => new supervisor(c, env),
         // Without the dataset its rows are metered in, which would wrap the storage and count them twice.
         view: (c) => new (objectForm!())(c, { ...env, SUBSTRAT_SCOPE_WORK: undefined } as never),
-        pin: (c) => supervisor.movePin(c, env),
-        end: (c, attempt) => supervisor.moveEnd(c, env, attempt),
+        pin: (c) => moves.movePin(c, env),
+        end: (c, attempt) => moves.moveEnd(c, env, attempt),
       }, opts.moveTiming);
     }
   }

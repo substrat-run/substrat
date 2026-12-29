@@ -32,6 +32,7 @@ import { registerPlatformDeliveryBroker } from '../../src/delivery-broker-platfo
 import {
   defineDeliveryBrokerSupervisorDO,
   registerSupervisedDeliveryBroker,
+  type BrokerSupervisorMoves,
   type DeliveryBrokerSupervisorEnv,
 } from '../../src/delivery-broker-supervisor-do.js';
 import { MovableBroker, type BrokerForm, type BrokerMoveTiming } from '../../src/broker-mover.js';
@@ -146,8 +147,8 @@ async function held(name: string, point: HoldPoint): Promise<void> {
 }
 type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: unknown[]): Promise<unknown> };
 class HeldSupervisor extends Supervisor {
-  static override moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
-    const end = super.moveEnd(ctx, env, attempt);
+  static moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
+    const end = (Supervisor as unknown as BrokerSupervisorMoves).moveEnd(ctx, env, attempt);
     const page = async (...args: Parameters<typeof end.page>) => {
       const answered = await end.page(...args);
       await held(ctx.id.name!, 'page');

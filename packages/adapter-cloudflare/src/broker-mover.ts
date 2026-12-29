@@ -346,7 +346,7 @@ export class MovableBroker {
       storage.kv.delete(BROKER_FAILED_PASSES_KEY);
       storage.sql.exec(`CREATE TABLE ${SUPERVISOR_MARKER_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       const put = (key: string, value: string) =>
-        storage.sql.exec(`INSERT OR IGNORE INTO ${SUPERVISOR_MARKER_TABLE} (key, value) VALUES (?, ?)`, key, value);
+        storage.sql.exec('INSERT OR IGNORE INTO _substrat_supervisor (key, value) VALUES (?, ?)', key, value);
       put('served_since', new Date().toISOString());
       for (const scopeId of scopes) put(`scope:${scopeId}`, tenantId);
       if (copied.wakeAt !== null) put('want_at', String(copied.wakeAt));
