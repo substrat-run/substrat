@@ -302,7 +302,9 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
   });
 
   it('writes the facet has not confirmed switch nothing: every row stays, and the next attempt goes', async () => {
-    const { t } = await objectBroker();
+    const { t, done, waiting } = await objectBroker();
+    // As a message another app's scope relayed here: that scope never handed off to this broker.
+    await inside(t, (state) => void state.storage.sql.exec(`UPDATE broker_messages SET scope_id = 'relayed-from' WHERE id = ?`, done.id));
     const before = await inside(t, objectRows);
     const hold = { reached: false, open: false, fails: 'the facet could not confirm its writes' };
     holdsAt(nameOf(t), 'finish').push(hold);
@@ -314,6 +316,9 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     });
     hold.open = true;
     expect(await ended(t)).toMatchObject({ form: 'facet', last: { result: 'moved', attempts: 2 } });
+    // The facet reaches the scopes that did, and no other.
+    const scopes = await inside(t, (state) => state.storage.sql.exec(`SELECT key FROM _substrat_supervisor WHERE key LIKE 'scope:%' ORDER BY key`).toArray());
+    expect(scopes).toEqual([done, waiting].map((m) => ({ key: `scope:${m.scopeId}` })).sort((a, b) => a.key.localeCompare(b.key)));
   });
 
   it('a facet that holds nothing yet goes back too, and stays an object', async () => {
@@ -326,7 +331,7 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
   });
 
   /** A move stopped with half a copy made, and the alarm that would have woken it gone. */
-  async function stoppedHalfway(t: string, to: BrokerForm, deadline: number): Promise<void> {
+  async function stoppedHalfway(t: string, to: BrokerForm, deadline: number, alarm: number | null = null): Promise<void> {
     await inside(t, async (state) => {
       const mark = { to, asked: ASKED, askedAt: Date.now(), deadline, stoppedAt: Date.now(), attempts: 1, attempt: 'stopped' };
       state.storage.kv.put(BROKER_MOVING_KEY, mark);
@@ -338,7 +343,8 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
       } else {
         state.storage.sql.exec(`INSERT INTO broker_marks VALUES (?, 'half', 'intent', 'half')`, t);
       }
-      await state.storage.deleteAlarm();
+      if (alarm === null) await state.storage.deleteAlarm();
+      else await state.storage.setAlarm(alarm);
       await state.storage.sync();
     });
     await restart(t);
@@ -371,6 +377,17 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
       expect(await until(() => live(t), (c) => c.delivered === 2)).toMatchObject({ delivered: 2 });
     });
   }
+
+  it('an alarm an older version set for an hour from now does not keep a stopped move shut past its deadline', async () => {
+    const { t, done } = await objectBroker();
+    // The attempts it makes on being woken fail, so that only the deadline can end it.
+    const fails = 'the facet does not answer';
+    holdsAt(nameOf(t), 'finish').push(...Array.from({ length: 200 }, () => ({ reached: false, open: true, fails })));
+    await stoppedHalfway(t, 'facet', Date.now() + 1_500, Date.now() + 3_600_000);
+    await expect(() => brokerOf(t).marks(t, done.scopeId)).rejects.toThrow(/BrokerMoving/);
+    expect(await ended(t)).toMatchObject({ form: 'object', last: { to: 'facet', result: 'given up' } });
+    expect((await brokerOf(t).marks(t, done.scopeId)).intent).toBe(done.id);
+  });
 
   it('switched back and stopped before the facet was deleted: it is deleted before the object answers', async () => {
     const { t, done } = await objectBroker();

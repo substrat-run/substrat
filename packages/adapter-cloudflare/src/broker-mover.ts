@@ -28,7 +28,7 @@
  * are deleted, which happens before the object form answers its first call.
  */
 import { ulid } from '@substrat-run/kernel';
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { BROKER_FACET, brokerRpcMethods } from './broker-facet-seam.js';
 import {
   BROKER_LAST_MOVE_KEY,
@@ -159,8 +159,9 @@ export class MovableBroker {
 
   async call(method: string, args: unknown[]): Promise<unknown> {
     if (this.#door !== 'open') {
-      // An older version may have used the move's alarm up. Not after the switch, whose alarm is the new form's.
-      if (this.#door === 'stopped' && (await this.#ctx.storage.getAlarm()) === null) await this.#wake();
+      // An older version may have used the move's alarm up, or set it for a wake of its own, far past the
+      // deadline. Not after the switch, whose alarm is the new form's.
+      if (this.#door === 'stopped') await armAlarmNoLaterThan(this.#ctx.storage, Date.now() + this.#timing.retryMs);
       throw new BrokerMoving();
     }
     return this.#counted(() => this.#broker[method]!(...args));
@@ -238,15 +239,17 @@ export class MovableBroker {
     }
   }
 
-  /** What a supervisor would refuse for good, which the object form never asks. Returns the scopes it may reach. */
+  /**
+   * What a supervisor would refuse for good, which the object form never asks. Returns the
+   * scopes it may reach: those that handed off here, each with a mark. A relayed message names its sender's scope.
+   */
   #refuseStrangers(): { tenantId: string; scopes: string[] } {
     const pin = this.#forms.pin(this.#ctx);
     if ('refused' in pin) throw new BrokerMoveRefused([pin.refused]);
-    const named = this.#ctx.storage.sql
-      .exec('SELECT tenant_id, scope_id FROM broker_marks UNION SELECT tenant_id, scope_id FROM broker_messages')
-      .toArray() as { tenant_id: string; scope_id: string }[];
-    if (named.some((r) => r.tenant_id !== pin.tenantId)) throw new BrokerMoveRefused(['it holds messages of another tenant than its name says']);
-    return { tenantId: pin.tenantId, scopes: named.map((r) => r.scope_id) };
+    const { sql } = this.#ctx.storage;
+    const tenants = sql.exec('SELECT tenant_id FROM broker_marks UNION SELECT tenant_id FROM broker_messages').toArray();
+    if (tenants.some((r) => r.tenant_id !== pin.tenantId)) throw new BrokerMoveRefused(['it holds messages of another tenant than its name says']);
+    return { tenantId: pin.tenantId, scopes: sql.exec('SELECT DISTINCT scope_id FROM broker_marks').toArray().map((r) => String(r.scope_id)) };
   }
 
   /** The object's own storage as an end; for an attempt, the end the way back writes. */
