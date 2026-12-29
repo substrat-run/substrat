@@ -14,6 +14,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type TenantDueEvidenceQuery,
   type TenantDueEvidenceReading,
+  type TenantDueObjectReading,
 } from '../src/index.js';
 
 /**
@@ -37,13 +38,24 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
 
   let dir: string;
   let host: SqliteScopeHost;
-  const appWith = (wired: boolean) => createControlPlaneApi({
+  const objectsAsked: (readonly string[])[] = [];
+  const appWith = (wired: boolean, objects = false) => createControlPlaneApi({
     host,
     authenticate: UNSAFE_devPlatformActorAuth(),
     authenticateTenantService: tenantTokenAuth(SECRET, platformActorId.parse('01JZ00000000000000000000SV')),
     authenticateBuilder: (req: Request) =>
       req.headers.get(BUILDER_HEADER) === T ? { actor: platformActorId.parse(ulid()), tenantId: T, tenantSlug: 'due-co' } : null,
     ...(wired ? { tenantDueEvidence: async (q: TenantDueEvidenceQuery) => (asked.push(q), reading(q)) } : {}),
+    ...(objects
+      ? {
+          tenantDueObjects: async (ids: readonly string[]): Promise<TenantDueObjectReading[]> => (
+            objectsAsked.push(ids),
+            ids.map((id, i): TenantDueObjectReading => (i === 0
+              ? { tenantId: id, read: 'read', rows: 0, pastDue: 0, oldestDueAt: null, byKind: {}, alarmAt: null, readAt: 5 }
+              : { tenantId: id, read: 'unread', reason: 'the object did not answer' }))
+          ),
+        }
+      : {}),
   });
 
   beforeAll(async () => {
@@ -88,5 +100,25 @@ describe('GET /tenant-due/evidence (K-69 safety net)', () => {
     const unwired = await appWith(false).request('/tenant-due/evidence', { headers: asStaff });
     expect(unwired.status).toBe(501);
     expect(unwired.headers.get('content-type')).toMatch(/problem\+json/);
+  });
+
+  it('adds the named tenants\' due-work objects, an unread one as unread, and refuses what it cannot read', async () => {
+    const app = appWith(true, true);
+    const [a, b] = [ulid(), ulid()];
+    const res = await app.request(`/tenant-due/evidence?since=2026-11-01&until=2026-11-01&tenant=${a}&tenant=${b},${a}`, { headers: asStaff });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { objects: TenantDueObjectReading[] };
+    expect(body.objects.map((o) => [o.tenantId, o.read])).toEqual([[a, 'read'], [b, 'unread']]);
+    expect(objectsAsked).toEqual([[a, b]]);
+    // No tenant named: the evidence alone, and the objects reader is not asked.
+    expect(((await (await app.request('/tenant-due/evidence', { headers: asStaff })).json()) as object)).not.toHaveProperty('objects');
+    expect(objectsAsked).toHaveLength(1);
+    for (const q of ['tenant=not-an-id', `tenant=${Array.from({ length: 26 }, () => ulid()).join(',')}`]) {
+      const refused = await app.request(`/tenant-due/evidence?${q}`, { headers: asStaff });
+      expect(refused.status).toBe(400);
+    }
+    expect((await appWith(true).request(`/tenant-due/evidence?tenant=${a}`, { headers: asStaff })).status).toBe(501);
+    expect((await app.request(`/tenant-due/evidence?tenant=${a}`, { headers: { [BUILDER_HEADER]: T } })).status).toBe(403);
+    expect(objectsAsked).toHaveLength(1);
   });
 });

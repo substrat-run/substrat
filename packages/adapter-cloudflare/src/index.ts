@@ -268,6 +268,7 @@ export {
   type TenantDueKind,
   type TenantDueRecheck,
   type TenantDueRow,
+  type TenantDueState,
   type TenantDueWorkDo,
 } from './tenant-due-work-do.js';
 // K-69's safety net (#3540): which tenants' due-work objects are overdue, read from one index.

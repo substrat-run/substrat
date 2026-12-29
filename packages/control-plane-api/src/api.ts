@@ -706,7 +706,7 @@ import {
 } from './store-move-ends.js';
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
-import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
+import { tenantDueEvidenceRange, tenantDueObjectsOf, type TenantDueEvidenceReader, type TenantDueObjectsReader } from './tenant-due-evidence.js';
 import {
   brokerHandOffRefusal,
   deployedDoClasses,
@@ -980,6 +980,11 @@ export interface ControlPlaneApiOptions {
    * keeps of the reserve's rescues and the nudge's re-checks. Unset: the route answers 501.
    */
   tenantDueEvidence?: TenantDueEvidenceReader;
+  /**
+   * What `GET /tenant-due/evidence?tenant=` adds: the named tenants' due-work objects as they stand, counts and times
+   * only. Unset: a request naming a tenant answers 501.
+   */
+  tenantDueObjects?: TenantDueObjectsReader;
   host: ScopeHost;
   /**
    * How edge health reaches the two ends of a cross-vertical edge (#1705 PR 3): the phase's own
@@ -18445,7 +18450,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!read) return refuseStatus(c, 501, 'this control plane keeps no tenant due evidence');
     const range = tenantDueEvidenceRange({ since: c.req.query('since'), until: c.req.query('until') }, Date.now());
     if ('refused' in range) return refuse(c, 'validation_failed', range.refused);
-    return c.json(await read(range));
+    // `tenant` (repeated or comma-separated) adds what those tenants' due-work objects hold now: a plain read.
+    const named = tenantDueObjectsOf(c.req.queries('tenant') ?? [], (id) => tenantIdSchema.parse(id));
+    if ('refused' in named) return refuse(c, 'validation_failed', named.refused);
+    if (named.length === 0) return c.json(await read(range));
+    const objects = options.tenantDueObjects;
+    if (!objects) return refuseStatus(c, 501, 'this control plane cannot read a tenant due-work object');
+    return c.json({ ...(await read(range)), objects: await objects(named) });
   });
 
   app.get('/verticals/:slug/channels', async (c) => {

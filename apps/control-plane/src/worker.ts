@@ -5741,6 +5741,20 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
   return (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo).evidence(q);
 }
 
+/** What each named tenant's due-work object holds, for `GET /tenant-due/evidence?tenant=`: `state()` is a plain read, and one that fails is `unread`. */
+function tenantDueObjectsOf(ns: DurableObjectNamespace, ids: readonly string[]) {
+  return Promise.all(
+    ids.map(async (tenantId) => {
+      try {
+        const state = await (ns.get(ns.idFromName(tenantDueWorkName(tenantId))) as unknown as TenantDueWorkDo).state();
+        return { tenantId, read: 'read' as const, ...state };
+      } catch (err) {
+        return { tenantId, read: 'unread' as const, reason: err instanceof Error ? err.message.slice(0, 200) : 'the object did not answer' };
+      }
+    }),
+  );
+}
+
 /**
  * K-69's safety net (#3540): the tenant due index wherever it is bound. The tenants' due-work objects
  * note into it after each arm (the adapter's default order), the pass's handoff checks read it before
@@ -8122,6 +8136,7 @@ function controlPlaneApiOptionsFor(env: Env, apiHost: CloudflareScopeHost): Cont
     // K-69's safety net (#3540): the evidence the index keeps, readable wherever it is bound, switch
     // on or off, so what a watch period recorded can still be read after the switch is turned off.
     ...(env.TENANT_DUE_INDEX ? { tenantDueEvidence: (q: TenantDueEvidenceQuery) => tenantDueEvidenceOf(env.TENANT_DUE_INDEX!, q) } : {}),
+    ...(env.TENANT_DUE_WORK ? { tenantDueObjects: (ids: readonly string[]) => tenantDueObjectsOf(env.TENANT_DUE_WORK!, ids) } : {}),
     // #2365: code reviews are metered to the tenant and zero-rated through the runner's phase 2.
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     // #3108: a seeded preview's login, at this control plane's own persona issuer.

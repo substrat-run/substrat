@@ -140,10 +140,31 @@ export interface TenantDueRecheck {
   earliestAt: number | null;
 }
 
+/**
+ * What `state()` reads of one object, for a staff read: the rows it holds by kind, which of them are past their
+ * time, the oldest time, and the one alarm stored. Times and counts only: no unit, no tenant, no payload.
+ */
+export interface TenantDueState {
+  /** Rows held. */
+  rows: number;
+  /** Rows whose time is before the read. */
+  pastDue: number;
+  /** The earliest row's time (ms since the epoch), null when nothing is held. */
+  oldestDueAt: number | null;
+  /** Per kind held: its rows, those past their time, and its earliest time. */
+  byKind: Partial<Record<TenantDueKind, { rows: number; pastDue: number; oldestDueAt: number }>>;
+  /** The alarm the object has stored (ms since the epoch), null when none is set. It may lie in the past. */
+  alarmAt: number | null;
+  /** The clock the object read these against. */
+  readAt: number;
+}
+
 /** The RPC surface a `defineTenantDueWorkDO` class exposes over its stub. */
 export interface TenantDueWorkDo {
   ensure(tenantId: string, items: readonly TenantDueItem[]): Promise<TenantDueCheck>;
   recheck(tenantId: string): Promise<TenantDueRecheck>;
+  /** A plain read: sets, moves and deletes no alarm and no row, and runs nothing. */
+  state(): Promise<TenantDueState>;
 }
 
 /** The one object per tenant: `ns.get(ns.idFromName(tenantDueWorkName(tenantId)))`. */
@@ -714,6 +735,27 @@ export function defineTenantDueWorkDO<Env>(
         const recoveryAt = now + backoffMs(1);
         if (current === null || current > recoveryAt) await setAlarmAfterRunning(this.ctx.storage, recoveryAt);
       });
+    }
+
+    async state(): Promise<TenantDueState> {
+      const readAt = Date.now();
+      const rows = await this.#rows();
+      const byKind: TenantDueState['byKind'] = {};
+      for (const row of rows) {
+        const held = byKind[row.kind];
+        const past = row.nextAt < readAt ? 1 : 0;
+        byKind[row.kind] = held
+          ? { rows: held.rows + 1, pastDue: held.pastDue + past, oldestDueAt: Math.min(held.oldestDueAt, row.nextAt) }
+          : { rows: 1, pastDue: past, oldestDueAt: row.nextAt };
+      }
+      return {
+        rows: rows.length,
+        pastDue: rows.filter((r) => r.nextAt < readAt).length,
+        oldestDueAt: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)),
+        byKind,
+        alarmAt: await this.ctx.storage.getAlarm(),
+        readAt,
+      };
     }
 
     async #rows(): Promise<TenantDueRow[]> {
