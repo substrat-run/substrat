@@ -164,7 +164,6 @@ import {
   type HostAdmin,
   type OrphanAttachmentOutcome,
   type OrphanAttachmentSweepOptions,
-  type OrphanRefusalReason,
   type RequestRollupSweepOptions,
   type RequestRollupSweepReport,
   type CostRollupSweepOptions,
@@ -6238,12 +6237,10 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // Which run this is. A hand-over that meets a run in flight keeps the row's `dueAt` and moves its
       // `generation`, so two lines alike in both are one run made again (its object was reset under it).
       const run = { tenantId: t, scopeId: s, handedAt: new Date(row.dueAt).toISOString(), generation: row.generation };
-      const record = await admin.getScopeRecord(SWEEP_ACTOR, t, s);
-      const gone: OrphanRefusalReason | null = !record ? 'scope-not-on-record' : record.status !== 'active' ? 'scope-not-active' : !isPrimaryScope(record) ? 'scope-is-a-copy' : null;
-      const out = emptyOrphanAttachmentReport(phase.mode);
       let outcome: OrphanAttachmentOutcome;
       try {
-        outcome = gone ? { refused: gone, reason: gone } : await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, out);
+        // A scope gone, inactive or a copy by now is the visit's own refusal, before any deployment is asked.
+        outcome = await visitOrphanAttachmentScope(host, SWEEP_ACTOR, phase, { id: s, tenantId: t }, emptyOrphanAttachmentReport(phase.mode));
       } catch (err) {
         // The pass's `attachment-sweep` error line; a later window draws the scope again.
         console.error('orphan-attachment visit failed', { ...run, error: err instanceof Error ? err.message : String(err) });

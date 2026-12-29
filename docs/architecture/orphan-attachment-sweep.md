@@ -105,9 +105,10 @@ deployment's side.
   already handed over.
 - The alarm writes one `orphan-attachment visit` line for every visit that came to an answer, one that
   found nothing included, since such a visit leaves no admin-log row. `outcome` is `dry-run`,
-  `delete`, `unsupported` or `refused`, and a refusal has a `reason` from a fixed list
-  (`OrphanRefusalReason`), often the control plane's own answer before any deployment is asked. A
-  refused visit judged nothing. `copy-moving` ends when the move settles; `copy-held` waits for staff.
+  `delete`, `unsupported` or `refused`, and a refusal has a `reason` from a fixed list:
+  `OrphanRefusalReason`, often the control plane's own answer before any deployment is asked,
+  `unlicensed` for a pass the scope holds no licence for, and `unknown` for a refusal that gave
+  none. A refused visit judged nothing. `copy-moving` ends when the move settles; `copy-held` waits for staff.
   The line holds ids, counts and fixed words, never the refusal's text. A visit that failed has an
   `orphan-attachment visit failed` error line instead.
 - Both lines say which run they are: `handedAt`, when the work was handed over, and `generation`. A
