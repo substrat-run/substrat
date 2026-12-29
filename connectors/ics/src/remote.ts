@@ -124,7 +124,7 @@ export async function serveIcsCall(path: string, method: string, body: unknown, 
       const door = carried.success ? carried.data : undefined;
       if (door === undefined) return { status: 400, body: { error: 'a sweep to this connector script carries the door the platform opened for it (door)' } };
       const kept = carriedState(req.state);
-      const landing = connectorLandingDoorClient(fetch as unknown as (input: string, init: NonNullable<Parameters<FetchLike>[1]>) => Promise<Response>, { door, record: req.binding.scopeId }, mintConnectorCallNonce);
+      const landing = connectorLandingDoorClient(fetch as never, { door, record: req.binding.scopeId }, mintConnectorCallNonce);
       const answer = await runIcsCall(body, {
         fetch: recording,
         options: { reportVersion: true, ...('config' in req && req.config !== undefined ? icsCallOptionsOf(req.config) : {}) },
