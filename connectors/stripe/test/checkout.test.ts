@@ -152,8 +152,8 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
       state: [],
     };
     const landing = { state: connectionStateOf(w.host.admin, w.connId), scope: () => Promise.reject(new Error('no scope door is opened')) };
-    // Answered, never thrown, whatever `rethrow` says (#3377): the refusal is the platform's to rebuild.
-    expect(await runStripeCall(call, { fetch: mock.fetch, landing, rethrow: true })).toEqual({
+    // Answered, never thrown (#3377): the refusal is the platform's to rebuild.
+    expect(await runStripeCall(call, { fetch: mock.fetch, landing })).toEqual({
       ok: false,
       refused: true,
       error: expect.stringMatching(/lands in another scope/),
@@ -183,7 +183,7 @@ describe('stripe connector — the sweep over the contract (#3377)', () => {
     const failing: FetchLike = async () => {
       throw Object.assign(new Error(`upstream refused the request made with ${mock.secret.secretKey}`), { status: 502 });
     };
-    const answer = await runStripeCall(call, { fetch: failing, landing, rethrow: true });
+    const answer = await runStripeCall(call, { fetch: failing, landing });
     expect(answer).toEqual({ ok: false, refused: false, error: expect.stringMatching(/upstream refused/), uses: [], status: 502, origin: 'provider' });
     expect(JSON.stringify(answer)).not.toContain(mock.secret.secretKey);
     expect(w.landed).toEqual([]);
@@ -323,6 +323,40 @@ describe('stripe connector — opening a checkout over the contract (#3377)', ()
     expect(err).toBeInstanceOf(StripeCheckoutRefusal);
     expect(err).toMatchObject({ status: 400 });
     expect(posts(mock)).toEqual([]);
+  });
+
+  it('answers a refusal as its result and a failure with its status, neither thrown nor carrying a key, and only the refusal is the app’s to be told', async () => {
+    const mock = new StripeMock();
+    w = await world(mock, { byCall: true });
+    await w.bind();
+    const { reference, currency, lines, successUrl, cancelUrl } = w.order();
+    const call = {
+      role: 'checkout',
+      provider: 'stripe',
+      connection: { id: w.connId, tenantId: w.tenantId, vertical: 'shop', provider: 'stripe', externalAccountRef: null, expiresAt: null, secret: mock.secret },
+      scopeId: w.scopeId,
+      checkout: { reference, currency, lines, successUrl, cancelUrl },
+      state: [],
+    };
+    const checkout = { state: connectionStateOf(w.host.admin, w.connId), scope: () => Promise.reject(new Error('no scope door is opened')) };
+    const key = mock.secret.secretKey;
+    /** Stripe answering a session open with `status`, in words that quote the key. */
+    const answering = (status: number): FetchLike => async (url, init) =>
+      init?.method === 'POST' && url.endsWith('/v1/checkout/sessions')
+        ? (new Response(JSON.stringify({ error: { type: 'api_error', message: `no session for ${key}` } }), { status }) as never)
+        : mock.fetch(url, init);
+
+    const refused = await runStripeCall(call, { fetch: answering(400), checkout });
+    expect(refused).toEqual({ ok: true, result: { refusal: { status: 400, error: expect.stringMatching(/^Stripe refused the checkout: .*no session for/) } }, state: [], uses: [] });
+    const failed = await runStripeCall(call, { fetch: answering(500), checkout });
+    expect(failed).toEqual({ ok: false, refused: false, error: expect.stringMatching(/no session for/), uses: [], status: 500, origin: 'provider' });
+    expect(JSON.stringify([refused, failed])).not.toContain(key);
+
+    // Through the platform's door: the refusal is rebuilt for the relay to show, the failure is not one.
+    w.options.fetch = answering(500);
+    const err = await w.checkout().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(StripeCheckoutRefusal);
+    expect(err).toMatchObject({ name: 'ConnectorCallFailed', status: 500 });
   });
 
   it('serves a checkout call only for Stripe, and only with the ledger and the scope’s door', async () => {

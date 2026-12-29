@@ -84,6 +84,7 @@ export {
   type StripeCallCheckout,
   type StripeCallDeps,
   type StripeCallLanding,
+  type StripeCheckoutRefused,
 } from './call.js';
 
 /**
