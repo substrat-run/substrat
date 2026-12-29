@@ -105,13 +105,11 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
   const brokers = new Map<string, FakeBroker>();
 
   interface World { t: TenantId; s: ScopeId; slug: string; ref: string; broker: FakeBroker }
-  /** One app of one tenant, its instance on the serving script. */
-  const world = async (recorded = true): Promise<World> => {
-    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
-    const name = `t-${t.toLowerCase()}`;
-    const [slug, ref] = [`${name}/shop`, `${name}--shop`];
-    await host.admin.createTenant(staff, { id: t, slug: name, name });
-    await host.admin.registerVertical(staff, { slug, name: 'Shop', source: 'cli', ownerTenant: t });
+  /** One app of a tenant that is there, with its serving script and the version on it. */
+  const appOf = async (t: TenantId, name: string, recorded = true) => {
+    const tenant = `t-${t.toLowerCase()}`;
+    const [slug, ref] = [`${tenant}/${name}`, `${tenant}--${name}`];
+    await host.admin.registerVertical(staff, { slug, name, source: 'cli', ownerTenant: t });
     const id = ulid();
     const manifest = {
       version: '1.0.0', entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [],
@@ -120,6 +118,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${ref}-1`, manifestJson: JSON.stringify(manifest) });
     await host.admin.admitVersion(staff, id).catch(() => undefined);
     await host.admin.setVerticalServing(staff, slug, { ref, versionId: id, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    return { slug, ref, versionId: id };
+  };
+  /** One app of one tenant, its instance on the serving script. */
+  const world = async (recorded = true): Promise<World> => {
+    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    await host.admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'Acme' });
+    const { slug, ref } = await appOf(t, 'shop', recorded);
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
     await host.admin.activateScope(staff, t, s);
     await host.admin.setScopeServingRef(staff, t, s, ref);
@@ -127,6 +132,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
     broker.scopes = [{ tenantId: t, scopeId: s }];
     brokers.set(ref, broker);
     return { t, s, slug, ref, broker };
+  };
+  /** The instance moved to another app of its tenant, as a rebind does: `off` its script, with the copy that leaves, or not. */
+  const leavesTheApp = async (w: World, s: ScopeId, off: boolean) => {
+    const to = await appOf(w.t, 'office');
+    if (off) await host.admin.recordScopeScriptCopy(staff, w.t, s, w.ref, ulid(), { role: 'source' });
+    await host.admin.bindScopeVersion(staff, w.t, s, to.versionId, off ? { servingRef: to.ref } : {});
+    expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ vertical: to.slug, servingRef: off ? to.ref : w.ref });
+    brokers.set(to.ref, new FakeBroker());
   };
   const path = (w: World, step = '') => `/tenants/${w.t}/scopes/${w.s}/broker/move${step}`;
   const read = async (w: World) => {
@@ -313,8 +326,9 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       await ok(w, '/shut');
       w.broker.lose.cancel = 'before';
       expect(await ok(w, '/cancel')).toMatchObject({ shut: { next: 'put back, or cancel' }, held: 'shut', read: null });
-      for (const step of ['/put-back', '/cancel']) await refused(w, step, /ask 'shut' first/);
-      expect(w.broker.done()).toEqual(['shut', 'cancel', 'shut']);
+      await refused(w, '/put-back', /ask 'shut' first/);
+      expect(await ok(w, '/cancel')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+      expect(w.broker.done()).toEqual(['shut', 'cancel', 'shut', 'cancel']);
     });
 
     it('is not put back on a shut whose row is not whole', async () => {
@@ -338,7 +352,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       expect((await post(w, '/open')).status).toBe(500);
       list.mockRestore();
       const log = vi.spyOn(host.admin, 'auditLog').mockResolvedValue([]);
-      await refused(w, '/open', /not in the admin log. It stays shut/);
+      await refused(w, '/open', /not in the admin log, or .* It stays shut/);
       log.mockRestore();
       expect(w.broker.done()).not.toContain('open');
       const pages = vi.spyOn(host.admin, 'listShreddedSubjects').mockImplementation(async (_a, _t, _s, cursor) => (cursor ? { subjects: ['second'], nextCursor: null } : { subjects: ['first'], nextCursor: 'first' }));
@@ -362,7 +376,40 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
       half.broker.state = { ...crashed.broker.state, shut: { why: 'a move into the facet stopped at its switch', since: START, next: 'open again' } };
       const call = { tenantId: half.t, scopeId: half.s, app: half.slug, script: half.ref, call: ulid(), step: 'put-back' as const };
       await host.admin.recordBrokerMove!(staff, { ...call, outcome: 'asked' });
-      await refused(half, '/open', /not in the admin log. It stays shut/);
+      await refused(half, '/open', /not in the admin log, or .* It stays shut/);
+      // Found open as a facet, it cannot be compared, and is not stopped for it.
+      half.broker.asFacet();
+      const res = await app.request(path(half), { headers: asStaff });
+      expect([res.status, await res.text(), half.broker.done()]).toEqual([409, expect.stringMatching(/Nothing was asked/), []]);
+    });
+
+    it('opens on cancel whatever failed inside shut', async () => {
+      const w = await world();
+      w.broker.asFacet().erased = [{ tenantId: w.t, scopeId: w.s, subjectId: ulid(), at: '2027-01-01T00:00:00.000Z' }];
+      const list = vi.spyOn(host.admin, 'listShreddedSubjects').mockRejectedValueOnce(new Error('the directory did not answer'));
+      expect((await post(w, '/shut')).status).toBe(500);
+      list.mockRestore();
+      expect(await read(w)).toMatchObject({ held: 'shut', shut: { next: 'put back, or cancel' }, read: null });
+      expect(await ok(w, '/cancel')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+      expect(w.broker.done()).toEqual(['shut', 'cancel']);
+    });
+
+    it.each([['and its script', true], ['but not its script', false]])('is put back and opened where an instance has left the app since, %s', async (_what, off) => {
+      const w = await world();
+      const moved = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: w.t, scopeId: moved, vertical: w.slug });
+      await host.admin.activateScope(staff, w.t, moved);
+      await host.admin.setScopeServingRef(staff, w.t, moved, w.ref);
+      const [known, alone] = [ulid(), ulid()];
+      await host.admin.shredSubject(staff, w.t, moved, known);
+      await leavesTheApp(w, moved, off);
+      w.broker.asFacet().scopes = [w.s, moved].map((s) => ({ tenantId: w.t, scopeId: s }));
+      w.broker.erased = [{ tenantId: w.t, scopeId: moved, subjectId: alone, at: '2027-01-01T00:00:00.000Z' }];
+      expect(await ok(w, '/shut')).toMatchObject({ read: { erased: 1, missingInDirectory: 1 } });
+      await ok(w, '/put-back');
+      expect(await ok(w, '/open')).toMatchObject({ form: 'object', shut: null, held: 'no' });
+      const open = w.broker.calls.at(-1) as Extract<BrokerMoveCall, { do: 'open' }>;
+      expect(open.erasures.map((e) => e.subjectId).sort()).toEqual([known, alone].sort());
     });
 
     it("asks the directory about this app's instances only, whatever the deployment names", async () => {
@@ -375,6 +422,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         const res = await post(w, '/open');
         expect([res.status, await res.text()]).toEqual([502, expect.stringMatching(/not this app's/)]);
       }
+      expect(await (await post(w, '/open')).text()).toContain(neighbour);
       expect(w.broker.done()).not.toContain('open');
     });
 
@@ -419,6 +467,55 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
         await ok(w, '/put-back');
         expect(await ok(w, '/open')).toMatchObject({ form: 'object', shut: null, held: 'no' });
       });
+    });
+
+    describe('after a cancel whose answer was lost, where it was asked to go back before', () => {
+      /** One read compares and says so in the log; the next asks nothing but the state. */
+      const settles = async (w: World) => {
+        expect(await read(w)).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+        expect((await steps(w)).at(-1)).toBe('cancel done');
+        const asked = w.broker.done();
+        expect(await read(w)).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+        expect(w.broker.done()).toEqual(asked);
+      };
+      it('is open after undo, and stays open on a read', async () => {
+        const w = await world();
+        await putBack(w);
+        await ok(w, '/undo');
+        w.broker.lose.cancel = 'after';
+        expect(await ok(w, '/cancel')).toMatchObject({ form: 'facet', shut: null, held: 'no' });
+        await settles(w);
+      });
+
+      it('is open where put-back found a facet, and stays open on a read', async () => {
+        const w = await world();
+        w.broker.asFacet();
+        await ok(w, '/shut');
+        w.broker.onRecovery = () => void w.broker.asFacet();
+        w.broker.lose.cancel = 'after';
+        expect(await ok(w, '/put-back')).toMatchObject({ form: 'facet', shut: null });
+        await settles(w);
+      });
+
+      it('is still compared with what was read first, where shut was asked again since', async () => {
+        const w = await world();
+        await putBack(w);
+        await ok(w, '/undo');
+        w.broker.lose.cancel = 'before';
+        await post(w, '/cancel');
+        w.broker.counters = [{ name: 'broker_deliveries', seq: 40 }];
+        await ok(w, '/shut');
+        await refused(w, '/cancel', /broker_deliveries counts 40, not 41/);
+      });
+    });
+
+    it('is never asked to cancel as an object, so a lost answer closes no way', async () => {
+      const w = await world();
+      await putBack(w);
+      w.broker.lose.cancel = 'before';
+      await refused(w, '/cancel', /is an object now: 'open' opens it/);
+      expect(w.broker.done()).toEqual(['shut', 'put-back']);
+      expect(await ok(w, '/open')).toMatchObject({ shut: null, held: 'no' });
     });
 
     it('goes back to where shut left it on undo, and answers only once compared', async () => {
@@ -500,5 +597,16 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/move (#3466)', () => {
     expect((await app.request(`${path(w)}?script=other`, { headers: asStaff })).status).toBe(404);
     await refused(w, `?script=${w.ref}`, /no active instance/, { to: 'object' });
     expect(await ok(w, `/cancel?script=${w.ref}`)).toMatchObject({ script: w.ref, form: 'facet', shut: null });
+  });
+
+  it('is still reached through the instance it was shut through, after that one left the app', async () => {
+    for (const off of [true, false]) {
+      const w = await world();
+      w.broker.asFacet();
+      await ok(w, '/shut');
+      await leavesTheApp(w, w.s, off);
+      expect(await ok(w, `/cancel?script=${w.ref}`)).toMatchObject({ app: w.slug, script: w.ref, form: 'facet', shut: null, held: 'no' });
+      expect(await issueOf(w)).toMatchObject({ status: 'resolved' });
+    }
   });
 });

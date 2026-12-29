@@ -31,6 +31,7 @@ import {
   type BrokerShutAnswer,
   type BrokerShutRow,
   type PlatformActorId,
+  type Scope,
   type ScopeId,
   type TenantId,
   brokerMoveAsk,
@@ -54,6 +55,8 @@ export const BROKER_SHUT_OPERATION = 'broker.shut';
 /** After a call that restarts the object: how often its state is asked for, and how many times. */
 const ASK_AGAIN_MS = 1_000;
 const ASK_AGAIN_TIMES = 10;
+
+const COPIES_PER_READ = 100;
 
 export interface BrokerMoveDeps {
   readonly admin: HostAdmin;
@@ -102,11 +105,12 @@ const person = (e: { scopeId: string; subjectId: string }) => `${e.scopeId}/${e.
 
 /**
  * What the calls since the broker last opened say, `calls` newest first. `report`: what `shut` read, where the
- * facet cannot have answered anybody since. `back`: it was asked to go to a recovery point, so the facet's own
- * rows may be older than the report.
+ * facet cannot have answered anybody since. `least`: the same, also where it may have, which is still the least a
+ * facet that lost nothing has, since its numbers and its erased people only grow. `back`: it was asked to go to a
+ * recovery point, so the facet's own rows may be older than either.
  */
-function standing(calls: readonly Kept[]): { report: BrokerShutRow | null; back: boolean } {
-  let report: BrokerShutRow | null = null;
+function standing(calls: readonly Kept[]): { report: BrokerShutRow | null; least: BrokerShutRow | null; back: boolean } {
+  let [report, least]: (BrokerShutRow | null)[] = [null, null];
   let [back, opened] = [false, false];
   for (const c of calls) {
     if (c.outcome === 'refused') continue;
@@ -114,9 +118,11 @@ function standing(calls: readonly Kept[]): { report: BrokerShutRow | null; back:
     // Nobody knows whether it answered again after this one.
     if (c.step === 'cancel') opened = true;
     if (c.step === 'put-back' || c.step === 'undo') back = true;
-    if (c.step === 'shut' && c.outcome === 'done' && !opened) report ??= c.report ?? null;
+    if (c.step !== 'shut' || c.outcome !== 'done') continue;
+    least ??= c.report ?? null;
+    if (!opened) report ??= c.report ?? null;
   }
-  return { report, back };
+  return { report: report ?? null, least: least ?? null, back };
 }
 
 /** The higher of two reads of one facet: a second one may be of rows a recovery took back. */
@@ -213,9 +219,23 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
   // -- the erasures -------------------------------------------------------------------------
 
   /**
+   * Whether the directory had an instance of another app on this script: it still runs there, or a move between
+   * scripts named it, which the copy ledger keeps for good. A broker goes on naming one that has left the app.
+   */
+  const wasHere = async (scope: Pick<Scope, 'id' | 'servingRef'>): Promise<boolean> => {
+    if (scope.servingRef === script) return true;
+    for (let after: { scriptRef: string; moveId: string } | undefined; ; ) {
+      const page = await admin.listScopeScriptCopies(actor, { tenantId, scopeId: scope.id, limit: COPIES_PER_READ, ...(after ? { after } : {}) });
+      if (page.some((c) => c.scriptRef === script)) return true;
+      const last = page.at(-1);
+      if (!last || page.length < COPIES_PER_READ) return false;
+      after = { scriptRef: last.scriptRef, moveId: last.moveId };
+    }
+  };
+  /**
    * Every erasure the directory knows of at `scopes`, done or owed, a dependent app's owed ones with them. Whole or
    * not at all: a page that does not read throws, and the broker stays shut. The scopes are the deployment's
-   * word, so one that is not this app's in this tenant is refused, never looked up for it.
+   * word, so one the directory never had on this script is refused, never looked up for it.
    */
   const erasuresOf = async (scopes: readonly { tenantId: string; scopeId: string }[]): Promise<BrokerErasureRef[]> => {
     if (scopes.length === 0) return [];
@@ -227,8 +247,8 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     for (const id of new Set(scopes.map((s) => (s.tenantId === tenantId ? s.scopeId : '')))) {
       const scope = scopeIdSchema.safeParse(id);
       const record = scope.success ? await admin.getScopeRecord(actor, tenantId, scope.data) : undefined;
-      if (!scope.success || (record && record.vertical !== d.app)) {
-        throw new ControlPlaneError(502, "the delivery broker names an instance that is not this app's; it stays as it is");
+      if (!scope.success || (record && record.vertical !== d.app && !(await wasHere(record)))) {
+        throw new ControlPlaneError(502, `the delivery broker names an instance that is not this app's and never was on its script: ${scope.success ? scope.data : 'one of another tenant'}. It stays as it is`);
       }
       for (let cursor: string | undefined; ; ) {
         const page = await admin.listShreddedSubjects(actor, tenantId, scope.data, cursor, { owed: true });
@@ -349,10 +369,11 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
    * where its rows are older.
    */
   const comparedAndCancelled = async (calls: readonly Kept[]): Promise<void> => {
+    // Before it is stopped: without this there is nothing to compare with.
+    const { least } = standing(calls);
+    if (!least) throw refusal("what 'shut' read of this delivery broker is not in the admin log, so whether its facet lost rows cannot be told. Nothing was asked; ask 'shut' again");
     const now = read(brokerShutAnswer, await ask({ do: 'shut' }));
-    const { report } = standing(calls);
-    if (!report) throw refusal("what 'shut' read of this delivery broker is not in the admin log. It stays shut; ask 'shut' again");
-    const lower = lowerThan(report, now);
+    const lower = lowerThan(least, now);
     if (lower.length > 0) {
       const why = `the facet's own rows went back too: ${lower.join('; ')}. It stays shut; put it back, then open it`;
       await write('shut', ulid(), 'refused', { reason: why.slice(0, 500) });
@@ -360,7 +381,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     }
     const scopes = await admin.listScopes(actor, { tenantId, vertical: d.app });
     const erasures = await erasuresOf([...now.erased, ...scopes.map((s) => ({ tenantId: s.tenantId, scopeId: s.id }))]);
-    await made('cancel', { do: 'cancel', erasures: withMissing(erasures, report) });
+    await made('cancel', { do: 'cancel', erasures: withMissing(erasures, least) });
   };
 
   // -- what staff read ------------------------------------------------------------------------
@@ -375,7 +396,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
     if (lasting) {
       notes.push(`Every upload to the script is refused, a security fix too, until the broker is open. That hold ends ${new Date(Date.now() + BROKER_SHUT_HOLD_MS).toISOString()}, and each read of this renews it.`);
     }
-    if (shut && lasting && !report) notes.push("What 'shut' read is not in the admin log, so nothing is put back or opened on it. While the broker is a facet, 'shut' can be asked again.");
+    if (shut && lasting && !report) notes.push("What 'shut' read is not in the admin log, so nothing is put back or opened on it. While the broker is a facet, 'shut' can be asked again, and 'cancel' opens it.");
     if (shut && !lasting && form === 'object') notes.push("Nobody asked for this: probably a stop in the middle of a move. 'open' opens it.");
     if (shut && report) {
       notes.push(`${report.taken} messages were taken since the move, and are only listed in the admin log: nobody puts them back. What was delivered since goes out again where it was waiting at the move.`);
@@ -451,7 +472,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
           taken: answer.taken.length,
           takenIds: answer.taken.slice(0, BROKER_TAKEN_KEPT),
         });
-        await write('shut', call, 'done', { report: together(standing(before.calls).report, report) });
+        await write('shut', call, 'done', { report: together(standing(before.calls).least, report) });
       } catch (e) {
         await failed('shut', call, e);
         // Refused, and open as before: nothing is left to hold. Refused on its way, it says so itself.
@@ -469,22 +490,25 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
 
     /** The object as `shut` left it. */
     async undo(): Promise<BrokerMoveView> {
-      const { report } = standing(await history());
-      if (!report) throw refusal("nothing 'shut' read of this delivery broker stands in the admin log, so there is no point to go back to");
+      const { least } = standing(await history());
+      if (!least) throw refusal("nothing 'shut' read of this delivery broker stands in the admin log, so there is no point to go back to");
       await keepHold();
-      return viewAfter(await made('undo', { do: 'undo', bookmark: report.undo }));
+      return viewAfter(await made('undo', { do: 'undo', bookmark: least.undo }));
     },
 
-    /** The facet again, as before `shut`. */
+    /**
+     * The facet again, as before `shut`. What `shut` read is needed only where a recovery was asked for since: else
+     * the facet's rows are the newest there are, so no failure inside `shut` leaves a broker nothing opens.
+     */
     async cancel(): Promise<BrokerMoveView> {
       const now = await look();
       if (!now.state.shut) {
         if (now.lasting) throw refusal(view(now).notes.at(-1)!);
         return view(now);
       }
-      const { report, back } = standing(now.calls);
-      if (now.state.form === 'facet' && !report) throw refusal("nothing 'shut' read of this delivery broker stands in the admin log: ask 'shut' first");
-      if (now.state.form === 'facet' && back) {
+      // Never asked of an object, which would refuse: a lost answer would read as a facet that may have answered since.
+      if (now.state.form === 'object') throw refusal("this delivery broker is an object now: 'open' opens it");
+      if (standing(now.calls).back) {
         await comparedAndCancelled(now.calls);
         return viewAfter(undefined);
       }
@@ -499,7 +523,7 @@ export function brokerMoveDoor(d: BrokerMoveDeps) {
       const { report, back } = standing(now.calls);
       // The lasting hold says `shut` was made: then what it read is needed. Without either it was a stop in the middle of a move.
       if (!report && (now.lasting || back)) {
-        throw refusal("this delivery broker was put back, and what 'shut' read of it is not in the admin log. It stays shut. Ask the platform");
+        throw refusal("this delivery broker was put back, and what 'shut' read of it is not in the admin log, or may be older than what its facet took. It stays shut: 'undo', and then 'cancel'");
       }
       if (report) await keepHold();
       const named = read(brokerScopesAnswer, await ask({ do: 'scopes' }));

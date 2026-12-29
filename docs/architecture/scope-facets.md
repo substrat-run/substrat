@@ -1287,14 +1287,17 @@ nothing, and it writes and deletes nothing. Staff's calls, each under `POST …/
 | `shut` | shuts the facet, then reads its numbering, its erased people and the messages it took since the switch |
 | `put-back` | recovers the object to the bookmark of the switch; it comes back shut |
 | `open` | runs every erasure the directory knows of, done or owed, and those only the facet knew; then deletes the facet, and the object answers |
-| `cancel` | the facet answers again, as before `shut` |
+| `cancel` | the facet answers again, as before `shut`. Refused once the broker is an object: `open` opens that |
 | `undo` | recovers the object to where `shut` left it |
 
 The control plane writes each call to the admin log before it is made and again with how it ended
 (`moveDeliveryBroker`). What `shut` read stands in that row: numbers, and the ids of erased people the
 directory does not know, of which none is expected. Without that row nothing is put back, and what was put
 back is not opened. A facet that answers after a recovery was asked for is shut again and compared with the
-row: it answers only if it has everything the row says, and after every erasure ran in it. The script is held
+row: it answers only if it has everything the row says, and after every erasure ran in it. Where no recovery
+was asked for, the facet's rows are the newest there are, so `cancel` needs no row, and a `shut` that failed
+halfway is ended with it. An instance that has left the app since is still asked about, where the directory
+says it was on this script; any other the broker names is refused, by its id. The script is held
 for as long as the broker is shut, thirty days from the last read of its state, and staff see an issue that
 says since when. An object also opens shut, with no call made, on the mark of a move that stopped at its
 switch; `open` opens that one too. **Not shown on a deployed object**: what a recovery of the object does to

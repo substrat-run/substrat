@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, BROKER_MOVE_MOST, brokerMoveAsk, brokerMoveStep, type BrokerMoveStep, type BrokerMoveView, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, BROKER_MOVE_MOST, brokerMoveAsk, brokerMoveAudit, brokerMoveStep, type BrokerMoveStep, type BrokerMoveView, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts, jsonDump } from '@substrat-run/contracts';
 import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from '@substrat-run/contracts';
 import { stillOwedIsClear } from '@substrat-run/contracts';
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
@@ -12066,25 +12066,30 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // #3466 (broker RFC §6.2): where the app's delivery broker lives, read, moved, and put back. Staff only: on
   // neither allowlist. The instance names the broker as it does for the queue; the script is the one that
   // instance runs, or, for a read and for what ends a stop, `script`: one an earlier call was made on, whose
-  // instances have left it since. `broker-move-door.ts` has the rules.
+  // instances have left it since, or the app with it. `broker-move-door.ts` has the rules.
   const brokerMoveAt = async (c: Context<{ Variables: Vars }>) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const [admin, actor] = [c.var.admin, c.get('actor')];
     const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    const app = scope.vertical;
+    let app = scope.vertical;
+    let environment = await brokerEnvironmentOf(admin, actor, scope);
     const asked = c.req.query('script');
-    if (asked !== undefined && asked !== scope.servingRef) {
-      const rows = await admin.auditLog(actor, { tenantId, action: 'moveDeliveryBroker' });
-      const known = rows.some((r) => (r.after as { app?: unknown; script?: unknown } | null)?.app === app && (r.after as { script?: unknown }).script === asked);
-      if (!known) throw new ControlPlaneError(404, `no call on a delivery broker of this app was ever made on the script '${asked}'`);
+    if (asked !== undefined) {
+      const calls = (await admin.auditLog(actor, { tenantId, action: 'moveDeliveryBroker' }))
+        .map((r) => brokerMoveAudit.pick({ scopeId: true, app: true, environment: true, script: true }).strip().safeParse({ ...(r.after as object), scopeId: r.scopeId }).data)
+        .filter((r) => r?.script === asked);
+      // An instance a call was made through may have left the app since: the broker is still the one the call named.
+      const own = calls.find((r) => r!.scopeId === scopeId);
+      const known = calls.some((r) => r!.app === app);
+      if (!known && own) ({ app, environment } = own);
+      if (!known && !own && asked !== scope.servingRef) throw new ControlPlaneError(404, `no call on a delivery broker of this app was ever made on the script '${asked}'`);
     }
     const script = asked ?? scope.servingRef;
     if (!app || !script) throw new ControlPlaneError(409, 'this instance runs on no serving script, so its delivery broker is not moved');
     const client = await options.resolveVerticalRef?.(script, scope);
     if (!client) throw new ControlPlaneError(501, `this control plane cannot reach the script '${script}'`);
-    const environment = await brokerEnvironmentOf(admin, actor, scope);
     return brokerMoveDoor({
       admin, actor, tenantId, scopeId, app, script, client,
       ...(environment ? { environment } : {}),
