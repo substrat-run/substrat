@@ -127,6 +127,7 @@ import {
 } from '@substrat-run/connector-ics';
 import {
   MAIL_VERIFIED_PREFIX,
+  MICROSOFT365_CERTIFICATE_NAME,
   MICROSOFT365_CONNECTION_GRANTS,
   MICROSOFT365_FILES_EVENT,
   MICROSOFT365_PROVIDER,
@@ -1424,10 +1425,11 @@ const BOLAGSVERKET: ConnectorRegistration = {
   sweep: () => sweepBolagsverket,
 };
 
-/** The platform's half of a Microsoft 365 credential, its refusal in the connector's words. */
-async function microsoft365Prepared(env: ConnectorEnv, fetch: FetchLike, candidate: Record<string, string>, previous: Record<string, string> | undefined) {
+/** The half of a Microsoft 365 credential made with nothing asked of Microsoft, its refusal in the connector's words. No call of the contract. */
+async function microsoft365PreparedOffline(env: ConnectorEnv, candidate: Record<string, string>, previous: Record<string, string> | undefined) {
+  const fetch: FetchLike = () => Promise.reject(new Error('answered from a recording: Microsoft is not asked'));
   try {
-    return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: 'Substrat' })(candidate, previous);
+    return await prepareMicrosoft365({ ...microsoft365Options(env), fetch, commonName: MICROSOFT365_CERTIFICATE_NAME })(candidate, previous);
   } catch (err) {
     if (err instanceof Microsoft365CertificateRefusal) throw new ConnectionRelayError(err.message, err.status);
     throw err;
@@ -1455,8 +1457,8 @@ async function microsoft365Prepared(env: ConnectorEnv, fetch: FetchLike, candida
  * sweep, following the drive's change feed and landing what is in the folder through the
  * binding's operation.
  *
- * Over the one call contract (D-73, #3377), in this process: the probes and the file writes are
- * calls into `runMicrosoft365Call`, and every call carries the deployment's configuration (its
+ * Over the one call contract (D-73, #3377), in this process: the preparation (`inProcessPrepare`), the
+ * probes and the file writes are calls into `runMicrosoft365Call`, and every call carries the deployment's configuration (its
  * sign-in and Graph host overrides) in the call, the write's dispatch included. A probe carries the
  * connection's mail-verified rows as its state; a write is handed the connection's state live and
  * the event's attachments as streams, which no hop carries. Binding a folder resolves it with a
@@ -1555,12 +1557,16 @@ const MICROSOFT365: ConnectorRegistration = {
     // #3281: an owner's own pair the connector will not store (not their key's certificate, an
     // encrypted key, …) is a 422 in the connector's words, which never quote what was given.
     // The sign-in here checks the candidate merged over what is stored, so the guard watches both.
-    prepareCandidate: (candidate, previous) =>
-      microsoft365Prepared(env, candidateFetch(env, MICROSOFT365_PROVIDER, { ...previous, ...candidate }), candidate, previous),
+    prepareCandidate: inProcessPrepare({
+      provider: MICROSOFT365_PROVIDER,
+      guard: guardFor(env, MICROSOFT365_PROVIDER),
+      guardsStored: true,
+      config: () => microsoft365CallConfig(microsoft365Options(env)),
+      serve: runMicrosoft365Call,
+    }),
     // D-93 Q4: the keypair with no sign-in, without which the connector refuses before its first call. A
     // successor waiting for Entra's word is never promoted here.
-    prepareOffline: (candidate, previous) =>
-      microsoft365Prepared(env, () => Promise.reject(new Error('answered from a recording: Microsoft is not asked')), candidate, previous),
+    prepareOffline: (candidate, previous) => microsoft365PreparedOffline(env, candidate, previous),
     certificate: async (h, row) => microsoft365Certificate((await openMicrosoft365(env, h, row)).secret),
   }),
   environmentOwned: true,
