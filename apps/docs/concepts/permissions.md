@@ -869,6 +869,16 @@ connections: [
   Push an `on-request` landing with the `@substrat-run/cli` release that carries it: an older CLI
   builds the registry without the mode, and the platform cannot tell its push from an
   `every-install` landing.
+- **Which one to choose.** When each instance connects an account or a folder of its own, declare the
+  landing `on-request`, store the connection with `owner: 'scope'`, and ask for the bind yourself with
+  [`requestConnectionBind`](/reference/vertical-host#listbindings-request). When one connection of the
+  team serves every instance, leave `bind` and `owner` out and store it, nothing more: **never ask for a
+  bind of an `every-install` landing**. The next connector pass makes it, and a request for it is refused.
+  Until that pass has run the connection is stored and lands nothing, so tell the person it is on its
+  way. An instance can own a Fortnox, WooCommerce, Shopify or iCal connection, or one of
+  [your own connector](/connectors/your-own); every other provider's connection is the team's, and an
+  `on-request` landing for one is bound only in an instance that the person who connected it has shared
+  it with.
 - **Revoking the connection ends it.** The revoke takes the connection's keys and bindings
   together, and the pass never seats them again.
 - **Nothing lands silently.** A connection with no binding reads *nothing polls this connection*;
