@@ -6807,7 +6807,7 @@ async function reconcileOneScope(
 export async function reconcileReachedScope(
   admin: Parameters<typeof reconcileThenReassert>[0],
   node: { tenantId: TenantId; scopeId: ScopeId },
-  client: Pick<VerticalClient, 'reconcileInstance' | 'connectorGrants' | 'connectorRevoke'>,
+  client: Pick<VerticalClient, 'reconcileInstance'> & Parameters<typeof reconcileThenReassert>[3],
   payload: Awaited<ReturnType<typeof reconcilePayloadFor>>,
 ): Promise<'unsupported' | ReconcileOutcome> {
   const outcome = await reconcileThenReassert(admin, SWEEP_ACTOR, node, client, (carry) =>
