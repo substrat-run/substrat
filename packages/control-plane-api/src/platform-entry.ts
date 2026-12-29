@@ -126,12 +126,14 @@ export const reservedModuleName = (names: Iterable<string>): string | undefined 
 };
 
 /**
- * A module of the app's own under a reserved name, in a bundle read back from its script. Where the
- * platform's entry wraps the bundle such modules are the uploader's, replaced at every upload; where it
- * does not, the uploader added none.
+ * A module of the app's own under a reserved name, in a bundle read back from its script. The uploader adds
+ * its modules under the exact names and only where the platform's entry wraps the bundle, so a reserved name
+ * spelled another way is the app's own, and so is any reserved name in a bundle the entry does not wrap.
  */
-export const ownReservedModule = (bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined =>
-  platformEntrySkipReason(bundle) === undefined ? undefined : bundle.modules.find((m) => PLATFORM_MODULES.has(m.name))?.name;
+export const ownReservedModule = (bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined => {
+  const wrapped = platformEntrySkipReason(bundle) === undefined;
+  return bundle.modules.find((m) => reservedModuleName([m.name]) !== undefined && !(wrapped && PLATFORM_MODULES.has(m.name)))?.name;
+};
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
 const WRITES_THE_LINE = /substrat['"]?\s*:\s*["']invocation["']/;
@@ -167,6 +169,10 @@ export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<
 /**
  * Why a bundle is uploaded without the platform's entry, or `undefined` when it gets one.
  * Exported for the upload's own tests and for anyone asking why a script is not wrapped.
+ *
+ * Asked again of every bundle read back from its script, where the answer must be the one its upload got:
+ * `ownReservedModule` takes the platform's modules in a bundle this skips for the app's own. A change that
+ * skips a bundle wrapped before it stops every stored version of that shape from being uploaded again.
  */
 export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): string | undefined {
   if (bundle.entry === PLATFORM_ENTRY_MODULE) {

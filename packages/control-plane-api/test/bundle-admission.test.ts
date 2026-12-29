@@ -19,7 +19,7 @@ import {
   PLATFORM_BROKER_FACET_MODULE, PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE, PLATFORM_PASSES_MODULE, PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
 } from '@substrat-run/contracts';
-import { PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
+import { ownReservedModule, PLATFORM_MODULES, reservedModuleName } from '../src/platform-entry.js';
 
 /**
  * #3612 (plugin-listing.md §4): a listed release is admitted on the bytes the control plane stores.
@@ -198,6 +198,38 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     expect(refused.status, await refused.clone().text()).toBe(502);
     expect(await refused.text()).toContain(`carries '${PLATFORM_ENTRY_MODULE}', a name the platform reserves`);
     expect(deployVertical).not.toHaveBeenCalled();
+  });
+
+  it('a reserved name in another spelling is the app’s own in any stored bundle, one the platform’s entry wraps too', () => {
+    const wrapped = [module('worker.js', SOURCE), module(PLATFORM_ENTRY_MODULE, 'export default {}')];
+    expect(ownReservedModule({ entry: 'worker.js', modules: wrapped })).toBeUndefined();
+    const spelled = `./${PLATFORM_ENTRY_MODULE}`;
+    expect(ownReservedModule({ entry: 'worker.js', modules: [...wrapped, module(spelled, 'export const own = 1;')] })).toBe(spelled);
+  });
+
+  it.each([
+    // From before the platform's entry: the app writes its own line, and its script holds its modules alone.
+    ['pushed before the platform’s entry', `console.log({ substrat: 'invocation' }); ${SOURCE}`, []],
+    ['wrapped by an earlier release', SOURCE, [module(PLATFORM_ENTRY_MODULE, 'export { default } from "./worker.js"; // an earlier one')]],
+  ])('an old version with no digest is uploaded again: %s', async (_what, source, added) => {
+    const { slug, first } = await tenantApp(false);
+    const id = ulid();
+    await host.admin.publishVersion(staff, {
+      id,
+      verticalSlug: slug,
+      version: `0.0.${id.toLowerCase()}`,
+      manifestDigest: 'm0',
+      permissionDigest: 'p1',
+      migrationDigest: 'g1',
+      deploymentRef: deploymentRefFor(slug, id),
+      manifestJson: await host.admin.versionManifest(staff, slug, first.id),
+    });
+    await host.admin.admitVersion(staff, id);
+    readBack = [...added, module('worker.js', source)];
+    deployVertical.mockClear();
+    const res = await promote(slug, id);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(deployVertical).toHaveBeenCalledOnce();
   });
 
   it('a digest named in a JSON publish is never stored: the version waits, and its admission and promote are refused', async () => {
