@@ -227,10 +227,12 @@ alarm and clears itself without polling the provider.
   connection's first good sweep only notes the interval, so the one after it runs at the usual cadence.
   Nothing is held after a sweep that failed, or one whose connector has more to read. Where a
   connection's bindings run versions that declare different intervals the shortest counts, and one that
-  declares none means no hold. As for a wait, the alarm keeps its own interval and the run is skipped,
-  so what is saved is the calls to the app and the provider. The numbers in the platform's own registrations stand
-  above it. An environment's own connection notices a new version of that environment only when the
-  interval has passed.
+  declares none means no hold. The wake itself stays on its usual cadence: the alarm keeps its own
+  interval, and a held run only reads the directory to compare. It calls neither the app nor the
+  provider, and writes only what every wake does: the next alarm, its note in the due index where that
+  check is on, and the access log's one entry for those reads. The numbers in the platform's own
+  registrations stand above it. An environment's own connection notices a new version of that
+  environment only when the interval has passed.
 - **A connector can declare that it is never waited out** (`sweepNeverWaitedOut` on its
   registration). Its failing sweeps then run at its usual cadence however often they fail, and
   nothing about a wait is written. The crash back-off above still holds for it. Fortnox and Planima
