@@ -2,8 +2,8 @@
 
 Sends mail **as your organisation's own addresses** through Microsoft Graph, with an app
 registration in your own Entra directory. It sits behind the platform's email relay: an app that
-sends with a `from` address your connection covers sends through your mailbox, and everything
-else still goes out from the platform's own address.
+sends with a `from` address your connection covers sends through your mailbox. Mail sent without a
+`from` goes out from the platform's own address, and a `from` that no connection covers is refused.
 
 It also keeps **documents in one Teams channel's folder**: an app can save files into the
 channel, and files people add, rename or delete in Teams reach the app. Nothing outside that
