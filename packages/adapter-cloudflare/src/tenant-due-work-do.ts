@@ -1,4 +1,4 @@
-import { runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
+import { armAlarmNoLaterThan, noAlarmStanding, runAlarm, setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { DurableObject } from 'cloudflare:workers';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
@@ -368,7 +368,7 @@ export function defineTenantDueWorkDO<Env>(
           overdue: 0,
           heldEarliestAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
           heldDueAt: before.length === 0 ? null : Math.min(...before.map((r) => r.nextAt)),
-          unarmed: before.length > 0 && (await this.ctx.storage.getAlarm()) === null,
+          unarmed: before.length > 0 && noAlarmStanding(await this.ctx.storage.getAlarm(), now),
         };
         if (items.length === 0) return check;
         for (const item of items) {
@@ -449,7 +449,7 @@ export function defineTenantDueWorkDO<Env>(
               overdue = true;
             }
           }
-          return { dropped, reset: overdue || (await this.ctx.storage.getAlarm()) === null };
+          return { dropped, reset: overdue || noAlarmStanding(await this.ctx.storage.getAlarm(), now) };
         });
         const synced = await this.#sync(tenantId, noteFirst, found.reset);
         if (!synced.acknowledged) {
@@ -471,7 +471,7 @@ export function defineTenantDueWorkDO<Env>(
             overdue = true;
           }
         }
-        const lost = (await this.ctx.storage.getAlarm()) === null;
+        const lost = noAlarmStanding(await this.ctx.storage.getAlarm(), now);
         const armed = await this.#arm(now, overdue || lost);
         const rows = (await this.#rows()).length;
         const outcome: TenantDueRecheck['outcome'] = armed.earliestAt === null ? 'cleared' : overdue || lost ? 'armed' : 'on-time';
@@ -710,9 +710,7 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armRecovery(now: number): Promise<void> {
       await this.ctx.blockConcurrencyWhile(async () => {
-        const current = await this.ctx.storage.getAlarm();
-        const recoveryAt = now + backoffMs(1);
-        if (current === null || current > recoveryAt) await setAlarmAfterRunning(this.ctx.storage, recoveryAt);
+        await armAlarmNoLaterThan(this.ctx.storage, now + backoffMs(1));
       });
     }
 
@@ -736,8 +734,8 @@ export function defineTenantDueWorkDO<Env>(
 
     async #armFor(now: number, due: number, reset: boolean): Promise<void> {
       const earliest = Math.max(due, now + MIN_GAP_MS);
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > earliest || reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
+      if (reset) await setAlarmAfterRunning(this.ctx.storage, earliest);
+      else await armAlarmNoLaterThan(this.ctx.storage, earliest);
     }
 
     /** The caller leaves its tombstone in `NOTED_KEY`, or removes it (`#note` without a note-first pilot). */
