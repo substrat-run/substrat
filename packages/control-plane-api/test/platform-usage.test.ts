@@ -53,7 +53,14 @@ beforeAll(async () => {
 
   const usage: CloudflareUsageDay = {
     day: READ,
-    workers: [{ script: 'substrat-router', cpuTimeUs: 1_000_000_000 }],
+    workers: [
+      { script: 'substrat-router', cpuTimeUs: 1_000_000_000 },
+      // The other environment: a platform worker by its -test suffix, and a trial app its namespace lists.
+      { script: 'substrat-router-test', cpuTimeUs: 500_000_000 },
+      { script: 'trial-app', cpuTimeUs: 1_000_000_000 },
+      // Fits no rule: stays unknown.
+      { script: 'stray-app', cpuTimeUs: 250_000_000 },
+    ],
     doInvocations: [],
     doObjects: [
       { namespaceId: 'ns', objectId: hex('a'), rowsRead: 0, rowsWritten: 2_000_000, storageWriteUnits: 9, duration: 0 },
@@ -67,6 +74,7 @@ beforeAll(async () => {
     // Cloudflare's count is the basis, and the plan includes 1,000 scripts: 1,010 leave ten to pay for.
     // The catalog's is only compared with it.
     scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
+    otherEnvironmentScripts: [{ script: 'trial-app' }, { script: 'stray-app' }],
     catalogScripts: Array.from({ length: 1_002 }, (_, i) => ({ script: `stray-app-${i}` })),
     dispatchScripts: 1_010,
   };
@@ -153,7 +161,7 @@ describe('/meters/platform-costs (#3316)', () => {
       markupUsd: '3.5',
       priceUsd: '10',
       previewCostUsd: '3',
-      residualCostUsd: '0.52',
+      residualCostUsd: '0.555',
       byAttribution: [{ attribution: 'scope', costUsd: '6.5' }, { attribution: 'object', costUsd: '4' }],
       unbilledCostUsd: '4',
     });
@@ -173,13 +181,23 @@ describe('/meters/platform-costs (#3316)', () => {
       expect.objectContaining({ tenantId: B, costUsd: '1', markupUsd: '1', priceUsd: '2', previewCostUsd: '0' }),
     ]);
     // An object no scope owns, and the router's own CPU: a cost with no tenant and no price.
-    expect(body.residual).toEqual({
-      costUsd: '0.52',
+    // The other environment's scripts are their own bucket by the naming rules; a name both namespaces list stays unknown.
+    expect(body.residual).toMatchObject({
+      costUsd: '0.555',
       unmapped: '0',
       platform: '0.02',
-      unknown: '0.5',
-      days: [{ day: READ, costUsd: '0.52', unmapped: '0', platform: '0.02', unknown: '0.5' }],
+      unknown: '0.505',
+      test: '0.03',
+      days: [{ day: READ, costUsd: '0.555', unmapped: '0', platform: '0.02', unknown: '0.505', test: '0.03' }],
     });
+    // The cut by script adds up to unknown + test and names no more than the rollup kept.
+    const cut = body.residual.scripts as { script: string; attribution: string; costUsd: string }[];
+    expect(cut.map((c) => [c.script, c.attribution, c.costUsd])).toEqual([
+      ['(unnamed)', 'unknown', '0.5'],
+      ['trial-app', 'test', '0.02'],
+      ['substrat-router-test', 'test', '0.01'],
+      ['stray-app', 'unknown', '0.005'],
+    ]);
     // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
     // 1,010 scripts leave ten to pay for, charged once on the day whatever the grouping.
     expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: wfpScriptFeeOf(1_010, READ) }]);
@@ -191,7 +209,7 @@ describe('/meters/platform-costs (#3316)', () => {
     const [day] = body.series.days;
     const total = (rows: { costUsd: string; priceUsd: string }[], k: 'costUsd' | 'priceUsd') => rows.reduce((n, r) => n + Number(r[k]), 0);
     for (const rows of [day.byDimension, day.byVertical]) {
-      expect(total(rows, 'costUsd')).toBeCloseTo(11.02, 6);
+      expect(total(rows, 'costUsd')).toBeCloseTo(11.055, 6);
       expect(total(rows, 'priceUsd')).toBeCloseTo(10, 6);
     }
     expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_script_days', tenantId: null, costUsd: wfpScriptFeeOf(1_010, READ) }]);

@@ -253,7 +253,7 @@ export const SCOPE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['ScopeDO', SUP
 const TENANT_OBJECT_NAME = /^tenant:([0-9A-HJKMNP-TV-Z]{26})$/;
 
 interface ScriptInfo {
-  attribution: 'script' | 'platform' | 'unknown';
+  attribution: 'script' | 'platform' | 'unknown' | 'test';
   vertical: string | null;
   versionId: string | null;
   kind: 'live' | 'preview';
@@ -284,8 +284,10 @@ const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
 /** Which vertical, version and owner a script is, by the directory alone. */
-function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
+function scriptInfoOf(script: string, dir: CostDirectory, otherEnvironment?: ReadonlySet<string>): ScriptInfo {
   const none = { vertical: null, versionId: null, kind: 'live' as const, tenantId: null };
+  // The other environment's platform workers: the `-test` names the wrangler configs give them.
+  if (PLATFORM_SCRIPT_NAMES.has(script) && script.endsWith('-test')) return { attribution: 'test', ...none };
   if (script === COST_UNNAMED_LABEL || PLATFORM_SCRIPT_NAMES.has(script) || script.startsWith(SCOPE_STORE_SCRIPT_PREFIX) || script.startsWith(CONNECTOR_SCRIPT_PREFIX)) {
     return { attribution: 'platform', ...none };
   }
@@ -311,6 +313,8 @@ function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
   if (slug !== undefined) {
     return { attribution: 'script', vertical: slug, versionId: null, kind: 'live', tenantId: dir.ownerBySlug.get(slug) ?? null };
   }
+  // A script this directory does not know, that the other environment's namespace lists and ours does not.
+  if (otherEnvironment?.has(script)) return { attribution: 'test', ...none };
   return { attribution: 'unknown', ...none };
 }
 
@@ -353,8 +357,11 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     }
   };
 
+  // A name in both namespaces' lists is not told apart by the lists, so it stays unknown.
+  const ours = new Set((usage.scripts ?? []).map((x) => x.script));
+  const otherEnvironment = usage.scripts === undefined ? undefined : new Set((usage.otherEnvironmentScripts ?? []).map((x) => x.script).filter((x) => !ours.has(x)));
   const scriptRow = (script: string, objectClass: string | null) => {
-    const info = scriptInfoOf(script, dir);
+    const info = scriptInfoOf(script, dir, otherEnvironment);
     return {
       script,
       scopeId: null,
@@ -475,7 +482,7 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     for (const { script } of list ?? []) {
       if (seen.has(script)) continue;
       seen.add(script);
-      const info = scriptInfoOf(script, dir);
+      const info = scriptInfoOf(script, dir, otherEnvironment);
       const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
       const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
       const held = stems.get(key);
@@ -938,6 +945,8 @@ export interface CostDayTotal {
   kind: 'live' | 'preview';
   dimension: CostDimension;
   quantity: string;
+  /** Only on a residual `unknown` or `test` row, so the report can name the script; every other group sums across scripts. */
+  script?: string;
 }
 
 /** A scope the window's rows name, with the vertical and kind they attributed it to. */
@@ -962,6 +971,7 @@ export type CostTotalRow = {
   kind: 'live' | 'preview';
   dimension: CostDimension;
   quantity: string;
+  script?: string;
 };
 
 /**
@@ -972,7 +982,8 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
   const groups = new Map<string, CostDayTotal>();
   return {
     add: (r) => {
-      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension]);
+      const named = r.tenant_id === null && (r.attribution === 'unknown' || r.attribution === 'test') && r.script !== undefined ? r.script : undefined;
+      const key = JSON.stringify([r.day, r.tenant_id, r.attribution, r.vertical, r.kind, r.dimension, named ?? null]);
       const held = groups.get(key);
       if (held) held.quantity = addDecimal(held.quantity, r.quantity);
       else
@@ -984,6 +995,7 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
           kind: r.kind,
           dimension: r.dimension,
           quantity: r.quantity,
+          ...(named === undefined ? {} : { script: named }),
         });
     },
     done: () =>
@@ -994,7 +1006,8 @@ export function costDayTotaller(): { add(row: CostTotalRow): void; done(): CostD
           a.attribution.localeCompare(b.attribution) ||
           (a.vertical ?? '').localeCompare(b.vertical ?? '') ||
           a.kind.localeCompare(b.kind) ||
-          a.dimension.localeCompare(b.dimension),
+          a.dimension.localeCompare(b.dimension) ||
+          (a.script ?? '').localeCompare(b.script ?? ''),
       ),
   };
 }
@@ -1016,7 +1029,7 @@ export function sumCostDayRows(sql: RedactionSql, filter: CostDayTotalsFilter): 
   pushDayWindow(filter, where, params);
   const clause = `WHERE ${where.join(' AND ')}`;
   const rows = sql(
-    `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity FROM _substrat_cost_days ${clause}`,
+    `SELECT day, tenant_id, attribution, vertical, kind, dimension, quantity, script FROM _substrat_cost_days ${clause}`,
     params,
   ) as CostTotalRow[];
   const totals = costDayTotaller();

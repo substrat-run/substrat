@@ -174,6 +174,14 @@ describe('the cost rollup reader', () => {
     const current = await read(cf, '2026-11-20', 'ns-d');
     expect(current.scripts?.map((s) => s.script)).toEqual(SCRIPT_NAMES);
     expect(current.dispatchScripts).toBe(3);
+    // The other environment's namespace (`<namespace>-test`) is listed beside it, for attribution only.
+    expect(current.otherEnvironmentScripts?.map((s) => s.script)).toEqual(SCRIPT_NAMES);
+    // An environment whose own namespace already ends so has no other to read.
+    expect((await read(cloudflare(), '2026-11-20', 'ns-d-test')).otherEnvironmentScripts).toBeUndefined();
+    // A failed read of the other list leaves that field out and keeps the day's own scripts.
+    let asked = 0;
+    const half = await read(cloudflare({ dispatch: () => (asked++ === 0 ? Response.json({ result: [], result_info: {} }) : new Response('no', { status: 403 })) }), '2026-11-20', 'ns-d');
+    expect([half.scripts, half.otherEnvironmentScripts]).toEqual([[], undefined]);
     // A day older than the list is current for carries the count, not the names: today's list says nothing of it.
     const old = await read(cf, '2026-11-10', 'ns-d');
     expect(old.scripts).toBeUndefined();
