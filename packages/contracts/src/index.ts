@@ -213,6 +213,7 @@ export * from './places.js';
 export * from './delegations.js';
 export * from './social-relay.js';
 export * from './preview-client.js';
+export * from './issuer-rewind.js';
 export * from './machine-client.js';
 export * from './managed-client.js';
 export * from './seeded-preview.js';

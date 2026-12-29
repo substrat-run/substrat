@@ -26,6 +26,9 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts, type MergeOutcome } from './account-merge.js';
 import { recordErasures, wholeOrNotDone } from './erasure-mark.js';
+import { ASK_AGAIN_MS, RewindDoor, RewindRefused, type KeeperRpc } from './rewind-door.js';
+import { KEEPER_OPS, keeperName, keeperOps, type KeeperOp } from './rewind-keeper.js';
+import type { PointInTime } from './rewind.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
@@ -137,8 +140,19 @@ import {
   removeStudioClient,
   studioClientTarget,
 } from './managed-clients.js';
-import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
+import { ISSUER_CLOSED } from './do-contract.js';
+import type { ConfigEntry, InstanceMeta, IssuerRewindOutcome, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
+  IssuerPoint,
+  IssuerPointTake,
+  IssuerRewindAddress,
+  IssuerRewindCheck,
+  IssuerRewindEnded,
+  IssuerRewindSettle,
+  IssuerRewindSettled,
+  IssuerRewindStart,
+  IssuerRewindStarted,
+  IssuerRewindState,
   EnsuredMachineClient,
   EnsuredManagedClient,
   MachineClientEnsure,
@@ -248,6 +262,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // never reached, so it records the version from its own env (`src/log.ts`).
     noteVersion(env);
     ctx.blockConcurrencyWhile(async () => {
+      const started = await this.rewind.starting();
       // BEFORE the DDL: `CREATE TABLE IF NOT EXISTS` cannot fix a table whose shape changed,
       // and `oauthProvider` reuses two of the old plugin's table names with new columns.
       const upgrade = upgradeLegacySchema(ctx.storage.sql);
@@ -255,6 +270,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('schema upgraded', { upgrade });
       }
       for (const stmt of SCHEMA_STATEMENTS) ctx.storage.sql.exec(stmt);
+      started();
       try {
         recordErasures(ctx.storage.sql);
       } catch (error) {
@@ -1191,6 +1207,73 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** Set by `destroyStorage`: this instance has no tables any more, so its alarm does nothing. */
   #wiped = false;
 
+  /** Going back to an earlier point (`rewind.ts`): whether this issuer is open, and the staff doors. */
+  private readonly rewind = new RewindDoor({
+    storage: this.ctx.storage,
+    pit: () => this.pointInTime(),
+    keeper: () => this.keeper(),
+    hosted: () => this.instanceMeta() !== undefined,
+    restart: () => this.restartSoon(),
+    now: Date.now,
+  });
+
+  private pointInTime(): PointInTime {
+    const storage = this.ctx.storage;
+    return { current: () => storage.getCurrentBookmark(), restore: (bookmark) => storage.onNextSessionRestoreBookmark(bookmark) };
+  }
+
+  /** The object beside this one that a rewind does not touch (`rewind-keeper.ts`). */
+  private keeper(): KeeperRpc | undefined {
+    const ns = this.env.AUTH_PARTITION;
+    return ns && (ns.get(ns.idFromName(keeperName(this.ctx.id.toString()))) as KeeperRpc);
+  }
+
+  /** After the answer under way: an abort at once would take it along. */
+  private restartSoon(): void {
+    setTimeout(() => this.ctx.abort('the issuer restarts to go back to an earlier point'), 100);
+  }
+
+  /** One staff door: this issuer's own scope only, and a refusal as a value. */
+  private async rewindCall<T>(at: { tenantId: string; scopeId: string }, fn: (door: RewindDoor) => Promise<T>): Promise<IssuerRewindOutcome<T>> {
+    if (this.ownsScope(at.tenantId, at.scopeId) !== true) return { ok: false, status: 404, error: `scope ${at.scopeId} is not the instance this issuer recorded` };
+    try {
+      return { ok: true, value: await fn(this.rewind) };
+    } catch (error) {
+      if (error instanceof RewindRefused) return { ok: false, status: error.status, error: error.message };
+      throw error;
+    }
+  }
+
+  async rewindState(at: IssuerRewindAddress): Promise<IssuerRewindOutcome<IssuerRewindState>> {
+    return this.rewindCall(at, (door) => door.state());
+  }
+
+  async rewindCheck(input: IssuerRewindCheck): Promise<IssuerRewindOutcome<IssuerPoint>> {
+    return this.rewindCall(input, (door) => door.check(input.pointId));
+  }
+
+  async rewindPoint(input: IssuerPointTake): Promise<IssuerRewindOutcome<IssuerPoint>> {
+    return this.rewindCall(input, (door) => door.recordPoint(input.reason));
+  }
+
+  async rewindStart(input: IssuerRewindStart): Promise<IssuerRewindOutcome<IssuerRewindStarted>> {
+    return this.rewindCall(input, (door) => door.start(input));
+  }
+
+  async rewindSettle(input: IssuerRewindSettle): Promise<IssuerRewindOutcome<IssuerRewindSettled>> {
+    return this.rewindCall(input, (door) => door.settle(input.rewindId));
+  }
+
+  async rewindEnd(at: IssuerRewindAddress): Promise<IssuerRewindOutcome<IssuerRewindEnded>> {
+    return this.rewindCall(at, async (door) => {
+      const ended = await door.end();
+      // The alarm did nothing while this was closed, and may have been restored to any time.
+      this.pruneAlarmAt = Date.now() + PRUNE_DEFAULTS.intervalMs;
+      await this.rearmAlarm();
+      return ended;
+    });
+  }
+
   /** When this object's alarm is set for, as last read or set here: `undefined` until read. */
   private pruneAlarmAt: number | null | undefined;
 
@@ -1245,6 +1328,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   override async alarm(): Promise<void> {
     if (this.#wiped) return;
+    // A rewound issuer's mail and drops are cancelled, not sent (`rewindEnd` sets the alarm again).
+    const gate = await this.rewind.gate();
+    if (gate === 'rewound') return;
+    if (gate !== 'open') return this.ctx.storage.setAlarm(Date.now() + ASK_AGAIN_MS);
     const now = Date.now();
     // Not rethrown: the runtime would retry at once and again. `rearmAlarm` retries what is left.
     await this.drainPlaceDrops().catch((error: unknown) => log.error('place drop retry failed', { error }));
@@ -1336,6 +1423,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         ),
       );
     }
+    // Always, and first: rewound storage may not know that there is a keeper.
+    await this.keeper()?.destroyStorage();
     this.#wiped = true;
     await wipe(this.ctx.storage);
   }
@@ -1434,6 +1523,17 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * token, jwks, userinfo), and Better Auth's own admin API.
    */
   override async fetch(request: Request): Promise<Response> {
+    if ((await this.rewind.gate()) !== 'open') {
+      return Response.json({ error: ISSUER_CLOSED }, { status: 503, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
+    }
+    try {
+      return await this.answer(request);
+    } finally {
+      this.ctx.waitUntil(this.rewind.daily().catch((error: unknown) => log.error('the point of the day was not recorded', { error })));
+    }
+  }
+
+  private async answer(request: Request): Promise<Response> {
     this.watchLimits(Date.now());
     // One mail transport for the whole request, so it can say afterwards whether it wrote.
     const transport = this.transport();
@@ -1674,6 +1774,39 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 }
 
+/**
+ * The doors that answer nothing while this issuer is closed (`rewind-door.ts`). A public method in neither
+ * this list nor {@link OPEN_WHILE_CLOSED} does not compile.
+ */
+const CLOSED_WITH_ISSUER = [
+  'issuerState', 'provisionInstance', 'reconcileInstance', 'setInstanceConfig',
+  'introspectTables', 'introspectTable', 'exportDump',
+  'listPlatformRequests', 'listPlatformRequestHistory', 'settlePlatformRequest', 'deliveryModeState', 'intentDeliveryState',
+  'claimSocialRelayHeal', 'recordSocialRelayHeal',
+  'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
+  'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient',
+  'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient',
+  'ensureStudioClient', 'removeStudioClient',
+] as const satisfies readonly (keyof AuthServerDO)[];
+/** `fetch` and `alarm` ask for themselves; `claimWireNonce` is asked before any signed call, the rewind's own too. */
+const OPEN_WHILE_CLOSED = [
+  'fetch', 'alarm', 'claimWireNonce', 'destroyStorage',
+  'rewindState', 'rewindCheck', 'rewindPoint', 'rewindStart', 'rewindSettle', 'rewindEnd',
+] as const satisfies readonly (keyof AuthServerDO)[];
+
+type InNeither = Exclude<keyof AuthServerDO, keyof DurableObject | (typeof CLOSED_WITH_ISSUER | typeof OPEN_WHILE_CLOSED)[number]>;
+true satisfies [InNeither] extends [never] ? true : InNeither;
+
+type Door = (...args: unknown[]) => Promise<unknown>;
+const doors = AuthServerDO.prototype as unknown as Record<string, Door> & { rewind: RewindDoor };
+for (const name of CLOSED_WITH_ISSUER) {
+  const door = doors[name]!;
+  doors[name] = async function (this: typeof doors, ...args) {
+    await this.rewind.refuseWhileClosed();
+    return door.apply(this, args);
+  };
+}
+
 // The callable-surface + session types live in `do-contract.ts` (no `cloudflare:workers`
 // import there, so the HTTP layer and node tests can share them); re-exported for
 // worker-build importers.
@@ -1841,6 +1974,12 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
 
   async lockAcquire(personId: string): Promise<string> {
     return this.#locks.acquire(personId);
+  }
+
+  /** One call to the keeper of an issuer's rewinds, in the one object of this class that is one (`rewind-keeper.ts`). */
+  async keeperCall(op: KeeperOp, args: readonly unknown[]): Promise<unknown> {
+    if (!KEEPER_OPS.has(op)) throw new Error(`a keeper answers no '${String(op)}'`);
+    return (keeperOps(this.ctx.storage)[op] as (...a: readonly unknown[]) => unknown)(...args);
   }
 
   /**
