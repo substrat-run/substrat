@@ -637,7 +637,7 @@ import {
   type ScheduledPassClaims,
   type ScheduledPassState,
 } from './scheduled-pass.js';
-import { lakePayloadSealOf, lakeSealStateOf } from './lake-seal.js';
+import { lakeHoldsWrappingKey, reportLakeWithoutKey } from './lake-seal.js';
 import { answerScopePrompt, scopePromptsUploadOptions } from './scope-prompts.js';
 import { lakeWriterAppsOf, lakeWriterOf, markShippedForLakeWriter, sealForLakeWriter } from './lake-sealer.js';
 import { boxCanaryOf } from './box-canary.js';
@@ -1262,7 +1262,7 @@ async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroke
   if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
+  const { shipped, stamped, held, overdue, left, skipped } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1696,14 +1696,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * above, and the reason a deployment that ships nowhere is a supported one.
    */
   SUBSTRAT_OUTBOX_STREAM?: { send(records: readonly Record<string, unknown>[]): Promise<unknown> };
-  /**
-   * #3464: seals each drained event's personal data under its subject's own key before it
-   * reaches `SUBSTRAT_OUTBOX_STREAM`, so an erasure reaches the lake copy (`lake-seal.ts`). Unset,
-   * the default, seals; `off` ships payloads in the clear as before. With no wrapping key a batch
-   * carrying personal data ships nothing, rather than clear. Read by the pass and by a scope's
-   * kicked drain.
-   */
-  LAKE_PAYLOAD_SEAL?: string;
   /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
@@ -7227,7 +7219,6 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
         props: this.ctx.props,
         record: (t, s) => host.admin.getScopeRecord(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s)).catch(() => undefined),
         ownsLake: (rec) => brokerOwnsLakeOf(this.env, rec as Scope),
-        sealing: lakePayloadSealOf(this.env.LAKE_PAYLOAD_SEAL),
         seal: (t, s, batch) => host.admin.sealSubjectPayloads(LAKE_SEALER_ACTOR, tenantId.parse(t), scopeId.parse(s), batch),
       },
       tenant,
@@ -8876,7 +8867,7 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
@@ -9221,6 +9212,10 @@ export default {
           console.error('builder-memory: not read', err instanceof Error ? err.message : String(err));
         }
       }
+
+      // #3464 (K-74) — a lake stream with no key to seal under ships nothing with personal data. Before the
+      // digest, which mails the day's one row. With a key held this asks nothing.
+      await reportLakeWithoutKey(env, { admin: host.admin, actor: SWEEP_ACTOR });
 
       // #1416 — the one push in the observability stack. Everything above records; this
       // reads what was recorded since the previous pass (the ops-failure ledger plus the
@@ -10677,7 +10672,7 @@ export default {
     // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
     // the service token: the answer names the apps still owed a push, and one row per tenant and app says
     // where it stands, what holds it and the next step (`pairs`). The tail line carries counts only.
-    // `lakeSeal` says whether this control plane seals lake payloads and holds the key to (`lake-seal.ts`).
+    // `lakeSeal` says whether this control plane holds a key to seal lake payloads with (`lake-seal.ts`).
     // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
     app.get('/api/delivery-broker/retirement-census', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
@@ -10692,8 +10687,8 @@ export default {
         shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
       });
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
-      // What this control plane does with lake payloads, as booleans: the setting cannot be read back.
-      const lakeSeal = lakeSealStateOf(c.env);
+      // Without a wrapping key the lake waits, and no setting can be read back to say so.
+      const lakeSeal = { wrappingKey: lakeHoldsWrappingKey(c.env) };
       console.log('delivery-broker-census', JSON.stringify({ ...counts, lakeSeal }));
       return c.json({ ...census, lakeSeal });
     });

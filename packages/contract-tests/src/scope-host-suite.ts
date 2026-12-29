@@ -3530,7 +3530,7 @@ export function scopeHostContractSuite(
 
         const lake: DrainedEvent[] = [];
         const sink = { ship: async (_scope: unknown, batch: DrainedEvent[]) => (lake.push(...batch), { ref: 'lake' }) };
-        const drain = () => drainScopeEvents(host, { actor: staff, sealEventPayloads: true }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
+        const drain = () => drainScopeEvents(host, { actor: staff }, sink, { tenantId: t1, scopeId: sLake, budget: 200 });
         const ofSubject = () => lake.filter((e) => e.subjectId === subject);
         expect((await drain()).shipped).toBe(2);
 

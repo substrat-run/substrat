@@ -574,17 +574,16 @@ export interface PlatformSweepOptions {
    * Where each scope's domain events are shipped (#1334). UNSET ⇒ no scope is
    * drained, exactly as before the seam existed — the same "absent is a supported
    * answer" shape `accessLogSink` and `recordSweepRun` already have.
-   */
-  eventSink?: EventSink;
-  /**
-   * #3464 (K-37 limit 6): seal each drained event's payload under its subject's own key before it
-   * reaches `eventSink`, so a later erasure reaches the lake copy. Only events the kernel
+   *
+   * #3464 (K-37 limit 6): each drained event's payload is sealed under its subject's own key before
+   * it reaches the sink, always, so a later erasure reaches the lake copy. Only events the kernel
    * classified (`piiClass` other than `none`) with a payload are sealed; the envelope stays in the
    * clear. A tombstoned subject's payload ships as `null` and no key is minted for them. A seal
-   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped. One
-   * `sealSubjectPayloads` call per scope batch. UNSET or false ships payloads as before.
+   * that fails throws before the ship, so nothing unsealed leaves and nothing is stamped: a host
+   * with a sink needs a `secretBox`, or a scope whose batch carries personal data waits
+   * (`LAKE_SEAL_KEY_MISSING`). One `sealSubjectPayloads` call per scope batch.
    */
-  sealEventPayloads?: boolean;
+  eventSink?: EventSink;
   /** Events drained per scope per pass. Default 200. */
   eventDrainBatch?: number;
   /**
@@ -3703,7 +3702,7 @@ export type EventDrainHost = { admin: Pick<HostAdmin, 'readUndrainedEvents' | 'm
 
 export async function drainScopeEvents(
   host: EventDrainHost,
-  options: Pick<PlatformSweepOptions, 'actor' | 'sealEventPayloads'>,
+  options: Pick<PlatformSweepOptions, 'actor'>,
   sink: EventSink,
   /**
    * `holdFrom` (K-69 check mode) holds the batch if every event is that young. `brokerHoldFrom`
@@ -3783,7 +3782,7 @@ export async function drainScopeEvents(
     }
     // #3464: sealed here, after the parse and the hold and before the ship, so every path that ships
     // through this function (the pass, a scope's kicked drain, a redrain's re-ship) seals alike.
-    const shipping = options.sealEventPayloads ? await sealLakePayloads(host, options.actor, input, due) : due;
+    const shipping = await sealLakePayloads(host, options.actor, input, due);
     const answer = await sink.ship({ tenantId: input.tenantId, scopeId: input.scopeId }, shipping);
     const unfit = new Set(answer.refused);
     const landed = unfit.size === 0 ? due : due.filter((e) => !unfit.has(e.id));
@@ -3815,12 +3814,12 @@ export async function drainScopeEvents(
 }
 
 /**
- * What the event drain says when the lake seals and the host holds no wrapping key: what to do, and
+ * What the event drain says when the host holds no wrapping key to seal with: what to do, and
  * that nothing is lost while it waits (only a row the lake has taken is ever pruned, `outbox-prune.ts`).
  */
 export const LAKE_SEAL_KEY_MISSING =
   'event drain: the lake seals personal data and this host holds no wrapping key, so this scope ships nothing. ' +
-  'Give the host its wrapping key, or turn lake sealing off on purpose. Until then its events wait in the outbox, ' +
+  'Give the host its wrapping key. Until then its events wait in the outbox, ' +
   'unshipped and unstamped, and none is lost.';
 
 /**

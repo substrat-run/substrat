@@ -1,7 +1,7 @@
 /**
  * Contract suite for the lake's sealing (#3464, K-74, K-37 limit 6) where it meets a deployment that
  * is not in the state the seal assumes: a host with no wrapping key, a host holding another key than
- * the one a subject's key was wrapped under, and rows written before the switch was turned on.
+ * the one a subject's key was wrapped under, and rows shipped in the clear before the lake was sealed.
  *
  * The seal itself, and an erasure reaching the sealed copy, is held by `scope-host-suite.ts`
  * (`subject erasure (#37)`) on both adapters; each case here ends with the same erasure, so this
@@ -14,11 +14,14 @@
  * - **but a wrong key is not harmless**: for a subject it sees first it mints a key wrapped under
  *   itself, which the right key cannot open, so that scope's drain stalls once the right key is back
  *   (the limit the target architecture states; re-wrapping is not built);
- * - **the refusal needs no key**: an erased subject's payload ships with nothing in it even from a
- *   host with no key at all;
- * - **rows from before the switch**: a row already shipped stays as it shipped (an erasure does not
- *   reach it, as the target architecture states), a row written before the switch and not yet shipped
- *   ships sealed, and a redrain re-ships the old rows sealed, which is what a rebuilt lake table holds.
+ * - **waiting loses nothing**: a refused drain writes nothing, a prune takes none of the waiting rows,
+ *   and the pass names the scope and what to do. Nothing bounds the wait: the outbox grows with what the
+ *   scope emits until the key is back, and is then shipped and pruned as usual;
+ * - **the refusal needs no key, and neither does the erasure**: an erased subject's payload ships with
+ *   nothing in it even from a host with no key at all, and one erased while its events wait has no key
+ *   minted for it when they ship;
+ * - **rows from before the lake was sealed**: a redrain re-ships a row that shipped in the clear, sealed,
+ *   which is what a rebuilt lake table holds. The lake's own clear copy of it is not reached.
  *
  * The fixture owns what differs: how three hosts are built over one directory and one set of scopes.
  */
@@ -34,7 +37,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { drainScopeEvents, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { drainScopeEvents, LAKE_SEAL_KEY_MISSING, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 
 export interface LakeSealFixture {
   /** A host holding the deployment's wrapping key: the one that seals. */
@@ -75,18 +78,18 @@ export function lakeSealContractSuite(adapterName: string, makeFixture: () => Pr
     const emit = async (t: TenantId, s: ScopeId, input?: { subject: string; secret: string }) =>
       (await fixture.host.getScope(alice, t, s)).invoke('test/emit-event', input);
     /** One ship of a scope, as the pass and a kicked drain both run it, from the host given. */
-    const drain = (via: ScopeHost, t: TenantId, s: ScopeId, seal = true) =>
-      drainScopeEvents(via, { actor: staff, sealEventPayloads: seal }, sink, { tenantId: t, scopeId: s, budget: 200 });
+    const drain = (via: ScopeHost, t: TenantId, s: ScopeId, budget = 200) =>
+      drainScopeEvents(via, { actor: staff }, sink, { tenantId: t, scopeId: s, budget });
     const undrained = async (t: TenantId, s: ScopeId) => (await fixture.host.admin.readUndrainedEvents(staff, t, s, 200)).length;
     const cellOf = (e: DrainedEvent) => lakeSealedPayload.parse(e.payload).__sealed;
     const open = (t: TenantId, s: ScopeId, subject: string, events: DrainedEvent[]) =>
       fixture.host.admin.openSubjectPayloads(staff, t, s, events.map((e) => ({ subjectId: subject, sealed: cellOf(e) })));
     const secretOf = (opened: string | null) => (opened === null ? null : (JSON.parse(opened) as { secret?: string }).secret);
-    /** Reopen every row stamped so far, once the clock is past the stamps (a future instant is refused). */
-    const redrainAll = async (t: TenantId, s: ScopeId) => {
+    /** An instant past every stamp so far, waited for: a redrain and a prune refuse a future one. */
+    const pastStamps = async () => {
       const past = Date.now() + 1;
       while (Date.now() <= past) await new Promise((r) => setTimeout(r, 1));
-      return fixture.host.admin.redrainEvents(staff, t, s, { drainedBefore: new Date(past).toISOString() });
+      return new Date(past).toISOString();
     };
 
     it('a host with no key, or another key, ships and stamps nothing; the keyed host then seals what it left', async () => {
@@ -140,36 +143,88 @@ export function lakeSealContractSuite(adapterName: string, makeFixture: () => Pr
       await expect(open(t, s, subject, [lake[0]!])).rejects.toThrow(/cannot open a secret sealed by key/);
     });
 
-    it('rows from before the switch: shipped ones stay as shipped, unshipped ones and a redrain ship sealed', async () => {
+    it('a scope waiting for the key loses nothing and grows only by what it emits; staff are told; the key back ships and prunes it', async () => {
+      const { t, s } = await fresh();
+      const subject = dataSubjectId.parse(ulid());
+      lake.length = 0;
+      const waiting = async () => (await fixture.host.admin.readUndrainedEvents(staff, t, s, 200)).map((e) => (e as DrainedEvent).id);
+      const prune = async (via: ScopeHost) =>
+        via.admin.pruneDrainedEvents!(staff, t, s, { drainedBefore: await pastStamps(), limit: 200, due: true });
+
+      for (const n of [1, 2]) await emit(t, s, { subject, secret: `waits-${n}` });
+      const first = await waiting();
+      expect(first).toHaveLength(2);
+      // Pass after pass with no key, each naming the scope and what to do; a prune takes no waiting row.
+      for (let pass = 0; pass < 2; pass++) {
+        const report = await runPlatformSweep(fixture.keyless, { actor: staff, fetch: async () => new Response(), sweepers: {}, drainRetries: false, eventSink: sink });
+        expect(report.errors).toContainEqual(expect.objectContaining({ kind: 'event-drain', id: s, error: LAKE_SEAL_KEY_MISSING }));
+        expect(await prune(fixture.keyless)).toBe(0);
+        expect(await waiting()).toEqual(first);
+      }
+      // What it emits meanwhile is all that is added.
+      await emit(t, s, { subject, secret: 'waits-3' });
+      const all = await waiting();
+      expect(all).toHaveLength(3);
+      expect(all.slice(0, 2)).toEqual(first);
+      expect(lake.filter((e) => e.scopeId === s)).toEqual([]);
+
+      // The key back: every one of them ships, once, sealed, over as many batches as it takes.
+      expect((await drain(fixture.host, t, s, 2)).shipped).toBe(2);
+      expect((await drain(fixture.host, t, s, 2)).shipped).toBe(1);
+      const theirs = lake.filter((e) => e.scopeId === s);
+      expect(theirs.map((e) => e.id)).toEqual(all);
+      expect((await open(t, s, subject, theirs)).map(secretOf)).toEqual(['waits-1', 'waits-2', 'waits-3']);
+      expect(await waiting()).toEqual([]);
+      // And retention takes them again, but for the newest, which the entity's version reads.
+      expect(await prune(fixture.host)).toBe(2);
+    });
+
+    it('an erasure while a scope waits needs no key, and the key back ships that person with nothing in it', async () => {
+      const { t, s } = await fresh();
+      const [gone, stays] = [dataSubjectId.parse(ulid()), dataSubjectId.parse(ulid())];
+      lake.length = 0;
+      await emit(t, s, { subject: gone, secret: 'erased-while-waiting' });
+      await emit(t, s, { subject: stays, secret: 'still-here' });
+      await expect(drain(fixture.keyless, t, s)).rejects.toMatchObject({ name: 'SecretBoxUnconfiguredError' });
+
+      // Neither person has a key yet. The erasure is the host's with none, as the deployment would run it.
+      const { admin } = fixture.keyless;
+      expect(await admin.shredSubject(staff, t, s, gone)).toMatchObject({ eventsRedacted: 1, keyDestroyed: false });
+
+      expect((await drain(fixture.host, t, s)).shipped).toBe(2);
+      expect(JSON.stringify(lake)).not.toMatch(/erased-while-waiting|still-here/);
+      expect(lake.find((e) => e.subjectId === gone)!.payload ?? null).toBeNull();
+      expect((await open(t, s, stays, lake.filter((e) => e.subjectId === stays))).map(secretOf)).toEqual(['still-here']);
+      // No key was minted for the erased person by the drain, and none can be: a second erasure finds
+      // none to destroy, and a seal is refused.
+      expect(await admin.shredSubject(staff, t, s, gone)).toMatchObject({ keyDestroyed: false });
+      expect(await fixture.host.admin.sealSubjectPayloads(staff, t, s, [{ subjectId: gone, plaintext: 'x' }])).toEqual([null]);
+    });
+
+    it('a row shipped before the lake was sealed is shipped again sealed by a redrain, beside one still waiting', async () => {
       const { t, s } = await fresh();
       const subject = dataSubjectId.parse(ulid());
       lake.length = 0;
 
-      // Switch off: shipped in the clear, and stamped.
+      // What an earlier release left: a row in the lake in the clear and stamped, and one not yet shipped.
       await emit(t, s, { subject, secret: 'shipped-before-sealing' });
-      expect((await drain(fixture.host, t, s, false)).shipped).toBe(1);
-      const before = lake[0]!;
-      expect(before.payload).toMatchObject({ secret: 'shipped-before-sealing' });
-
-      // Written while off, shipped after it is on: only that row ships, sealed.
+      const [old] = (await fixture.host.admin.readUndrainedEvents(staff, t, s, 200)) as DrainedEvent[];
+      await fixture.host.admin.markEventsDrained(staff, t, s, [old!.id]);
       await emit(t, s, { subject, secret: 'written-before-sealing' });
       expect((await drain(fixture.host, t, s)).shipped).toBe(1);
-      // A redrain (the rebuild of a lake table) re-ships both rows, sealed this time.
-      expect(await redrainAll(t, s)).toBe(2);
+
+      expect(await fixture.host.admin.redrainEvents(staff, t, s, { drainedBefore: await pastStamps() })).toBe(2);
       expect((await drain(fixture.host, t, s)).shipped).toBe(2);
-      const sealed = lake.slice(1);
-      expect(sealed.map((e) => JSON.stringify(e)).join()).not.toMatch(/(shipped|written)-before-sealing/);
-      expect((await open(t, s, subject, sealed)).map(secretOf)).toEqual([
+      expect(lake.map((e) => JSON.stringify(e)).join()).not.toMatch(/(shipped|written)-before-sealing/);
+      expect((await open(t, s, subject, lake)).map(secretOf)).toEqual([
         'written-before-sealing',
         'shipped-before-sealing',
         'written-before-sealing',
       ]);
 
-      // The erasure reaches every sealed copy. The copy shipped before the switch (`before`, asserted
-      // in the clear above) is not sealed, so no key reaches it: the lake keeps it as it shipped, and
-      // that row is the owner's to rebuild or rewrite.
+      // The erasure reaches every sealed copy; the lake's older clear copy is the owner's to rebuild or rewrite.
       await fixture.host.admin.shredSubject(staff, t, s, subject);
-      expect(await open(t, s, subject, sealed)).toEqual([null, null, null]);
+      expect(await open(t, s, subject, lake)).toEqual([null, null, null]);
     });
   });
 }
