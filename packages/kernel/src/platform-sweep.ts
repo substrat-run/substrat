@@ -28,6 +28,7 @@ import type {
   WantedEvent,
 } from '@substrat-run/contracts';
 import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
+import { SHIPPED_ACCESS_IDS_MAX } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
 import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepCloseNote, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
@@ -1788,9 +1789,9 @@ export interface CrossVerticalReport {
 export interface AccessLogSweepReport {
   /** Rows handed to the sink and confirmed durable. */
   shipped: number;
-  /** Rows stamped `drainedAt` as a result. Below `shipped` only on a re-run. */
+  /** Rows released as shipped, which leave the directory in the same write. Below `shipped` only on a re-run. */
   marked: number;
-  /** Drained rows deleted from the directory this pass. */
+  /** Shipped rows deleted from the directory this pass: `marked`, plus rows an earlier release stamped. */
   pruned: number;
   /** Where the batch landed, as the sink reported it. Null when nothing shipped. */
   ref: string | null;
@@ -3900,17 +3901,19 @@ function skippedSum(a: UndrainedSkipped | undefined, b: UndrainedSkipped | undef
 }
 
 /**
- * One ship→stamp→prune cycle over the access log. Split out because the ORDER is the
+ * One ship→delete cycle over the access log. Split out because the ORDER is the
  * whole safety property and deserves to be readable in one screen:
  *
  *   1. read the oldest undrained rows (bounded — a tick has a budget);
  *   2. ship them, and let the sink confirm durability before returning;
- *   3. only then stamp `drainedAt`, which is what licenses deletion;
- *   4. prune drained rows.
+ *   3. only then delete what was shipped, by its ids (`deleteShippedAccessLog`: the stamp
+ *      and the prune of those rows as one write, with both admin entries);
+ *   4. prune rows stamped `drainedAt` by an earlier release.
  *
- * Reversing 2 and 3 would let one failed upload delete evidence permanently. Step 4
- * prunes independently of what this pass shipped — rows stamped by an earlier tick
- * whose prune was interrupted are exactly as eligible, so the cycle self-heals.
+ * Reversing 2 and 3 would let one failed upload delete evidence permanently. A tick that
+ * dies between 2 and 3 leaves the rows undrained, and the next one ships them again. Step 4
+ * prunes independently of what this pass shipped — rows stamped by a tick of the earlier
+ * release whose prune was interrupted are exactly as eligible, so the cycle self-heals.
  *
  * The log never reaches empty, and should not: the read in step 1 is itself a staff
  * read and records one row (K-24 — reading the record of who looked is a read). That
@@ -3938,16 +3941,19 @@ async function sweepAccessLog(
       const { ref } = await sink.ship(pending);
       out.shipped += pending.length;
       out.ref = ref;
-      // The batch's last id IS the watermark: ULID order is chronological and the log is
-      // append-only, so rows written during the shipment sort strictly after it and are
-      // left for the next batch rather than being stamped unshipped.
-      const upToId = pending[pending.length - 1]!.id;
-      out.marked += await host.admin.markAccessLogDrained(
-        options.actor,
-        upToId,
-        instant.parse(new Date().toISOString()),
-      );
+      // The stamp and the prune of what was just shipped, as one delete of exactly those rows: the
+      // rows are written once as they leave, not stamped and then deleted. By their ids: a row is
+      // removed only once its own shipment is confirmed. The admin log keeps both entries. A batch
+      // set above what one call takes goes in slices, or the same rows would ship every pass.
+      const ids = pending.map((r) => r.id);
+      const drainedAt = instant.parse(new Date().toISOString());
+      for (let at = 0; at < ids.length; at += SHIPPED_ACCESS_IDS_MAX) {
+        const left = await host.admin.deleteShippedAccessLog(options.actor, ids.slice(at, at + SHIPPED_ACCESS_IDS_MAX), drainedAt);
+        out.marked += left;
+        out.pruned += left;
+      }
     }
+    // Rows an earlier release stamped and did not prune: as eligible as ever.
     out.pruned += await host.admin.pruneAccessLog(options.actor, batch);
     if (pending.length < batch) return;
   }
