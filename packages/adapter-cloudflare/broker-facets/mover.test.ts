@@ -6,134 +6,19 @@
  * A stop in the middle is planted rather than raced: the storage is put as the stopped move would have left
  * it, and the object restarted. Each broker is fresh: storage carries across `it`s.
  */
-import { env, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
+import { describe, expect, it } from 'vitest';
+import { ulid, type BrokerMessage } from '@substrat-run/kernel';
 import { BROKER_FACET } from '../src/broker-facet-seam.js';
-import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, type BrokerMoveAsked, type BrokerSource, type BrokerTarget } from '../src/broker-move.js';
-import { BROKER_MOVE_LIMIT, BROKER_MOVE_TIMING, type BrokerForm, type BrokerLastMove, type BrokerMoveState } from '../src/broker-mover.js';
-import { openBrokerFacet } from '../src/delivery-broker-supervisor-do.js';
+import { BROKER_LAST_MOVE_KEY, BROKER_MOVING_KEY, type BrokerMoveAsked } from '../src/broker-move.js';
+import { BROKER_MOVE_LIMIT, BROKER_MOVE_TIMING, type BrokerForm } from '../src/broker-mover.js';
 import { servedBySupervisor } from '../src/scope-facets.js';
-import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL } from './fixture/constants.js';
-import { beforeStepA, fixtureSupervisorOptions, holdsAt, moveTimings, type FixtureEnv } from './fixture/worker.js';
-
-const e = env as unknown as FixtureEnv;
-const ASKED: BrokerMoveAsked = { peerCalls: false, limit: { rows: 1_000, bytes: 1_000_000 } };
-
-interface BrokerStub {
-  handOff(messages: BrokerMessage[], options?: { mode?: 'live' }): Promise<{ acked: string[] }>;
-  marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
-  counts(): Promise<BrokerCountDay[]>;
-  eraseSubject(target: { tenantId: string; scopeId: string; subjectId: string; at: string }): Promise<unknown>;
-  askMove(to: BrokerForm, asked: BrokerMoveAsked, lastMoment?: number): Promise<BrokerMoveState>;
-  moveState(): Promise<BrokerMoveState>;
-}
-interface FakeScope {
-  drained(): Promise<void>;
-  commit(id: string): Promise<void>;
-}
-
-const nameOf = (t: string) => brokerName(t, FIXTURE_APP);
-/** A new stub each time, as a scope, its supervisor and the platform's entry each make. */
-const stubOf = (t: string) => e.MOVING_BROKER.get(e.MOVING_BROKER.idFromName(nameOf(t)));
-const brokerOf = (t: string) => stubOf(t) as unknown as BrokerStub;
-const scopeOf = (s: string) => e.FAKE_SCOPE.get(e.FAKE_SCOPE.idFromName(s)) as unknown as FakeScope;
-const inside = <T>(t: string, run: (state: DurableObjectState) => T | Promise<T>) => runInDurableObject(stubOf(t), (_i, state) => run(state));
-const restart = (t: string) => inside(t, (state) => state.abort('mover test: restart')).catch(() => undefined);
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Asked until it answers, on a new stub each time, as every caller of a broker does. */
-async function asking<T>(run: () => Promise<T>, ms = 8_000): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    try {
-      return await run();
-    } catch (err) {
-      if (Date.now() > deadline) throw err;
-      await pause(20);
-    }
-  }
-}
-async function until<T>(read: () => Promise<T>, done: (v: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 8_000;
-  for (;;) {
-    const v = await asking(read);
-    if (done(v) || Date.now() > deadline) return v;
-    await pause(20);
-  }
-}
-const ended = async (t: string) => (await until(() => brokerOf(t).moveState(), (s) => s.moving === null && s.last !== null))!;
-async function moved(t: string, to: BrokerForm): Promise<BrokerLastMove> {
-  await brokerOf(t).askMove(to, ASKED);
-  const state = await until(() => brokerOf(t).moveState(), (s) => s.form === to && s.moving === null);
-  expect(state).toMatchObject({ form: to, moving: null, last: { to, result: 'moved', why: null } });
-  return state.last!;
-}
-
-async function intent(t: string, s: string): Promise<BrokerMessage> {
-  const id = ulid();
-  await scopeOf(s).commit(id);
-  return { id, kind: 'intent', tenantId: t, scopeId: s, type: 'notify', body: '{}', committedAt: new Date().toISOString() };
-}
-async function live(t: string): Promise<Record<string, number>> {
-  const out: Record<string, number> = {};
-  for (const c of await brokerOf(t).counts()) if (c.receiver === 'live') out[c.outcome] = (out[c.outcome] ?? 0) + c.n;
-  return out;
-}
-
-/** How many rows the object's own broker tables hold. */
-const objectRows = (state: DurableObjectState) =>
-  (state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'broker\\_%' ESCAPE '\\' AND name <> 'broker_schema'`).toArray() as { name: string }[])
-    .reduce((n, { name }) => n + (state.storage.sql.exec(`SELECT COUNT(*) AS n FROM "${name}"`).one() as { n: number }).n, 0);
-/** The facet as an end of a move, for an attempt made by hand. */
-const endOf = (state: DurableObjectState, t: string, attempt: string) => {
-  state.facets.abort(BROKER_FACET, new Error('mover test: opened as an end'));
-  return openBrokerFacet(state, { env: e, options: fixtureSupervisorOptions(), name: nameOf(t), carried: [], imports: null, attempt }) as BrokerSource & BrokerTarget;
-};
-const facetRows = async (state: DurableObjectState, t: string) => {
-  const { tables } = await endOf(state, t, ulid()).facts();
-  state.facets.abort(BROKER_FACET, new Error('mover test: read'));
-  return tables.reduce((n, x) => n + x.rows, 0);
-};
-
-const drains: string[] = [];
-/** The scopes whose drain the control plane does not run for now. */
-const busy = new Set<string>();
-
-/** A broker that serves as an object, holding one delivered intent and one that keeps failing. */
-async function objectBroker(): Promise<{ t: string; done: BrokerMessage; waiting: BrokerMessage }> {
-  const t = ulid();
-  beforeStepA().add(nameOf(t));
-  const [done, waiting] = [await intent(t, ulid()), await intent(t, ulid())];
-  busy.add(waiting.scopeId);
-  await brokerOf(t).handOff([done], { mode: 'live' });
-  await brokerOf(t).handOff([waiting], { mode: 'live' });
-  await until(() => live(t), (c) => c.delivered === 1 && (c.retried ?? 0) >= 1);
-  beforeStepA().delete(nameOf(t));
-  await restart(t);
-  return { t, done, waiting };
-}
+import { holdsAt, moveTimings } from './fixture/worker.js';
+import {
+  ASKED, asking, brokerOf, busy, drains, ended, endOf, facetRows, inside, intent, live, moved, nameOf, objectBroker, objectRows, pause, restart, servesDrains, until,
+} from './moving.js';
 
 describe('a broker that serves, moved between its two forms (step B, slice 2)', () => {
-  beforeAll(() => {
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin !== FIXTURE_CONTROL_PLANE_URL) return realFetch(input, init);
-      const body = JSON.parse(String(init?.body)) as { scopeId: string };
-      if (busy.has(body.scopeId)) return new Response('busy', { status: 503 });
-      drains.push(body.scopeId);
-      await scopeOf(body.scopeId).drained();
-      return Response.json({ broker: 'driven' });
-    });
-  });
-  afterAll(() => {
-    vi.restoreAllMocks();
-  });
-  beforeEach(() => {
-    drains.length = 0;
-    busy.clear();
-  });
+  servesDrains();
   const drainsOf = (m: BrokerMessage) => drains.filter((s) => s === m.scopeId).length;
 
   it('goes there and back with what it holds, on the first call after each switch, and leaves no row behind', async () => {
@@ -227,7 +112,7 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
   it('a page answered to a move that was given up is not written into the next one', async () => {
     const { t, done } = await objectBroker();
     await moved(t, 'facet');
-    moveTimings().set(nameOf(t), { deadlineMs: 1_500, retryMs: 50 });
+    moveTimings().set(nameOf(t), { deadlineMs: 4_000, retryMs: 50 });
     await restart(t);
     const [late, next] = [{ reached: false, open: false }, { reached: false, open: false }];
     holdsAt(nameOf(t), 'page').push(late, next);
@@ -260,7 +145,7 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     await expect(() => brokerOf(t).askMove('facet', { limit: ASKED.limit } as BrokerMoveAsked)).rejects.toThrow(/did not say/);
     await inside(t, (state) => void state.storage.sql.exec(`INSERT INTO broker_marks VALUES (?, 's', 'intent', 'x')`, ulid()));
     await expect(() => brokerOf(t).askMove('facet', ASKED)).rejects.toThrow(/messages of another tenant/);
-    expect(await brokerOf(t).moveState()).toEqual({ form: 'object', moving: null, last: null });
+    expect(await brokerOf(t).moveState()).toEqual({ form: 'object', moving: null, last: null, shut: null });
     expect((await brokerOf(t).marks(t, done.scopeId)).intent).toBe(done.id);
   });
 
@@ -272,7 +157,7 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     expect(await ended(t)).toMatchObject({ form: 'object', last: { to: 'facet', result: 'given up', why: 'its deadline passed' } });
     busy.clear();
     expect(await until(() => live(t), (c) => c.delivered === 2)).toMatchObject({ delivered: 2 });
-    expect(BROKER_MOVE_TIMING).toEqual({ deadlineMs: 60_000, retryMs: 1_000, checkMs: 10_000, leastMs: 10_000, againMs: 60_000 });
+    expect(BROKER_MOVE_TIMING).toEqual({ deadlineMs: 60_000, retryMs: 1_000, checkMs: 10_000, leastMs: 10_000, againMs: 60_000, oldMs: 600_000 });
   });
 
   it('copies nothing past the last moment its asker named, judged again once the new form has answered', async () => {
@@ -290,7 +175,7 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     await pause(500);
     slow.open = true;
     expect(await asked).toMatch(tooLate);
-    expect(await brokerOf(t).moveState()).toEqual({ form: 'object', moving: null, last: null });
+    expect(await brokerOf(t).moveState()).toEqual({ form: 'object', moving: null, last: null, shut: null });
     // One that has enough left ends by the asker's moment, not a whole minute from when it arrived.
     const lastMoment = Date.now() + 20_000;
     expect((await brokerOf(t).askMove('facet', ASKED, lastMoment)).moving?.deadline).toBe(lastMoment);
@@ -310,6 +195,8 @@ describe('a broker that serves, moved between its two forms (step B, slice 2)', 
     expect((await brokerOf(t).marks(t, done.scopeId)).intent).toBe(done.id);
     expect(await asked).toMatch(/broker move refused: the new form did not answer/);
     silent.open = true;
+    moveTimings().delete(nameOf(t));
+    await restart(t);
     await moved(t, 'facet');
   });
 

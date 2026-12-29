@@ -112,11 +112,12 @@ export class BrokerMoveDiffers extends Error {
   }
 }
 
-/** The object's key-value entries for a move (`broker-mover.ts`): its mark while it runs, and how the last one ended. */
+/** The object's key-value entries for a move (`broker-mover.ts`): its mark while it runs, how the last one ended, and staff's note that shuts it. */
 export const BROKER_MOVING_KEY = 'broker:moving';
 export const BROKER_LAST_MOVE_KEY = 'broker:last-move';
+export const BROKER_SHUT_KEY = 'broker:shut';
 /** The keys a copy leaves where they are: the failed passes travel beside the rows, and a move is the object's own. */
-const OWN_KEYS: ReadonlySet<string> = new Set([BROKER_FAILED_PASSES_KEY, BROKER_MOVING_KEY, BROKER_LAST_MOVE_KEY]);
+const OWN_KEYS: ReadonlySet<string> = new Set([BROKER_FAILED_PASSES_KEY, BROKER_MOVING_KEY, BROKER_LAST_MOVE_KEY, BROKER_SHUT_KEY]);
 
 /** How much one page carries, in characters of text (a number counts as eight). One larger row goes alone. */
 export const BROKER_PAGE_BYTES = 1024 * 1024;
@@ -130,7 +131,7 @@ const sizeOf = (row: readonly SqlStorageValue[]) => row.reduce<number>((n, v) =>
 const inexact = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v);
 
 /** `BrokerSql` over an object's or a facet's own storage. */
-const brokerSqlOver = (storage: DurableObjectStorage): BrokerSql => ({
+export const brokerSqlOver = (storage: DurableObjectStorage): BrokerSql => ({
   run: (q, ...params) => void storage.sql.exec(q, ...params),
   all: <T>(q: string, ...params: unknown[]) => storage.sql.exec(q, ...params).toArray() as T[],
   transaction: (fn) => storage.transactionSync(fn),

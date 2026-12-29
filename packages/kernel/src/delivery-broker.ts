@@ -148,12 +148,17 @@ export interface DeliveryReceiver {
 /** What a broker answers every call with while it moves between its two forms (#3466). Nothing was taken. */
 export const BROKER_MOVING = 'this delivery broker is being moved; ask again';
 
+/** What it answers with while it is shut: asking again changes nothing before staff have opened it. Nothing was taken. */
+export const BROKER_SHUT = 'this delivery broker is shut until staff open it';
+
 /**
  * What a call to a broker threw, as its caller passes it on: `unavailable` where the broker is being
- * moved. Read from the text, since a throw keeps nothing else from one object to another.
+ * moved, or is shut. Read from the text, since a throw keeps nothing else from one object to another.
  */
-export const brokerErrorOf = (err: unknown): unknown =>
-  err instanceof Error && err.message.includes(BROKER_MOVING) ? substratError('unavailable', BROKER_MOVING) : err;
+export const brokerErrorOf = (err: unknown): unknown => {
+  const text = err instanceof Error ? [BROKER_MOVING, BROKER_SHUT].find((t) => err.message.includes(t)) : undefined;
+  return text === undefined ? err : substratError('unavailable', text);
+};
 
 /** How many rows of each kind one handoff carries. A larger backlog follows in the next one. */
 export const HANDOFF_BATCH = 50;

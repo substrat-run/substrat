@@ -12,7 +12,7 @@ import {
   SCOPE_GATE_REASONS,
   type ErrorCode,
 } from '@substrat-run/contracts';
-import { BROKER_MOVING, PermissionDenied } from '@substrat-run/kernel';
+import { BROKER_MOVING, BROKER_SHUT, PermissionDenied } from '@substrat-run/kernel';
 import { Hono } from 'hono';
 import { classifyError, problemFor, problemOf } from '../src/errors.js';
 
@@ -217,9 +217,10 @@ describe('classifyError announces a status it read from a sentence', () => {
     expect(announcements()).toEqual([]);
   });
 
-  it('answers 503 for a delivery broker being moved, whose throw kept only its text', () => {
-    const crossed = new Error(`Error: BrokerMoving: ${BROKER_MOVING}`);
-    expect(problemFor(crossed)).toMatchObject({ status: 503, body: { code: 'unavailable', detail: BROKER_MOVING } });
+  it('answers 503 for a delivery broker being moved, or shut, whose throw kept only its text', () => {
+    for (const text of [BROKER_MOVING, BROKER_SHUT]) {
+      expect(problemFor(new Error(`Error: BrokerMoving: ${text}`))).toMatchObject({ status: 503, body: { code: 'unavailable', detail: text } });
+    }
     expect(announcements()).toEqual([]);
   });
 

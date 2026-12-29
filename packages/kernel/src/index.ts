@@ -1038,6 +1038,7 @@ export {
   BROKER_HELD_RETENTION_MS,
   BROKER_MOVING,
   BROKER_QUEUE_DEFAULT_LIMIT,
+  BROKER_SHUT,
   brokerErrorOf,
   BrokerStore,
   brokerIdsOf,

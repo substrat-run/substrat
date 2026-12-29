@@ -37,8 +37,10 @@ import {
 } from '../../src/delivery-broker-supervisor-do.js';
 import { MovableBroker, type BrokerForm, type BrokerMoveTiming } from '../../src/broker-mover.js';
 import type { BrokerMoveAsked } from '../../src/broker-move.js';
+import type { BrokerReopening } from '../../src/broker-door.js';
 import { SubstratDeliveryBrokerDO } from '../../src/supplied-delivery-broker.js';
 import type { ScopeClass, ServedCall } from '../../src/scope-facet-move.js';
+import { withRecovery } from './recovery.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_PREARM_MS, FIXTURE_SECRET } from './constants.js';
 
 export interface FixtureEnv extends DeliveryBrokerSupervisorEnv {
@@ -130,7 +132,7 @@ const MOVE_TIMING: Partial<BrokerMoveTiming> = { deadlineMs: 10_000, retryMs: 50
 
 /** Where a test holds a broker still: a hand-off that has entered it, or a page the facet has answered with. Oldest first. */
 export interface Hold { reached: boolean; open: boolean; fails?: string }
-type HoldPoint = 'handOff' | 'begin' | 'page' | 'finish';
+type HoldPoint = 'handOff' | 'handedOff' | 'begin' | 'page' | 'finish';
 export function holdsAt(name: string, point: HoldPoint): Hold[] {
   const g = globalThis as unknown as Record<symbol, Map<string, Hold[]> | undefined>;
   const all = (g[Symbol.for('broker-facets.holds')] ??= new Map());
@@ -147,6 +149,11 @@ async function held(name: string, point: HoldPoint): Promise<void> {
 }
 type ObjectForm = new (c: DurableObjectState, e: unknown) => { handOff(...args: unknown[]): Promise<unknown> };
 class HeldSupervisor extends Supervisor {
+  async handOff(...args: unknown[]): Promise<unknown> {
+    const answered = await (Supervisor.prototype as unknown as { handOff(...a: unknown[]): Promise<unknown> }).handOff.apply(this, args);
+    await held(this.ctx.id.name!, 'handedOff');
+    return answered;
+  }
   static moveEnd(ctx: DurableObjectState, env: FixtureEnv, attempt: string) {
     const end = (Supervisor as unknown as BrokerSupervisorMoves).moveEnd(ctx, env, attempt);
     const begin = async (...args: Parameters<typeof end.begin>) => {
@@ -177,6 +184,7 @@ export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
   readonly #mover: MovableBroker | undefined;
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     const name = ctx.id.name ?? '';
+    withRecovery(ctx.storage, name);
     const kept = brokerSlot[brokerKey];
     let opened: object | undefined;
     brokerSlot[brokerKey] = () => class extends (objectFormOnly as () => ObjectForm)() {
@@ -205,6 +213,12 @@ export class MovingBrokerDO extends SubstratDeliveryBrokerDO {
   }
   async askMove(to: BrokerForm, asked: BrokerMoveAsked, lastMoment = Date.now() + 90_000) { return this.#mover!.askMove(to, asked, lastMoment); }
   async moveState() { return this.#mover!.moveState(); }
+  async scopesHeld() { return this.#mover!.scopesHeld(); }
+  async shut() { return this.#mover!.shut(); }
+  async putBack() { return this.#mover!.putBack(); }
+  async undoPutBack(undo: string) { return this.#mover!.undoPutBack(undo); }
+  async cancelShut() { return this.#mover!.cancelShut(); }
+  async openAgain(given: BrokerReopening) { return this.#mover!.openAgain(given); }
 }
 
 /** What the observed supervisor's recorders received. The suite and the objects share one isolate. */
