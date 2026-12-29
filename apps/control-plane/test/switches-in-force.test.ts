@@ -87,6 +87,17 @@ describe('the switches the target document waits on', () => {
   });
 });
 
+describe('the signed calls a scope supervisor verifies (#3466)', () => {
+  it('counts the apps the relay and the platform settings name, and says the peer one is held whatever it names', () => {
+    const rows = switchesInForce({ SUPERVISOR_SIGNED_RELAY_APPS: 'acme/secret-app', SUPERVISOR_SIGNED_PEER_APPS: 'all', SUPERVISOR_SIGNED_PLATFORM_APPS: 'on' });
+    expect(rows.filter((s) => s.setting.startsWith('SUPERVISOR_SIGNED_'))).toEqual([
+      { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', state: 'selected', apps: 1 },
+      { setting: 'SUPERVISOR_SIGNED_PEER_APPS', state: 'held', apps: 'all', held: expect.stringContaining('does not admit the peer call') },
+      { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', state: 'unrecognised' },
+    ]);
+  });
+});
+
 describe('the delivery broker, the lake seal and the directory lake, as their own readers say', () => {
   const T1 = '01JABCDEFGHJKMNPQRSTVWXYZ0';
   const T2 = '01JABCDEFGHJKMNPQRSTVWXYZ1';

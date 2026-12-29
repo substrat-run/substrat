@@ -288,6 +288,10 @@ import {
   executorFirstDueApps,
   sweepNetApps,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PATH_NAMES,
+  SUPERVISOR_SIGNED_PATHS,
+  supervisorSignedApps,
+  type SupervisorSignedApps,
   facetEgressApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
@@ -2633,6 +2637,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   FACET_EGRESS_APPS?: string;
   /**
+   * Track B (#3466): `all`, or exact registry app IDs, comma-separated, whose scope supervisors verify a
+   * signed call themselves: a relay, and the control plane's own calls. Unset ⇒ none. An app whose
+   * release cannot take the path is refused, with the reason in the log. Takes effect at the app's next
+   * upload or serve. No wrangler config sets any of them. The peer one selects no app yet, whatever it
+   * names (`SUPERVISOR_SIGNED_PEER_HELD`).
+   */
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
+  /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
    * custom domain at, and the comma-separated base domains a PLATFORM hostname is minted
@@ -2931,6 +2945,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
     ...facetEgressUploadOptions(env),
+    // #3466: no app unless named; no wrangler config sets any.
+    ...supervisorSignedUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -3110,6 +3126,25 @@ function facetEgressUploadOptions(env: Pick<Env, 'FACET_EGRESS_APPS'>): { facetE
     console.warn(`No pushed app's scope facets reach the egress gate. FACET_EGRESS_APPS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { facetEgressApps: selection.apps } : {};
+}
+
+const supervisorSignedRefusalLogged = new Set<string>();
+
+/** #3466: the apps whose supervisors verify a signed call themselves, per path; a refused setting names none, once logged. */
+function supervisorSignedUploadOptions(
+  env: Pick<Env, 'SUPERVISOR_SIGNED_RELAY_APPS' | 'SUPERVISOR_SIGNED_PEER_APPS' | 'SUPERVISOR_SIGNED_PLATFORM_APPS'>,
+): { supervisorSigned?: SupervisorSignedApps } {
+  const supervisorSigned: SupervisorSignedApps = {};
+  for (const path of SUPERVISOR_SIGNED_PATH_NAMES) {
+    const { setting } = SUPERVISOR_SIGNED_PATHS[path];
+    const selection = supervisorSignedApps(env[setting]);
+    if (selection.state === 'selected') supervisorSigned[path] = selection.apps;
+    if (selection.state === 'refused' && !supervisorSignedRefusalLogged.has(setting)) {
+      supervisorSignedRefusalLogged.add(setting);
+      console.warn(`No pushed app's scope supervisor verifies its signed calls. ${setting}: ${selection.reason}`);
+    }
+  }
+  return Object.keys(supervisorSigned).length > 0 ? { supervisorSigned } : {};
 }
 
 let brokerDeliveryLakeRefusalLogged = false;

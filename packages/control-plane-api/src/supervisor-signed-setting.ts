@@ -1,0 +1,80 @@
+/**
+ * Track B (scope-facets.md §7, broker RFC §6.2, #3466): which pushed apps' scope supervisors verify a
+ * signed call themselves, one control-plane setting per path. The uploader binds the path's variable
+ * `on` on the scripts of the apps the setting names, at each app's next upload or serve, and only where
+ * {@link supervisorSignedRefusal} finds nothing against it. Otherwise the variable is not bound, the
+ * script keeps the path it had, and the reason is logged: the release still uploads, since a release that
+ * cannot take the switch (an older one served again, say) works without it. Unset in every environment.
+ *
+ * A supervisor takes production's relays alone: it refuses, for good, a relay naming an environment
+ * (`admitSignedRelay`). So the relay setting is not for an app whose environments relay to each other
+ * (`ENVIRONMENT_BROKER_RELAY`); an upload cannot see that, so whoever sets it answers for it.
+ */
+import {
+  DOOR_HANDS_SIGNED_KEY,
+  SCOPE_SUPERVISED_BINDING,
+  SUPERVISOR_SIGNED_PEER_VAR,
+  SUPERVISOR_SIGNED_PLATFORM_VAR,
+  SUPERVISOR_SIGNED_RELAY_VAR,
+  SUPERVISOR_VERIFIES_SIGNED_KEY,
+} from '@substrat-run/contracts';
+import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR } from '@substrat-run/contracts/wire-signing';
+import { appsNamed, type AppSelection } from './app-selection.js';
+import type { VerticalBundle } from './deploy.js';
+import { ownScripts } from './platform-entry.js';
+import { wireNonceStoreOf } from './wire-upload.js';
+
+/** Each signed path: the control plane's setting, and the variable it binds. */
+export const SUPERVISOR_SIGNED_PATHS = Object.freeze({
+  relay: { setting: 'SUPERVISOR_SIGNED_RELAY_APPS', variable: SUPERVISOR_SIGNED_RELAY_VAR },
+  peer: { setting: 'SUPERVISOR_SIGNED_PEER_APPS', variable: SUPERVISOR_SIGNED_PEER_VAR },
+  platform: { setting: 'SUPERVISOR_SIGNED_PLATFORM_APPS', variable: SUPERVISOR_SIGNED_PLATFORM_VAR },
+} as const);
+
+export type SupervisorSignedPath = keyof typeof SUPERVISOR_SIGNED_PATHS;
+export const SUPERVISOR_SIGNED_PATH_NAMES = Object.freeze(Object.keys(SUPERVISOR_SIGNED_PATHS) as SupervisorSignedPath[]);
+
+/** The apps each path is asked for. A path left out is asked for on none. */
+export type SupervisorSignedApps = Partial<Record<SupervisorSignedPath, ReadonlySet<string> | 'all'>>;
+
+/** `all`, or exact registry app IDs, comma-separated. Unset selects none; anything else is refused and selects none. */
+export function supervisorSignedApps(setting: unknown): AppSelection {
+  return appsNamed(setting);
+}
+
+/**
+ * Why no app's peer calls are switched yet, whatever its release carries. The supervisor admits a peer
+ * call on the router's key alone (`admitSignedPeer`), and the control plane signs one kind itself, the
+ * queued leg, which a switched supervisor would refuse. When the supervisor admits that call, this
+ * becomes a key of its own read from the bundle, as the other two paths' is, never the key they read:
+ * the adapters that already publish that one do not admit it.
+ */
+export const SUPERVISOR_SIGNED_PEER_HELD =
+  'the scope supervisor does not admit the peer call the control plane makes itself (the queued leg) yet, so switching it on would refuse those calls';
+
+/** Why `path` cannot be switched on for the script this bundle becomes, in words, or null when it can. */
+export function supervisorSignedRefusal(
+  path: SupervisorSignedPath,
+  bundle: Pick<VerticalBundle, 'bindings' | 'modules' | 'supplyScopeFacet' | 'supplyBroker'>,
+): string | null {
+  if (path === 'peer') return SUPERVISOR_SIGNED_PEER_HELD;
+  if (bundle.supplyScopeFacet !== true) return 'the release runs no scope supervisor';
+  const texts = [...ownScripts(bundle)];
+  const carries = (key: string) => texts.some((text) => text.includes(key));
+  if (!carries(SUPERVISOR_VERIFIES_SIGNED_KEY)) return 'its @substrat-run/adapter-cloudflare predates the switch: update it and push again';
+  if (!carries(DOOR_HANDS_SIGNED_KEY)) return 'its @substrat-run/vertical-host predates the switch: update it and push again';
+  const given = (name: string) => bundle.bindings.some((b) => b.name === name && 'text' in b && typeof b.text === 'string' && b.text.trim() !== '');
+  if (![WIRE_ROUTER_KEYS_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_AUDIENCE_VAR].every(given)) {
+    return 'this upload gives the script no keys to verify a signed call with';
+  }
+  if (path === 'relay') {
+    if (bundle.bindings.some((b) => b.name === SCOPE_SUPERVISED_BINDING)) {
+      return 'the release runs both scope classes, and a scope still served as an object takes no signed relay';
+    }
+    if (bundle.supplyBroker !== true) return "the release runs no broker of the platform's, which is the one a supervisor hands a relay to";
+  }
+  if (path === 'platform' && !wireNonceStoreOf(bundle.modules)) {
+    return "the release keeps no nonces, so its entry vouches for none of the control plane's calls that change state";
+  }
+  return null;
+}

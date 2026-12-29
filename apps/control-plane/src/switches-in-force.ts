@@ -9,6 +9,8 @@ import {
   intentDrainNetOf,
   lakePassNetOf,
   scopeFacetMoveApps,
+  SUPERVISOR_SIGNED_PEER_HELD,
+  supervisorSignedApps,
   sweepNetApps,
   parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
@@ -160,6 +162,9 @@ export interface SwitchesEnv {
   LAKE_PASS_NET?: string;
   LAKE_PASS_NET_COMPARED_SINCE?: string;
   SCOPE_FACET_MOVE_APPS?: string;
+  SUPERVISOR_SIGNED_RELAY_APPS?: string;
+  SUPERVISOR_SIGNED_PEER_APPS?: string;
+  SUPERVISOR_SIGNED_PLATFORM_APPS?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
   DELIVERY_DRAIN_RETIRED?: string;
@@ -252,6 +257,12 @@ function ofAdminWindow(value: string | undefined): SwitchInForce {
   }
 }
 
+/** The peer path is on for no app yet, whatever the setting names: asked for, it is `held`. */
+function ofSignedPeer(value: string | undefined): SwitchInForce {
+  const row = ofSelection('SUPERVISOR_SIGNED_PEER_APPS', supervisorSignedApps(value));
+  return row.state === 'selected' ? { ...row, state: 'held', held: SUPERVISOR_SIGNED_PEER_HELD } : row;
+}
+
 /**
  * The settings the target document waits on that this worker reads, each as its own reader says. Left out, for want of a reader
  * of their own, are the ones parsed inline where they are used.
@@ -283,5 +294,8 @@ export function switchesInForce(env: SwitchesEnv, now: number = Date.now()): Swi
     ofAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS),
     ofOnOff('CREDENTIAL_RESOLVER', env.CREDENTIAL_RESOLVER, false),
     ofOnOff('CHILD_SCOPES_FOLLOW', env.CHILD_SCOPES_FOLLOW, false),
+    ofSelection('SUPERVISOR_SIGNED_RELAY_APPS', supervisorSignedApps(env.SUPERVISOR_SIGNED_RELAY_APPS)),
+    ofSignedPeer(env.SUPERVISOR_SIGNED_PEER_APPS),
+    ofSelection('SUPERVISOR_SIGNED_PLATFORM_APPS', supervisorSignedApps(env.SUPERVISOR_SIGNED_PLATFORM_APPS)),
   ];
 }

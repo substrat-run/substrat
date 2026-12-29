@@ -1075,6 +1075,18 @@ serves and tries again from the start after its backoff. Shown in local workerd 
   scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
+
+  **Who gets a switch.** Each of the three is bound on a pushed script by the uploader alone, for the
+  apps a control plane setting names (`all`, or registry app ids; unset, so none, in every environment):
+  `SUPERVISOR_SIGNED_RELAY_APPS`, `SUPERVISOR_SIGNED_PEER_APPS` and `SUPERVISOR_SIGNED_PLATFORM_APPS`, at
+  the app's next upload or serve. A named app gets a path only where its release can take it whole
+  (`supervisorSignedRefusal`): a scope facet, a supervisor and a door that carry the switch, each
+  read from the bundle by its key (`SUPERVISOR_VERIFIES_SIGNED_KEY`, `DOOR_HANDS_SIGNED_KEY`), and the
+  key lists and audience in the same upload. The relay also needs the platform's broker, and a release that runs
+  the supervisor alone, since a scope still served as an object takes no signed relay. The control plane's
+  calls also need the release to keep nonces. Otherwise the variable is not bound, the reason is logged, and
+  the release uploads as before. The peer path is refused for every app, whatever its release carries, until
+  the supervisor admits the peer call the control plane makes itself.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not

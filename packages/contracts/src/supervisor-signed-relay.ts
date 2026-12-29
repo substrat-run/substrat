@@ -72,3 +72,19 @@ export function signedPlatformProofOf(
   const relay = signedRelayProofOf(request.headers, body);
   return relay ? { ...relay, ...wireRequestBinding(request) } : null;
 }
+
+/**
+ * The `Symbol.for` key adapter-cloudflare's `defineScopeSupervisorDO` sets: its supervisor verifies the
+ * router's relay and the control plane's calls itself. The uploader reads it from the bundle's text before
+ * it binds {@link SUPERVISOR_SIGNED_RELAY_VAR} or {@link SUPERVISOR_SIGNED_PLATFORM_VAR}: a script whose
+ * supervisor predates it is never switched. It says nothing of the peer call (`supervisorSignedRefusal`
+ * in `@substrat-run/control-plane-api`).
+ */
+export const SUPERVISOR_VERIFIES_SIGNED_KEY = 'substrat.supervisor-verifies-signed';
+
+/**
+ * The `Symbol.for` key vertical-host's `mountPlatformSurface` sets: its door hands the supervisor the
+ * proofs those two switches ask for. Its own key, since an app updates the two packages apart, and a
+ * supervisor that verifies behind a door that hands nothing on refuses every such call.
+ */
+export const DOOR_HANDS_SIGNED_KEY = 'substrat.door-hands-signed';
