@@ -320,7 +320,7 @@ export type ScopeQueryResult = z.infer<typeof scopeQueryResult>;
  */
 export const scopeDumpObject = z.object({
   /**
-   * `index` or `trigger`. A string, not an enum, so a reader older than its exporter still parses
+   * `index`, `trigger`, `view` or `view trigger`. A string, not an enum, so a reader older than its exporter still parses
    * a dump that names another kind; a load skips that one and says so (`dumpObjectsPlan`).
    */
   type: z.string().min(1),
@@ -597,6 +597,70 @@ export const scopeDumpJson = scopeDump.extend({
   tables: z.array(scopeDumpTableJson),
   stores: z.array(scopeStoreDump.extend({ tables: z.array(scopeDumpTableJson) })).default([]),
 });
+
+/** What a masked copy writes where there is nothing honest to put: free text, national ids. */
+export const MASKED_VALUE = '[masked]';
+
+/** The table a masked export adds, so the file itself says it is masked. */
+export const MASKED_DUMP_TABLE = 'substrat_masked_copy';
+
+/**
+ * A table rather than a field of the dump: it travels with the tables through everything that
+ * carries them, a `.sqlite` pull and a client older than the mark included. A copy it is loaded
+ * into keeps it, so a later export of that copy says so too. Not a `_substrat_` name: a host
+ * refuses a spine table its kernel does not build, and an older one would refuse the whole file.
+ */
+export const MASKED_DUMP_MARKER: ScopeDumpTable = {
+  name: MASKED_DUMP_TABLE,
+  ddl: `CREATE TABLE ${MASKED_DUMP_TABLE} (masked INTEGER NOT NULL)`,
+  columns: ['masked'],
+  rows: [[1]],
+};
+
+/** Whether these tables carry the mark a masked export adds. */
+export function isMarkedDump(tables: readonly Pick<ScopeDumpTable, 'name'>[]): boolean {
+  return tables.some((table) => table.name.toLowerCase() === MASKED_DUMP_TABLE);
+}
+
+/**
+ * Whether a dump's table is the platform's, so that a load asks the dump nothing about its indexes,
+ * triggers and views: the kernel's, and the mark of a masked copy, which never has any.
+ */
+export function isPlatformDumpTable(name: string): boolean {
+  return namesSpineTable(name) || name.toLowerCase() === MASKED_DUMP_TABLE;
+}
+
+/**
+ * Whether these are a masked copy's tables. The mark says so. Without it the file's own word
+ * decides (`said`, a dump's `masked`). A file with neither was written before both, and is one
+ * only when every seat and link in it names `[masked]`: a live app restored from such a file and
+ * given seats since still holds dead ones, and its own export goes back.
+ */
+export function isMaskedDump(
+  tables: readonly Pick<ScopeDumpTable, 'name' | 'columns' | 'rows'>[],
+  said?: unknown,
+): boolean {
+  if (isMarkedDump(tables)) return true;
+  if (typeof said === 'boolean') return said;
+  const subjects = tables.flatMap((table) => {
+    const name = table.name.toLowerCase();
+    const at = table.columns.indexOf('subject');
+    const seats = name === '_substrat_tuples' || name === '_substrat_tenant_tuples';
+    return seats && at >= 0 ? table.rows.map((row) => row[at]) : [];
+  });
+  return subjects.length > 0 && subjects.every((subject) => subject === MASKED_VALUE);
+}
+
+/** Why a masked copy does not replace a live app's data, at every door that would. */
+export const MASKED_RESTORE_REFUSAL =
+  'this file is a masked copy: names, addresses and free text in it are made up or blank, so it cannot ' +
+  'replace the data in a live app. To put real data back, ask support, who can see what can be restored. ' +
+  'A masked file loads into a preview, a named test environment or a local world. Nothing was changed.';
+
+/** The same, for a backup taken of a copy that was loaded from a masked file. */
+export const MASKED_BACKUP_REFUSAL =
+  'this backup is of a masked copy: names, addresses and free text in it are made up or blank, so it cannot replace ' +
+  'the data in a live app. Choose a backup taken of the app itself. Nothing was changed.';
 
 /**
  * One stored scope BACKUP, as the list/reap surfaces report it (#493) — metadata about a
@@ -1116,13 +1180,19 @@ function isReservedObjectName(name: string): boolean {
   return namesSpineTable(lower) || lower.startsWith('sqlite_') || isRuntimeTable(lower);
 }
 
+/**
+ * A trigger on a view (`INSTEAD OF …`), as a dump files it: beside the views, and never as a `trigger`, which is
+ * judged as one on the table it is filed under. No reader puts this kind back, so each skips it by name.
+ */
+const VIEW_TRIGGER_KIND = 'view trigger';
+
 /** The kinds of object an exporter looks for and files under a dump's tables, written as `objectKinds`. */
 export const DUMP_OBJECT_KINDS: readonly string[] = ['index', 'trigger', 'view'];
 
 /**
  * The read an exporter runs against `sqlite_master` (#2820), and `dumpObjectsOf` what it keeps of
- * the rows: each module table's own indexes and triggers, and the scope's views, filed under its
- * first module table by name. The tables are read only to find that one. An autoindex has no `sql`
+ * the rows: each module table's own indexes and triggers, and the scope's views with the triggers on them, filed
+ * under its first module table by name. The tables are read only to find that one. An autoindex has no `sql`
  * and is SQLite's to rebuild; a spine table's come from the kernel's DDL, so a spine table carries
  * no `objects`.
  */
@@ -1141,11 +1211,14 @@ export function dumpObjectsOf(
 ): (table: string) => { objects?: ScopeDumpObject[]; objectKinds?: string[] } {
   const byTable = new Map<string, ScopeDumpObject[]>();
   const views: ScopeDumpObject[] = [];
+  const viewTriggers: ScopeDumpObject[] = [];
   const tables: string[] = [];
+  const viewNames = new Set(rows.filter((r) => r.type === 'view').map((r) => r.name.toLowerCase()));
   for (const { type, name, tbl_name, sql } of rows) {
     if (isReservedObjectName(name) || isReservedObjectName(tbl_name)) continue;
     if (type === 'table') tables.push(name.toLowerCase());
     else if (type === 'view') views.push({ type, name, ddl: sql });
+    else if (type === 'trigger' && viewNames.has(tbl_name.toLowerCase())) viewTriggers.push({ type: VIEW_TRIGGER_KIND, name, ddl: sql });
     else if (type === 'index' || type === 'trigger') {
       const key = tbl_name.toLowerCase();
       byTable.set(key, [...(byTable.get(key) ?? []), { type, name, ddl: sql }]);
@@ -1156,7 +1229,7 @@ export function dumpObjectsOf(
   return (table) => {
     if (namesSpineTable(table)) return {};
     const key = table.toLowerCase();
-    return { objects: [...(byTable.get(key) ?? []), ...(key === host ? views : [])], objectKinds: [...DUMP_OBJECT_KINDS] };
+    return { objects: [...(byTable.get(key) ?? []), ...(key === host ? [...views, ...viewTriggers] : [])], objectKinds: [...DUMP_OBJECT_KINDS] };
   };
 }
 
@@ -1181,7 +1254,7 @@ export function dumpObjectsPlan(tables: readonly ReplayableTable[]): DumpObjects
   // Views last, after every table, row, index and trigger: SQLite does not resolve what a view reads
   // until it is used, so their order among themselves does not matter, and each is read once made.
   // Asked of every module table: a dump (or a stage) whose tables say it both ways has not said it.
-  const modules = tables.filter((t) => !namesSpineTable(t.name));
+  const modules = tables.filter((t) => !isPlatformDumpTable(t.name));
   const viewsKnown = modules.length > 0 && modules.every((t) => t.objectKinds?.includes('view') === true);
   return { replay: [...replay, ...views], skipped, carried, viewsKnown };
 }

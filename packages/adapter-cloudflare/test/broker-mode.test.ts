@@ -9,6 +9,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_PENDING_PLATFORM_REQUESTS, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerModeContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
+import { setAlarmAfterRunning } from '@substrat-run/kernel/alarm';
 import { brokerName, CONNECTOR_DISPATCH_REQUESTED_BY, MAX_PENDING_CONNECTOR_DISPATCHES, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
 import { scopePromptOf } from '../src/scope-prompt.js';
 import { kickControlPlane } from '../src/scope-wake.js';
@@ -101,6 +102,45 @@ describe('the supplied broker class (A5)', () => {
     // Declined: handed back to the drain, and settled at the broker, so it is never asked twice.
     await runInDurableObject(broker, (i) => (i as unknown as SuppliedDeliveryBrokerDO).drive());
     expect(asked).toHaveLength(1);
+  });
+
+  it('hands its wake\'s time to the broker it forwards to, so a set inside the pass comes after it', async () => {
+    answerControlPlane();
+    const { t, s } = await fresh();
+    const broker = brokerOf(env.SUPPLIED_DELIVERY_BROKER, t);
+    await scopeOf(env.SUPPLIED_BROKER_SCOPE, s).applyDeliveryMode(t, s, 'live');
+    await raise(t, s);
+    const { scheduled, floors } = await runInDurableObject(broker, async (i, state) => {
+      // What a set made during the forwarded pass would write for a time already due, read at each statement.
+      // The probe's own set is recorded, never written; the broker's sets go through.
+      const floors: number[] = [];
+      const storage = state.storage as unknown as { setAlarm: (t: number) => Promise<void> };
+      const setAlarm = storage.setAlarm;
+      let probing = false;
+      storage.setAlarm = function (this: unknown, t: number) {
+        if (!probing) return setAlarm.call(this, t);
+        floors.push(t);
+        return Promise.resolve();
+      };
+      const sql = state.storage.sql as unknown as { exec: (...a: unknown[]) => unknown };
+      const exec = sql.exec;
+      sql.exec = function (this: unknown, ...a: unknown[]) {
+        probing = true;
+        void setAlarmAfterRunning(state.storage, 0);
+        probing = false;
+        return exec.apply(this, a);
+      };
+      const scheduled = Date.now() + 500;
+      try {
+        await (i as unknown as SuppliedDeliveryBrokerDO).drive({ scheduledTime: scheduled, retryCount: 0, isRetry: false });
+      } finally {
+        sql.exec = exec;
+        storage.setAlarm = setAlarm;
+      }
+      return { scheduled, floors };
+    });
+    expect(floors.length).toBeGreaterThan(0);
+    expect(Math.min(...floors)).toBe(scheduled + 1);
   });
 
   it('says why when the bundle registered no broker, rather than holding anything', async () => {

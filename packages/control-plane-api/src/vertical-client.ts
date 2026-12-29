@@ -4753,6 +4753,17 @@ export async function abandonCopy(
 const BEGIN_CATCH_UP_MS = 20_000;
 
 /**
+ * A copy refused because the version of the app at one end was built before a copy could carry a value the
+ * scope holds. Nothing was copied, and the scope is as it was where it runs. `why` says it of an install, for
+ * the promote's adoption, which names the install it skipped (`adoptAndRebindOwnedScopes`).
+ */
+export class CopyNotCarried extends ControlPlaneError {
+  constructor(message: string, readonly why: string, options?: { cause?: unknown }) {
+    super(409, message, undefined, options);
+  }
+}
+
+/**
  * `tables` as a deployment answered them, their cells read back, refused if one did not cross whole:
  * a deployment built before a dump's bytes were tagged answers each as an object that says nothing.
  */
@@ -4762,9 +4773,10 @@ function carriedWhole(answered: ScopeDumpTable[]): ScopeDumpTable[] {
   const tables = tablesFromJson(answered);
   const cell = strayCell(tables);
   if (cell) {
-    throw new ControlPlaneError(
-      409,
-      `table "${cell.table}", column "${cell.column}" holds bytes, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+    const held = `table "${cell.table}", column "${cell.column}" holds bytes`;
+    throw new CopyNotCarried(
+      `${held}, and the version of the app that runs was built before a copy could carry them: push the app again, built with a current kernel, and serve that version first`,
+      `its ${held}, and the version of the app it runs was built before a copy could carry them`,
     );
   }
   return tables;
@@ -4803,10 +4815,10 @@ async function sendLoad<T>(tables: readonly { rows: unknown }[], send: () => Pro
     return await send();
   } catch (e) {
     if (!(e instanceof ControlPlaneError) || !holdsTags(tables) || !refusesTagsAsRows(e)) throw e;
-    throw new ControlPlaneError(
-      409,
-      'the data holds bytes, an infinite number or an integer a number cannot say, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first',
-      undefined,
+    const held = 'holds bytes, an infinite number or an integer a number cannot say';
+    throw new CopyNotCarried(
+      `the data ${held}, and the version of the app it would be loaded into was built before a load could take them, so nothing was loaded: push the app again, built with a current kernel, first`,
+      `it ${held}, and the new version of the app was built before a load could take them, so a later release built with a current kernel can move it`,
       { cause: e },
     );
   }
@@ -4921,6 +4933,15 @@ const fillObjects = <T extends ScopeDumpTable>(tables: T[], rows: readonly DumpO
     return t;
   });
 };
+
+/**
+ * What a scope holds in the deployment serving it, for the record of a restore into it. Undefined where it
+ * cannot be read: a scope that answers no query is one a person may be restoring, so it stops nothing.
+ */
+export async function servingObjectsOf(client: Pick<VerticalClient, 'queryScope'>, scopeId: ScopeId): Promise<DumpObjectRow[] | undefined> {
+  const rows = await readDumpObjects(client, scopeId).catch(() => 'cannot-say' as const);
+  return rows === 'cannot-say' ? undefined : rows;
+}
 
 /**
  * A page from an app whose own export predates carried objects (#2820) names no module table's

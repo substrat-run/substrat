@@ -1890,6 +1890,7 @@ export const dashboardRoutes = defineRoutes({
     summary: 'Replace this app’s data from an uploaded dump after making a safety copy',
     input: scopeDump.pick({ tables: true, stores: true }).extend({
       scopeId: z.string().min(1), tables: scopeDump.shape.tables.min(1), sourceScopeId: z.unknown().optional(),
+      masked: z.unknown().optional(),
     }),
     // What the app held that the load did not put back, as the load records it: a file that names none
     // of the app's indexes, triggers and views loads without them.

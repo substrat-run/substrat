@@ -37,6 +37,7 @@ export const POLICY_SUITE_TIMING: Partial<BrokerTiming> = {
   pauseMs: 10_000,
   maxPauseMs: 40_000,
   slowDownMs: 2_000,
+  minSlowDownMs: 500,
   maxSlowDownMs: 60_000,
   deadLetterRetentionMs: 1_000_000,
   deliveredRetentionMs: 100_000,

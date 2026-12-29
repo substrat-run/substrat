@@ -202,7 +202,10 @@ alarm and clears itself without polling the provider.
   connector that does not say is never waited out, and neither is a connection where anything lands.
   The pass counts what commits through the door it hands a sweeper, whatever the sweeper answers or
   throws, so a read through that door counts too. An app's own connector lands in its own deployment,
-  out of the pass's sight: its per-scope sweep is waited out only for a failure before the call.
+  out of the pass's sight: its per-scope sweep is waited out for a failure before the call, or where
+  the app's host answers that the sweep had begun nothing in its scope (`nothingLanded`: no landing, no
+  operation, no upload, and no provider request still open). A connector that invokes an operation
+  before it calls its provider, if only to read, never says it.
   A success, an OK connection test, or a change to what it ran against (the release, a binding, a
   grant, a stored credential) ends it. A fix made only at the provider, or by a platform deploy, is
   none of these: it waits out the step unless someone presses Test connection. Only the scheduled

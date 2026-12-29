@@ -227,7 +227,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
       { type: 'trigger' as const, name: 'notes_keep', ddl: "CREATE TRIGGER notes_keep BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'kept'); END" },
       { type: 'trigger' as const, name: 'notes_upper', ddl: 'CREATE TRIGGER notes_upper AFTER INSERT ON notes BEGIN UPDATE notes SET body = upper(body); END' },
     ];
-    at(w.stable).set(s, [{ ...table('kept')[0]!, objects }]);
+    at(w.stable).set(s, [{ ...table('kept')[0]!, objects, objectKinds: ['index', 'trigger', 'view'] }]);
     const v2 = await w.push('0.2.0', 'g2');
     const res = await w.promote(v2.id, await w.acked(v2.id));
     expect(res.status).toBe(200);
@@ -245,6 +245,12 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     // Nor kept, where it would be listed as a good one.
     expect((await backupsOf(w.t, s)).map((b) => b.capturedAt)).toEqual([(safetyCopies[0] as { capturedAt: string }).capturedAt]);
     expect(await w.prod()).toMatchObject({ versionId: v2.id });
+
+    // A build that says nothing of views, and does not let the platform read them: the answer says so.
+    at(w.stable).set(s, [{ ...table('kept')[0]!, objects }]);
+    const unsaid = await w.promote(v3.id, await w.acked(v3.id));
+    expect(unsaid.status).toBe(200);
+    expect(await unsaid.json()).toMatchObject({ safetyCopies: [{ leftOut: ['notes_upper', 'any views the app has'] }] });
   });
 
   it('a copy that fails refuses the release with nothing changed; `withoutCopy` goes on, and is recorded', async () => {

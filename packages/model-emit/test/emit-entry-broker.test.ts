@@ -35,4 +35,14 @@ describe('renderEntry with a supervised broker (#3466)', () => {
       .replace(/  \/\*\* The packaged broker facet[^\n]*\n  SUBSTRAT_BROKER_FACET\?: string;\n  SUBSTRAT_DELIVERY_BROKER\?: DurableObjectNamespace;\n/, '');
     expect(without).toBe(scopes);
   });
+
+  it('keeps the broker objects that hold rows where both scope classes run (step A)', () => {
+    const both = renderEntry({ ...BASE, supervisor: { app: 'todo', newScopesOnly: true, broker: true } });
+    expect(both).toContain('registerSupervisedDeliveryBroker(DeliveryBrokerDO, { keepObjectBrokers: true });');
+    expect(both).not.toContain('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
+    // The object broker it keeps is the one `defineScopeDO` registers, so the entry still imports it.
+    expect(both).toContain('  defineScopeDO,\n');
+    // Every scope behind the supervisor: nothing to keep, and the call is as before.
+    expect(renderEntry({ ...BASE, supervisor: { app: 'todo', broker: true } })).not.toContain('keepObjectBrokers');
+  });
 });
