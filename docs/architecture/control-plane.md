@@ -1673,12 +1673,16 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   day, 44 % of the directory's rows written, and most of it was five tables: the admin log and
   the version migrations (append-only) and the admin log, access log, ops failures and sweep runs
   (logs). The admin log is a **log**, not append-only, because the K-70 window prune can take its rows.
+  The cost days (`_substrat_cost_days`) are read so too, as a log: a read day's numbers are never written
+  again, and what changes in place is whom a row is attributed to, which the rollup brings up to date after a restore.
+  A day whose scripts were counted before it could be read has its rows replaced when it is: a copy that has not
+  read the table to its end by then is refused, since the new rows may take the old ones' row ids in another order.
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
   does too. A log table may lose any number of rows meanwhile, but when it has been read to its end the
   rows it still holds under the horizon are counted, and a copy that carries fewer is refused: one row
-  read for each of them, once a copy. How many left is stored with the copy (`left`). It is a count, so a gap no
+  read for each of them, once a copy. Stored with the copy (`left`) is at least how many left. It is a count, so a gap no
   larger than the number of rows that left after they were read is not seen. A refused copy is not stored:
   the copies before it are kept, staff get one `refused` fault for the day, and a new copy is tried after six hours. What
   each log may lose or change, and why the copy is still right, is in

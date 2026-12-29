@@ -58,6 +58,7 @@ import {
   credentialBoundFetch,
   deadlineFetch,
   globalFetch,
+  connectorPersonWaitOf,
   isConnectorRefusal,
   recordedConnectorFetch,
   settleConnectionUse,
@@ -565,7 +566,8 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
       const error = probing ? blocked : `${blocked} The connector said: ${errorText(e)}`.slice(0, ERROR_MAX);
       return { ok: false, refused: req.role === 'probe-candidate', error, uses, origin: 'unknown', ...nothingLanded() };
     }
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...failure, ...nothingLanded() };
+    const waits = req.role === 'sweep' || req.role === 'sweep-connection' ? connectorPersonWaitOf(e) : undefined;
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...failure, ...nothingLanded(), ...(waits ? { waitsForPerson: waits } : {}) };
   }
 }
 

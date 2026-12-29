@@ -461,6 +461,8 @@ export interface ConnectionView {
    * bindings and what was fetched stay; a new round for the same account renews it in place: from this page for the team's, in the app for the app's own.
    */
   lapsed?: boolean;
+  /** What it waits for a person to do at the provider, and since when; null or absent when it waits for nobody. */
+  waitsFor?: { code: 'sign-in-ended' | 'approval-needed' | 'account-action'; since: string } | null;
 }
 
 /** One provider on the per-app Integrations tab: the form, whether the app's vertical

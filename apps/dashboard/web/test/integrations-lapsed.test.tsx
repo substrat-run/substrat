@@ -75,6 +75,23 @@ it('names the app on the team page when the dashboard has no address for it', as
   expect(container.querySelector('a[href^="https://"]')).toBeNull();
 });
 
+it('says what a connection waits for a person to do, in place of the error', async () => {
+  const waits = { ...lapsed, lapsed: false, waitsFor: { code: 'approval-needed', since: new Date(Date.now() - 3_600_000).toISOString() } };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === '/api/teams/team-a/integrations'
+      ? Response.json({ providers: [{
+          provider: 'acme.crm', name: 'Acme CRM', description: 'CRM', monogram: 'AC', fields: [],
+          connectFlow: null, multiAccount: false, sendsMail: false, connectTargets: [],
+          connections: [{ ...waits, vertical: 'acme/sales', apps: [{ scopeId: 'app-a', name: 'Sales desk', hostname: null }], sweepRuns: [] }],
+        }] })
+      : Response.json({ error: 'unexpected' }, { status: 500 })));
+  await act(async () => root.render(<Integrations teamId="team-a" />));
+
+  expect(container.textContent).toContain('Waits for a person');
+  expect(container.textContent).toContain('Approve the access at Acme CRM, then press Test connection.');
+  expect(container.textContent).not.toContain('Last error');
+});
+
 it("starts the team's own sign-in again, says why when it could not, and says how it ended on the way back", async () => {
   let answer = () => Response.json({ url: 'https://cp.example/connect-oauth/start?token=t' });
   const asked: unknown[] = [];

@@ -258,6 +258,8 @@ import {
   personUsesOf,
   pushedIssuerScopeProblems,
   INSTALL_REVIEW_REASONS,
+  issuerRewindAsk,
+  issuerRewindKeep,
 } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
@@ -392,6 +394,7 @@ import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
+import { IssuerRewindOpened, endIssuerRewind, issuerRewindOverview, openIssuerRewind, openIssuerRewinds, rewindIssuer, settleIssuerRewind, type IssuerRewindDeps } from './issuer-rewind.js';
 import { emptyCellJudge, type EmptyCellJudge } from './empty-cells.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf, removedOf } from './configure-answer.js';
@@ -445,6 +448,7 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured,
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
+import { establishedInstallRefusal } from './established-install.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
@@ -973,6 +977,8 @@ export interface ControlPlaneApiOptions {
   assistantTimeoutMs?: number;
   /** The longest an app has to say how far a scope migrated. `MIGRATION_STATUS_DEADLINE_MS` unless a test needs a shorter one. */
   migrationStatusDeadlineMs?: number;
+  /** How long a staff rewind of an issuer waits before it asks a restarting issuer again (1 s). */
+  issuerRewindWaitMs?: number;
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
   meteredUsageNow?: () => number;
   /**
@@ -2769,6 +2775,7 @@ const rebindScopeVerticalBody = z.object({
   // The data is not deleted: it stays on the source script, which remains the
   // backout copy exactly as in a carried rebind. The scope must be re-provisioned
   // on the target afterwards (`/verticals/:slug/instances` is idempotent, K-31).
+  // Taken only for a scope still `provisioning`: one in use is refused, nothing moved.
   abandonData: z.boolean().optional(),
   // #1756: within one lineage the rebind is an adopt, refused when it breaks an app in the tenant.
   // #2347: `review`, the rebind review `ackMigrations` answers (`GET …/rebind-review`).
@@ -8511,6 +8518,28 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   };
 
   /**
+   * K-87: an auth server taken back to an earlier point is moved to no other version until staff have
+   * ended what came back: another build may not know that it is closed. Judged before anything moves.
+   */
+  const refuseWhileTakenBack = async (c: ReqCtx, tenantId: TenantId, scopeId: ScopeId): Promise<void> => {
+    const open = await openIssuerRewind({ admin: c.var.admin, actor: c.get('actor'), tenantId, scopeId });
+    if (open) throw new ControlPlaneError(409, `nothing was moved: ${open}`);
+  };
+
+  /** The same for a promote, which moves every install at once: the app's open rewinds, by id. */
+  const openRewindsOf = async (c: ReqCtx, slug: string): Promise<string[]> => {
+    const actor = c.get('actor');
+    if (!(await verticalOf(c.var.admin, actor, slug))?.provides?.includes('oidc-issuer')) return [];
+    const ids: string[] = [];
+    for (const { tenantId, scopeId, rewindIds } of await openIssuerRewinds({ admin: c.var.admin, actor })) {
+      const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+      if (!scope?.vertical || scope.status === 'reaped') continue;
+      if ((await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical)) === slug) ids.push(...rewindIds);
+    }
+    return ids;
+  };
+
+  /**
    * Asked by every caller of `moveOntoServing`, and by a primary scope's carry, before anything is
    * uploaded, copied or recorded: a move carries the scope's own store and nothing else, so one whose
    * running version holds other state, or cannot be read, stays where it is (`uncarried-state.ts`).
@@ -8550,6 +8579,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to adopt onto');
     }
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     const serving = await c.var.admin.verticalServing(actor, scope.vertical);
     if (!serving) {
       throw new ControlPlaneError(
@@ -8842,6 +8872,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     if (scope.parentScopeId) {
       throw new ControlPlaneError(
         409,
@@ -9299,6 +9330,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (!scope.vertical) {
       throw new ControlPlaneError(409, 'scope has no app — nothing to rebind');
     }
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     // App-contracts §6: a binding names the app its target runs, so moving a bound install onto
     // another app leaves the install bound to it with nothing, as archiving it would.
     if (scope.vertical !== target) {
@@ -9335,6 +9367,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     await refuseSplitFamily(c, scope, serving.ref);
     const move = { acknowledge: bindAck };
     if (opts.abandonData) {
+      // Data is left behind only for a scope that never came up. One in use would be provisioned on the
+      // target with no owner of record there (`established-install.ts`), so it would stand moved and
+      // unfinishable: refused here, before anything is written.
+      if (scope.status !== 'provisioning') {
+        throw new ControlPlaneError(
+          409,
+          `scope ${scopeId} is in use, so it cannot be moved to '${target}' without its data: the install could not ` +
+            'be finished in that app. Rebind it with its data (export and restore), or ask platform staff. Nothing was moved',
+        );
+      }
       // Directory-only crossing: no bytes move, so the frontier gate has nothing to
       // protect — the target provisions its own schema from scratch. The source script's
       // copy is the only copy of the scope's data, and its deployment predates the export a
@@ -12653,6 +12695,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       // a scope whose stores were given up) it still refuses, with nothing asked and nothing copied.
       let copy: HeldScopeCopy | undefined;
       let unverified: HeldScopeUnverified | undefined;
+      if (action === 'unsuspend' || action === 'unarchive') {
+        const open = await openIssuerRewind({ admin: c.var.admin, actor: c.get('actor'), tenantId, scopeId });
+        if (open) return refuse(c, 'conflict', `${action} refused: ${open}`);
+      }
       const heldAs = action === 'unsuspend' ? 'suspended' : action === 'unarchive' ? 'archived' : null;
       if (heldAs) {
         const text = (await c.req.text()).trim();
@@ -15486,7 +15532,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const left = logs.reduce((n, t) => n + (t.left ?? 0), 0);
     // Only what was checked: a copy stored before log tables were counted says nothing about them.
     const logsSaid = logs.every((t) => t.left !== undefined)
-      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
+      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; at least ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
       : 'It was taken before log tables were counted: that a log table lacks no row it should hold was not checked.';
     const note = {
       whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row its append-only tables held when it began. ${logsSaid} The PITR rewind it names stays possible for 30 days.`,
@@ -17092,6 +17138,54 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     );
   });
 
+  /**
+   * Taking a team's auth-server back to an earlier point of its own data (`issuer-rewind.ts`). Staff
+   * only: in neither route list a tenant's or a builder's credential passes. The point, and whether the
+   * issuer goes back to it, are the issuer's to say, and nothing here overrides it.
+   */
+  const issuerFor = async (c: Context<{ Variables: Vars }>, statuses?: readonly Scope['status'][]): Promise<IssuerRewindDeps | Response> => {
+    if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    if (!(await isIssuerScope(c, scope))) return refuse(c, 'conflict', 'this app is not an auth server');
+    if (statuses && !statuses.includes(scope.status)) {
+      return refuse(c, 'conflict', `suspend the auth server first: it is ${scope.status}, and nobody may sign in there meanwhile`);
+    }
+    const issuer = await verticalForScope(c, scope);
+    if (!issuer) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, actor, scope));
+    return { admin: c.var.admin, actor, tenantId, scopeId, issuer, waitMs: options.issuerRewindWaitMs };
+  };
+  const isIssuerScope = async (c: ReqCtx, scope: Scope): Promise<boolean> => {
+    if (!scope.vertical) return false;
+    const actor = c.get('actor');
+    const slug = await registeredSlugOf(deploymentLadder(c), actor, scope.tenantId, scope.vertical);
+    return (await c.var.admin.listVerticals(actor)).some((v) => v.slug === slug && v.provides?.includes('oidc-issuer'));
+  };
+  const issuerRewindRoute = (method: 'get' | 'post', path: string, statuses: readonly Scope['status'][] | undefined, run: (deps: IssuerRewindDeps, c: Context<{ Variables: Vars }>) => Promise<object>) =>
+    app[method](`/tenants/:tenantId/scopes/:scopeId/issuer-rewind${path}`, async (c) => {
+      const deps = await issuerFor(c, statuses);
+      if (deps instanceof Response) return deps;
+      try {
+        return c.json(await run(deps, c));
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+        throw e;
+      }
+    });
+  issuerRewindRoute('get', '', undefined, issuerRewindOverview);
+  issuerRewindRoute('post', '/point', undefined, ({ issuer, tenantId, scopeId }) => issuer.takeIssuerPoint({ tenantId, scopeId, reason: 'staff' }));
+  issuerRewindRoute('post', '', ['suspended'], async (deps, c) => rewindIssuer(deps, await readJsonBody(c, issuerRewindAsk)));
+  // An archive of a closed issuer is possible, so what opens it again must be too.
+  issuerRewindRoute('post', '/:rewindId/settle', ['suspended', 'archived'], async (deps, c) => ({ outcome: await settleIssuerRewind(deps, String(c.req.param('rewindId'))) }));
+  // The body is optional: it names what came back and stays (the overview's `returned` lists it).
+  issuerRewindRoute('post', '/end-everything', ['suspended', 'archived'], async (deps, c) => {
+    const text = (await c.req.text()).trim();
+    return endIssuerRewind(deps, text === '' ? undefined : issuerRewindKeep.strict().parse(jsonOrUndefined(text)));
+  });
+
   // #286's backout: rewind a scope to a pre-migration bookmark — schema AND data,
   // discarding every write since. Audited below the seam BEFORE the rewind runs;
   // the scope DO enforces the freshness window (24h unless force). Delegated to the
@@ -17106,6 +17200,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    // An issuer has a way of its own, which ends the sign-ins that came back before anyone may use one.
+    if (await isIssuerScope(c, scope)) return refuse(c, 'conflict', 'an auth server is taken back by the platform’s staff only: ask them');
     try {
       const vertical = await verticalForScope(c, scope);
       // #37: what the host judges a rewind across an erasure by: the bookmark's recorded time, read
@@ -17726,6 +17822,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     const { versionId, snapshot, acknowledge } = bindScopeVersionBody.parse(await c.req.json());
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (scope) await refuseWhileTakenBack(c, tenantId, scopeId);
     const repairPreviewPin = scope?.kind === 'preview' && Boolean(scope.servingRef);
     // K-65 (#3539 part 3): a scope pinned to one major's script runs that major whatever it is bound
     // to, so a version of another major would name code it does not run. The move is adopt-major.
@@ -17946,11 +18043,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
   // it is unavoidable: only the vertical can create a usable scope DO, because the
   // DO class bundles the modules and lives in the vertical's own deployment.
   //
-  // The DIRECTORY row is not written here. The console writes it after this
-  // succeeds, so the ordering is vertical-then-directory: a failure leaves an
-  // orphaned scope nobody can see, rather than a directory row promising a scope
-  // that does not exist. `scopeStatus` has a `provisioning` state for expressing the
-  // in-between properly, and it is still unused — see the PR.
+  // The DIRECTORY row is not written here: the caller writes it first, `provisioning`, and activates
+  // it once this has answered. The request names the app, the scope and the owner, and only the row
+  // says which belong together, so it is read before anything is called.
 
   app.post('/verticals/:slug/instances', async (c) => {
     const slug = c.req.param('slug');
@@ -17961,18 +18056,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (registered?.installsBlocked) {
       return refuse(c, 'forbidden', `new installs of app '${slug}' are blocked`);
     }
-    // Static binding first (milestone-one shape), then the dispatch resolver for a
-    // pushed vertical — the provisioning mirror of the router's verticalFor.
-    const vertical =
-      // For no scope: provisioning is the one call made through it, and names its own.
-      options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null));
-    if (!vertical) {
-      return refuseStatus(c, 501, `no deployment is bound for app '${slug}'`);
-    }
     const input = provisionInstanceBody.parse(await c.req.json());
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
     const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
     if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    // Before anything is gathered, minted or bound.
+    const row = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
+    if (!row) return refuse(c, 'conflict', `no scope ${input.scopeId} is recorded for this tenant: record it before provisioning it`);
+    if (row.vertical !== slug) return refuse(c, 'conflict', `scope ${input.scopeId} is not an install of '${slug}'`);
+    // A first install has no deployment of its own yet, so it goes to the app's: static binding first
+    // (milestone-one shape), then the dispatch resolver. A scope already in use goes to the one it runs
+    // on, which on an earlier version or in a named environment is another script with its own records.
+    const vertical = row.status === 'provisioning'
+      // For no scope: provisioning is the one call made through it, and names its own.
+      ? options.verticals?.[slug] ?? (await options.resolveVertical?.(slug, c.get('actor'), null))
+      : await verticalForScope(c, row);
+    if (!vertical) {
+      return refuseStatus(c, 501, row.status === 'provisioning'
+        ? `no deployment is bound for app '${slug}'`
+        : await diagnoseUnboundScope(c.var.admin, c.get('actor'), row));
+    }
+    // A scope already in use is provisioned again only over its owner of record. A first install, and a
+    // retry of one, asks nothing.
+    try {
+      const refused = await retryTransient(() =>
+        establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status }),
+      );
+      if (refused) return refuse(c, 'conflict', refused);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
@@ -19928,7 +20042,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
        * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs.
        */
       promoting?: true;
-      /** Runs right before each try's upload; a throw uploads nothing. A release into a held earlier major renews its hold here. */
+      /**
+       * Runs right before each try's upload; a throw uploads nothing. A release into a held earlier major renews
+       * its hold here, and every promote asks here whether an auth server of the app was taken back meanwhile (K-87).
+       */
       beforeUpload?: () => Promise<void>;
     } = {},
   ): Promise<void> => {
@@ -20346,6 +20463,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // Read under the lease: a serve that finished while this one waited has moved both.
     const scope = await admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) throw new ControlPlaneError(404, `the preview of the environment '${name}' is gone`);
+    await refuseWhileTakenBack(c, tenantId, scopeId);
     const env = (await admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === name);
     if (!env) throw new ControlPlaneError(404, `'${slug}' has no environment '${name}' (substrat environment add ${name})`);
     const prior = env.serving ?? null;
@@ -21186,6 +21304,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     if (acknowledge?.roleStateUnjudged && confinedTenant(p) !== null) {
       return refuse(c, 'forbidden', 'acknowledge.roleStateUnjudged is for staff: it skips the role-state read a promote judges its roles with');
     }
+    // K-87: no version is put under an auth server that is back at an earlier point and not yet ended, the
+    // newest included, unless staff name each such rewind. Whose it is, only staff are told.
+    if (acknowledge?.openRewinds && confinedTenant(p) !== null) {
+      return refuse(c, 'forbidden', 'acknowledge.openRewinds is for staff: it moves an auth server that staff are taking back');
+    }
+    const unnamedRewinds = async () => (await openRewindsOf(c, slug)).filter((id) => !acknowledge?.openRewinds?.includes(id));
+    const rewindOpenAnswer = (ids: string[], nothing: string) => confinedTenant(p) !== null
+      ? refuse(c, 'conflict', `${nothing}: the platform’s staff are working on an auth server that runs this app. Try again when they are done`)
+      : refuse(c, 'conflict',
+        `${nothing}: an auth server of this app was taken back to an earlier point, and what came back has not ended (rewind ${ids.join(', ')}). ` +
+          'End it first, or name each rewind in acknowledge.openRewinds if this version knows that such an auth server is closed',
+        { reason: 'issuer_rewind_open' });
+    const unnamed = await unnamedRewinds();
+    if (unnamed.length > 0) return rewindOpenAnswer(unnamed, 'nothing was promoted');
+    // Again right before the upload: the safety copies in between may take minutes.
+    const noRewindOpened = async (): Promise<void> => {
+      const ids = await unnamedRewinds();
+      if (ids.length > 0) throw new IssuerRewindOpened(ids);
+    };
     const roles = acknowledge?.roleStateUnjudged
       ? { refused: [], failed: [], unread: 0 }
       : await releaseRoleRefusalsOf(c, slug, versionId);
@@ -21580,8 +21717,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // reads that major's declaration, after the serve moved its entry, and mints for the
         // installs on its script alone.
         if (earlierMajor !== undefined) {
-          await withEarlierMajorHeld(c.var.admin, c.get('actor'), slug, versionId, earlierMajor, (beforeUpload) =>
-            serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true, ...(beforeUpload ? { beforeUpload } : {}) }));
+          await withEarlierMajorHeld(c.var.admin, c.get('actor'), slug, versionId, earlierMajor, (renew) =>
+            serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, {
+              earlierMajor, promoting: true, beforeUpload: async () => { await renew?.(); await noRewindOpened(); },
+            }));
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           const majorPeople = await peopleBindingsAfterPromote(c, slug, versionId);
@@ -21598,7 +21737,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
             ...machineClientsAnswer(majorMachineClients, confinedTenant(c.get('principal'))),
           });
         }
-        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
+        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, beforeUpload: noRewindOpened, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a
@@ -21623,6 +21762,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
         // Track B: refused right before the upload (a move registered after the promote's own check):
         // nothing was uploaded, and the old code still serves, so it is the same 409 as the early refusal.
+        if (!served && e instanceof IssuerRewindOpened) {
+          return rewindOpenAnswer(e.rewindIds, 'nothing was uploaded, and the version that ran before still serves. Promote again afterwards');
+        }
         if (!served && isFacetClassRefusal(e)) {
           const said = e.message.replace(
             'Nothing was moved or changed.',
@@ -27058,10 +27200,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // #2064: each audited change's row says the outcome its operation stands at — the latest
     // outcome row wins — beside the raw row, which is returned as written.
     const resolved = await withAuditedOutcomes(c.var.admin, c.get('actor'), page.entries);
-    // #3186: a grant's note (staff's reason for a mark) is staff's: a tenant reading its own log gets the row without it.
+    // #3186: a grant's note (staff's reason for a mark), or a rewind's, is staff's: a tenant reading its own log gets the row without it.
     if (c.get('principal').kind !== 'staff') {
       for (const e of resolved) {
-        if (e.action !== 'grantEntitlement' || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
+        if ((e.action !== 'grantEntitlement' && e.action !== 'rewindIssuer') || !e.after || typeof e.after !== 'object' || !('note' in e.after)) continue;
         const { note: _staffOnly, ...rest } = e.after as Record<string, unknown>;
         e.after = rest;
       }

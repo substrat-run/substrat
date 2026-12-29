@@ -47,6 +47,18 @@ export function recordErasures(sql: SqlExec): void {
   sql.exec(`INSERT INTO config (key, value) VALUES (?, ${NOW})`, RECORDED_SINCE);
 }
 
+/**
+ * Why this issuer cannot be said to have deleted nobody since `at` (ISO 8601), or null when it can: it
+ * recorded from before `at`, and deleted last before `at`. The same instant is not before it.
+ */
+export function erasedSince(sql: SqlExec, at: string): string | null {
+  const read = (key: string) => sql.exec('SELECT value FROM config WHERE key = ?', key).toArray()[0]?.value as string | undefined;
+  const since = read(RECORDED_SINCE);
+  if (!since || since >= at) return 'it is from before this issuer recorded when it deletes a person';
+  const last = read(LAST_ERASED_AT);
+  return last && last >= at ? 'a person was deleted after it, or less than a minute before it, and going back could bring them back' : null;
+}
+
 /** A change that deletes a person did not go through, and nothing of it was kept. */
 export class NotDone extends Error {
   constructor() {
