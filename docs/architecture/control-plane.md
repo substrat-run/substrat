@@ -1675,7 +1675,12 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
-  does too; what each log may lose or change, and why the copy is still right, is in
+  does too. A log table may lose any number of rows meanwhile, but when it has been read to its end the
+  rows it still holds under the horizon are counted, and a copy that carries fewer is refused: one row
+  read for each of them, once a copy. How many left is stored with the copy (`left`). It is a count, so a gap no
+  larger than the number of rows that left after they were read is not seen. A refused copy is not stored:
+  the copies before it are kept, staff get one `refused` fault for the day, and a new copy is tried after six hours. What
+  each log may lose or change, and why the copy is still right, is in
   `adapter-cloudflare/src/directory-copy-reference.ts`. `verify` copies as before and reports
   what a by-reference copy would have held; unset or `off` is the copy as before.
 
@@ -1732,8 +1737,8 @@ restore → keep serving), which is what turns this from a claim into a procedur
    the backup actually running?*, and the reason the routes 501 rather than answering an empty
    list when no store is bound: "nothing held" and "nobody is looking" must not read alike.
 1a. `GET /api/directory/backups/reference` (#3389) — can the by-reference copy be relied on. `verdict` is
-   `whole` (the last copy that read tables by reference holds every row it should, and `lastByReference.capturedAt`
-   says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
+   `whole` (the last copy that read tables by reference passed its counts, and `lastByReference.capturedAt`
+   says when; the note says what was counted, and that log tables were not on a copy stored before they were), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
    was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
    per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
    `newestSizes` is the newest copy's own count of each table, largest first: the rows its pages carry and the bytes
@@ -1752,7 +1757,7 @@ restore → keep serving), which is what turns this from a claim into a procedur
    **Turning it on in TEST, and reading one night.** Set `DIRECTORY_BACKUP_BY_REFERENCE=verify` first and read
    `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
    (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
-   that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
+   that copy's `capturedAt` and per-table `expected`, `read` and `left`. A `refused` fault on two days running means a
    prune or a deploy is changing a table under the copy every night: find it and report it. Whatever the fault,
    leave the switch as it is: the copies already stored are kept, and a refused or failed copy is tried again
    within hours. Turning it `off` is not the way back, because the next copy is then a snapshot of every table

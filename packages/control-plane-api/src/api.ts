@@ -15459,8 +15459,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
         : copies[0] !== last
           ? 'newest-not-by-reference'
           : 'whole';
+    const logs = (last?.reference?.tables ?? []).filter((t) => t.kind === 'log');
+    const left = logs.reduce((n, t) => n + (t.left ?? 0), 0);
+    // Only what was checked: a copy stored before log tables were counted says nothing about them.
+    const logsSaid = logs.every((t) => t.left !== undefined)
+      ? `Its log tables were counted against what each table still held when it had been read, and the copy holds no fewer; ${left} row(s) had left them meanwhile, by retention, a drain or a prune.`
+      : 'It was taken before log tables were counted: that a log table lacks no row it should hold was not checked.';
     const note = {
-      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
+      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row its append-only tables held when it began. ${logsSaid} The PITR rewind it names stays possible for 30 days.`,
       'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on that copy; the copies before it are kept. Leave the switch as it is and report the copy: turning it off makes the next copy a snapshot of every table in one transaction, which is not shown to be safe for a large directory.',
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
