@@ -13,6 +13,7 @@ import { fakeBucket } from './fake-r2-bucket.js';
 import { heldVersion } from './held-manifest.js';
 import {
   ControlPlaneError,
+  type ControlPlaneApiOptions,
   createControlPlaneApi,
   createR2BackupStore,
   settleExpiredScopeScriptCopies,
@@ -23,6 +24,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { KEPT_COPY_WAIT_MS } from '../src/api.js';
 import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 import { expectOwed } from './helpers/owed.js';
 
@@ -1044,7 +1046,8 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       (await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { headers: asStaff })).json();
     const statusOf = async (sid: ScopeId) => (await host.admin.getScopeRecord(staff, t, sid))!.status;
     const bucket = fakeBucket().bucket;
-    const backed = () => createControlPlaneApi({
+    const backed = (more: Partial<ControlPlaneApiOptions> = {}) => createControlPlaneApi({
+      ...more,
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       resolveVertical: async () => deployment(SERVING),
@@ -1181,13 +1184,95 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       return { sid, from };
     };
 
-    it('resolving the kept copy lifts the refusal, though the ledger still says kept; a store that cannot answer refuses', async () => {
+    /** The staff list's rows of one scope, over every page. */
+    const listedKept = async (sid: ScopeId, { limit, ...more }: { limit?: number } & Partial<ControlPlaneApiOptions> = {}) => {
+      const copies: { scopeId: ScopeId; scriptRef: string; moveId: string; kept: unknown }[] = [];
+      let cursor: string | null = null;
+      do {
+        const q = new URLSearchParams({ ...(cursor ? { cursor } : {}), ...(limit ? { limit: String(limit) } : {}) });
+        const res = await backed(more).request(`/scope-copies/kept?${q}`, { headers: asStaff });
+        expect(res.status, await res.clone().text()).toBe(200);
+        const page = (await res.json()) as { copies: typeof copies; nextCursor: string | null };
+        expect(page.nextCursor).not.toBe(cursor ?? '');
+        copies.push(...page.copies);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return copies.filter((copy) => copy.scopeId === sid);
+    };
+    /** One more `kept` entry of a script, as a later move's sweep leaves it. */
+    const keptAgain = async (sid: ScopeId, script: string) => {
+      const move = ulid();
+      await host.admin.recordScopeScriptCopy(staff, t, sid, script, move, { role: 'source' });
+      await host.admin.settleScopeScriptCopy(staff, t, sid, script, move, 'kept');
+      return move;
+    };
+
+    it('staff see a kept copy without naming it, one that cannot be asked too, and a resolved one no more', async () => {
+      const { sid, from } = await keptElsewhere(false);
+      const row = { tenantId: t, scopeId: sid, scriptRef: from, moveId: expect.any(String) };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: { keptAt: '2026-10-03T00:00:00.000Z' } }]);
+      hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: null }]);
+      hooks.kept = async () => { throw new ControlPlaneError(502, 'app is not reachable: Worker not found.'); };
+      expect(await listedKept(sid)).toEqual([{ ...row, kept: null, scriptGone: true }]);
+      delete hooks.kept;
+
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'restore-forward', acknowledge: { replacesLiveWritesSince: '2026-10-03T00:00:00.000Z' } }),
+      });
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect((await ledgerByRef(sid))[from]).toBe('done');
+      expect(await listedKept(sid)).toEqual([]);
+    });
+
+    it('one store that never answers does not hold the list: it is listed as one that cannot be asked', async () => {
+      const { sid } = await keptElsewhere(false);
+      hooks.kept = () => new Promise<void>(() => {});
+      const listed = await listedKept(sid, { keptCopyWaitMs: 20 });
+      delete hooks.kept;
+      expect(listed).toEqual([expect.objectContaining({ kept: null })]);
+      expect(KEPT_COPY_WAIT_MS).toBe(5_000);
+    });
+
+    it('a kept copy behind entries whose store keeps nothing is reached by the cursor, and named once', async () => {
+      const older = await install();
+      for (const script of ['resolved-1', 'resolved-2']) await keptAgain(older, script);
+      const { sid, from } = await keptElsewhere(false);
+      await keptAgain(sid, from);
+      expect(await listedKept(older, { limit: 1 })).toEqual([]);
+      expect(await listedKept(sid, { limit: 1 })).toEqual([expect.objectContaining({ scriptRef: from, kept: { keptAt: '2026-10-03T00:00:00.000Z' } })]);
+    });
+
+    it('a copy kept again while the resolution is recorded keeps its own ledger entry', async () => {
+      const { sid, from } = await keptElsewhere(false);
+      const [first] = await listedKept(sid);
+      let again = '';
+      const record = host.admin.recordKeptCopyResolution.bind(host.admin);
+      const recorded = vi.spyOn(host.admin, 'recordKeptCopyResolution').mockImplementation(async (...args) => {
+        await record(...args);
+        again = await keptAgain(sid, from);
+      });
+      const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
+        method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
+      });
+      recorded.mockRestore();
+      expect(resolved.status, await resolved.clone().text()).toBe(200);
+      const entries = await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: sid });
+      const stateOf = (move: string) => entries.find((copy) => copy.moveId === move)?.state;
+      expect([stateOf(first!.moveId), stateOf(again)]).toEqual(['done', 'kept']);
+    });
+
+    it('resolving the kept copy lifts the refusal, even where its ledger entry was left at kept; a store that cannot answer refuses', async () => {
       const { sid, from } = await keptElsewhere();
+      const settle = vi.spyOn(host.admin, 'settleScopeScriptCopy').mockRejectedValueOnce(new Error('the directory did not answer'));
       const resolved = await backed().request(`/tenants/${t}/scopes/${sid}/kept-copy/resolve`, {
         method: 'POST', headers: asStaff, body: JSON.stringify({ script: from, action: 'discard', acknowledge: { discard: true } }),
       });
       expect(resolved.status, await resolved.clone().text()).toBe(200);
+      expect(settle).toHaveBeenCalledOnce();
+      settle.mockRestore();
       expect((await ledgerByRef(sid))[from]).toBe('kept');
+      expect(await listedKept(sid)).toEqual([]);
 
       hooks.kept = async () => { throw new ControlPlaneError(503, 'the script did not answer'); };
       expect((await reapScope(sid, true)).status).toBe(503);

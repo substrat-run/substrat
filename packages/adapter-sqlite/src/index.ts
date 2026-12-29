@@ -288,6 +288,7 @@ import {
   delegatedReadRecord,
   ownerTransferAudit,
   memberChangeAudit,
+  fleetRegionPauseAudit,
   peerBindingAudit,
   connectionBindingAudit,
   connectionShareAudit,
@@ -1454,6 +1455,7 @@ import {
 } from '@substrat-run/kernel';
 import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import { assertSweepStreakBound, connectorSweepStreakOf, connectorSweepStreaksStatement, type ConnectorSweepStreakRow } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
@@ -1490,6 +1492,7 @@ import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf,
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import {
   ADMIN_LOG_INDEXES_SQL,
+  adminActionCondition,
   SETTLE_INTENT_SQL,
   SETTLE_OUTCOME_SQL,
   settleOutcomeParamsOf,
@@ -15129,7 +15132,11 @@ export class SqliteScopeHost implements ScopeHost {
           args.push(filter.after.scriptRef, filter.after.scriptRef, filter.after.moveId);
         }
         const limit = assertRowLimit('limit', filter.limit ?? 100);
-        const order = filter.scopeId ? 'script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
+        if (filter.afterCopy) {
+          where.push('scope_id >= ? AND (scope_id > ? OR script_ref > ?)');
+          args.push(filter.afterCopy.scopeId, filter.afterCopy.scopeId, filter.afterCopy.scriptRef);
+        }
+        const order = filter.scopeId ? 'script_ref, move_id' : filter.afterCopy !== undefined ? 'scope_id, script_ref, move_id' : 'last_attempt_at, tenant_id, scope_id, script_ref';
         const rows = this.directory.prepare(
           `SELECT ${SCOPE_SCRIPT_COPY_COLUMNS} FROM scope_script_copies ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
            ORDER BY ${order} LIMIT ?`,
@@ -18194,6 +18201,11 @@ export class SqliteScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
         this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
+      recordRegionPause: async (actor, entry) => {
+        const { paused, ...after } = fleetRegionPauseAudit.parse(entry);
+        this.recordAdmin(actor, paused ? 'pauseRegion' : 'resumeRegion', { tenantId: null, scopeId: null }, null, after);
+      },
+
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
         this.recordAdmin(actor, 'setPeerBinding', { tenantId, scopeId }, null, after);
@@ -18465,9 +18477,10 @@ export class SqliteScopeHost implements ScopeHost {
         if (filter?.action) {
           const actions = Array.isArray(filter.action) ? filter.action : [filter.action];
           if (actions.length === 0) return []; // no action is acceptable — match nothing
-          // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776).
-          where.push('action IN (SELECT value FROM json_each(?))');
-          params.push(JSON.stringify(actions));
+          // The four filters above are the only ones pushed so far: each has an index of its own.
+          const condition = adminActionCondition(actions, where.length > 0);
+          where.push(condition.sql);
+          params.push(...condition.params);
         }
         if (filter?.since) {
           where.push('at >= ?');
@@ -18792,6 +18805,13 @@ export class SqliteScopeHost implements ScopeHost {
             at: r.at,
           }),
         );
+      },
+      listConnectorSweepStreaks: async (actor, query) => {
+        assertSweepStreakBound(query.connections.length);
+        const read = connectorSweepStreaksStatement(query.connections.map((c) => c.id), query.succeededSince);
+        const rows = this.directory.prepare(read.sql).all(...read.params) as ConnectorSweepStreakRow[];
+        this.recordAccess(actor, 'listConnectorSweepStreaks', { tenantId: null, scopeId: null }, { connections: query.connections.length }, rows.length);
+        return rows.map(connectorSweepStreakOf);
       },
       pruneTelemetry: async (_actor, limit: number, mailText?: StoredMailMode): Promise<TelemetryPruneReport> => {
         // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.

@@ -8,9 +8,12 @@
 export interface NotMovedInstall {
   scopeId: string;
   reason: string;
+  /** A later promote or a bind reached it first: no copy was carried away, and the reason says it all. */
+  overtaken?: boolean;
 }
 
 export function notMovedSentence(s: NotMovedInstall): string {
+  if (s.overtaken) return `Install ${s.scopeId} was not moved onto this version: ${s.reason}.`;
   return (
     `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. ` +
     'It keeps running on the version it had, and shows that emptied copy until it is fixed. ' +

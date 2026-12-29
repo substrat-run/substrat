@@ -66,7 +66,7 @@ const BUDGET: { objects: Record<string, Tally>; calls: Record<string, number> } 
   objects: {
     'app scope':       { read:   4256, written:  202, alarms: 13, wakes: 137 },
     'app sweeper':     { read:    144, written:   84, alarms: 60, wakes:  60 },
-    'directory':       { read: 53_978, written: 1026, alarms:  0, wakes:  17 },
+    'directory':       { read: 53_826, written: 1026, alarms:  0, wakes:  17 },
     'drain kick':      { read:    124, written:  172, alarms: 24, wakes:  64 },
     'due index':       { read:     61, written:   27, alarms:  0, wakes:   9 },
     'tenant due work': { read:     11, written:    9, alarms:  1, wakes:   2 },

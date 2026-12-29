@@ -64,6 +64,7 @@ async function tokenAnswerWithin(
     clearTimeout(timer);
   }
 }
+import { ConnectionNotRenewed } from './connection-relay.js';
 import { connectStateKeyProblem, verifyConnectState, type ConnectStateClaim, type ConnectStateKeys } from './connect-state.js';
 
 /**
@@ -91,7 +92,8 @@ export type ConnectorOAuthRefusal =
   | 'oauth_refused'
   | 'oauth_declined'
   | 'oauth_exchange_failed'
-  | 'oauth_store_failed';
+  | 'oauth_store_failed'
+  | 'oauth_other_account';
 
 /** A redirect, or a short page of the platform's own; either may set or clear the round's cookie. */
 export type ConnectorOAuthPage =
@@ -135,6 +137,8 @@ export interface ConnectorOAuthCompleteDeps extends ConnectorOAuthRoundDeps {
     expiresAt?: string;
     createdBy: string;
     owner: 'tenant' | 'scope';
+    /** The one connection the round may renew: any other outcome throws `ConnectionNotRenewed` and stores nothing. */
+    renews?: string;
   }): Promise<{ account: string | null }>;
   /** A log line: names and codes only. */
   log?(line: Record<string, string | number | boolean>): void;
@@ -155,6 +159,7 @@ const STATUS: Record<ConnectorOAuthRefusal, 400 | 403 | 409 | 502 | 503> = {
   oauth_declined: 400,
   oauth_exchange_failed: 502,
   oauth_store_failed: 503,
+  oauth_other_account: 409,
 };
 
 /** A refusal, sent back to the app's vouched-for return when the claim names one (validated at mint). */
@@ -273,10 +278,11 @@ export async function completeConnectorOAuthRound(
       ...(answer.refreshExpiresAt ? { expiresAt: answer.refreshExpiresAt } : {}),
       createdBy: claim.principal,
       owner: claim.owner === 'scope' ? 'scope' : 'tenant',
+      ...(claim.renews !== undefined ? { renews: claim.renews } : {}),
     });
   } catch (e) {
     deps.log?.({ event: 'connector-oauth.store-refused', provider: claim.provider, reason: e instanceof Error ? e.name : 'unknown' });
-    return refusal(claim, 'oauth_store_failed', cleared);
+    return refusal(claim, e instanceof ConnectionNotRenewed ? 'oauth_other_account' : 'oauth_store_failed', cleared);
   }
   if (!claim.returnUrl) return { kind: 'connected', cookie: cleared };
   const back = new URL(claim.returnUrl);
@@ -305,6 +311,10 @@ export type ConnectorOAuthRefresh = { ok: true; secret: Record<string, string> }
 
 /** The sentence a lapsed grant is told with: the connection stays, and a new round for the same account revives it. */
 export const CONNECTOR_OAUTH_LAPSED_REASON = 'the grant at the provider has lapsed; connect it again, and the connection is renewed in place';
+
+/** Whether a connection's sign-in has ended: a lapse records exactly this reason and leaves the row in `error`. */
+export const connectorOAuthLapsed = (row: { status: string; lastError: string | null }): boolean =>
+  row.status === 'error' && row.lastError === CONNECTOR_OAUTH_LAPSED_REASON;
 
 const sameCredential = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>) => {
   const keys = Object.keys(a);

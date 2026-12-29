@@ -406,6 +406,10 @@ export const adminAction = z.enum([
   // Written to the tenant holding the scope before the install is made; names the scope, the plugin,
   // its version and scope, the digest of the review confirmed, and the login's issuer and subject.
   'confirmStudioInstall',
+  // D-77 — staff stopped the platform sending to a deployment region (no health poll, directory or send), or started it
+  // again. Platform rows; a pause names how many live scopes were placed there, which staff had to name to make it.
+  'pauseRegion',
+  'resumeRegion',
   // Historic, never written: the same three actions as #2300 wrote them, before K-53 renamed a
   // store's code its driver. Kept so a log that already holds one still reads.
   ...HISTORIC_ADMIN_ACTIONS,
@@ -1635,7 +1639,7 @@ export const ACCESS_LOG_METHODS = [
   'listRequestDays', 'listRequestMeterDays', 'listRequestRollupDays', 'listRoles',
   'listScopeObjectsDue', 'listScopeStorage', 'listScopeStorageAttempts', 'listScopeTables',
   'listScopes', 'listScopesReadable', 'listShreddedSubjects', 'listStaleScopeTakes',
-  'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
+  'listStaleScopes', 'listSweepRuns', 'listConnectorSweepStreaks', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
   'openAdminArchive', 'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',

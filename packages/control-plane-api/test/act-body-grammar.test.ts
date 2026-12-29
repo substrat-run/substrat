@@ -44,6 +44,7 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
         calls.push(`export ${ref} ${sid}`);
         return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null, revision: null };
       },
+      loadMarker: async () => 'unfenced',
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         calls.push(`restore ${ref} ${sid}`);
         storeOf(ref).set(sid, tables);

@@ -26,7 +26,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ConnectionNotRenewed, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -67,6 +67,7 @@ export {
 } from './connect-state.js';
 export type { ConnectStateClaim, ConnectStateKeys } from './connect-state.js';
 export type { RetirePlan, RetirePlanMember } from './retire-plan.js';
+export { connectorReconnectRequest, mintConnectorReconnect } from './connector-oauth-reconnect.js';
 export { relayConnectUrl, mintConnectRound, ConnectUrlRelayError } from './connect-url.js';
 export type { ConnectFlowSpec, ConnectRoundInput, ConnectUrlRelayOptions } from './connect-url.js';
 // K-58 step 6 (#3374): a consent round asked for by writing, redeemed on the platform's own page.
@@ -968,7 +969,7 @@ export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWeb
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
 export { failureFacts, type FailureFacts } from './failure-facts.js';
 export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
-export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions, WebhookPlace, WebhookTarget } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
@@ -1081,6 +1082,7 @@ export {
   completeConnectorOAuthRound,
   refreshConnectorOAuth,
   startConnectorOAuthRound,
+  connectorOAuthLapsed,
   CONNECTOR_OAUTH_LAPSED_REASON,
   type ConnectorOAuthCompleteDeps,
   type ConnectorOAuthFetch,

@@ -64,6 +64,7 @@ import type {
   DelegatedReadRecord,
   OwnerTransferAudit,
   MemberChangeAudit,
+  FleetRegionPauseAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
   ConnectionShareAudit,
@@ -268,6 +269,7 @@ import type {
   OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
+import type { ConnectorSweepStreak, ConnectorSweepStreakQuery } from './connector-sweep-streaks.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
 import type { ByteBody } from './byte-stream.js';
 import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, OpenedAttachment, OpenedAttachmentStream } from './attachment-bytes.js';
@@ -3793,7 +3795,9 @@ export interface HostAdmin {
   listScopeScriptCopies(
     actor: PlatformActorId,
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: ScopeScriptCopy['state']; limit?: number;
-      after?: { scriptRef: string; moveId: string } },
+      after?: { scriptRef: string; moveId: string };
+      /** The whole ledger in scope and script order, past every entry of this one; `null` for its first page. */
+      afterCopy?: { scopeId: ScopeId; scriptRef: string } | null },
   ): Promise<ScopeScriptCopy[]>;
   /**
    * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
@@ -6021,6 +6025,12 @@ export interface HostAdmin {
   listOpsFailures(actor: PlatformActorId, filter?: OpsFailureFilter): Promise<OpsFailureEntry[]>;
   /** The sweep record, newest-first by default. Reads are access-logged (K-24). */
   listSweepRuns(actor: PlatformActorId, filter?: SweepRunFilter): Promise<SweepRunEntry[]>;
+  /**
+   * Each named connection's run of failed sweeps since its newest success (`connectorSweepStreaksStatement`),
+   * in one read however many are named; where a tenant's ledger has moved out of the directory, one more
+   * per such tenant. Read for a view somebody opens, never by a scheduled pass. Access-logged (K-24).
+   */
+  listConnectorSweepStreaks(actor: PlatformActorId, query: ConnectorSweepStreakQuery): Promise<ConnectorSweepStreak[]>;
 
   /**
    * The fingerprint-grouped failure classes (#1233), most recently seen first.
@@ -6442,6 +6452,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordMemberChange(actor: PlatformActorId, entry: MemberChangeAudit): Promise<void>;
+
+  /**
+   * D-77: a deployment region paused or resumed by staff, as `pauseRegion` / `resumeRegion`. A platform row. The control
+   * plane writes it BEFORE the region's status moves and must not move it if this throws.
+   */
+  recordRegionPause(actor: PlatformActorId, entry: FleetRegionPauseAudit): Promise<void>;
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
