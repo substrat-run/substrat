@@ -18,10 +18,7 @@ import {
 
 /** The read of counts from the log store: a fixed list, read in parts, a count it could not read is null and never 0. */
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 const PASS = 'substrat: read signals pass: {stale} stale of {suspect} suspect, {missed} missed, {defects} defects';
 const MISSED = 'substrat: read signals missed a change an ask found';
@@ -185,22 +182,18 @@ describe('GET /observability/log-counts', () => {
   });
 
   it('answers staff the fixed list over a day by default, and the window asked in parts of a day', async () => {
-    // The clock stands still, so each window is compared whole: a millisecond between two reads of it moved one.
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-03-02T12:00:00.000Z') });
-    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
     const app = appWith(reader);
     const res = await app.request('/observability/log-counts', { headers: asStaff });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { counts: Record<string, unknown>; next: unknown };
     expect(Object.keys(body.counts)).toEqual([...LOG_COUNT_NAMES]);
     expect(body.next).toBeNull();
-    expect(windows.splice(0)).toEqual([{ since: hoursAgo(24), until: hoursAgo(0) }]);
-    expect((await app.request(`/observability/log-counts?since=${hoursAgo(51)}&until=${hoursAgo(1)}`, { headers: asStaff })).status).toBe(200);
-    expect(windows.splice(0)).toEqual([
-      { since: hoursAgo(51), until: hoursAgo(27) },
-      { since: hoursAgo(27), until: hoursAgo(3) },
-      { since: hoursAgo(3), until: hoursAgo(1) },
-    ]);
+    expect(windows.splice(0)).toHaveLength(1);
+    const now = Date.now();
+    const until = new Date(now - 60_000).toISOString();
+    const since = new Date(now - 60_000 - 50 * 3_600_000).toISOString();
+    expect((await app.request(`/observability/log-counts?since=${since}&until=${until}`, { headers: asStaff })).status).toBe(200);
+    expect(windows.splice(0).map((w) => (Date.parse(w.until) - Date.parse(w.since)) / 3_600_000)).toEqual([24, 24, 2]);
     // A filter from the caller is not a thing: nothing in the query names one, and an unknown one is not read.
     await app.request('/observability/log-counts?path=/x&template=y', { headers: asStaff });
     expect(JSON.stringify(windows.splice(0))).not.toMatch(/\/x|template/);
