@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
 import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, undeclaredOutboundRefusal } from '@substrat-run/contracts';
-import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@substrat-run/kernel';
+import { ConnectorRefusal, ConnectorWaitsForPerson, type ConnectorResponse, type FetchLike } from '@substrat-run/kernel';
 import {
   declareConnectorEvents,
   defineConnectors,
@@ -146,6 +146,17 @@ describe('runConnectorCall', () => {
   ])('answers a failure carrying %s', async (_, thrown, facts) => {
     const answer = await harness(def({ sweep: async () => { throw thrown; } })).run(sweepReq());
     expect(answer).toEqual({ ok: false, refused: false, error: thrown.message, uses: [], ...facts, nothingLanded: true });
+  });
+
+  it('a sweep that waits for a person answers its code, whichever copy of the kernel threw it, and no other role does', async () => {
+    const waits = async () => { throw new ConnectorWaitsForPerson('approval-needed'); };
+    const h = harness(def({ sweep: waits, sweepConnection: waits, bind: waits }));
+    expect(await h.run(sweepReq())).toMatchObject({ ok: false, refused: false, waitsForPerson: 'approval-needed' });
+    expect(await h.run({ role: 'sweep-connection', provider: P, connection, bindings: [binding], state: [] })).toMatchObject({ ok: false, waitsForPerson: 'approval-needed' });
+    expect(await h.run({ role: 'bind', provider: P, connection, scopeId: binding.scopeId, options: {} })).not.toHaveProperty('waitsForPerson');
+    const thrown = (waitsForPerson: string) => harness(def({ sweep: async () => { throw Object.assign(new Error('wait'), { waitsForPerson }); } })).run(sweepReq());
+    expect(await thrown('account-action')).toMatchObject({ waitsForPerson: 'account-action' });
+    expect(await thrown('call us')).not.toHaveProperty('waitsForPerson');
   });
 
   describe('a failed sweep says that nothing was landed only where that is certain', () => {

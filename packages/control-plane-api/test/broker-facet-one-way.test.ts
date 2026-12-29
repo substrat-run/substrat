@@ -335,6 +335,9 @@ describe('a supervised broker is a one-way step for the script that runs it (sco
     for (const copy of await host.admin.listScopeScriptCopies(staff, { tenantId: t, scopeId: stage })) {
       if (copy.scriptRef === ref5 && copy.state !== 'done') await host.admin.settleScopeScriptCopy(staff, t, stage, ref5, copy.moveId, 'done');
     }
+    // Nor does the ledger name it for a living scope, which would keep it too.
+    const directory = (host as unknown as { directory: { prepare(q: string): { run(...a: unknown[]): unknown } } }).directory;
+    directory.prepare('DELETE FROM scope_script_copies WHERE scope_id = ? AND script_ref = ?').run(stage, ref5);
 
     const back = await serve(v61);
     expect(back.status, await back.clone().text()).toBe(422);

@@ -1,6 +1,7 @@
-import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
+import { R2_ANALYTICS_DAYS, SOURCE_CREDENTIAL_GENERATION_KEY, connectionPersonWaitLine, connectionPersonWaitOf, connectorPersonWait, drainedEvent, errorCodeOf, schedulePulseDue, instant, scopeId as scopeIdSchema, scopeStatus, substratError } from '@substrat-run/contracts';
 import { sweepDirectoryLake, type DirectoryLakeSweepOptions, type DirectoryLakeSweepReport } from './directory-lake.js';
 import type {
+  ConnectorPersonWait,
   AccessLogEntry,
   Connection,
   ConnectionId,
@@ -161,8 +162,10 @@ export interface ConnectorSweepAnswer {
    * says so (or is unsupported) is waited out; an entry that does not say it never slows a connection,
    * since one failure may stand for one record of a binding whose others landed. It is the sweeper's
    * word as far as it saw: what committed through the pass's own door ({@link countedDoor}) overrides it.
+   *
+   * `waitsForPerson` says the binding can only go on once a person has done something at the provider.
    */
-  failed: readonly { scopeId: string; error: string; said?: string; whole?: true }[];
+  failed: readonly { scopeId: string; error: string; said?: string; whole?: true; waitsForPerson?: ConnectorPersonWait }[];
   unsupported?: readonly { scopeId: string; reason: string }[];
 }
 
@@ -192,6 +195,11 @@ function countedDoor(host: ScopeHost, committed: () => void): ScopeHost {
   });
 }
 
+const waitsForPersonOf = (value: unknown): { waitsForPerson?: ConnectorPersonWait } => {
+  const waitsForPerson = connectorPersonWait.safeParse(value).data;
+  return waitsForPerson ? { waitsForPerson } : {};
+};
+
 /** {@link ConnectorSweepAnswer} out of whatever a sweeper resolved with, or null when it says neither. */
 export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | null {
   if (typeof result !== 'object' || result === null) return null;
@@ -204,12 +212,13 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
           .map((u) => ({ scopeId: String(u.scopeId), reason: String(u.reason) }))
       : [],
     failed: failed
-      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown; whole?: unknown } => typeof f === 'object' && f !== null)
+      .filter((f): f is { scopeId: unknown; error: unknown; said?: unknown; whole?: unknown; waitsForPerson?: unknown } => typeof f === 'object' && f !== null)
       .map((f) => ({
         scopeId: String(f.scopeId),
         error: String(f.error),
         ...(typeof f.said === 'string' && f.said !== '' ? { said: f.said.slice(0, SAID_LIMIT) } : {}),
         ...(f.whole === true ? { whole: true as const } : {}),
+        ...waitsForPersonOf(f.waitsForPerson),
       })),
   };
 }
@@ -5033,6 +5042,14 @@ const CONNECTOR_FAILURE_MAX_MS = 6 * 3_600_000;
  */
 const CONNECTOR_PAYMENT_FAILURE_MAX_MS = 3_600_000;
 
+/**
+ * How long a connection that waits for a person is left before the platform looks again by itself. What a
+ * person does here ends the wait at once; this is for what they do at the provider and nobody tells us.
+ * A provider with an `exclusive` binder is looked at hourly instead ({@link CONNECTOR_PAYMENT_FAILURE_MAX_MS}). An app's own
+ * connector never has one, so its guide can say once a day.
+ */
+const CONNECTOR_PERSON_WAIT_MS = 24 * 3_600_000;
+
 /** The interval a provider with none of its own is taken to be swept at, for the failure back-off. */
 const CONNECTOR_FAILURE_BASE_MS = 15 * 60_000;
 
@@ -5357,6 +5374,7 @@ async function sweepConnections(
     };
     const waits = !options.sweepNeverWaitedOut?.has(c.provider);
     let failing = waits ? marker.marker?.failing : undefined;
+    const personWait = connectionPersonWaitOf(c);
     // Read before the sweep, so what changes while it runs ends the wait at the next pass. Only for a
     // connection already failing: a first failure is not waited out, so it costs a healthy one nothing.
     const before = failing ? await stateNow() : undefined;
@@ -5364,7 +5382,9 @@ async function sweepConnections(
       const [newestOk] = await host.admin
         .listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 })
         .catch(() => []);
-      if (failing.against !== before || (newestOk !== undefined && newestOk.at > failing.at)) {
+      // A wait for a person is told on the connection's own line: once that is cleared (a use that worked), it is over.
+      const told = failing.person === undefined || personWait !== null;
+      if (failing.against !== before || !told || (newestOk !== undefined && newestOk.at > failing.at)) {
         failing = undefined;
       } else if (clock() < Date.parse(failing.notBefore)) {
         report.connectionsBackingOff += 1;
@@ -5372,15 +5392,17 @@ async function sweepConnections(
         return;
       }
     }
-    const nextFailing = async (): Promise<SweepFailing | undefined> => {
+    const nextFailing = async (person?: ConnectorPersonWait): Promise<SweepFailing | undefined> => {
       if (!waits) return undefined;
-      const count = (failing?.count ?? 0) + 1;
+      // Failing and waiting for a person are two runs: one does not lengthen the other.
+      const count = (failing && (failing.person === undefined) === (person === undefined) ? failing.count : 0) + 1;
       const at = clock();
       const interval = (options.sweepEveryMinutes?.[c.provider] ?? 0) * 60_000 || CONNECTOR_FAILURE_BASE_MS;
       const exclusive = options.connectionLandings && binderOf(options.connectionLandings, c)?.exclusive;
       const longest = exclusive ? CONNECTOR_PAYMENT_FAILURE_MAX_MS : CONNECTOR_FAILURE_MAX_MS;
-      const wait = count < 2 ? 0 : Math.min(interval * 2 ** (count - 1), longest);
-      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: before ?? (await stateNow()) ?? '' };
+      const held = person ? (exclusive ? longest : CONNECTOR_PERSON_WAIT_MS) : Math.min(interval * 2 ** (count - 1), longest);
+      const wait = count < 2 ? 0 : held;
+      return { count, at: new Date(at).toISOString(), notBefore: new Date(at + wait).toISOString(), against: before ?? (await stateNow()) ?? '', ...(person ? { person } : {}) };
     };
     // Said on the sweep row from the second in a row, so a reader of it knows why the next is not sooner.
     const waitSaid = (next: SweepFailing | undefined): string[] =>
@@ -5586,6 +5608,23 @@ async function sweepConnections(
     const pollFailed = answer?.failed ?? [];
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
+    // Every binding polled says it waits for a person: not a failure to file, so nothing is. Said once on a
+    // `skipped` row, as a standing condition is, and on the connection's line, which its own page reads.
+    // One that waits beside others that do not is recorded as any failed binding.
+    // What landed before the answer does not matter here, as it does for a failure: it is kept, the cursor did not
+    // move, and sweeping again sooner would only meet the same wait.
+    const waitingScopes = new Set(pollFailed.filter((f) => f.waitsForPerson).map((f) => f.scopeId));
+    const person = waits && landingFailed.length === 0 && waitingScopes.size > 0 && answer!.found === waitingScopes.size + unsupported.length
+      && pollFailed.every((f) => f.waitsForPerson) ? pollFailed[0]!.waitsForPerson : undefined;
+    if (person) {
+      const line = connectionPersonWaitLine(person, personWait?.since ?? new Date(clock()).toISOString());
+      await host.admin.recordConnectionUse(c.id, { ok: false, error: line }, { tenantId: c.tenantId }).catch(() => undefined);
+      const [latest] = await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 }).catch(() => []);
+      if (openAttempt || latest?.outcome !== 'skipped' || latest.error !== line) await record('skipped', { error: line, elapsedMs: Date.now() - started });
+      const next = await nextFailing(person);
+      await closeAttempt({ outcome: 'failed', landed: landedCount, ...(next ? { failing: next } : {}) });
+      return;
+    }
     if (landingFailed.length > 0 || pollFailed.length > 0) {
       // Waited out only on proof that nothing was achieved: nothing committed through the door, and every
       // binding says it failed whole, or has nothing to poll. Scopes are counted, not entries, since one
@@ -5622,6 +5661,8 @@ async function sweepConnections(
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
       const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
       await record('ok', row);
+      // It works again, whether or not this sweep had to call the provider to know.
+      if (personWait) await host.admin.recordConnectionUse(c.id, { ok: true }, { tenantId: c.tenantId }).catch(() => undefined);
       await closeAttempt({ outcome: 'ok', landed: landedCount });
     }
   });

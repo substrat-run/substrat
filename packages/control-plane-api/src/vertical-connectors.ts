@@ -38,6 +38,7 @@ import {
   type ConnectorWebhookDelivery,
   type ManifestConnectors,
   type PlatformActorId,
+  type ConnectorPersonWait,
   type Scope,
   type ScopeId,
   type TenantId,
@@ -496,8 +497,11 @@ export async function storedBindings(host: ScopeHost, connection: OwnedConnectio
   });
 }
 
+/** One binding a sweep failed, as `ConnectorSweepAnswer.failed` carries it. */
+type BindingFailure = { scopeId: string; error: string; whole?: true; waitsForPerson?: ConnectorPersonWait };
+
 /** What sweeping one stored binding came to: skipped (its connector sweeps nothing), busy, failed, or ran. */
-type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true } | { landed: number; more: boolean };
+type BindingSweep = { skipped: true } | { busy: true } | { held: string } | { failed: string; whole?: true; waitsForPerson?: ConnectorPersonWait } | { landed: number; more: boolean };
 
 /**
  * The lease every call that writes a scope's connector state holds while it reads that state, calls,
@@ -614,7 +618,10 @@ async function sweepBinding(
         binding: binding.data,
         state,
       }, held);
-      if (!outcome.ok) return outcome.answer?.nothingLanded ? { failed: outcome.error, whole: true } : failure(outcome.error);
+      if (!outcome.ok) {
+        const { nothingLanded, waitsForPerson } = outcome.answer ?? {};
+        return { ...(nothingLanded ? { failed: outcome.error, whole: true } : failure(outcome.error)), ...(waitsForPerson ? { waitsForPerson } : {}) };
+      }
       const result = connectorSweepResult.safeParse(outcome.result);
       return result.success ? result.data : failure('the connector answered a sweep result that does not read as one');
     } finally {
@@ -661,7 +668,7 @@ export function verticalConnectorSweeper(deps: VerticalConnectorDeps, connection
       found += 1;
       // Another sweep of this binding is running (an on-request poll): it does this pass's work.
       if ('busy' in swept) continue;
-      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}) });
+      if ('failed' in swept) failed.push({ scopeId, error: swept.failed, ...(swept.whole ? { whole: true as const } : {}), ...(swept.waitsForPerson ? { waitsForPerson: swept.waitsForPerson } : {}) });
       else landed += swept.landed;
     }
     return { found, failed, landed };
@@ -697,14 +704,14 @@ async function sweepWholeConnection(
   connection: Connection,
   open: ConnectorCallConnection,
   rows: readonly { key: string; value: unknown }[],
-): Promise<{ found: number; failed: { scopeId: string; error: string; whole?: true }[]; landed: number; rest: typeof rows } | null> {
+): Promise<{ found: number; failed: BindingFailure[]; landed: number; rest: typeof rows } | null> {
   // A named environment's own connection serves that one scope, whose running version is not the serving
   // one: its credential goes to the scope's own deployment, by the per-binding call (#3530 step 6).
   if (connection.ownerScopeId !== null || rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) return null;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
   if ('refused' in level || level.declaration.sweepsConnection !== true) return null;
 
-  const failed: { scopeId: string; error: string; whole?: true }[] = [];
+  const failed: BindingFailure[] = [];
   const carried: VerticalConnectorBinding[] = [];
   const rest: { key: string; value: unknown }[] = [];
   let found = 0;
@@ -745,8 +752,8 @@ async function sweepWholeConnection(
   // Another sweep of this connection is running: it does this tick's work.
   if (!lease) return { found, failed, landed, rest };
   const held = heldLease(deps, lease);
-  const failAll = (error: string) => {
-    for (const b of carried) failed.push({ scopeId: b.scopeId, error, whole: true });
+  const failAll = (error: string, waitsForPerson?: ConnectorPersonWait) => {
+    for (const b of carried) failed.push({ scopeId: b.scopeId, error, whole: true, ...(waitsForPerson ? { waitsForPerson } : {}) });
   };
   try {
     const state = await stateOf(deps.host, connection, null);
@@ -759,7 +766,7 @@ async function sweepWholeConnection(
       state,
     }, held);
     if (!answered.ok) {
-      failAll(answered.error);
+      failAll(answered.error, answered.answer?.waitsForPerson);
       return { found, failed, landed, rest };
     }
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
@@ -984,7 +991,7 @@ export function verticalConnectorScopeSync(deps: VerticalConnectorDeps): ScopeSy
     if ('skipped' in swept) return { outcome: 'not-bound', pending: false, errors: [] };
     if ('busy' in swept) return { outcome: 'in-progress', pending: false, errors: [] };
     if ('held' in swept) return { outcome: 'failed', pending: false, errors: [swept.held] };
-    if ('failed' in swept) return { outcome: 'failed', pending: false, errors: [swept.failed] };
+    if ('failed' in swept) return { outcome: 'failed', pending: false, errors: [swept.failed], ...(swept.waitsForPerson ? { waitsForPerson: swept.waitsForPerson } : {}) };
     return { outcome: swept.landed > 0 ? 'landed' : 'unchanged', pending: swept.more, errors: [] };
   };
 }

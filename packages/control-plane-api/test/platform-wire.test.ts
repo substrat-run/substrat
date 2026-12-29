@@ -347,7 +347,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'serviceAccounts', 'carryServiceAccounts', 'seedWorld', 'personas', 'reconcileInstance', 'seatEnvironment',
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
-      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
+      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'issuerRewindState', 'checkIssuerRewind', 'takeIssuerPoint', 'startIssuerRewind', 'settleIssuerRewind', 'endIssuerRewind', 'deleteScope', 'erasePerson', 'personLogins',
       'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listRoleSeats', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
@@ -370,6 +370,7 @@ describe('every call a client makes, resolved for a scope', () => {
     settlePlatformRequest: [T, S, X, { status: 'done' }],
     moveBrokerQueue: [T, { verb: 'resume', target: {} }],
     moveBrokerDeadLetter: [T, 'resend', {}],
+    brokerMove: [T, { do: 'state' }],
     snapshotScope: [{ tenantId: T, sourceScopeId: S, newScopeId: Y }],
     restoreScope: [T, S, []],
     exportScopePage: [S, null],
@@ -393,7 +394,7 @@ describe('every call a client makes, resolved for a scope', () => {
   };
   /** The methods that send nothing of their own: each is reached through the ones above (`scriptRef` is a getter, #5537). */
   const HELPERS = ['scriptRef', 'seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
-    'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
+    'attachmentReadUrl', 'previewClientCall', 'issuerRewindCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
     'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer', 'owedErasureFields'];
 
   it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {

@@ -169,6 +169,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ConnectorRefusal',
   // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
   'ConnectorRevokeUnsupported',
+  'ConnectorWaitsForPerson',
   // D-81 (#3626): the credential-bound fetch a connector's fetch is held to, and its refusal.
   'CredentialBindingRefusal',
   'CrossVerticalRegistry',
@@ -987,6 +988,7 @@ export const INDEX_VALUE_EXPORTS = [
   'connectionUsableBy',
   'connectionsLiveIndexHasOwner',
   'connectorCallRecord',
+  'connectorPersonWaitOf',
   'connectorSweepAttemptsStatement',
   'connectorSweepStreakOf',
   'connectorSweepStreaksStatement',
