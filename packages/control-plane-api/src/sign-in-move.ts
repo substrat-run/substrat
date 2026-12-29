@@ -268,8 +268,7 @@ export async function leftRecordsOf(input: LeftRecordsInput): Promise<LeftRecord
     if (!held.empty && route !== null && route === (await destination())) {
       const dest = await resolveRef(route);
       if (!dest) throw new Error(`script '${route}' cannot be reached, so the sign-in records of scope ${scopeId} in '${scriptRef}' stay`);
-      // Of any move: one that took the scope on from there and back since wrote its own over this one's.
-      if (!(await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived) return { state: 'changed', missing: true };
+      if ((await signInRecordsIn(dest, tenantId, scopeId))?.marks.arrived?.moveId !== moveId) return { state: 'changed', missing: true };
       if (held.ended.length > 0) await dest.signInRecords('append', tenantId, scopeId, { ended: held.ended });
     }
     return { state: 'left', digest: held.digest };

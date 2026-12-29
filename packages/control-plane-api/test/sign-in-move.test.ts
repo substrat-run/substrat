@@ -535,7 +535,7 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       expect(signIn.run(to, t, 'SELECT value FROM ended_session')).toEqual([{ value: 's3' }]);
     });
 
-    it('goes when the scope went on from there and came back before the sweep: its records are there, and nobody is told', async () => {
+    it('is kept, and staff are told, when the scope went on and came back before the sweep: a later move does not say that these came along', async () => {
       const { of, sid, from, to, go } = await carry();
       let down = false;
       beforeBind(sid, () => { down = true; });
@@ -546,9 +546,9 @@ describe('a scope whose app keeps sign-in records, moved to another script', () 
       down = false;
       expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('eligible');
       await sweep(sid);
-      expect((await rowsFor(sid)).map((r) => r.stage)).not.toContain('sign-in-missing');
-      expect([(await signIn.held(from, t, sid)).people, (await signIn.held(to, t, sid)).people]).toEqual([[], ['member', 'owner']]);
-      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('done');
+      expect((await rowsFor(sid)).map((r) => r.stage)).toContain('sign-in-missing');
+      expect((await signIn.held(from, t, sid)).people).toEqual(['member', 'owner']);
+      expect((await ledger(sid)).find(([ref]) => ref === from)![2]).toBe('kept');
     });
 
     it('discarded while its sign-in records cannot be read stays named, and staff are told', async () => {
