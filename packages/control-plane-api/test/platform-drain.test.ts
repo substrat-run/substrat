@@ -1344,8 +1344,10 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
   it('a re-drain over the sibling it already activated runs no install without an owner of record', async () => {
     let calls = 0;
     let unreadable = false;
+    let seatless = false;
     const vertical = {
       ownerSeat: async () => {
+        if (seatless) throw new ControlPlaneError(501, 'this app keeps no owner seat');
         if (unreadable) throw new ControlPlaneError(503, 'the app did not answer');
         return { state: 'unknown', owner: null, firstSignIn: null, claimLink: null };
       },
@@ -1366,6 +1368,12 @@ describe('provisionSiblingHandler — provisions a sibling of the drained scope'
     // Only a seat that could not be read is retried; an app that answers it holds none settles the request.
     unreadable = true;
     expect(await handler(drained, { ...req, result: first.result })).toMatchObject({ status: 'pending' });
+    // An app that keeps no seat at all: the scope is up, so the request is done, with nothing provisioned.
+    seatless = true;
+    expect(await handler(drained, { ...req, result: first.result })).toMatchObject({
+      status: 'done',
+      result: { note: expect.stringMatching(/not provisioned again/) },
+    });
     expect(calls).toBe(1);
   });
 
@@ -2126,6 +2134,33 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await provisionTenantHandler(emptied)(ctx, req)).toMatchObject({
       status: 'failed',
       error: expect.stringMatching(/Do not run it again/),
+    });
+    expect(calls).toBe(0);
+  });
+
+  it('a re-drain over an active tenant whose app keeps no owner seat provisions nothing again and says so', async () => {
+    const payload = payloadFor(ulid(), ulid());
+    const req = intent('provision-tenant', { payload });
+    expect((await provisionTenantHandler(deps())(ctx, req)).status).toBe('done');
+    let calls = 0;
+    const seatless = {
+      ...deps(),
+      resolveVerticalForScope: async () =>
+        ({
+          ownerSeat: async () => {
+            throw new ControlPlaneError(501, 'this app keeps no owner seat');
+          },
+          provisionInstance: async () => {
+            calls += 1;
+          },
+          configureInstance: async () => {
+            calls += 1;
+          },
+        }) as unknown as VerticalClient,
+    };
+    expect(await provisionTenantHandler(seatless)(ctx, req)).toMatchObject({
+      status: 'done',
+      result: { scopeId: payload.instance.scopeId, note: expect.stringMatching(/not provisioned again/) },
     });
     expect(calls).toBe(0);
   });

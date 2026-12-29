@@ -6,7 +6,7 @@ import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } fro
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, readSweepMarker, scopeNotHeldRefusal, setSweepFailing, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { KERNEL_SCOPE_MARK, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_IDENTITY_PROVIDER, PLATFORM_LAKE_PRUNE_ASK_MARK, PLATFORM_LAKE_PRUNE_HANDOFF_MARK, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { moduleManifest, PLATFORM_BUILD_ADMISSION_NOTE, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -9254,10 +9254,15 @@ describe('control-plane API — add a sibling scope (M1)', () => {
   const owner = principalId.parse(ulid());
 
   const BUILDER_HEADER = 'x-test-builder';
+  // A signed-in person, linked to `owner`: an install names only the person it is made for.
   const authenticateBuilder = (req: Request) =>
     req.headers.get(BUILDER_HEADER) === acme
-      ? { actor: acmeActor, tenantId: acme, tenantSlug: 'acme-co' }
+      ? { actor: acmeActor, tenantId: acme, tenantSlug: 'acme-co', person: { id: 'owner-person' } }
       : null;
+  const linkOwner = async (on: SqliteScopeHost) => {
+    await on.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
+    await on.admin.linkIdentity(staff, { tenantId: acme, provider: PLATFORM_IDENTITY_PROVIDER, externalId: 'owner-person', principal: owner });
+  };
 
   let captured: { scopeId?: string; owner?: string; slug?: string; entitlements?: EntitlementGrant[] } | undefined;
   const fakeVertical = {
@@ -9281,6 +9286,7 @@ describe('control-plane API — add a sibling scope (M1)', () => {
       verticals: { 'demo-vert': fakeVertical },
     });
     await host.admin.createTenant(staff, { id: acme, slug: 'acme-co', name: 'Acme' });
+    await linkOwner(host);
     // The parent app scope — what proves acme runs 'demo-vert' and donates the vertical.
     await host.provisionScope(staff, { tenantId: acme, scopeId: parentScope, vertical: 'demo-vert' });
     await host.admin.activateScope(staff, acme, parentScope);
@@ -9344,6 +9350,7 @@ describe('control-plane API — add a sibling scope (M1)', () => {
     try {
       const typedApp = createControlPlaneApi({ host: typedHost, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder, verticals: { 'demo-vert': fakeVertical } });
       await typedHost.admin.createTenant(staff, { id: acme, slug: 'acme-co', name: 'Acme' });
+      await linkOwner(typedHost);
       await typedHost.provisionScope(staff, { tenantId: acme, scopeId: parentScope, vertical: 'demo-vert' });
       await typedHost.admin.activateScope(staff, acme, parentScope);
       const sibling = scopeId.parse(ulid());

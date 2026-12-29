@@ -448,7 +448,8 @@ import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryEnsured,
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
-import { establishedInstallRefusal } from './established-install.js';
+import { establishedInstall } from './established-install.js';
+import { ownerNamingRefusal } from './owner-naming.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
@@ -8011,6 +8012,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
       return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${input.parentScopeId})`);
     }
     // D-88: a new site starts new usage like an install, so it is refused the same way.
+    const misnamed = await ownerNamingRefusal(p, { tenantId, owner: input.owner }, c.var.admin);
+    if (misnamed) return refuse(c, 'forbidden', misnamed);
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     // The provisioning sequence lives in one place — `provisionSiblingScope` — shared with the
@@ -8025,6 +8028,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
           slug: input.slug,
           name: input.name,
           owner: input.owner,
+          asker: { kind: 'request', principal: p },
         },
       );
       if (!result.ok && result.reason) return refuse(c, 'conflict', result.error, { reason: result.reason });
@@ -18037,6 +18041,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // K-71: an install's config is checked as a configure is, before anything is minted or bound.
     const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
     if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
+    const misnamed = await ownerNamingRefusal(
+      c.get('principal'),
+      { tenantId: input.tenantId, owner: input.owner, studioSeat: { scopeId: input.scopeId, ownerEmail: input.ownerEmail } },
+      c.var.admin,
+    );
+    if (misnamed) return refuse(c, 'forbidden', misnamed);
     // Before anything is gathered, minted or bound.
     const row = await c.var.admin.getScopeRecord(c.get('actor'), input.tenantId, input.scopeId);
     if (!row) return refuse(c, 'conflict', `no scope ${input.scopeId} is recorded for this tenant: record it before provisioning it`);
@@ -18056,10 +18066,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): ControlP
     // A scope already in use is provisioned again only over its owner of record. A first install, and a
     // retry of one, asks nothing.
     try {
-      const refused = await retryTransient(() =>
-        establishedInstallRefusal(vertical, { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status }),
+      const established = await retryTransient(() =>
+        establishedInstall(
+          vertical,
+          { tenantId: input.tenantId, scopeId: input.scopeId, status: row.status, app: row.vertical, intended: slug },
+          { kind: 'request', principal: c.get('principal') },
+          { admin: c.var.admin, actor: c.get('actor') },
+        ),
       );
-      if (refused) return refuse(c, 'conflict', refused);
+      if (!established.go) return refuse(c, 'conflict', 'refused' in established ? established.refused : established.note);
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
       throw e;

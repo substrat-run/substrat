@@ -7,31 +7,104 @@
  * nothing sets it back, so `provisioning` is a first install, or a retry of one whose answer was lost, and
  * is provisioned without a question. In any other status the app is asked for the scope's owner seat
  * first: with no owner of record the install is not run.
+ *
+ * An app may answer that it keeps no owner seat (501), so nobody can say who owns the scope. That passes
+ * only for an issuer app, whose provision seats nobody, and there only for staff or the person who started
+ * the install. A platform pass that meets such a scope of any other app, already active, has nothing left to
+ * provision and is told so.
  */
-import type { ScopeId, ScopeStatus, TenantId } from '@substrat-run/contracts';
+import { usesInstallerSetup, type PlatformActorId, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { HostAdmin } from '@substrat-run/kernel';
+import type { Principal } from './auth.js';
+import { memberFor } from './owner-naming.js';
 import type { VerticalClient } from './vertical-client.js';
 
+/** Who is asking for the provision: a request's credential, or one of the platform's own passes. */
+export type ProvisionAsker = { kind: 'request'; principal: Principal } | { kind: 'pass' };
+
+export type EstablishedInstall =
+  | { go: true }
+  /** Not run, and why, in the words to answer with. */
+  | { go: false; refused: string }
+  /** A pass with nothing left to provision: the app is not called, and `note` says so on the receipt. */
+  | { go: false; settled: true; note: string };
+
+export interface EstablishedScope {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  status: ScopeStatus | undefined;
+  /** The app the directory records the scope for. */
+  app: string | null | undefined;
+  /** The app the caller provisions it as. */
+  intended: string;
+}
+
 /**
- * The refusal to answer with, or null when the provision may go ahead. `vertical` is the client the
- * provision would be sent to, which for a scope in use is the deployment that scope runs on. A client
- * error other than "keeps no owner seat" (501) is thrown, so a seat that cannot be read is never taken
- * for one that is there.
+ * `vertical` is the client the provision would be sent to, which for a scope in use is the deployment that
+ * scope runs on. A client error other than "keeps no owner seat" (501) is thrown, so a seat that cannot be
+ * read is never taken for one that is there.
  */
-export async function establishedInstallRefusal(
+export async function establishedInstall(
   vertical: Pick<VerticalClient, 'ownerSeat'>,
-  scope: { tenantId: TenantId; scopeId: ScopeId; status: ScopeStatus | undefined },
-): Promise<string | null> {
-  if (scope.status === 'provisioning') return null;
+  scope: EstablishedScope,
+  asker: ProvisionAsker,
+  deps: { admin: Pick<HostAdmin, 'listVerticals' | 'auditLog' | 'resolveIdentity'>; actor: PlatformActorId },
+): Promise<EstablishedInstall> {
+  if (scope.status === 'provisioning') return { go: true };
   try {
-    if ((await vertical.ownerSeat(scope.tenantId, scope.scopeId)).state !== 'unknown') return null;
+    if ((await vertical.ownerSeat(scope.tenantId, scope.scopeId)).state !== 'unknown') return { go: true };
   } catch (e) {
-    if (e instanceof ControlPlaneError && e.status === 501) return null;
+    if (e instanceof ControlPlaneError && e.status === 501) return seatlessInstall(scope, asker, deps);
     throw e;
   }
-  return (
-    `scope ${scope.scopeId} is already in use and the app holds no owner of record for it, so the install was ` +
-    'not run. Do not run it again: platform staff need to read the scope\'s owner seat and restore its sign-in ' +
-    'records where the app is served.'
-  );
+  return {
+    go: false,
+    refused:
+      `scope ${scope.scopeId} is already in use and the app holds no owner of record for it, so the install was ` +
+      'not run. Do not run it again: platform staff need to read the scope\'s owner seat and restore its sign-in ' +
+      'records where the app is served.',
+  };
+}
+
+async function seatlessInstall(
+  scope: EstablishedScope,
+  asker: ProvisionAsker,
+  { admin, actor }: { admin: Pick<HostAdmin, 'listVerticals' | 'auditLog' | 'resolveIdentity'>; actor: PlatformActorId },
+): Promise<EstablishedInstall> {
+  const app = (await admin.listVerticals(actor)).find((v) => v.slug === scope.app);
+  if (!app || !usesInstallerSetup(app.slug, app.provides, app.envSpec)) {
+    if (asker.kind === 'pass' && scope.status === 'active' && scope.app === scope.intended) {
+      return {
+        go: false,
+        settled: true,
+        note: 'the scope is already active and its app keeps no owner seat, so it was not provisioned again',
+      };
+    }
+    return {
+      go: false,
+      refused:
+        `scope ${scope.scopeId} is already in use and this app cannot say who owns it, so its install is not run ` +
+        'again. Push a build of the app that keeps an owner seat, then run it again.',
+    };
+  }
+  if (asker.kind === 'request' && asker.principal.kind === 'staff') return { go: true };
+  // The first row of the scope's own provision: a later restore writes another, which starts nothing.
+  const [first] = await admin.auditLog(actor, {
+    tenantId: scope.tenantId,
+    scopeId: scope.scopeId,
+    action: 'provisionScope',
+    order: 'asc',
+    limit: 1,
+  });
+  const starter = first?.onBehalfOf?.principal;
+  if (starter && asker.kind === 'request' && (await memberFor(asker.principal, scope.tenantId, admin)) === starter) {
+    return { go: true };
+  }
+  return {
+    go: false,
+    refused: starter
+      ? 'only the person who started this install, or platform staff, can run it again: ask them.'
+      : 'only platform staff can run this install again: ask them.',
+  };
 }
