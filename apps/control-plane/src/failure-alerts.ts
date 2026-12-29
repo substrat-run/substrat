@@ -1,4 +1,9 @@
-import type { OpsFailureEntry, PlatformActorId } from '@substrat-run/contracts';
+import {
+  ARCHIVE_SCOPE_KIND, CONNECT_CREDENTIAL_KIND, CONNECT_LINK_SEND_KIND, CONNECT_PROVIDER_KIND, CONNECTOR_DISPATCH_KIND_PREFIX,
+  DELIVER_LOGOUT_KIND, MODEL_USAGE_KIND, PEER_INVOKE_KIND, PROVISION_CHILD_KIND, PROVISION_RECONCILE_KIND, PROVISION_SIBLING_KIND,
+  PROVISION_TENANT_KIND, RELAY_WRITE_KINDS, SEND_EMAIL_KIND, SET_ENTITLEMENTS_KIND, SET_PAYMENT_STANDING_KIND, SWEEP_RUNS_KIND,
+  connectionProvider, errorCode, type OpsFailureEntry, type PlatformActorId,
+} from '@substrat-run/contracts';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
 import type { HostAdmin, PlatformSweepReport } from '@substrat-run/kernel';
 import { supersededUnknowns } from '@substrat-run/control-plane-api';
@@ -80,7 +85,7 @@ export interface DigestMarkStore {
 }
 
 /** The ledger a digest reads, and the one it writes its own failures to. */
-export type FailureDigestAdmin = Pick<HostAdmin, 'listOpsFailures' | 'listSweepRuns' | 'recordOpsFailure' | 'auditedOperations'>;
+export type FailureDigestAdmin = Pick<HostAdmin, 'listOpsFailures' | 'listSweepRuns' | 'listVerticals' | 'recordOpsFailure' | 'auditedOperations'>;
 
 export interface FailureDigestOptions {
   admin: FailureDigestAdmin;
@@ -230,8 +235,13 @@ export async function sendFailureDigest(opts: FailureDigestOptions): Promise<Fai
     return { status: 'skipped', reason: 'nothing-to-report' };
   }
 
+  // The slugs the directory holds: a row's app can be what a request's path said. Unread, no app is named.
+  const apps = new Set(
+    failures.length === 0 ? [] : await opts.admin.listVerticals(opts.actor).then((all) => all.map((v) => v.slug), () => []),
+  );
   const message = failureDigestEmail({
     to,
+    apps,
     from: opts.from,
     since,
     until: now().toISOString(),
@@ -286,40 +296,46 @@ export interface FailureDigestInput {
   until: string;
   failures: readonly OpsFailureEntry[];
   reportErrors: PlatformSweepReport['errors'];
+  /** The app slugs the directory holds: the only ones the mail names. */
+  apps: ReadonlySet<string>;
   consoleUrl?: string;
+}
+
+/** One line of the mail, and where it links to. */
+interface DigestLine {
+  said: string;
+  href?: string;
 }
 
 /**
  * The message. Both parts always (the transport port enforces it); the text part is
  * the one a pager-style reader sees, so it carries every fact the html does. Each
- * row is one failure: when, what operation and stage, which vertical, how it was
- * refused (status/code) and the message — the same columns the Issues view groups
- * by, so a reader can find the row again.
+ * row is one failure: when, what operation and stage, how it was refused (status/code)
+ * and a link to the console, which shows the reason.
  */
 export function failureDigestEmail(input: FailureDigestInput) {
   const total = input.failures.length + input.reportErrors.length;
   const subject = `[substrat] ${total} failure${total === 1 ? '' : 's'} since ${input.since}`;
 
-  const failureLines = input.failures.slice(0, DIGEST_ROW_CAP).map(failureLine);
-  const errorLines = input.reportErrors.slice(0, DIGEST_ROW_CAP).map(
-    (e) => `${e.kind} ${e.id}: ${e.error}`,
-  );
+  const failureLines = input.failures.slice(0, DIGEST_ROW_CAP).map((f) => failureLine(f, input.apps, input.consoleUrl));
+  const errorLines = input.reportErrors.slice(0, DIGEST_ROW_CAP).map(sweepErrorLine);
   const failuresMore = Math.max(0, input.failures.length - DIGEST_ROW_CAP);
   const errorsMore = Math.max(0, input.reportErrors.length - DIGEST_ROW_CAP);
 
   const textSections: string[] = [
     `The platform sweep recorded ${total} failure${total === 1 ? '' : 's'} between ${input.since} and ${input.until}.`,
   ];
+  const errorsTitle = `Sweep errors this pass (${input.reportErrors.length}), with their reasons in the platform-sweep log line`;
   if (input.failures.length > 0) {
     textSections.push(
       `Ops failures (${input.failures.length}):`,
-      ...failureLines.map((l) => `  - ${l}`),
+      ...failureLines.map((l) => `  - ${l.said}${l.href ? ` ${l.href}` : ''}`),
       ...(failuresMore > 0 ? [`  … and ${failuresMore} more`] : []),
     );
   }
   if (input.reportErrors.length > 0) {
     textSections.push(
-      `Sweep errors this pass (${input.reportErrors.length}):`,
+      `${errorsTitle}:`,
       ...errorLines.map((l) => `  - ${l}`),
       ...(errorsMore > 0 ? [`  … and ${errorsMore} more`] : []),
     );
@@ -330,8 +346,9 @@ export function failureDigestEmail(input: FailureDigestInput) {
   );
   const text = textSections.join('\n\n');
 
-  const list = (lines: string[], more: number) =>
-    `<ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}${
+  const item = (l: DigestLine) => (l.href ? `<a href="${escapeAttr(l.href)}">${escapeHtml(l.said)}</a>` : escapeHtml(l.said));
+  const list = (lines: DigestLine[], more: number) =>
+    `<ul>${lines.map((l) => `<li>${item(l)}</li>`).join('')}${
       more > 0 ? `<li>… and ${more} more</li>` : ''
     }</ul>`;
   const html = [
@@ -340,7 +357,7 @@ export function failureDigestEmail(input: FailureDigestInput) {
       ? `<p><strong>Ops failures (${input.failures.length})</strong></p>${list(failureLines, failuresMore)}`
       : '',
     input.reportErrors.length > 0
-      ? `<p><strong>Sweep errors this pass (${input.reportErrors.length})</strong></p>${list(errorLines, errorsMore)}`
+      ? `<p><strong>${errorsTitle}</strong></p>${list(errorLines.map((said) => ({ said })), errorsMore)}`
       : '',
     input.consoleUrl
       ? `<p><a href="${escapeAttr(input.consoleUrl)}">${escapeHtml(input.consoleUrl)}</a></p>`
@@ -351,23 +368,59 @@ export function failureDigestEmail(input: FailureDigestInput) {
   return { to: input.to, from: input.from, subject, text, html };
 }
 
-function failureLine(f: OpsFailureEntry): string {
-  const where = [f.operation, f.stage].filter(Boolean).join('/');
-  const refusal = [f.status !== null ? String(f.status) : null, f.code, f.origin].filter(Boolean).join(' ');
-  const parts = [
-    f.at,
-    where,
-    f.vertical ? `vertical=${f.vertical}` : null,
-    f.tenantId ? `tenant=${f.tenantId}` : null,
-    refusal ? `[${refusal}]` : null,
-    truncate(f.message, 200),
-    f.reference ? `reference=${f.reference}` : null,
-  ];
-  return parts.filter((p): p is string => typeof p === 'string' && p.length > 0).join(' ');
+/** A code of the platform's own, `unknown` for any other, nothing where there is none. */
+const codeSaid = (code: string | null | undefined) => (code == null ? null : errorCode.safeParse(code).success ? code : 'unknown');
+
+/**
+ * A unit the pass stepped over: what failed, where, and its status and code. The reason only where the sweep
+ * wrote it (`own`). Before the first `:` of an entry's id is an id the platform minted, a day, or a word of
+ * the sweep's. What is past it can come from an app, so the mail says the entry's `name` instead.
+ */
+function sweepErrorLine(e: PlatformSweepReport['errors'][number]): string {
+  const unit = e.id.split(':')[0]!;
+  const refusal = [e.status, codeSaid(e.code)].filter((v) => v != null).join(' ');
+  return `${e.kind} ${/^[\w*-]+$/.test(unit) ? unit : 'unknown'}${e.name ? ` ${e.name}` : ''}${refusal ? ` [${refusal}]` : ''}${e.own ? `: ${e.error}` : ''}`;
 }
 
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+/** A reference that reads as an id (a ULID, a provider's trace handle), and not as a word a text spelled there. */
+const opaqueReference = (reference: string | null) =>
+  reference !== null && /^(?=.*\d)[a-z0-9]{12,64}$/i.test(reference) ? reference : undefined;
+
+/** The intent kinds the platform runs. An app enqueues a kind as a string, so any other is `unknown` in the mail. */
+const INTENT_KINDS: ReadonlySet<string> = new Set([
+  PROVISION_SIBLING_KIND, PROVISION_CHILD_KIND, PROVISION_TENANT_KIND, PROVISION_RECONCILE_KIND, ARCHIVE_SCOPE_KIND,
+  SET_ENTITLEMENTS_KIND, SET_PAYMENT_STANDING_KIND, PEER_INVOKE_KIND, MODEL_USAGE_KIND, SWEEP_RUNS_KIND, SEND_EMAIL_KIND,
+  DELIVER_LOGOUT_KIND, CONNECT_PROVIDER_KIND, CONNECT_LINK_SEND_KIND, CONNECT_CREDENTIAL_KIND, ...RELAY_WRITE_KINDS, 'undecodable',
+]);
+
+/** A ledger row's operation, less what the directory or the platform did not say of it. A route's own `:param` follows a space. */
+function operationSaid(operation: string, apps: ReadonlySet<string>): string {
+  const intent = /^intent\.(.*)$/s.exec(operation)?.[1];
+  if (intent !== undefined) return INTENT_KINDS.has(intent) ? operation : `intent.${intent.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX) ? 'connector' : 'unknown'}`;
+  const [, word, name] = /^([\w.-]+):(.*)$/s.exec(operation) ?? [];
+  if (word === undefined) return operation;
+  // The provider of a connection's own row, and an installed app.
+  const known = word === 'sweep.connector' ? connectionProvider.safeParse(name).success : word === 'sweep.vertical-events' && apps.has(name!);
+  return known ? operation : word;
+}
+
+/**
+ * A row of the failure ledger, and the console page that shows its reason: the row's own by its reference, or
+ * the list, where its time finds it. Never its text, and an app by its slug only where the directory holds it.
+ */
+function failureLine(f: OpsFailureEntry, apps: ReadonlySet<string>, consoleUrl: string | undefined): DigestLine {
+  const refusal = [f.status, codeSaid(f.code), f.origin].filter((v) => v != null).join(' ');
+  const reference = opaqueReference(f.reference);
+  const said = [
+    f.at,
+    // A stage is one word of the platform's; a sentence there is dropped.
+    [operationSaid(f.operation, apps), /^[\w.-]+$/.test(f.stage ?? '') ? f.stage : null].filter(Boolean).join('/'),
+    f.vertical !== null && apps.has(f.vertical) ? `vertical=${f.vertical}` : null,
+    f.tenantId ? `tenant=${f.tenantId}` : null,
+    refusal ? `[${refusal}]` : null,
+    reference ? `reference=${reference}` : null,
+  ].filter(Boolean).join(' ');
+  return { said, ...(consoleUrl ? { href: `${consoleUrl.replace(/\/+$/, '')}/failures${reference ? `/${reference}` : ''}` } : {}) };
 }
 
 function messageOf(err: unknown): string {

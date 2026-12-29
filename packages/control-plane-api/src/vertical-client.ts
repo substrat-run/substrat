@@ -305,6 +305,9 @@ function attachmentRecordOf(res: Response): AttachmentRecord {
   return attachmentRecord.parse(JSON.parse(raw));
 }
 
+/** The most of a refusal's own sentence an error carries: what a failure row keeps. The body rides beside it whole. */
+const REFUSAL_TEXT_MAX = 2000;
+
 /** How a refusal of an attachment read ends: what the caller holds of the file when it is thrown (#2514). */
 const NOTHING_READ = 'Nothing was read.';
 /**
@@ -3885,7 +3888,7 @@ export class VerticalClient {
    * `{error}`, but a foreign one (or a runtime error page) answers plain text, which the
    * old `res.json().catch(() => null)` silently dropped, leaving only "503 Service
    * Unavailable" (#424 case 1). Read the body once as text: a JSON `{error}` passes
-   * through bare (the vertical authored a complete message — the existing contract);
+   * through bare, up to `REFUSAL_TEXT_MAX` (the vertical authored a complete message — the existing contract);
    * any other non-empty body rides prefixed with the verb; only an EMPTY body falls
    * back to the status line.
    */
@@ -3900,7 +3903,7 @@ export class VerticalClient {
       // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
       const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
       const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
-      if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
+      if (said !== undefined) return new ControlPlaneError(res.status, said.slice(0, REFUSAL_TEXT_MAX), undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
     }

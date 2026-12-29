@@ -51,6 +51,12 @@ describe('navPath', () => {
     expect(navPath('tenants', undefined, search).url).toBe('/tenants?actor=staff-1');
   });
 
+  it('a failure opened by its reference, as the staff failure mail links to it', () => {
+    expect(navPath('failures', '0f3k9c2m7q1z8x4v', '').url).toBe('/failures/0f3k9c2m7q1z8x4v');
+    expect(parseNav('/failures/0f3k9c2m7q1z8x4v', '')).toEqual({ view: 'failures', reference: '0f3k9c2m7q1z8x4v' });
+    expect(parseNav('/failures', '')).toEqual({ view: 'failures' });
+  });
+
   it('omits the detail segment when there is none', () => {
     expect(navPath('verticals', undefined, '').path).toBe('/verticals');
   });

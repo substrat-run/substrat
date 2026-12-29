@@ -93,6 +93,8 @@ export interface OpsFailuresProps {
    * not claimed to agree exactly, only to point at the same rows.
    */
   initialQuery?: string;
+  /** The one failure a link named (`/failures/<reference>`): pre-fills the reference filter. */
+  initialReference?: string;
 }
 
 /**
@@ -103,7 +105,7 @@ export interface OpsFailuresProps {
  * side — and copies out for a Cloudflare support ticket, which is the only place
  * a redacted storage fault's reference actually resolves.
  */
-export function OpsFailures({ api, tenants, initialVertical, initialFingerprint, initialQuery }: OpsFailuresProps) {
+export function OpsFailures({ api, tenants, initialVertical, initialFingerprint, initialQuery, initialReference }: OpsFailuresProps) {
   const [entries, setEntries] = useState<OpsFailureEntry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string>();
@@ -115,7 +117,7 @@ export function OpsFailures({ api, tenants, initialVertical, initialFingerprint,
   // it embeds U+001F, so it arrives by navigation and leaves by the clear chip.
   const [fingerprint, setFingerprint] = useState(initialFingerprint);
   const [verticalInput, setVerticalInput] = useState(initialVertical ?? '');
-  const [referenceInput, setReferenceInput] = useState('');
+  const [referenceInput, setReferenceInput] = useState(initialReference ?? '');
   // Server-side narrowing is EXACT match (vertical slug, upstream reference) —
   // debounced so typing doesn't refetch per keystroke. Free-text stays client-side.
   const vertical = useDebounced(verticalInput.trim());

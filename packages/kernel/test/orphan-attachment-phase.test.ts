@@ -325,7 +325,7 @@ describe('runPlatformSweep · orphan attachments (#2314)', () => {
     expect(log).toEqual([]);
     expect(handed.map((w) => w.map((s) => s.id).sort())).toEqual([[sid(1), sid(2), sid(3)]]);
     expect(r.orphanAttachments).toMatchObject({ eligible: 3, visited: 3, handedOver: 2, dryRuns: 0 });
-    expect(r.errors).toEqual([{ kind: 'attachment-sweep', id: sid(2), error: expect.stringMatching(/alarm could not be armed/) }]);
+    expect(r.errors).toEqual([{ kind: 'attachment-sweep', id: sid(2), error: expect.stringMatching(/alarm could not be armed/), own: true }]);
   });
 
   it('refuses a garbled batch or mode before any phase runs', async () => {

@@ -395,6 +395,13 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
     expect(err!.message).toBe('not a platform call');
   });
 
+  it('a sentence past 2000 characters is cut in the message, and whole in the body', async () => {
+    const body = JSON.stringify({ detail: 'x'.repeat(5000) });
+    const err = await provisionErr(answering(503, body));
+    expect(err!.message).toBe('x'.repeat(2000));
+    expect(err!.body).toBe(body);
+  });
+
   it('JSON of any OTHER shape surfaces as its raw text rather than being dropped', async () => {
     const err = await provisionErr(answering(500, JSON.stringify({ message: 'boom', code: 7 })));
     expect(err!.message).toBe('app refused provisioning (500): {"message":"boom","code":7}');
