@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DUMP_OBJECT_KINDS, dumpObjectsOf, dumpObjectsPlan, type DumpObjectRow } from '@substrat-run/contracts';
-import { assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, viewsMadeBy } from '../src/load-schema-guard.js';
+import { UPLOADED_FILE_REASON, assertNoSchemaLoss, loadSchemaLoss, loadSchemaRecord, uploadedFileAccept, viewsMadeBy } from '../src/load-schema-guard.js';
 
 const row = (type: string, name: string, tbl: string, sql: string): DumpObjectRow => ({ type, name, tbl_name: tbl, sql });
 const TABLE = row('table', 'items', 'items', 'CREATE TABLE items (id TEXT PRIMARY KEY, code TEXT)');
@@ -63,5 +63,25 @@ describe('loadSchemaLoss', () => {
       'CREATE TABLE a (id TEXT); CREATE VIEW a_all AS SELECT id FROM a; -- CREATE VIEW not_this AS SELECT 1',
       'CREATE VIEW IF NOT EXISTS "a two" AS SELECT id FROM a_all; CREATE VIEW gone AS SELECT 1; DROP VIEW IF EXISTS gone',
     ])).toEqual(['a_all', 'a two']);
+  });
+});
+
+describe('uploadedFileAccept', () => {
+  const items = { name: 'items', ddl: TABLE.sql, columns: ['id', 'code'] };
+  const spine = { name: '_substrat_outbox', ddl: 'CREATE TABLE _substrat_outbox (id TEXT)', columns: ['id'] };
+  const writes = { type: 'trigger' as const, name: 'items_log', ddl: 'CREATE TRIGGER items_log AFTER INSERT ON items BEGIN UPDATE items SET code = code; END' };
+
+  it('accepts a file that names none of the schema, and only that one', () => {
+    expect(uploadedFileAccept([items, spine])).toEqual({ reason: UPLOADED_FILE_REASON });
+    // A table that said which kinds it looked for, a trigger that writes, or no module table at all: judged as they are.
+    expect(uploadedFileAccept([items, { ...items, name: 'other', objects: [], objectKinds: [...DUMP_OBJECT_KINDS] }])).toBeUndefined();
+    expect(uploadedFileAccept([{ ...items, objects: [writes] }])).toBeUndefined();
+    expect(uploadedFileAccept([spine])).toBeUndefined();
+  });
+
+  it('a refusal names what the scope has that the load would take away', () => {
+    expect(() => assertNoSchemaLoss(loadSchemaLoss({ before: [TABLE, UNIQUE], ...loaded() }), undefined)).toThrow(
+      /the scope now has the unique index items_code, which would be gone; nothing was loaded/,
+    );
   });
 });
