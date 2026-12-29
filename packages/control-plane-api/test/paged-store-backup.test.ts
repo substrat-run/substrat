@@ -41,7 +41,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const VERTICAL = 'docs';
   const graph: StoreDriverRegistration = { driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 };
-  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], rows: [['c1']] };
+  const customers: ScopeDumpTable = { name: 'customers', ddl: 'CREATE TABLE customers (id TEXT)', columns: ['id'], objects: [], rows: [['c1']] };
   let dir: string;
   let host: SqliteScopeHost;
   let versionId: string;

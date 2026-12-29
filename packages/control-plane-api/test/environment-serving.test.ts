@@ -68,6 +68,7 @@ describe('an environment serving from a script of its own (D-83, #3530 step 4)',
       keptCopy: async () => null,
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
         storeOf(ref).set(newScopeId, storeOf(ref).get(sourceScopeId) ?? []);
+        return { tables: 1 };
       },
       deleteScope: async ({ scopeId: sid }: { scopeId: string }) => {
         if (stranding.has(ref)) throw new ControlPlaneError(501, 'deleteScope predates this script');

@@ -52,7 +52,7 @@ it('refuses to move a scope whose module has a trigger that writes, before the f
   expect(await triggersOf(e.OBJECT_SCOPE, s)).toEqual(['fx_items_guard', 'fx_items_log']);
 });
 
-it('refuses at the load\'s last step, before the seal, a trigger the source did not name when the move began', async () => {
+it('refuses at the load\'s first step, before the drops, a trigger the source did not name when the move began', async () => {
   const { t, s } = await existingScope();
   await withTriggers(s, true);
   // As a trigger added after the move's first read: that read names none, and the load's own answer names it.
@@ -65,9 +65,8 @@ it('refuses at the load\'s last step, before the seal, a trigger the source did 
     return reply;
   };
   const refused = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' }).catch((err: unknown) => err);
-  expect(refused).toBeInstanceOf(FacetMoveError);
-  expect((refused as Error).message).toMatch(REFUSED);
-  expect((refused as Error).message).toContain('Nothing was sealed or routed');
+  // The destination's schema guard names it as its load opens: a dumped trigger a load cannot put back.
+  expect((refused as Error).message).toMatch(/load refused: it names trigger fx_items_log, which a load cannot put back; nothing was loaded/);
   expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).carriedAwayTo).toBeNull();
   expect(await routed.scopeClassLocal(s)).toBe('object');
   expect(await count(routed, t, s)).toBe(2);
