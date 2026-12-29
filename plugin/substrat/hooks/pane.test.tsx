@@ -297,6 +297,35 @@ describe('a promote waiting in prod, pushed outside the session', () => {
   })
 })
 
+describe('a promote refused for a renamed entitlement (#3721)', () => {
+  // As the control plane says it: no diffs and no token, because nothing else was judged yet.
+  const RENAMED = [
+    '✓ pushed acme. version 01JX9ZV3Q8 (1.4.0) is admitted; deploymentRef=acme-01jx9zv3q8',
+    'promote failed (409): promotion refused: this version renames the entitlement its installs grant (acme → acme-pro), and 1 workspace(s) it would move hold only the old key. ' +
+      'Then run `substrat scope provision <scopeId>` for each install, or promote with --ack-entitlement-change (`acknowledge.entitlementChange`) to move them anyway.',
+  ].join('\n')
+  const REVIEW = JSON.stringify({ ...JSON.parse(WAITING), needs: ['--ack-permissions', '--ack-entitlement-change'] })
+
+  test('the pane reads the review of that version, and acknowledging runs everything it needs', async ($, on) => {
+    const { runs, opened } = engine(on, argv =>
+      argv.includes('--review-only') ? { exitCode: 0, stdout: REVIEW } : { exitCode: 0, stdout: '✓ acme → prod now points at 01JX9ZV3Q8' },
+    )
+    on('tool.call', () => ({ isError: true, result: RENAMED, text: RENAMED }))
+    await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+    await $.tool.call({ tool: 'Bash', command: 'npx substrat push --promote prod' })
+    expect(runs).toContainEqual(['npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8', '--review-only', '--json'])
+    expect(opened).toContain('substrat')
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'promote-ack' })
+    expect(ackRun(runs)).toEqual([
+      'npx', 'substrat', 'promote', 'acme', '--version', '01JX9ZV3Q8',
+      '--ack-permissions', '--ack-entitlement-change', '--review', `01JX9ZV0AA:${'e'.repeat(64)}`,
+    ])
+    await ui.unmount()
+  })
+})
+
 describe('a promote waiting in prod, checked at session start (#3194)', () => {
   const VERTICAL = { '/work/acme/package.json': JSON.stringify({ name: '@acme/app', substrat: { slug: 'acme' } }) }
 
